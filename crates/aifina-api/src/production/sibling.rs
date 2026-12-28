@@ -794,6 +794,13 @@ impl ApiState {
         {
             return Err(denied());
         }
+        if f1.operation == "deals.settlement.history_v2"
+            && !crate::routes::sibling_deals::settlement_v2::has_history_read_ability(
+                self, ctx, now_secs,
+            )?
+        {
+            return Err(crate::routes::sibling_deals::settlement_v2::forbidden_history_access());
+        }
         let expected_c = self
             .sibling
             .sibling_policy_epochs
@@ -1334,6 +1341,17 @@ impl aifina_ports::SemanticQuery for SiblingSqliteSemanticQuery {
         ctx: &'a TenantCtx,
         query: aifina_ports::QueryRequest,
     ) -> aifina_ports::BoxFuture<'a, Result<aifina_ports::QueryPage, ProblemDetails>> {
+        if query.view_key == crate::routes::sibling_deals::attempt::ATTEMPT_STATUS_VIEW {
+            let host = self.host.clone();
+            return Box::pin(async move {
+                crate::routes::sibling_deals::attempt::read_sqlite_attempt(
+                    host.as_ref(),
+                    ctx,
+                    &query.filters,
+                )
+                .await
+            });
+        }
         if matches!(
             query.view_key.as_str(),
             aifina_bridges::sibling::deal::GRID_WINDOW_VIEW

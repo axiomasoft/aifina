@@ -239,7 +239,7 @@ export const MonthCloseDecisionPanel = defineComponent({
                 ],
               )
             : null,
-          d1
+          d1 && !props.sourceRevoked
             ? h(
                 'article',
                 {
@@ -250,7 +250,7 @@ export const MonthCloseDecisionPanel = defineComponent({
                   (d1.replayedWithoutNewDecision ? ' · повтор' : ''),
               )
             : null,
-          post
+          post && !props.sourceRevoked
             ? h(
                 'article',
                 {
@@ -315,7 +315,7 @@ export const MonthCloseDecisionPanel = defineComponent({
               ],
             );
           }),
-          cmp
+          cmp && !props.sourceRevoked
             ? h(
                 'article',
                 {
@@ -333,10 +333,22 @@ export const MonthCloseDecisionPanel = defineComponent({
                     {style: 'margin:0', 'data-af-mc-comparison-delta': ''},
                     `Выручка: ${moneyText(cmp.m1Revenue)} → ${moneyText(cmp.m2Revenue)} · разница ${moneyText(delta)} · часть ${cmp.linkedPartKey} · D1 ${cmp.linkedDecisionId} · автор ${cmp.diffAuthor} · дата ${cmp.effectiveDate}`,
                   ),
+                  cmp.budgetVersion || cmp.budgetPlan || cmp.m1BudgetVariance || cmp.m2BudgetVariance
+                    ? h(
+                        'p',
+                        {style: 'margin:0;font-size:.88rem', 'data-af-mc-comparison-budget': ''},
+                        `Бюджет ${cmp.budgetVersion ?? '—'} (план ${moneyText(cmp.budgetPlan)}) · ` +
+                          `исходный ${cmp.m1RunId}: факт ${moneyText(cmp.m1Actual)}, отклонение ${moneyText(cmp.m1BudgetVariance)} → ` +
+                          `редакция ${cmp.m2RunId}: факт ${moneyText(cmp.m2Actual)}, отклонение ${moneyText(cmp.m2BudgetVariance)}`,
+                      )
+                    : null,
                   h(
                     'p',
                     {style: 'margin:0;font-size:.88rem', 'data-af-mc-comparison-reversals': ''},
-                    `Сторно записей M1: ${cmp.m1ReversalCount} · исходная продажа сторнирована: ${cmp.sourceSaleReversed ? 'да' : 'нет'}`,
+                    `Сторно записей M1: ${cmp.m1ReversalCount} · исходная продажа сторнирована: ${cmp.sourceSaleReversed ? 'да' : 'нет'}` +
+                      (cmp.bankLineSecondSale !== undefined
+                        ? ` · вторая продажа от банковской строки: ${cmp.bankLineSecondSale ? 'да' : 'нет'}`
+                        : ''),
                   ),
                 ],
               )

@@ -390,6 +390,12 @@ fn openapi_inventory_stocktake_approve() {}
         crate::routes::catering::status,
         crate::routes::sibling_deals::list,
         crate::routes::sibling_deals::get_invoice,
+        crate::routes::sibling_deals::settlement_v2::snapshot_v2,
+        crate::routes::sibling_deals::settlement_v2::batch_snapshot_v2,
+        crate::routes::sibling_deals::settlement_v2::subscription_snapshot_v1,
+        crate::routes::sibling_deals::settlement_v2::subscription_changes_v1,
+        crate::routes::sibling_deals::settlement_v2::history_v2,
+        crate::routes::sibling_deals::attempt::attempt_status,
         crate::routes::sibling_deals::screen_invoice,
         crate::routes::sibling_deals::create,
         crate::routes::sibling_deals::grid_window,
@@ -592,6 +598,8 @@ fn openapi_ru_vat_view() {}
 pub struct RuVatOpenApi;
 
 mod security;
+#[cfg(test)]
+pub(crate) use security::apply_security;
 
 /// Canonical OpenAPI document with idempotency metadata and a JCS schema digest.
 #[must_use]

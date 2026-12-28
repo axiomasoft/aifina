@@ -56,6 +56,7 @@ pub(super) fn org_and_personas_router() -> OpenApiRouter<Arc<ApiState>> {
             .route("/api/v1/org/current", get(handle_org_current))
             .route("/api/v1/org/switch", post(handle_org_switch))
             .merge(crate::routes::partner::partner_router())
+            .merge(crate::routes::org_archive::router())
             .merge(crate::routes::personas::personas_router())
             .merge(crate::routes::admin_access::router())
             .merge(crate::routes::pii_vault::pii_vault_router()),
@@ -215,6 +216,7 @@ pub(super) fn platform_and_verticals_router() -> OpenApiRouter<Arc<ApiState>> {
                 post(crate::routes::attendance::import),
             )
             .merge(crate::routes::sibling_deals::router())
+            .merge(crate::routes::federated_reads::router())
             .merge(crate::routes::entitlements::entitlements_router())
             .merge(crate::adapters::metadata::router())
             .merge(crate::routes::ui_schema::router())

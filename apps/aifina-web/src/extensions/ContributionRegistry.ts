@@ -7,11 +7,30 @@ export type Epoch={generation:number;state:'ACTIVE'|'PARKED'|'SECURITY_REVOKED'}
 export type Contribution={
   moduleId:string; generation:number; extensionUlid:string; extensionSlug:string;
   trustTier:typeof tiers[number]; priority:number; targetSlot:string; when?:string;
+  required?:boolean|undefined;
   schema:UiSchemaV2;
 };
+export type SlotPlacement={
+  requestedSlot:string;
+  resolvedSlot:string;
+  fallbackUsed:boolean;
+  fallbackPath:string|null;
+};
 const fallback='doc.common.extra_attributes';
+export const FALLBACK_EXTRA_ATTRIBUTES_PATH='Инспектор → Дополнительные поля';
+export const REQUIRED_SLOT_UNAVAILABLE='aifina.ui_plugin.required_slot_unavailable';
 const slots=new Set([fallback,'nav.sidebar.after','nav.extensions.hub','doc.sales_invoice.header.right',
   'doc.sales_invoice.tabs','doc.sales_invoice.toolbar','doc.waybill.header.right','doc.waybill.tabs']);
+
+function hasRequiredField(root:import('../transport/apiClient').UiNodeBase):boolean {
+  const pending=[root];
+  while(pending.length){
+    const node=pending.pop()!;
+    if((node as {required?:unknown}).required===true) return true;
+    pending.push(...(node.children??[]));
+  }
+  return false;
+}
 
 export type Catalogue={
   epochs:(Epoch & {moduleId:string})[];
@@ -21,6 +40,7 @@ export type Catalogue={
 
 export class ContributionRegistry {
   private entries=shallowReactive(new Map<string,Contribution>());
+  private placements=shallowReactive(new Map<string,SlotPlacement>());
   private epochs=shallowReactive(new Map<string,Epoch>());
   private signals=new Map<string,AbortController>();
   constructor(private readonly aliases:ReadonlyMap<string,string>=new Map()) {}
@@ -34,7 +54,7 @@ export class ContributionRegistry {
   }
 
   // Trust tier, conditions and schema come from the host's signed catalogue.
-  async register(input:Contribution,signature:Uint8Array<ArrayBuffer>,hostKey:CryptoKey) {
+  async register(input:Contribution,signature:Uint8Array<ArrayBuffer>,hostKey:CryptoKey):Promise<SlotPlacement> {
     const body=canonicalBody(input);
     if(!await crypto.subtle.verify('Ed25519',hostKey,signature,new TextEncoder().encode(body)))
       throw Error('Invalid contribution signature');
@@ -53,13 +73,30 @@ export class ContributionRegistry {
       if(sections>9 || controls>128)throw Error('Contribution exceeds budget');
       pending.push(...(node.children??[]));
     }
-    const slot=this.aliases.get(c.targetSlot) ?? c.targetSlot;
-    if((slot==='nav.sidebar.after'||c.targetSlot==='nav.sidebar.after') && c.trustTier!=='first_party')
+    const requestedSlot=c.targetSlot;
+    const slot=this.aliases.get(requestedSlot) ?? requestedSlot;
+    if((slot==='nav.sidebar.after'||requestedSlot==='nav.sidebar.after') && c.trustTier!=='first_party')
       throw Error('aifina.ui_plugin.slot_forbidden');
     if(!slots.has(slot) && !slot.startsWith('doc.')) throw Error('Unknown slot');
-    c.targetSlot=slots.has(slot)?slot:fallback;
+    const fallbackUsed=!slots.has(slot);
+    if(fallbackUsed && (c.required===true || hasRequiredField(c.schema.root as import('../transport/apiClient').UiNodeBase)))
+      throw Error(REQUIRED_SLOT_UNAVAILABLE);
+    const resolvedSlot=fallbackUsed?fallback:slot;
+    c.targetSlot=resolvedSlot;
     if(!this.active(c)) throw Error('Inactive module');
-    this.entries.set(this.key(c),c);
+    const placement:SlotPlacement={
+      requestedSlot,
+      resolvedSlot,
+      fallbackUsed,
+      fallbackPath:fallbackUsed?FALLBACK_EXTRA_ATTRIBUTES_PATH:null,
+    };
+    const key=this.key(c);
+    this.entries.set(key,c);
+    this.placements.set(key,placement);
+    return placement;
+  }
+  describePlacement(c:Contribution):SlotPlacement|undefined {
+    return this.placements.get(this.key(c));
   }
   private key(c:Contribution) {return c.extensionUlid+':'+c.targetSlot+':'+c.schema.schemaId;}
   toolbar(slot:string,conditions:ReadonlySet<string>) {
@@ -86,7 +123,10 @@ export class ContributionRegistry {
     this.epochs.set(id,{...next});
     this.signals.get(id)?.abort();
     this.signals.delete(id);
-    for(const [key,c] of this.entries) if(c.moduleId===id) this.entries.delete(key);
+    for(const [key,c] of this.entries) if(c.moduleId===id) {
+      this.entries.delete(key);
+      this.placements.delete(key);
+    }
     if(next.state==='ACTIVE') this.signals.set(id,new AbortController());
   }
   resolve(slot:string,conditions:ReadonlySet<string>=new Set()) {

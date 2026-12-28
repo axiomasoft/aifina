@@ -1,0 +1,151 @@
+{
+  "contractSchema": "aifina.sdk.contract.v1",
+  "contractVersion": 1,
+  "documentKey": "ent_sales_order",
+  "irUid": "019a0000-0000-7000-8000-000000000007",
+  "owner": "aifina-sdk",
+  "baseTypeOwner": "axioma-core",
+  "publishAllowed": false,
+  "registryDecision": "open_source_commit_and_archive_only",
+  "upstreamErpSdk": {
+    "repository": "https://github.com/axiomasoft/erp-sdk.git",
+    "rev": "4f8a044b08d43077ac7f4514da4ce864873b2046",
+    "crateVersion": "0.2.0",
+    "kitLabel": "0.2.0-dev",
+    "versionsTomlSha256": "ffdc1fed9f72cec1d47b686305247ce709a147e9eadd738ff66d0f0590799ac2",
+    "manifestKitRev": "a1710bb2b8c401313eff983d3a1bdef016c19c2a"
+  },
+  "consumerBaseline": {
+    "repository": "https://github.com/axiomasoft/aifina.git",
+    "rev": "455fb1e0a33e6ef9c99574444cbfaa47f9718092",
+    "lockSha256": "df9211c0adbcc096adae968c4793fd78c68b76ab7973d1af53f645b71d0faa2a",
+    "sourceFiles": [
+      "configs/enterprise/src/orders.rs:7-56",
+      "configs/enterprise/enterprise-config.v2.yaml:48-61"
+    ]
+  },
+  "fields": {
+    "id": {
+      "kind": "prefixed_ulid",
+      "prefix": "ord",
+      "required": true
+    },
+    "stageId": {
+      "schemaKey": "stage_id",
+      "irUid": "019a0000-0000-7000-8000-000000000008",
+      "kind": "prefixed_ulid",
+      "prefix": "csg",
+      "refTarget": "conf.enterprise.ent_contract_stage",
+      "required": true,
+      "indexed": true
+    },
+    "economicDate": {
+      "schemaKey": "economic_date",
+      "irUid": "019a0000-0000-7000-8000-000000000009",
+      "kind": "business_date",
+      "wireFormat": "YYYY-MM-DD",
+      "timezonePolicy": "calendar_date_no_tz_shift",
+      "yearMin": 1900,
+      "yearMax": 2999,
+      "required": true,
+      "indexed": true,
+      "schemaOwner": "aifina-sdk",
+      "baseTypeOwner": "axioma-core",
+      "baseType": "axioma_core::money::BusinessDate"
+    },
+    "expectedRevision": {
+      "kind": "i64",
+      "min": 0,
+      "required": true
+    },
+    "release": {
+      "kind": "bool",
+      "required": true
+    },
+    "lines": {
+      "irUid": "019a0000-0000-7000-8000-000000000010",
+      "minRows": 1,
+      "maxRows": 1000,
+      "uniqueBy": "itemId",
+      "fields": {
+        "itemId": {
+          "schemaKey": "item_id",
+          "irUid": "019a0000-0000-7000-8000-000000000011",
+          "kind": "prefixed_ulid",
+          "prefix": "sku",
+          "refTarget": "stock.item",
+          "required": true
+        },
+        "quantity": {
+          "schemaKey": "quantity",
+          "irUid": "019a0000-0000-7000-8000-000000000012",
+          "kind": "qty_scaled11",
+          "wireFormat": "decimal_string_i128_scale_1e11",
+          "exactMicroDivisor": "100000",
+          "celExpr": "qty_micro > 0",
+          "baseTypeOwner": "axioma-core",
+          "baseType": "axioma_core::money::QtyScaled11",
+          "required": true
+        }
+      }
+    }
+  },
+  "forbiddenTransitiveDependencies": [
+    "sqlx",
+    "tokio-postgres",
+    "postgres",
+    "libpq-sys",
+    "rusqlite",
+    "libsqlite3-sys",
+    "axum",
+    "tokio",
+    "chrono",
+    "aifina-core",
+    "aifina-store-pg",
+    "aifina-store-sqlite"
+  ],
+  "compatibilityPairs": {
+    "positive": {
+      "salesOrderContractVersion": 1,
+      "erpSdkCrateVersion": "0.2.0",
+      "erpSdkRev": "4f8a044b08d43077ac7f4514da4ce864873b2046",
+      "consumerRev": "455fb1e0a33e6ef9c99574444cbfaa47f9718092",
+      "publishRequested": false
+    },
+    "incompatible": [
+      {
+        "reason": "erp-sdk SHA mismatch under same crate version 0.2.0",
+        "expectedFirstDiffAxis": "erpSdkRev",
+        "pair": {
+          "salesOrderContractVersion": 1,
+          "erpSdkCrateVersion": "0.2.0",
+          "erpSdkRev": "77fccec83304ab4d82e4973383af726c9443e184",
+          "consumerRev": "455fb1e0a33e6ef9c99574444cbfaa47f9718092",
+          "publishRequested": false
+        }
+      },
+      {
+        "reason": "unsupported salesOrderContractVersion major bump",
+        "expectedFirstDiffAxis": "salesOrderContractVersion",
+        "pair": {
+          "salesOrderContractVersion": 2,
+          "erpSdkCrateVersion": "0.2.0",
+          "erpSdkRev": "4f8a044b08d43077ac7f4514da4ce864873b2046",
+          "consumerRev": "455fb1e0a33e6ef9c99574444cbfaa47f9718092",
+          "publishRequested": false
+        }
+      },
+      {
+        "reason": "publish disallowed while registry decision is open",
+        "expectedFirstDiffAxis": "publishAllowed",
+        "pair": {
+          "salesOrderContractVersion": 1,
+          "erpSdkCrateVersion": "0.2.0",
+          "erpSdkRev": "4f8a044b08d43077ac7f4514da4ce864873b2046",
+          "consumerRev": "455fb1e0a33e6ef9c99574444cbfaa47f9718092",
+          "publishRequested": true
+        }
+      }
+    ]
+  }
+}

@@ -155,12 +155,20 @@ export type McLatePostingReceipt = {
 };
 
 export type McRunComparison = {
+  readonly orgId?: string;
   readonly m1RunId: string;
   readonly m2RunId: string;
   readonly m1Status: string;
   readonly m2Status: string;
   readonly m1Revenue: WireMoney;
   readonly m2Revenue: WireMoney;
+  readonly budgetVersion?: string;
+  readonly budgetPlan?: WireMoney;
+  readonly m1Actual?: WireMoney;
+  readonly m2Actual?: WireMoney;
+  readonly m1BudgetVariance?: WireMoney;
+  readonly m2BudgetVariance?: WireMoney;
+  readonly bankLineSecondSale?: boolean;
   readonly linkedPartKey: string;
   readonly linkedDecisionId: string;
   readonly diffAuthor: string;

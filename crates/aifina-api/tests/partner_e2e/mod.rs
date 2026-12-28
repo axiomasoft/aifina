@@ -3,6 +3,7 @@
 pub(crate) mod cluster;
 pub(crate) mod cold_restart_and_tx2;
 pub(crate) mod handover_crash_resume_and_409;
+pub(crate) mod handover_signal_loss;
 pub(crate) mod lane_sod08_and_theme;
 pub(crate) mod radar_and_revoke_500orgs;
 pub(crate) mod replicas_ws_races;

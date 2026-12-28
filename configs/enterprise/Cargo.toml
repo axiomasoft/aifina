@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 aifina-core.workspace = true
 aifina-ports.workspace = true
+aifina-sdk-contracts.workspace = true
 aifina-docs.workspace = true
 aifina-ledger.workspace = true
 aifina-schema-gen.workspace = true

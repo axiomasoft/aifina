@@ -471,6 +471,10 @@ import AuditorPrimaryDocsPanel from './AuditorPrimaryDocsPanel.vue';
 import AuditorTaxRegistersPanel from './AuditorTaxRegistersPanel.vue';
 import AuditorAuditTrailPanel, {type AuditTrailLoader} from './AuditorAuditTrailPanel.vue';
 import OrgAdminSettingsPanel, {type OrgProfileLoader} from './OrgAdminSettingsPanel.vue';
+import OrgArchivePanel from './OrgArchivePanel.vue';
+import type {OrgArchiveTransport} from './orgArchiveTypes';
+import PartnerHandoverPanel from './PartnerHandoverPanel.vue';
+import type {PartnerHandoverTransport} from './partnerHandoverTypes';
 import InstanceAdminRolesPanel from './InstanceAdminRolesPanel.vue';
 import {
   createOcrMatchReviewController,
@@ -577,7 +581,7 @@ export type ReversalTargetContext={
   readonly partialEmissions?:readonly unknown[];
   readonly buildPartialPayload?:(deltaMinor:string,currency:string)=>unknown[]|null;
 };
-const props=withDefaults(defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;holdingTransport?:HoldingTransportPort|undefined;deferralTransport?:DeferralTransportPort|undefined;deferralPermissions?:DeferralPermissions|undefined;deferralShowRequest?:boolean|undefined;cashReconciliationBasis?:CashReconciliationBasis|null|undefined;cashShowBreakdown?:boolean|undefined;cashCompositionPageSize?:number|undefined;onCashBasisAccessRequest?:((sourceId:string)=>void)|undefined;budgetPlanFactTransport?:BudgetPlanFactTransportPort|undefined;budgetPlanFactShowPublish?:boolean|undefined;budgetPlanFactClientVersion?:string|undefined;budgetPlanFactAllowedPeriods?:readonly string[]|undefined;budgetPlanFactPublishDraft?:(()=>PublishPlanInput)|undefined;budgetWhatIfTransport?:BudgetWhatIfTransportPort|undefined;budgetWhatIfLimitId?:string|undefined;ocrMatchTransport?:OcrMatchTransportPort|undefined;ukepTransport?:UkepTransportPort|undefined;ukepDevice?:UkepDevicePort|undefined;ukepClientVersion?:string|undefined;edoHistoryTransport?:EdoHistoryTransportPort|undefined;edoSendEnabled?:boolean|undefined;bulkDecisionTransport?:BulkDecisionTransportPort|undefined;bulkDecisionProposals?:readonly BulkRowProposal[]|undefined;batchPostingTransport?:BatchPostingTransportPort|undefined;budgetReviewTransport?:BudgetReviewTransportPort|undefined;showBudgetReviewApprovalActions?:boolean|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined;bankHistoryLoader?:BankHistoryLoader|undefined;bankDraftClient?:BankDraftClient|undefined;bankSettlementClient?:BankSettlementClient|undefined;bankSettlementBasis?:{movement:SettlementMovementFact|null;request:PaymentRequestBasis|null}|undefined;bankAllowEditing?:boolean|undefined;bankAllowDraftCreation?:boolean|undefined;bankAllowSettlementMatching?:boolean|undefined;onNavigateBankDocument?:((href:string)=>void)|undefined;reversalContext?:ReversalTargetContext|undefined;checkReversalSourceState?:((entryId:string,expectedVersion?:string|number)=>Promise<ReversalSourceCheck>)|undefined;auditorAuditTrailLoader?:AuditTrailLoader|undefined;orgProfileLoader?:OrgProfileLoader|undefined;taxFilingPort?:TaxReturnFilingPort|undefined;taxSigner?:TaxReturnSignerPort|undefined;taxClientVersion?:string|undefined;taxArchiveDocumentId?:string|undefined;taxHumanProofToken?:string|undefined;taxIsAssistantActor?:boolean|undefined;ruleUpdatePorts?:RuleUpdatePorts|undefined;ruleUpdateAttemptKey?:string|undefined;ruleUpdateSignedBundle?:Readonly<Record<string,unknown>>|undefined;ruleUpdatePreviewFilters?:Readonly<Record<string,unknown>>|undefined}>(),{deferralShowRequest:true,cashShowBreakdown:true,budgetPlanFactShowPublish:true,showBudgetReviewApprovalActions:true,edoSendEnabled:true,bankAllowEditing:true,bankAllowDraftCreation:true,bankAllowSettlementMatching:true});
+const props=withDefaults(defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;holdingTransport?:HoldingTransportPort|undefined;deferralTransport?:DeferralTransportPort|undefined;deferralPermissions?:DeferralPermissions|undefined;deferralShowRequest?:boolean|undefined;cashReconciliationBasis?:CashReconciliationBasis|null|undefined;cashShowBreakdown?:boolean|undefined;cashCompositionPageSize?:number|undefined;onCashBasisAccessRequest?:((sourceId:string)=>void)|undefined;budgetPlanFactTransport?:BudgetPlanFactTransportPort|undefined;budgetPlanFactShowPublish?:boolean|undefined;budgetPlanFactClientVersion?:string|undefined;budgetPlanFactAllowedPeriods?:readonly string[]|undefined;budgetPlanFactPublishDraft?:(()=>PublishPlanInput)|undefined;budgetWhatIfTransport?:BudgetWhatIfTransportPort|undefined;budgetWhatIfLimitId?:string|undefined;ocrMatchTransport?:OcrMatchTransportPort|undefined;ukepTransport?:UkepTransportPort|undefined;ukepDevice?:UkepDevicePort|undefined;ukepClientVersion?:string|undefined;edoHistoryTransport?:EdoHistoryTransportPort|undefined;edoSendEnabled?:boolean|undefined;bulkDecisionTransport?:BulkDecisionTransportPort|undefined;bulkDecisionProposals?:readonly BulkRowProposal[]|undefined;batchPostingTransport?:BatchPostingTransportPort|undefined;budgetReviewTransport?:BudgetReviewTransportPort|undefined;showBudgetReviewApprovalActions?:boolean|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined;bankHistoryLoader?:BankHistoryLoader|undefined;bankDraftClient?:BankDraftClient|undefined;bankSettlementClient?:BankSettlementClient|undefined;bankSettlementBasis?:{movement:SettlementMovementFact|null;request:PaymentRequestBasis|null}|undefined;bankAllowEditing?:boolean|undefined;bankAllowDraftCreation?:boolean|undefined;bankAllowSettlementMatching?:boolean|undefined;onNavigateBankDocument?:((href:string)=>void)|undefined;reversalContext?:ReversalTargetContext|undefined;checkReversalSourceState?:((entryId:string,expectedVersion?:string|number)=>Promise<ReversalSourceCheck>)|undefined;auditorAuditTrailLoader?:AuditTrailLoader|undefined;orgProfileLoader?:OrgProfileLoader|undefined;orgArchiveTransport?:OrgArchiveTransport|undefined;orgArchiveSupportChannel?:string|undefined;orgArchiveServiceTerminated?:boolean|undefined;partnerHandoverTransport?:PartnerHandoverTransport|undefined;taxFilingPort?:TaxReturnFilingPort|undefined;taxSigner?:TaxReturnSignerPort|undefined;taxClientVersion?:string|undefined;taxArchiveDocumentId?:string|undefined;taxHumanProofToken?:string|undefined;taxIsAssistantActor?:boolean|undefined;ruleUpdatePorts?:RuleUpdatePorts|undefined;ruleUpdateAttemptKey?:string|undefined;ruleUpdateSignedBundle?:Readonly<Record<string,unknown>>|undefined;ruleUpdatePreviewFilters?:Readonly<Record<string,unknown>>|undefined}>(),{deferralShowRequest:true,cashShowBreakdown:true,budgetPlanFactShowPublish:true,showBudgetReviewApprovalActions:true,edoSendEnabled:true,bankAllowEditing:true,bankAllowDraftCreation:true,bankAllowSettlementMatching:true});
 const emit=defineEmits<{signed:[signature:string];action:[command:string,id:string];change:[field:string,value:string|boolean];scopeChange:[scope:{orgId:string;orgTitle:string;role:string}];returnToCompanies:[]}>();
 const choices=shallowRef<Destination[]>([]),active=shallowRef<Destination>(),page=shallowRef<Workspace>();
 const actionResult=shallowRef<FormActionOutcome|null>(null);
@@ -7025,6 +7029,8 @@ function resetMonthCloseState(clearUrl=false){
   mcHistoryStatus.value='idle';
   mcHistoryError.value='';
   if(clearUrl){
+    mcBookCode.value='RSBU';
+    mcPeriod.value='';
     mcTab.value='readiness';
     mcSourceFilter.value='all';
     mcSearchQuery.value='';
@@ -7060,6 +7066,8 @@ function revokeDecisionSourceAccess(code='aifina.auth.permission_denied'){
   mcDecisionSourceRevoked.value=true;
   mcDecisionPart.value=null;
   mcDecisionOption.value=null;
+  mcDecisionReceipt.value=null;
+  mcDecisionPosting.value=null;
   mcDecisionComparison.value=null;
   mcDecisionErrorCode.value=code;
   mcDecisionErrorMessage.value=MC_SOURCE_REVOKED_MESSAGE;
@@ -7150,18 +7158,20 @@ async function openMonthCloseDecision(sourceRunId?:string,externalPartKey?:strin
 async function runDecisionD1(intentKey:string,body:Readonly<Record<string,unknown>>,priorSend:number){
   if(!props.api.recordLateDateDecision)return;
   const ep=mcDecisionEpoch;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
   const sendCount=priorSend+1;
   mcDecisionErrorCode.value='';
   mcDecisionErrorMessage.value='';
   setDecisionAttempt('decisionD1',{step:'decisionD1',intentKey,status:'submitting',sendCount,receiptId:'',effects:0,replayed:false,errorCode:'',note:'',frozenBody:body});
   try{
     const receipt=await props.api.recordLateDateDecision({
-      orgId:activeOrg.value,
+      orgId:org,
       intentKey,
       clientVersion:mcConsentDraft.value?.clientContractVersion??MONTH_CLOSE_CLIENT_VERSION,
       body,
     });
-    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    if(ep!==mcDecisionEpoch||seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
     if(receipt.groupConfirmed||receipt.postingGroupId){
       mcDecisionErrorCode.value='aifina.ledger.date_decision_must_not_confirm_group';
       mcDecisionErrorMessage.value='Решение D1 не может само подтверждать группу проводок.';
@@ -7223,18 +7233,20 @@ async function retryDecisionD1(){
 async function runPostByD1(postingIntentKey:string,body:Readonly<Record<string,unknown>>,priorSend:number){
   if(!props.api.postLatePartByDecision)return;
   const ep=mcDecisionEpoch;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
   const sendCount=priorSend+1;
   mcDecisionErrorCode.value='';
   mcDecisionErrorMessage.value='';
   setDecisionAttempt('postPart',{step:'postPart',intentKey:postingIntentKey,status:'submitting',sendCount,receiptId:'',effects:0,replayed:false,errorCode:'',note:'',frozenBody:body});
   try{
     const receipt=await props.api.postLatePartByDecision({
-      orgId:activeOrg.value,
+      orgId:org,
       postingIntentKey,
       clientVersion:mcConsentDraft.value?.clientContractVersion??MONTH_CLOSE_CLIENT_VERSION,
       body,
     });
-    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    if(ep!==mcDecisionEpoch||seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
     mcDecisionPosting.value=receipt;
     setDecisionAttempt('postPart',{
       step:'postPart',
@@ -7291,19 +7303,25 @@ async function retryPostByD1(){
 async function runRecloseC2(intentKey:string,predecessor:string,body:Readonly<Record<string,unknown>>,priorSend:number){
   if(!props.api.triggerMonthCloseReclose)return;
   const ep=mcDecisionEpoch;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
   const sendCount=priorSend+1;
   mcDecisionErrorCode.value='';
   mcDecisionErrorMessage.value='';
   setDecisionAttempt('recloseC2',{step:'recloseC2',intentKey,status:'submitting',sendCount,receiptId:'',effects:0,replayed:false,errorCode:'',note:'',frozenBody:body});
   try{
     const cmp=await props.api.triggerMonthCloseReclose({
-      orgId:activeOrg.value,
+      orgId:org,
       intentKey,
       clientVersion:mcConsentDraft.value?.clientContractVersion??MONTH_CLOSE_CLIENT_VERSION,
       predecessorRunId:predecessor,
       body,
     });
-    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    if(ep!==mcDecisionEpoch||seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
+    if(org && cmp.orgId && cmp.orgId!==org){
+      revokeDecisionSourceAccess('aifina.auth.permission_denied');
+      return;
+    }
     mcDecisionComparison.value=cmp;
     mcDecisionActiveRunId.value=cmp.activeRunId;
     setDecisionAttempt('recloseC2',{
@@ -7412,14 +7430,25 @@ async function reconcileDecisionStep(step:McDecisionStepKind){
   const cur=mcDecisionAttempts.value[step];
   if(!cur?.intentKey||!props.api.lookupMonthCloseStepReceipt)return;
   const ep=mcDecisionEpoch;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
   try{
     const res=await props.api.lookupMonthCloseStepReceipt({
-      orgId:activeOrg.value,
+      orgId:org,
       intentKey:cur.intentKey,
       commandKey:commandKeyForStep(step),
       clientVersion:mcConsentDraft.value?.clientContractVersion??MONTH_CLOSE_CLIENT_VERSION,
     });
-    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    if(ep!==mcDecisionEpoch||seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
+    if(res.comparison?.orgId && org && res.comparison.orgId!==org){
+      revokeDecisionSourceAccess('aifina.auth.permission_denied');
+      return;
+    }
+    if(res.status==='committed'||res.decision||res.posting||res.comparison){
+      mcDecisionSourceRevoked.value=false;
+      mcDecisionErrorCode.value='';
+      mcDecisionErrorMessage.value='';
+    }
     setDecisionAttempt(step,{
       step,
       intentKey:cur.intentKey,
@@ -7439,7 +7468,7 @@ async function reconcileDecisionStep(step:McDecisionStepKind){
       mcDecisionActiveRunId.value=res.comparison.activeRunId;
     }
   }catch(e){
-    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    if(ep!==mcDecisionEpoch||seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
     if(isAuthFailure(e)){
       revokeDecisionSourceAccess(e instanceof PersonaProblem?e.code:'aifina.auth.permission_denied');
     }else{
@@ -7878,6 +7907,8 @@ async function openMonthCloseFinding(item:McFindingItem,opts:{pushRoute?:boolean
       actionRoute:refV2?.actionRoute??'readonly.unconfirmed',
       title:`${item.ruleCode} · ${item.objectRef}`,
       subtitle:item.message,
+      ownerRole:item.ownerRole,
+      itemCount:item.itemCount,
       ...(item.listPosition!==undefined?{listPosition:item.listPosition}:{}),
       ...(item.listLength!==undefined?{listLength:item.listLength}:{}),
       candidates:item.candidates,
@@ -7917,8 +7948,17 @@ async function openMonthCloseFinding(item:McFindingItem,opts:{pushRoute?:boolean
       controller.signal,
     );
     if(controller.signal.aborted||dSeq!==mcDrilldownSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if(org && detail.orgId && detail.orgId!==org){
+      mcDrilldown.value=null;
+      mcNotice.value='';
+      mcDrilldownStatus.value='forbidden';
+      mcDrilldownError.value=MONTH_CLOSE_FOREIGN_ORG_MESSAGE;
+      return;
+    }
     mcDrilldown.value={
       ...detail,
+      ownerRole:detail.ownerRole??item.ownerRole,
+      itemCount:detail.itemCount??item.itemCount,
       readonlyOnly:detail.readonlyOnly || !item.originConfirmed,
     };
     mcDrilldownStatus.value='open';
@@ -7926,6 +7966,7 @@ async function openMonthCloseFinding(item:McFindingItem,opts:{pushRoute?:boolean
     if(controller.signal.aborted||dSeq!==mcDrilldownSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
     mcDrilldown.value=null;
     if(isAuthFailure(e)){
+      mcNotice.value='';
       mcDrilldownStatus.value='forbidden';
       mcDrilldownError.value=e instanceof PersonaProblem?e.message:MONTH_CLOSE_FORBIDDEN_MESSAGE;
       return;
@@ -13718,17 +13759,18 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :on-close-opened="closeOrgSandbox"
           :on-open-help="()=>{helpOpen=true;}"
         />
-        <div v-else-if="page && active?.role==='org_admin' && section==='org_settings'">
-          <nav class="workspace-nav" aria-label="Компания и обновления правил" data-af-org-admin-rules-nav>
-            <button
-              type="button"
-              data-af-rule-updates-open
-              @click="openRuleUpdateSubView({tab:'impact',refresh:true})"
-            >
-              Обновления правил → Влияние
-            </button>
-          </nav>
-          <OrgAdminSettingsPanel
+        <template v-else-if="page && (active?.role==='org_admin' || active?.role==='owner') && section==='org_settings'">
+          <div v-if="active?.role==='org_admin'">
+            <nav class="workspace-nav" aria-label="Компания и обновления правил" data-af-org-admin-rules-nav>
+              <button
+                type="button"
+                data-af-rule-updates-open
+                @click="openRuleUpdateSubView({tab:'impact',refresh:true})"
+              >
+                Обновления правил → Влияние
+              </button>
+            </nav>
+            <OrgAdminSettingsPanel
             :key="`${activeOrg}:${active?.role??''}`"
             :org-id="activeOrg"
             :org-title="activeOrgTitle"
@@ -13741,7 +13783,34 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
             @access-revoked="onTrialBalanceAccessRevoked"
             @open-help="toggleHelp"
           />
-        </div>
+          </div>
+          <OrgArchivePanel
+            :key="`archive:${activeOrg}:${active?.role??''}`"
+            :org-id="activeOrg"
+            :org-title="activeOrgTitle"
+            :role="active?.role??''"
+            :actor-id="page?.actorId??chief?.actorId??''"
+            :valid-to-secs="activeValidToSecs"
+            :permissions-version="activePermissionsVersion"
+            :clock="props.clock"
+            :server-offset-ms="serverOffsetMs"
+            :service-terminated="props.orgArchiveServiceTerminated"
+            :support-channel="props.orgArchiveSupportChannel"
+            :transport="props.orgArchiveTransport"
+            @open-osv-report="navigate('trial_balance')"
+            @open-help="toggleHelp"
+          />
+          <PartnerHandoverPanel
+            :key="`handover:${activeOrg}:${active?.role??''}`"
+            :org-id="activeOrg"
+            :org-title="activeOrgTitle"
+            :role="active?.role??''"
+            :support-channel="props.orgArchiveSupportChannel"
+            :transport="props.partnerHandoverTransport"
+            @open-archive="navigate('org_settings')"
+            @open-help="toggleHelp"
+          />
+        </template>
         <InstanceAdminSystemPanel
           v-else-if="page && active?.role==='instance_admin' && section==='system'"
           :status="instanceSysStatus"
@@ -14356,6 +14425,32 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
               {{ownerPrimaryLabel}}
             </button>
           </div>
+          <OrgArchivePanel
+            :key="`owner-archive:${activeOrg}:${active?.role??''}`"
+            :org-id="activeOrg"
+            :org-title="activeOrgTitle"
+            :role="active?.role??''"
+            :actor-id="page?.actorId??chief?.actorId??''"
+            :valid-to-secs="activeValidToSecs"
+            :permissions-version="activePermissionsVersion"
+            :clock="props.clock"
+            :server-offset-ms="serverOffsetMs"
+            :service-terminated="props.orgArchiveServiceTerminated"
+            :support-channel="props.orgArchiveSupportChannel"
+            :transport="props.orgArchiveTransport"
+            @open-osv-report="navigate('trial_balance')"
+            @open-help="toggleHelp"
+          />
+          <PartnerHandoverPanel
+            :key="`owner-handover:${activeOrg}:${active?.role??''}`"
+            :org-id="activeOrg"
+            :org-title="activeOrgTitle"
+            :role="active?.role??''"
+            :support-channel="props.orgArchiveSupportChannel"
+            :transport="props.partnerHandoverTransport"
+            @open-archive="navigate('org_settings')"
+            @open-help="toggleHelp"
+          />
           <template v-if="ownerActiveKey==='cockpit'">
             <div v-if="logisticsAlert && ownerAllowedKeys.includes('pnl')" class="af-status-bar" data-af-logistics-alert-banner role="status">
               <span>{{logisticsAlert.title}}</span>

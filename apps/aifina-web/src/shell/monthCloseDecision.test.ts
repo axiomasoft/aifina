@@ -23,6 +23,7 @@ import {
 import type {McConsentDraft, McRunRecord} from './monthCloseConsent';
 import {
   PersonaProblem,
+  personaTransport,
   type Destination,
   type Page,
   type PersonaTransport,
@@ -698,5 +699,213 @@ describe('J13b Vue late-document D1 decision and M1/M2 comparison', () => {
     await flush();
     expect(el.querySelector('[data-af-mc-decision-error]')?.textContent).toContain(MC_SEALED_BFO_MESSAGE);
     expect(el.querySelector('[data-af-mc-decision-heading]')?.textContent).toContain('BFO_APPROVED_SEALED');
+  });
+
+  it('J56: displays shared budget plan-fact M1 vs revised M2 (124000 delta, no second bank sale), hides receipts on 403, and restores link without re-posting', async () => {
+    let d1Calls = 0;
+    let p1Calls = 0;
+    let c2Calls = 0;
+    let accessRevoked = false;
+    let storedD1: McDateDecisionReceipt | null = null;
+    let storedPost: McLatePostingReceipt | null = null;
+    let storedCmp: McRunComparison | null = null;
+
+    const api = makeShellApi('cfo', {
+      loadMonthCloseLatePart: async () => makeLatePart({acquiringReconciled: true}),
+      recordLateDateDecision: async req => {
+        d1Calls++;
+        storedD1 = {
+          schemaVersion: '2',
+          decisionId: 'drf_01JJ56DECISION00000000001',
+          intentKey: req.intentKey,
+          selectedDate: '2026-12-30',
+          targetPeriod: '2026-12',
+          policyVersion: 'p7',
+          reason: String(req.body['reason']),
+          resolution: 'admit_original_period',
+          decisionDigest: 'dig_j56_1',
+          groupConfirmed: false,
+          replayedWithoutNewDecision: false,
+        };
+        // Simulate lost response after server commit.
+        throw await makeProblem('aifina.net.timeout', 'connection lost after D1 commit', 503);
+      },
+      postLatePartByDecision: async req => {
+        p1Calls++;
+        storedPost = {
+          schemaVersion: '2',
+          postingIntentKey: req.postingIntentKey,
+          decisionId: String(req.body['decisionId']),
+          entryId: 'je_01JJ56',
+          postingGroupId: 'grp_01JJ56',
+          occurredOn: '2026-12-30',
+          targetPeriod: '2026-12',
+          netAmount: {minor: '124000', currency: 'RUB'},
+          replayedWithoutNewPosting: false,
+        };
+        return storedPost;
+      },
+      triggerMonthCloseReclose: async req => {
+        c2Calls++;
+        storedCmp = {
+          orgId: req.orgId,
+          m1RunId: 'mcr_m1',
+          m2RunId: 'mcr_m2',
+          m1Status: 'SUPERSEDED',
+          m2Status: 'SUCCEEDED',
+          m1Revenue: {minor: '900000', currency: 'RUB'},
+          m2Revenue: {minor: '1024000', currency: 'RUB'},
+          budgetVersion: 'v1',
+          budgetPlan: {minor: '10000000', currency: 'RUB'},
+          m1Actual: {minor: '6000000', currency: 'RUB'},
+          m2Actual: {minor: '6000000', currency: 'RUB'},
+          m1BudgetVariance: {minor: '-4000000', currency: 'RUB'},
+          m2BudgetVariance: {minor: '-4000000', currency: 'RUB'},
+          bankLineSecondSale: false,
+          linkedPartKey: 'shift-S',
+          linkedDecisionId: 'drf_01JJ56DECISION00000000001',
+          diffAuthor: 'actor_cfo_01',
+          effectiveDate: '2026-12-30',
+          activeRunId: 'mcr_m2',
+          m1ReversalCount: 2,
+          sourceSaleReversed: false,
+          replayed: false,
+        };
+        return storedCmp;
+      },
+      lookupMonthCloseStepReceipt: async req => {
+        if (accessRevoked) {
+          throw await makeProblem('aifina.auth.permission_denied', 'revoked', 403);
+        }
+        if (req.commandKey === MC_LATE_DATE_CMD && storedD1) {
+          return {
+            status: 'committed',
+            receiptId: storedD1.decisionId,
+            effects: 1,
+            replayed: false,
+            errorCode: '',
+            note: 'D1 link recovered',
+            decision: storedD1,
+          };
+        }
+        if (storedCmp) {
+          return {
+            status: 'committed',
+            receiptId: storedCmp.m2RunId,
+            effects: 1,
+            replayed: false,
+            errorCode: '',
+            note: 'M1/M2 comparison recovered',
+            comparison: storedCmp,
+          };
+        }
+        return {status: 'unknown_outcome', receiptId: '', effects: 0, replayed: false, errorCode: '', note: ''};
+      },
+    });
+
+    const el = await mountShell(
+      api,
+      '/?section=close&book=RSBU&period=2026-12&mcTab=decision&mcRun=mcr_m1&mcPart=shift-S',
+    );
+    const reasonInput = el.querySelector<HTMLInputElement>('[data-af-mc-decision-reason]')!;
+    reasonInput.value = 'Согласование поздней смены 124000';
+    reasonInput.dispatchEvent(new Event('input'));
+    await nextTick();
+
+    // 1. D1 lost response -> reconcile recovers link without re-calling recordLateDateDecision or postLatePartByDecision.
+    el.querySelector<HTMLButtonElement>('[data-af-mc-record-d1]')!.click();
+    await flush();
+    expect(d1Calls).toBe(1);
+    expect(el.querySelector('[data-af-mc-step="decisionD1"]')?.getAttribute('data-af-mc-step-status')).toBe('unknown_outcome');
+
+    el.querySelector<HTMLButtonElement>('[data-af-mc-reconcile="decisionD1"]')!.click();
+    await flush();
+    expect(d1Calls).toBe(1);
+    expect(p1Calls).toBe(0);
+    expect(el.querySelector('[data-af-mc-d1-receipt="drf_01JJ56DECISION00000000001"]')).not.toBeNull();
+
+    // 2. Post S once, recalculate C2 -> shared budget plan-fact M1/M2 & bankLineSecondSale=false shown.
+    el.querySelector<HTMLButtonElement>('[data-af-mc-post-p1]')!.click();
+    await flush();
+    el.querySelector<HTMLButtonElement>('[data-af-mc-reclose-c2]')!.click();
+    await flush();
+    expect(p1Calls).toBe(1);
+    expect(c2Calls).toBe(1);
+
+    const budgetText = (el.querySelector('[data-af-mc-comparison-budget]')?.textContent ?? '').replace(/\s+/g, ' ');
+    expect(budgetText).toContain('Бюджет v1');
+    expect(budgetText).toContain('100 000,00 RUB');
+    expect(budgetText).toContain('60 000,00 RUB');
+    expect(budgetText).toContain('−40 000,00 RUB');
+    expect(budgetText).toContain('исходный mcr_m1');
+    expect(budgetText).toContain('редакция mcr_m2');
+
+    const deltaText = (el.querySelector('[data-af-mc-comparison-delta]')?.textContent ?? '').replace(/\s+/g, ' ');
+    expect(deltaText).toContain('1 240,00 RUB');
+    expect(deltaText).toContain('shift-S');
+    expect(deltaText).toContain('2026-12-30');
+    expect(el.querySelector('[data-af-mc-comparison-reversals]')?.textContent).toContain('вторая продажа от банковской строки: нет');
+
+    // 3. Lose access (403) -> ALL decision/posting/comparison/part content MUST be hidden.
+    accessRevoked = true;
+    el.querySelector<HTMLButtonElement>('[data-af-mc-reconcile="recloseC2"]')!.click();
+    await flush();
+    expect(el.querySelector('[data-af-mc-decision-revoked]')).not.toBeNull();
+    expect(el.querySelector('[data-af-mc-late-part]')).toBeNull();
+    expect(el.querySelector('[data-af-mc-d1-receipt]')).toBeNull();
+    expect(el.querySelector('[data-af-mc-post-receipt]')).toBeNull();
+    expect(el.querySelector('[data-af-mc-comparison]')).toBeNull();
+    expect(el.querySelector('[data-af-mc-step="recloseC2"]')).not.toBeNull();
+
+    // 4. Restore access -> reconcile restores comparison & clears revoked banner with 0 re-postings.
+    accessRevoked = false;
+    el.querySelector<HTMLButtonElement>('[data-af-mc-reconcile="recloseC2"]')!.click();
+    await flush();
+    expect(el.querySelector('[data-af-mc-decision-revoked]')).toBeNull();
+    expect(el.querySelector('[data-af-mc-comparison="mcr_m1-mcr_m2"]')).not.toBeNull();
+    expect(d1Calls).toBe(1);
+    expect(p1Calls).toBe(1);
+    expect(c2Calls).toBe(1);
+
+    // 5. Foreign orgId in comparison from reclose/reconcile fails closed.
+    const foreignApi = makeShellApi('cfo', {
+      loadMonthCloseLatePart: async () => makeLatePart(),
+      triggerMonthCloseReclose: async () => ({...storedCmp!, orgId: 'org_01JOTHER'}),
+    });
+    mountedApp?.unmount();
+    container?.remove();
+    const el2 = await mountShell(
+      foreignApi,
+      '/?section=close&book=RSBU&period=2026-12&mcTab=decision&mcRun=mcr_m1&mcPart=shift-S',
+    );
+    el2.querySelector<HTMLButtonElement>('[data-af-mc-reclose-c2]')!.click();
+    await flush();
+    expect(el2.querySelector('[data-af-mc-decision-revoked]')).not.toBeNull();
+    expect(el2.querySelector('[data-af-mc-comparison]')).toBeNull();
+  });
+
+  it('X21b transport: lookupMonthCloseStepReceipt passes commandKey query matching action_results.rs', async () => {
+    const urls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        urls.push(url);
+        return new Response(
+          JSON.stringify({data: {result: 'accepted', receiptId: 'drf_01JTEST', idempotencyReplayed: false}}),
+          {status: 200, headers: {'Content-Type': 'application/json'}},
+        );
+      }),
+    );
+    const res = await personaTransport.lookupMonthCloseStepReceipt!({
+      orgId: 'org_01JTESTA',
+      intentKey: 'd1-rsbu-202612-abc',
+      commandKey: MC_LATE_DATE_CMD,
+      clientVersion: '1.0',
+    });
+    expect(urls[0]).toContain('/api/v1/actions/d1-rsbu-202612-abc/result?commandKey=ledger.period.decide_late_date');
+    expect(res.status).toBe('committed');
+    expect(res.receiptId).toBe('drf_01JTEST');
+    vi.unstubAllGlobals();
   });
 });

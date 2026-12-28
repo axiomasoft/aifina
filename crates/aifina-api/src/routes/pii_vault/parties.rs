@@ -74,8 +74,7 @@ fn classify_party_candidate(
     }
     if let Some(q) = search_norm
         && !q.is_empty()
-        && (normalize_party_name(row_name).contains(q)
-            || row_id.to_ascii_lowercase().contains(q))
+        && (normalize_party_name(row_name).contains(q) || row_id.to_ascii_lowercase().contains(q))
     {
         return Some("query");
     }
@@ -130,10 +129,11 @@ fn duplicate_conflict_response(
             message: format!("{} · {}", c.party_id, c.name),
         })
         .collect();
-    let mut prob = ProblemDetails::from_code(code, format!("Matching active party exists: {summary}"))
-        .with_status(409)
-        .with_violations(violations)
-        .with_correlation_id(corr_id);
+    let mut prob =
+        ProblemDetails::from_code(code, format!("Matching active party exists: {summary}"))
+            .with_status(409)
+            .with_violations(violations)
+            .with_correlation_id(corr_id);
     prob.title = title.to_owned();
     jcs_problem_response(&prob)
 }
@@ -148,7 +148,11 @@ async fn find_party_candidates(
 ) -> Result<Vec<PartyMatchCandidate>, ProblemDetails> {
     let req_norm_name = normalize_party_name(req_name);
     let search_norm = search_query.map(normalize_party_name);
-    match state.pii_vault.store_for_ctx(ctx).map_err(|e| e.to_problem_details())? {
+    match state
+        .pii_vault
+        .store_for_ctx(ctx)
+        .map_err(|e| e.to_problem_details())?
+    {
         ResolvedPiiVaultStore::Sqlite(sqlite) => {
             let org_id = ctx.org_id.as_str().to_owned();
             let req_fp = req_fp.map(ToOwned::to_owned);
@@ -358,16 +362,14 @@ pub(super) async fn handle_upsert_party(
         .get("matchOnly")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let search_query =
-        normalize_opt_nonempty(payload.get("searchQuery").and_then(Value::as_str));
+    let search_query = normalize_opt_nonempty(payload.get("searchQuery").and_then(Value::as_str));
     let supplied = payload.get("partyId").and_then(Value::as_str);
     let party_id = match resolve_id(&state, &pctx, "pty", supplied).await {
         Ok(id) => id,
         Err(response) => return response,
     };
 
-    let should_check_duplicates =
-        match_only || check_duplicates || dedup_fingerprint.is_some();
+    let should_check_duplicates = match_only || check_duplicates || dedup_fingerprint.is_some();
     if should_check_duplicates {
         let lookup_name = if kind == "person" {
             ""
@@ -796,21 +798,23 @@ mod tests {
         let now = current_epoch_secs(&state);
 
         // Enforce the production partial unique index on (org_id, dedup_fingerprint).
-        if let Ok(ResolvedPiiVaultStore::Sqlite(sqlite)) = state.pii_vault.store_for_ctx(&aifina_core::TenantCtx {
-            tenant_id: tenant_id.clone(),
-            org_id: org_a.clone(),
-            actor_id: actor_a1.clone(),
-            actor_kind: ActorKind::Human,
-            session_id: SessionId::from_str("ses_01J000000000000000000000A1").unwrap(),
-            active_role_id: "chief_accountant".to_owned(),
-            policy_epoch: 1,
-            staff_epoch: 1,
-            correlation_id: aifina_core::CommandReceiptId::generate(),
-            visible_direction_ids: "*".to_owned(),
-            read_sensitive: true,
-            operational_unit_id: None,
-            scope_attrs: Default::default(),
-        }) {
+        if let Ok(ResolvedPiiVaultStore::Sqlite(sqlite)) =
+            state.pii_vault.store_for_ctx(&aifina_core::TenantCtx {
+                tenant_id: tenant_id.clone(),
+                org_id: org_a.clone(),
+                actor_id: actor_a1.clone(),
+                actor_kind: ActorKind::Human,
+                session_id: SessionId::from_str("ses_01J000000000000000000000A1").unwrap(),
+                active_role_id: "chief_accountant".to_owned(),
+                policy_epoch: 1,
+                staff_epoch: 1,
+                correlation_id: aifina_core::CommandReceiptId::generate(),
+                visible_direction_ids: "*".to_owned(),
+                read_sensitive: true,
+                operational_unit_id: None,
+                scope_attrs: Default::default(),
+            })
+        {
             sqlite
                 .with_conn(|conn| {
                     conn.execute_batch(

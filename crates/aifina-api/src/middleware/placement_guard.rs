@@ -1,7 +1,7 @@
 //! `org_placement` (`placement_epoch`) guard for `CommandBus` writes.
 use aifina_core::{ProblemDetails as P, TenantCtx};
 use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
-use aifina_store_pg::{PgPool, PlacementRouter, cp_get_org_placement};
+use aifina_store_pg::{PgPool, PlacementRouter, TenantPodRepo};
 use std::{future::Future, sync::Arc};
 tokio::task_local! { static EXPECTED_EPOCH: i64; }
 /// Scopes expected `placement_epoch` for downstream [`PlacementGuardCommandBus`] writes.
@@ -33,12 +33,26 @@ impl CommandBus for PlacementGuardCommandBus {
                 .or_else(|| self.1.as_ref()?.cp_pool())
                 .cloned();
             if let Some(pool) = cp
-                && let Some((live, st)) = cp_get_org_placement(&pool, org).await?
-                && (st != "ACTIVE" || exp.is_some_and(|e| live != e))
+                && let Some(rec) = TenantPodRepo::get_org_placement(&pool, org)
+                    .await
+                    .map_err(|e| e.to_problem_details())?
             {
-                self.1.iter().for_each(|r| r.invalidate(org));
-                let m = format!("PLACEMENT_EPOCH_MISMATCH: {org} {st} live={live}");
-                return Err(P::from_code("aifina.sys.placement_fenced", m).with_status(409));
+                let (live, st) = (rec.placement_epoch, rec.freeze_state.as_str());
+                if st != "ACTIVE" || exp.is_some_and(|e| live != e) {
+                    self.1.iter().for_each(|r| r.invalidate(org));
+                    let m = format!("PLACEMENT_EPOCH_MISMATCH: {org} {st} live={live}");
+                    return Err(P::from_code("aifina.sys.placement_fenced", m).with_status(409));
+                }
+                if let Some(router) = self.1.as_ref()
+                    && !router.is_route_boot_verified(org, &rec.pod_id, live)
+                {
+                    router.invalidate(org);
+                    let m = format!(
+                        "PLACEMENT_UNVERIFIED_ROUTE: {org} pod={} live={live} requires external-anchor verification",
+                        rec.pod_id
+                    );
+                    return Err(P::from_code("aifina.sys.placement_fenced", m).with_status(409));
+                }
             }
             self.0.dispatch(ctx, cmd).await
         })

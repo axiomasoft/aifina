@@ -1,0 +1,191 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.aifina.dev/bridge/af-app-bridge-sep1865.schema.json",
+  "title": "AiFina `af-app-bridge` (MCP Apps SEP-1865 `2026-01-26`) JSON-RPC 2.0 Envelope",
+  "description": "Strict JSON-RPC 2.0 contract for sandboxed iframe (allow-scripts ONLY) and telosnex_inappwebview AfWebViewSlot. Forbids ui/message (-32601) and forbids org_id/tenant_id in client params (-32602). Normative source: plan/specs/v2/07.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["jsonrpc", "method"],
+  "properties": {
+    "jsonrpc": { "const": "2.0" },
+    "id": {
+      "oneOf": [
+        { "type": "string", "minLength": 1, "maxLength": 64 },
+        { "type": "integer", "minimum": 1 }
+      ]
+    },
+    "method": {
+      "type": "string",
+      "enum": [
+        "ui/initialize",
+        "ui/notifications/initialized",
+        "ui/notifications/tool-input",
+        "ui/notifications/tool-result",
+        "ui/notifications/host-context-changed",
+        "ui/notifications/size-changed",
+        "tools/call",
+        "ui/request-display-mode",
+        "ui/open-link",
+        "ui/resource-teardown",
+        "aifina/capability/mint",
+        "aifina/notifications/selection-changed",
+        "aifina/notifications/focus-exit",
+        "aifina/notifications/focus-enter"
+      ]
+    },
+    "params": {
+      "type": "object",
+      "not": {
+        "anyOf": [
+          { "required": ["org_id"] },
+          { "required": ["orgId"] },
+          { "required": ["tenant_id"] },
+          { "required": ["tenantId"] }
+        ]
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "method": {
+            "enum": [
+              "ui/initialize",
+              "tools/call",
+              "ui/request-display-mode",
+              "ui/open-link",
+              "ui/resource-teardown",
+              "aifina/capability/mint"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": ["id"]
+      },
+      "else": {
+        "not": { "required": ["id"] }
+      }
+    },
+    {
+      "if": { "properties": { "method": { "const": "tools/call" } } },
+      "then": {
+        "required": ["id", "params"],
+        "properties": {
+          "params": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "arguments"],
+            "properties": {
+              "name": { "type": "string", "enum": ["aifina.query", "aifina.command"] },
+              "arguments": {
+                "type": "object",
+                "not": {
+                  "anyOf": [
+                    { "required": ["org_id"] },
+                    { "required": ["orgId"] },
+                    { "required": ["tenant_id"] },
+                    { "required": ["tenantId"] }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "method": { "const": "ui/open-link" } } },
+      "then": {
+        "required": ["id", "params"],
+        "properties": {
+          "params": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["url"],
+            "properties": {
+              "url": { "type": "string", "pattern": "^https://[^\\s]+$", "maxLength": 2048 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "method": { "const": "ui/request-display-mode" } } },
+      "then": {
+        "required": ["id", "params"],
+        "properties": {
+          "params": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["mode"],
+            "properties": {
+              "mode": { "type": "string", "enum": ["inline", "fullscreen", "pip"] }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "method": { "const": "aifina/notifications/focus-exit" } } },
+      "then": {
+        "required": ["params"],
+        "properties": {
+          "params": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["direction"],
+            "properties": {
+              "direction": { "type": "string", "enum": ["forward", "backward"] }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "method": { "const": "aifina/capability/mint" } } },
+      "then": {
+        "required": ["id", "params"],
+        "properties": {
+          "params": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["scopes", "ttlSeconds"],
+            "properties": {
+              "scopes": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "items": { "type": "string", "pattern": "^[a-z]+:[a-z_]+:(read|write_draft)$" }
+              },
+              "ttlSeconds": { "type": "integer", "minimum": 15, "maximum": 300 }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "examples": [
+    {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "ui/initialize",
+      "params": {}
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": "call-01",
+      "method": "tools/call",
+      "params": {
+        "name": "aifina.query",
+        "arguments": { "view": "docs.sales_invoice", "limit": 50 }
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "aifina/notifications/focus-exit",
+      "params": { "direction": "forward" }
+    }
+  ]
+}

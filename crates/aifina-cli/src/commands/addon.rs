@@ -303,6 +303,22 @@ fn preview(root: &Path, files: &Files, persist: bool) -> Result<Value> {
     })
 }
 
+pub(crate) fn verify_package(path: &Path, ephemeral_key: bool) -> Result<Value> {
+    let bytes = fs::read(path).map_err(invalid)?;
+    let actual_digest = sha256_hex(&bytes);
+    if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+        && stem.len() == 64
+        && stem.bytes().all(|b| b.is_ascii_hexdigit())
+        && !stem.eq_ignore_ascii_case(&actual_digest)
+    {
+        return Err(invalid(format!(
+            "afpkg filename digest `{stem}` does not match file SHA-256 `{actual_digest}`"
+        )));
+    }
+    let profile = output::PackageProfile::from_env()?;
+    output::verify_afpkg_suitability(&bytes, ephemeral_key, &profile)
+}
+
 pub(crate) fn run(action: &str, root: &Path) -> Result<Value> {
     let mut files = snapshot(root)?;
     if matches!(action, "dev" | "preview") {
@@ -344,5 +360,23 @@ pub(crate) async fn watch(root: &Path) -> Result<Value> {
             last = Some(fingerprint);
         }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_package_rejects_mismatched_digest_filename() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bad = dir.path().join(format!("{}.afpkg", "0".repeat(64)));
+        fs::write(&bad, b"{}").expect("write file");
+        let err = verify_package(&bad, false).expect_err("digest mismatch must fail");
+        assert!(
+            err.detail.contains("does not match file SHA-256"),
+            "{}",
+            err.detail
+        );
     }
 }

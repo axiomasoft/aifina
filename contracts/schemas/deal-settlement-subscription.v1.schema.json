@@ -1,0 +1,510 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://axiomasoft.dev/schemas/aifina/deal-settlement-subscription.v1.schema.json",
+  "title": "AiFina Deal Settlement Change Subscription Contract v1",
+  "description": "Versioned contract for a consistent PostgreSQL snapshot boundary H and continuous predecessor-linked change stream for deal settlement projections. Strictly separated from legacy integration.aifina_export_cursors (account_62_receivables). Never relies on ID or settlementVersion label arithmetic (r11/r12/r13) to detect gaps or placement/generation changes. Monetary values are strict WireMoney decimal minor-unit strings (zero IEEE-754 floats).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contractVersion",
+    "schemaVersion",
+    "envelopeKind",
+    "streamCode",
+    "legacyExportCursorsExcluded",
+    "tenantId",
+    "orgId",
+    "externalSystem",
+    "subscriptionId",
+    "subscriptionVersion",
+    "policyEpoch",
+    "permissionVersion",
+    "mappingVersion",
+    "assignmentEpoch",
+    "sourceGeneration",
+    "consumerGeneration",
+    "minReaderVersion"
+  ],
+  "properties": {
+    "contractVersion": {
+      "const": "1"
+    },
+    "schemaVersion": {
+      "const": "1.0"
+    },
+    "envelopeKind": {
+      "enum": [
+        "subscription_snapshot_page",
+        "subscription_change_page",
+        "subscription_problem"
+      ]
+    },
+    "streamCode": {
+      "const": "deal_settlement_projection_v1",
+      "description": "Dedicated projection stream code. Legacy account_62_receivables / integration.aifina_export_cursors is forbidden."
+    },
+    "legacyExportCursorsExcluded": {
+      "const": true
+    },
+    "tenantId": {
+      "$ref": "#/$defs/prefixedId"
+    },
+    "orgId": {
+      "$ref": "#/$defs/orgId"
+    },
+    "externalSystem": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "role": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 64
+    },
+    "directionScope": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "subscriptionId": {
+      "$ref": "#/$defs/subscriptionId"
+    },
+    "subscriptionVersion": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "policyEpoch": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "permissionVersion": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "mappingVersion": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "assignmentEpoch": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "sourceGeneration": {
+      "$ref": "#/$defs/generationStamp"
+    },
+    "consumerGeneration": {
+      "$ref": "#/$defs/consumerGenerationStamp"
+    },
+    "minReaderVersion": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*\\.[0-9]+$"
+    },
+    "readerVersion": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+$"
+    },
+    "snapshotToken": {
+      "type": "string",
+      "minLength": 16,
+      "maxLength": 128
+    },
+    "watermark": {
+      "$ref": "#/$defs/watermark"
+    },
+    "fromWatermark": {
+      "$ref": "#/$defs/watermark"
+    },
+    "toWatermark": {
+      "$ref": "#/$defs/watermark"
+    },
+    "settlementVersion": {
+      "type": "string",
+      "pattern": "^r[0-9]+$",
+      "description": "Informational data label only; MUST NOT be used for cursor arithmetic."
+    },
+    "sourceTimeUtc": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "complete": {
+      "type": "boolean"
+    },
+    "totalsByCurrency": {
+      "oneOf": [
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/currencyTotal"
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "rows": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "$ref": "#/$defs/projectionRow"
+      }
+    },
+    "nextPageCursor": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 1024
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "events": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "$ref": "#/$defs/changeEvent"
+      }
+    },
+    "nextCursor": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 1024
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "hasMore": {
+      "type": "boolean"
+    },
+    "subscriptionActive": {
+      "type": "boolean"
+    },
+    "problem": {
+      "$ref": "#/$defs/problem"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "envelopeKind": { "const": "subscription_snapshot_page" }
+        }
+      },
+      "then": {
+        "required": [
+          "role",
+          "directionScope",
+          "snapshotToken",
+          "watermark",
+          "settlementVersion",
+          "sourceTimeUtc",
+          "complete",
+          "totalsByCurrency",
+          "rows",
+          "nextPageCursor"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "envelopeKind": { "const": "subscription_change_page" }
+        }
+      },
+      "then": {
+        "required": [
+          "role",
+          "directionScope",
+          "fromWatermark",
+          "toWatermark",
+          "events",
+          "nextCursor",
+          "hasMore",
+          "subscriptionActive"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "envelopeKind": { "const": "subscription_problem" }
+        }
+      },
+      "then": {
+        "required": [
+          "problem"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "complete": { "const": false }
+        },
+        "required": ["complete"]
+      },
+      "then": {
+        "properties": {
+          "totalsByCurrency": { "const": null }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "orgId": {
+      "type": "string",
+      "pattern": "^org_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "subscriptionId": {
+      "type": "string",
+      "pattern": "^sub_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "prefixedId": {
+      "type": "string",
+      "pattern": "^[a-z]{2,6}_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "uuidV7": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "sha256Ref": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "wireMoney": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["minor", "currency"],
+      "properties": {
+        "minor": {
+          "type": "string",
+          "pattern": "^-?(0|[1-9][0-9]*)$"
+        },
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
+        }
+      }
+    },
+    "currencyTotal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["currency", "totalGross", "paid", "due", "invoiceCount"],
+      "properties": {
+        "currency": { "type": "string", "pattern": "^[A-Z]{3}$" },
+        "totalGross": { "$ref": "#/$defs/wireMoney" },
+        "paid": { "$ref": "#/$defs/wireMoney" },
+        "due": { "$ref": "#/$defs/wireMoney" },
+        "invoiceCount": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "generationStamp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["originLineageId", "lineageId", "dbWriterEpoch", "outsideRollbackSnapshot"],
+      "properties": {
+        "originLineageId": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "lineageId": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "dbWriterEpoch": { "type": "integer", "minimum": 1 },
+        "outsideRollbackSnapshot": { "const": true }
+      }
+    },
+    "consumerGenerationStamp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["restoreGeneration", "outsideRollbackSnapshot"],
+      "properties": {
+        "restoreGeneration": { "type": "integer", "minimum": 1 },
+        "outsideRollbackSnapshot": { "const": true }
+      }
+    },
+    "watermark": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["commitSeq", "tieBreakerId", "walLsn", "snapshotTxId"],
+      "properties": {
+        "commitSeq": { "type": "integer", "minimum": 0 },
+        "tieBreakerId": { "type": "string", "maxLength": 128 },
+        "walLsn": { "type": "string", "pattern": "^[0-9A-Fa-f]+/[0-9A-Fa-f]+$" },
+        "snapshotTxId": { "type": "string", "minLength": 1, "maxLength": 64 }
+      }
+    },
+    "projectionRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rowKey",
+        "dealUuid",
+        "invoiceId",
+        "currency",
+        "documentStatus",
+        "settlementState",
+        "documentRevision",
+        "settlementVersion",
+        "totalGross",
+        "paid",
+        "due",
+        "openItemPresent",
+        "historyAvailable"
+      ],
+      "properties": {
+        "rowKey": { "type": "string", "minLength": 8, "maxLength": 256 },
+        "dealUuid": { "$ref": "#/$defs/uuidV7" },
+        "invoiceId": { "$ref": "#/$defs/prefixedId" },
+        "currency": { "type": "string", "pattern": "^[A-Z]{3}$" },
+        "documentStatus": { "enum": ["DRAFT", "POSTED", "CANCELLED"] },
+        "settlementState": {
+          "enum": [
+            "UNPAID",
+            "PARTIAL",
+            "PAID",
+            "RECONCILIATION_REQUIRED",
+            "NO_OPEN_ITEM",
+            "PENDING_CONFIRMATION",
+            "DISPUTED"
+          ]
+        },
+        "documentRevision": { "type": "string", "pattern": "^[1-9][0-9]*$" },
+        "settlementVersion": { "type": "string", "pattern": "^r[0-9]+$" },
+        "totalGross": { "$ref": "#/$defs/wireMoney" },
+        "paid": { "$ref": "#/$defs/wireMoney" },
+        "due": { "$ref": "#/$defs/wireMoney" },
+        "openItemPresent": { "type": "boolean" },
+        "historyAvailable": { "type": "boolean" },
+        "discrepancyCode": { "type": ["string", "null"], "maxLength": 64 }
+      }
+    },
+    "changeEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "eventId",
+        "prevEventId",
+        "commitSeq",
+        "opKind",
+        "rowKey",
+        "dealUuid",
+        "invoiceId",
+        "currency",
+        "settlementVersion",
+        "bodyDigest",
+        "row",
+        "pageIndex",
+        "pageCount",
+        "isIdempotentReplay"
+      ],
+      "properties": {
+        "eventId": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "prevEventId": {
+          "oneOf": [
+            { "type": "string", "minLength": 8, "maxLength": 128 },
+            { "type": "null" }
+          ]
+        },
+        "commitSeq": { "type": "integer", "minimum": 1 },
+        "opKind": {
+          "enum": [
+            "UPSERT",
+            "DELETE",
+            "TOMBSTONE_ACCESS_REVOKED",
+            "RESET_REQUIRED"
+          ]
+        },
+        "rowKey": { "type": "string", "minLength": 8, "maxLength": 256 },
+        "dealUuid": { "$ref": "#/$defs/uuidV7" },
+        "invoiceId": { "$ref": "#/$defs/prefixedId" },
+        "currency": { "type": "string", "pattern": "^[A-Z]{3}$" },
+        "settlementVersion": { "type": "string", "pattern": "^r[0-9]+$" },
+        "bodyDigest": { "$ref": "#/$defs/sha256Ref" },
+        "row": {
+          "oneOf": [
+            { "$ref": "#/$defs/projectionRow" },
+            { "type": "null" }
+          ]
+        },
+        "pageIndex": { "type": "integer", "minimum": 1 },
+        "pageCount": { "type": "integer", "minimum": 1 },
+        "isIdempotentReplay": { "type": "boolean" }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "opKind": { "enum": ["DELETE", "TOMBSTONE_ACCESS_REVOKED"] }
+            }
+          },
+          "then": {
+            "properties": {
+              "row": { "const": null }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "opKind": { "const": "UPSERT" }
+            }
+          },
+          "then": {
+            "properties": {
+              "row": { "$ref": "#/$defs/projectionRow" }
+            }
+          }
+        }
+      ]
+    },
+    "problem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "httpStatus",
+        "detail",
+        "cursorStopped",
+        "writesStopped",
+        "recoveryAction",
+        "rollbackSupportedTo",
+        "effectsBeforeRetry",
+        "effectsAfterRetry"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "aifina.subscription.gap_detected",
+            "aifina.subscription.body_conflict",
+            "aifina.subscription.stale_cursor",
+            "aifina.subscription.assignment_changed",
+            "aifina.subscription.generation_mismatch",
+            "aifina.subscription.legacy_stream_rejected",
+            "aifina.subscription.inactive",
+            "aifina.subscription.unsupported_reader_version",
+            "aifina.subscription.access_revoked",
+            "aifina.subscription.reconciliation_required"
+          ]
+        },
+        "httpStatus": { "enum": [403, 404, 409, 422, 426] },
+        "detail": { "type": "string", "minLength": 4, "maxLength": 512 },
+        "cursorStopped": { "const": true },
+        "writesStopped": { "type": "boolean" },
+        "recoveryAction": {
+          "enum": [
+            "resnapshot_from_confirmed_position",
+            "reconcile_both_journals_then_resnapshot",
+            "remove_hidden_rows_and_clear_totals",
+            "switch_to_supported_reader_or_direct_read"
+          ]
+        },
+        "rollbackSupportedTo": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "effectsBeforeRetry": { "type": "integer", "minimum": 0 },
+        "effectsAfterRetry": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

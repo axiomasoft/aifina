@@ -324,6 +324,7 @@ dependencies = [
  "aifina-reghub",
  "aifina-render",
  "aifina-schema-gen",
+ "aifina-sdk-contracts",
  "aifina-store-pg",
  "aifina-store-sqlite",
  "aifina-studio",
@@ -441,6 +442,7 @@ dependencies = [
  "aifina-ledger",
  "aifina-ports",
  "aifina-schema-gen",
+ "aifina-sdk-contracts",
  "aifina-store-sqlite",
  "aifina-studio",
  "aifina-tax",
@@ -1066,6 +1068,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "aifina-sdk-contracts"
+version = "0.1.0"
+source = "git+file:///home/vostrikov/projects/packages/aifina-sdk?rev=b8637fda26e7c3c74be927edff9d8d76bd3b86ce#b8637fda26e7c3c74be927edff9d8d76bd3b86ce"
+dependencies = [
+ "axioma-core",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "aifina-server"
 version = "0.1.0"
 dependencies = [
@@ -1163,6 +1178,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jiff 0.2.46",
+ "jsonschema",
  "proptest",
  "rusqlite",
  "sea-query",

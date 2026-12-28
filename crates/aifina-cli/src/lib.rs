@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 mod commands;
 mod dev_mcp;
+mod docs_resource;
 mod project;
 mod tools;
 use aifina_core::{ProblemDetails, canonicalize_jcs_string};

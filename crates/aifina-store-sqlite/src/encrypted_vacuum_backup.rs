@@ -16,7 +16,8 @@
 
 mod archive;
 mod create;
-pub use create::create_backup_archive;
+pub use create::{create_backup_archive, ensure_single_org_db_scope};
+pub mod org_archive;
 mod restore;
 pub use restore::restore_and_verify_backup;
 pub use restore::restore_and_verify_backup_with_worm_replay;

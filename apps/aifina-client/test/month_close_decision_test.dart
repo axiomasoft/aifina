@@ -610,4 +610,323 @@ void main() {
     expect(ctrl.decision, isNull);
     expect(ctrl.comparison, isNull);
   });
+
+  testWidgets(
+    'J56 (X21c): readiness->decision link restores row focus, shows budget M1/M2 & bankLineSecondSale=false, hides all receipts on 403, reconciles on restore without re-post',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1366, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      const shiftFinding = McFindingItem(
+        findingKey: 'j56:shift_S',
+        ruleCode: 'MC-14',
+        severity: McFindingSeverity.blocking,
+        objectRef: 'shift_S',
+        message: 'Запоздалая смена S (124000)',
+        ownerRole: 'chief_accountant',
+        count: 1,
+        findingRef: McFindingRefV2(
+          schemaVersion: kMcSchemaVersionV2,
+          origin: McFindingOriginKey(
+            orgId: _orgA,
+            bookCode: 'RSBU',
+            postingPeriod: _period,
+            checkVersion: 'chk-j56',
+            catalog: kMcLedgerCatalog,
+            revision: kMcLedgerRevision,
+            sourceCode: 'MC-14',
+            objectKind: 'shift',
+            objectId: 'S',
+          ),
+          severity: McFindingSeverity.blocking,
+          source: McFindingSourceKind.ledgerPrecheck,
+          actionRoute: 'ledger.period.reconciliation',
+        ),
+        originConfirmed: true,
+      );
+
+      const readiness = _ShiftReadinessSource(shiftFinding);
+      final decisionSrc = _J56DecisionSource(part: _shiftPart());
+
+      await tester.pumpWidget(
+        AfDualPersonaShell(
+          api: _makeApi(_orgA, 'chief_accountant'),
+          account: const SizedBox.shrink(),
+          orgId: _orgA,
+          initialSection: 'close',
+          monthCloseSource: readiness,
+          monthCloseDecisionSource: decisionSrc,
+          monthCloseActorId: 'actor_chief_01',
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open readiness obstacle and jump to linked decision screen (zero writes on open!).
+      await tester.tap(find.byKey(const ValueKey('mc_open_j56:shift_S')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('mc_open_decision_link_btn')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('mc_open_decision_link_btn')));
+      await tester.pumpAndSettle();
+      expect(decisionSrc.d1Keys, isEmpty);
+      expect(decisionSrc.postKeys, isEmpty);
+      expect(decisionSrc.c2Keys, isEmpty);
+
+      // Return via Escape restores focus to the originating readiness row!
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('mc_readiness_view')), findsOneWidget);
+      final returnedFocus = Focus.of(
+        tester.element(find.byKey(const ValueKey('mc_row_j56:shift_S'))),
+        scopeOk: false,
+      );
+      expect(returnedFocus.hasFocus || returnedFocus.hasPrimaryFocus, isTrue);
+
+      // Re-open decision, commit D1 -> P1 -> C2 and verify budget plan-fact + no second sale.
+      await tester.tap(find.byKey(const ValueKey('mc_open_decision_link_btn')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('mc_decision_reason_input')),
+        'Согласована смена S на 124000',
+      );
+      await tester.tap(find.byKey(const ValueKey('mc_record_d1_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('mc_post_p1_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('mc_reclose_c2_btn')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('mc_comparison_budget')), findsOneWidget);
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('mc_comparison_budget'))).data,
+        contains('Бюджет v1 (план 10000000 RUB)'),
+      );
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('mc_comparison_budget'))).data,
+        contains('исходный mcr_m1: факт 6000000 RUB, отклонение -4000000 RUB'),
+      );
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('mc_comparison_budget'))).data,
+        contains('редакция mcr_m2: факт 6124000 RUB, отклонение -3876000 RUB'),
+      );
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('mc_comparison_reversals'))).data,
+        contains('вторая продажа от банковской строки: нет'),
+      );
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('mc_comparison_delta'))).data,
+        contains('разница 124000 RUB'),
+      );
+
+      // Simulate 403 revocation on reconcile -> ALL receipts & comparison cards must disappear.
+      decisionSrc.nextLookupError = const ProblemDetails(
+        type: 'urn:aifina:problem:auth:denied',
+        code: 'aifina.auth.permission_denied',
+        status: 403,
+        title: 'Forbidden',
+        detail: 'Access revoked',
+      );
+      await tester.tap(find.byKey(const ValueKey('mc_reconcile_recloseC2_btn')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('mc_decision_revoked_banner')), findsOneWidget);
+      expect(find.byKey(const ValueKey('mc_late_part_card')), findsNothing);
+      expect(find.byKey(const ValueKey('mc_d1_receipt_card')), findsNothing);
+      expect(find.byKey(const ValueKey('mc_post_receipt_card')), findsNothing);
+      expect(find.byKey(const ValueKey('mc_comparison_card')), findsNothing);
+
+      // After access restored, reconcile restores comparison WITHOUT re-sending D1/P1/C2.
+      final sendsBefore = (
+        decisionSrc.d1Keys.length,
+        decisionSrc.postKeys.length,
+        decisionSrc.c2Keys.length,
+      );
+      await tester.tap(find.byKey(const ValueKey('mc_reconcile_recloseC2_btn')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('mc_decision_revoked_banner')), findsNothing);
+      expect(find.byKey(const ValueKey('mc_comparison_card')), findsOneWidget);
+      expect(
+        (
+          decisionSrc.d1Keys.length,
+          decisionSrc.postKeys.length,
+          decisionSrc.c2Keys.length,
+        ),
+        sendsBefore,
+      );
+    },
+  );
+
+  test('X21c: foreign-org comparison in C2/reconcile fails closed and old client 0.9 stays read-only', () async {
+    final ctrl = MonthCloseDecisionController();
+    ctrl.bindContext(
+      orgId: _orgA,
+      actorId: 'actor_chief_01',
+      role: 'chief_accountant',
+      permissionsVersion: 'p7',
+      bookCode: 'RSBU',
+      postingPeriod: _period,
+    );
+    final foreignSrc = _J56DecisionSource(part: _shiftPart(), comparisonOrgId: _orgB);
+    await ctrl.loadLatePart(foreignSrc, sourceRunId: 'mcr_m1', externalPartKey: 'S');
+    await ctrl.recordDecisionD1(foreignSrc, intentKey: 'd1-f', reason: 'test');
+    expect(ctrl.decision, isNotNull);
+
+    await ctrl.recalculateC2(
+      foreignSrc,
+      intentKey: 'c2-f',
+      expectedPredecessorRunId: 'mcr_m1',
+      body: <String, Object?>{'expectedPredecessorRunId': 'mcr_m1'},
+    );
+    expect(ctrl.sourceRevoked, isTrue);
+    expect(ctrl.decision, isNull);
+    expect(ctrl.posting, isNull);
+    expect(ctrl.comparison, isNull);
+
+    // Foreign-org comparison returned by reconcile also fails closed.
+    await ctrl.reconcileStepReceipt(
+      foreignSrc,
+      step: McStepKind.recloseC2,
+      commandKey: kMcRecloseCmd,
+    );
+    expect(ctrl.sourceRevoked, isTrue);
+    expect(ctrl.comparison, isNull);
+
+    // Old client 0.9 keeps read access and refuses writes.
+    ctrl.bindContext(
+      orgId: _orgA,
+      actorId: 'actor_chief_01',
+      role: 'chief_accountant',
+      permissionsVersion: 'p7',
+      bookCode: 'RSBU',
+      postingPeriod: _period,
+      clientVersion: '0.9',
+    );
+    expect(ctrl.permissions.canReadSource, isTrue);
+    expect(ctrl.permissions.readOnlyClient, isTrue);
+    expect(ctrl.permissions.canDecideDate, isFalse);
+    expect(ctrl.permissions.canPostLateDoc, isFalse);
+    expect(ctrl.permissions.canRerunClose, isFalse);
+  });
+}
+
+final class _ShiftReadinessSource implements MonthCloseReadinessDataSource {
+  const _ShiftReadinessSource(this.finding);
+  final McFindingItem finding;
+
+  @override
+  Future<McReadinessSnapshot> loadReadiness({
+    required String orgId,
+    required String bookCode,
+    required String postingPeriod,
+  }) async => McReadinessSnapshot(
+    orgId: orgId,
+    bookCode: bookCode,
+    bookTitle: 'РСБУ',
+    postingPeriod: postingPeriod,
+    scheduleSha256: 's-j56',
+    packSha256: 'p-j56',
+    checksEvaluated: 36,
+    passed: false,
+    rows: <McFindingItem>[finding],
+  );
+
+  @override
+  Future<McDrilldownDetail?> loadDrilldown({
+    required String orgId,
+    required String bookCode,
+    required String postingPeriod,
+    required McFindingItem finding,
+    String? selectedCandidateId,
+  }) async => McDrilldownDetail(
+    orgId: orgId,
+    findingKey: finding.findingKey,
+    route: finding.actionRoute,
+    title: 'Смена S · оригинал',
+    documentId: 'doc_01JSHIFTS',
+    ownerRole: finding.ownerRole,
+    itemCount: 1,
+    originalVersion: 'v2',
+    linkedPartKey: 'S',
+    linkedDecisionId: 'drf_01JTESTD1',
+  );
+
+  @override
+  Future<McExportOutcome> exportReport({
+    required String orgId,
+    required String bookCode,
+    required String postingPeriod,
+    required String format,
+  }) async => McExportOutcome(format: format, complete: true);
+
+  @override
+  Future<McPendingRunOutcome> reconcilePendingRun({
+    required String orgId,
+    required String intentKey,
+  }) async => McPendingRunOutcome(intentKey: intentKey, status: 'accepted');
+}
+
+final class _J56DecisionSource extends _FakeDecisionSource {
+  _J56DecisionSource({
+    required super.part,
+    this.comparisonOrgId = _orgA,
+  });
+
+  final String comparisonOrgId;
+  Object? nextLookupError;
+
+  McRunComparison _cmp(String predecessor, {bool replayed = false}) => McRunComparison(
+    orgId: comparisonOrgId,
+    m1RunId: predecessor,
+    m2RunId: 'mcr_m2',
+    m1Revenue: const McMoneyMinor(currency: 'RUB', minor: '900000'),
+    m2Revenue: const McMoneyMinor(currency: 'RUB', minor: '1024000'),
+    budgetVersion: 'v1',
+    budgetPlan: const McMoneyMinor(currency: 'RUB', minor: '10000000'),
+    m1Actual: const McMoneyMinor(currency: 'RUB', minor: '6000000'),
+    m2Actual: const McMoneyMinor(currency: 'RUB', minor: '6124000'),
+    m1BudgetVariance: const McMoneyMinor(currency: 'RUB', minor: '-4000000'),
+    m2BudgetVariance: const McMoneyMinor(currency: 'RUB', minor: '-3876000'),
+    bankLineSecondSale: false,
+    linkedPartKey: 'S',
+    linkedDecisionId: 'drf_01JTESTD1',
+    diffAuthor: 'actor_chief_01',
+    effectiveDate: '2026-12-30',
+    activeRunId: 'mcr_m2',
+    m1ReversalCount: 1,
+    sourceSaleReversed: false,
+    replayed: replayed,
+  );
+
+  @override
+  Future<McRunComparison> triggerRecloseC2({
+    required String orgId,
+    required String intentKey,
+    required String clientVersion,
+    required String predecessorRunId,
+    required Map<String, Object?> body,
+  }) async {
+    c2Keys.add(intentKey);
+    return _cmp(predecessorRunId);
+  }
+
+  @override
+  Future<McStepAttempt> lookupStepReceipt({
+    required String orgId,
+    required String intentKey,
+    required String commandKey,
+    required String clientVersion,
+  }) async {
+    if (nextLookupError != null) {
+      final err = nextLookupError!;
+      nextLookupError = null;
+      throw err;
+    }
+    return McStepAttempt(
+      step: McStepKind.recloseC2,
+      intentKey: intentKey,
+      status: McStepStatus.committed,
+      receiptId: 'mcr_m2',
+      effects: 1,
+      replayed: true,
+      comparison: _cmp('mcr_m1', replayed: true),
+    );
+  }
 }

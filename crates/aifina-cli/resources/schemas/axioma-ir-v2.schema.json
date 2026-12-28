@@ -1,0 +1,1670 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.axioma.dev/ir/axioma-ir-v2.schema.json",
+  "title": "AxiomaIR v2.0 Bidirectional Application Bundle",
+  "description": "Strict JSON Schema Draft 2020-12 for lossless round-trip between AiFina Studio 2.0 (`crates/aifina-studio`, Managed Forms 2.0 `UiSchemaV2` rendered by Thin Flutter Native Desktop/Mobile + Thin React 19 Web), `aifina-cli` / `aifina-dev-mcp`, and `StudioVibeAgent` (ADR-058..061, S03.03 §2, specs/v2/03, specs/v2/08). Enforces bijective UUIDv7 IrKeyLedger closure (`kind` is immutable across bundle revisions; promoted physical tables derive deterministic <=63B names `plg_<short>_<uid8>`), Zero-DDL `cst_record` + `module_link` (`cst_module_link`), zero-float money/quantities, explicit `roundingMode` (0 hidden defaults), Google CEL (`cel =0.16.1` 3-layer Zero-Float gate, `cel_expr`), `UiSchemaV2` 12-component/31-edge `CatalogGuard` + 2D composition budget, `.withChildAggregates()` fan-out ban, CI/signed PublishAttestation, and WASI 0.2 <=10M fuel sandbox limits (`Wasmtime =51.0.1`, `contracts/wit/aifina-docs.wit`).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "irVersion",
+    "moduleKey",
+    "version",
+    "title",
+    "storageTier",
+    "keyLedger",
+    "publishGates",
+    "catalogs",
+    "documents",
+    "accumulationRegisters",
+    "infoRegisters",
+    "calculationRegisters",
+    "reports",
+    "roles",
+    "pages",
+    "scenarios"
+  ],
+  "properties": {
+    "schema": {
+      "const": "axioma.ir.bundle.v2"
+    },
+    "irVersion": {
+      "const": "2.0"
+    },
+    "moduleKey": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_.]*[a-z0-9]$",
+      "maxLength": 64
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "storageTier": {
+      "enum": [
+        "zero_ddl_cst",
+        "dual_write_promoting",
+        "plugin_physical"
+      ]
+    },
+    "keyLedger": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "entries"
+      ],
+      "properties": {
+        "schema": {
+          "const": "axioma.ir.keys.v2"
+        },
+        "entries": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "symbol",
+                "state"
+              ],
+              "properties": {
+                "kind": {
+                  "description": "Immutable across all versions of this UUIDv7.",
+                  "enum": [
+                    "catalog",
+                    "document",
+                    "line_collection",
+                    "field",
+                    "posting_rule",
+                    "accumulation_register",
+                    "info_register",
+                    "calculation_register",
+                    "report",
+                    "role",
+                    "page",
+                    "scenario",
+                    "hook"
+                  ]
+                },
+                "symbol": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
+                },
+                "parentUid": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                },
+                "state": {
+                  "enum": [
+                    "active",
+                    "dual_write_promoting",
+                    "deprecated_readonly",
+                    "retired_tombstone"
+                  ]
+                },
+                "promotion": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": false,
+                  "required": [
+                    "phase",
+                    "physicalTableName"
+                  ],
+                  "properties": {
+                    "phase": {
+                      "enum": [
+                        "phase1_expand_dual_write",
+                        "phase2_backfill_verified",
+                        "phase3_cutover_complete"
+                      ]
+                    },
+                    "physicalTableName": {
+                      "type": "string",
+                      "maxLength": 63,
+                      "pattern": "^plg_[a-z0-9_]{1,46}_[0-9a-f]{8}$",
+                      "description": "Deterministic <=63-byte PostgreSQL identifier derived from stable `irUid` (never renamed when `symbol` changes)."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "publishGates": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "axf2dBudgetVerified",
+        "referenceLockChecked",
+        "glBalanceZeroDeltaVerified",
+        "queryCostLeadingOrgIndexVerified",
+        "attestation"
+      ],
+      "properties": {
+        "axf2dBudgetVerified": {
+          "const": true
+        },
+        "referenceLockChecked": {
+          "const": true
+        },
+        "glBalanceZeroDeltaVerified": {
+          "const": true
+        },
+        "queryCostLeadingOrgIndexVerified": {
+          "const": true
+        },
+        "attestation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "verifierId",
+            "bundleAstSha256",
+            "verifiedAt"
+          ],
+          "properties": {
+            "verifierId": {
+              "type": "string",
+              "pattern": "^(axioma_ir_gate_v2|reghub_notary_v2)$"
+            },
+            "bundleAstSha256": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "description": "SHA-256 of RFC 8785 JCS of the IR bundle excluding `publishGates.attestation`; server re-verifies before activating any bundle."
+            },
+            "verifiedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "signatureEd25519": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[A-Za-z0-9+/]{86}==$"
+            }
+          }
+        }
+      }
+    },
+    "catalogs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/catalogSpec"
+      }
+    },
+    "documents": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/documentSpec"
+      }
+    },
+    "accumulationRegisters": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/accumulationRegisterSpec"
+      }
+    },
+    "infoRegisters": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/infoRegisterSpec"
+      }
+    },
+    "calculationRegisters": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/calculationRegisterSpec"
+      }
+    },
+    "reports": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/semanticReportSpec"
+      }
+    },
+    "roles": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/roleSpec"
+      }
+    },
+    "pages": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/axfPageSpec"
+      }
+    },
+    "moduleLinks": {
+      "type": "array",
+      "description": "Zero-DDL extensions attaching custom entities (`cst_*`) to core entities via `cst_module_link` and named Managed Forms 2.0 semantic slots (`specs/v2/03 §2.1-2.2`).",
+      "items": {
+        "$ref": "#/$defs/moduleLinkExtensionSpec"
+      }
+    },
+    "scenarios": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/scenarioSpec"
+      }
+    }
+  },
+  "$defs": {
+    "uuidV7": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "identKey": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,62}$"
+    },
+    "fieldSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "irUid",
+        "key",
+        "kind",
+        "required",
+        "indexed",
+        "isSensitive"
+      ],
+      "properties": {
+        "irUid": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "key": {
+          "$ref": "#/$defs/identKey"
+        },
+        "kind": {
+          "enum": [
+            "text",
+            "int64",
+            "money_minor",
+            "money_wire",
+            "rational_rate",
+            "qty_scaled11",
+            "qty_micro",
+            "rate_nano",
+            "business_date",
+            "boolean",
+            "prefixed_ulid",
+            "ref_ulid"
+          ]
+        },
+        "refTarget": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-z][a-z0-9_.]*\\.[a-z][a-z0-9_]*$",
+          "maxLength": 128
+        },
+        "ref": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "targetKind",
+            "targetModule",
+            "targetKey",
+            "onDelete"
+          ],
+          "properties": {
+            "targetKind": {
+              "enum": [
+                "catalog",
+                "document",
+                "core_entity"
+              ]
+            },
+            "targetModule": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_.]*$"
+            },
+            "targetKey": {
+              "$ref": "#/$defs/identKey"
+            },
+            "onDelete": {
+              "const": "restrict"
+            }
+          }
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "readOnly": {
+          "type": "boolean",
+          "default": false
+        },
+        "indexed": {
+          "type": "boolean"
+        },
+        "isSensitive": {
+          "type": "boolean"
+        },
+        "defaultAxfExpr": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 256
+        },
+        "cel_expr": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 512,
+          "description": "Optional Google CEL expression (`cel =0.16.1` 3-layer Zero-Float gate) for default/computed validation rules (`specs/v2/03 §2`, `specs/v2/08 §2`)."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "prefixed_ulid",
+                  "ref_ulid"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "refTarget": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "refTarget"
+            ]
+          },
+          "else": {
+            "properties": {
+              "refTarget": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "catalogSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "irUid",
+        "key",
+        "temporalMode",
+        "hierarchyMode",
+        "codePolicy",
+        "fields"
+      ],
+      "properties": {
+        "irUid": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "key": {
+          "$ref": "#/$defs/identKey"
+        },
+        "temporalMode": {
+          "enum": [
+            "none",
+            "effectiveDated"
+          ]
+        },
+        "hierarchyMode": {
+          "enum": [
+            "flat",
+            "groups_and_items"
+          ]
+        },
+        "codePolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "prefix",
+            "digits"
+          ],
+          "properties": {
+            "prefix": {
+              "type": "string",
+              "maxLength": 16
+            },
+            "digits": {
+              "type": "integer",
+              "minimum": 3,
+              "maximum": 12
+            }
+          }
+        },
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/fieldSpec"
+          }
+        }
+      }
+    },
+    "lineCollectionSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "irUid",
+        "key",
+        "maxRows",
+        "fields"
+      ],
+      "properties": {
+        "irUid": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "key": {
+          "$ref": "#/$defs/identKey"
+        },
+        "maxRows": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000
+        },
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/fieldSpec"
+          }
+        }
+      }
+    },
+    "declarativePostingRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "irUid",
+        "bookCode",
+        "debitAccount",
+        "creditAccount",
+        "amountMinorExpr",
+        "roundingMode"
+      ],
+      "properties": {
+        "irUid": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "whenAxfExpr": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 256
+        },
+        "cel_expr": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 512,
+          "description": "Optional Google CEL predicate gating this posting rule (`cel =0.16.1` 3-layer Zero-Float gate)."
+        },
+        "bookCode": {
+          "enum": [
+            "RSBU",
+            "MGMT",
+            "MGMT_ELIM"
+          ]
+        },
+        "debitAccount": {
+          "type": "string",
+          "pattern": "^[0-9]{2,3}(\\.[0-9A-Za-zА-Яа-я]+)*$"
+        },
+        "creditAccount": {
+          "type": "string",
+          "pattern": "^[0-9]{2,3}(\\.[0-9A-Za-zА-Яа-я]+)*$"
+        },
+        "amountMinorExpr": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "nuPolicy": {
+          "enum": [
+            "same_as_bu",
+            "explicit_expr",
+            "non_deductible_perm",
+            "temporary_diff"
+          ],
+          "default": "same_as_bu"
+        },
+        "nuAmountMinorExpr": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 256
+        },
+        "roundingMode": {
+          "enum": [
+            "HALF_UP",
+            "HALF_EVEN",
+            "FLOOR",
+            "CEIL",
+            "WHOLE_UNIT_HALF_UP"
+          ],
+          "description": "Explicit RoundingMode required on every posting rule (NO Default per specs/v2/01 §5)."
+        },
+        "reconBridgeCode": {
+          "enum": [
+            "IDENTICAL",
+            "VAT_EXTRACTION_BRIDGE",
+            "TIMING_ACCRUAL_DIFF",
+            "VALUATION_POLICY_DIFF",
+            "SCOPE_MGMT_ONLY",
+            "TAX_NON_DEDUCTIBLE_PERM",
+            "CURRENT_PROFIT_TAX",
+            "TAX_TEMPORARY_DIFF",
+            "INTERCOMPANY_ELIMINATION",
+            "PRIOR_PERIOD_RESTATEMENT_84"
+          ],
+          "default": "IDENTICAL"
+        },
+        "taxDiffCode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "PERM_ART270_NONDED",
+            "PERM_ART264_CAP_EXCESS",
+            "PERM_ART54_PRIOR_YEAR_RATE",
+            "PERM_ART251_EXEMPT",
+            "PERM_ART251_INCOME_EXEMPT_NEG",
+            "STRUCT_VAT_EXTRACTION",
+            "TEMP_CARRYING_DIFF",
+            "TEMP_LOSS_283",
+            "RATE_CHANGE_REMEASURE",
+            null
+          ]
+        },
+        "dimensions": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "partyExpr": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 128
+            },
+            "contractExpr": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 128
+            },
+            "directionExpr": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 128
+            },
+            "articleExpr": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 128
+            }
+          }
+        }
+      }
+    },
+    "proCodeHookRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "hookUid",
+        "hookId",
+        "handlerSymbol",
+        "wasmExport",
+        "wasiWorld",
+        "sha256Wasm",
+        "maxInstructions",
+        "maxLinearMemoryBytes",
+        "epochTimeoutMs",
+        "savepointRequired"
+      ],
+      "properties": {
+        "hookUid": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "hookId": {
+          "$ref": "#/$defs/identKey"
+        },
+        "handlerSymbol": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{1,63}$",
+          "description": "Rust (`wasm32-wasip2`) or Javy TS hook symbol name (ZERO Dart server hooks)."
+        },
+        "wasmExport": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{1,63}$"
+        },
+        "wasiWorld": {
+          "enum": [
+            "aifina:docs/doc-posting-hook@1.0.0",
+            "aifina:tax/country-tax-pack@1.0.0"
+          ]
+        },
+        "sha256Wasm": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "maxInstructions": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 10000000
+        },
+        "maxLinearMemoryBytes": {
+          "type": "integer",
+          "minimum": 65536,
+          "maximum": 16777216
+        },
+        "epochTimeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 15
+        },
+        "timeoutOutcome": {
+          "enum": [
+            "INFRA_RETRYABLE",
+            "DOMAIN_REJECT"
+          ],
+          "default": "INFRA_RETRYABLE",
+          "description": "Wall-clock epoch interruptions map to INFRA_RETRYABLE (503) rather than permanent domain rejection; fuel exhaustion (>10M instructions) is deterministic."
+        },
+        "savepointRequired": {
+          "const": true
+        }
+      }
+    },
+    "printTemplateSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "typstSourcePath",
+        "pdfProfile"
+      ],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/identKey"
+        },
+        "typstSourcePath": {
+          "type": "string",
+          "pattern": "^templates/[A-Za-z0-9_/-]+\\.typ$"
+        },
+        "pdfProfile": {
+          "enum": [
+            "PDF_A_2U",
+            "PDF_A_3U_WITH_XML"
+          ]
+        }
+      }
+    },
+    "documentSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "irUid",
+        "key",
+        "numeratorPolicy",
+        "headerFields",
+        "lineCollections",
+        "postingRules",
+        "proCodeHooks",
+        "printTemplates"
+      ],
+      "properties": {
+        "irUid": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "key": {
+          "$ref": "#/$defs/identKey"
+        },
+        "numeratorPolicy": {
+          "enum": [
+            "late_bound_gapless_year",
+            "late_bound_gapless_month"
+          ]
+        },
+        "headerFields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fieldSpec"
+          }
+        },
+        "lineCollections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/lineCollectionSpec"
+          }
+        },
+        "postingRules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/declarativePostingRule"
+          }
+        },
+        "proCodeHooks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/proCodeHookRef"
+          }
+        },
+        "printTemplates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/printTemplateSpec"
+          }
+        }
+      }
+    },
+    "registerDimension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "refTarget"
+      ],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/identKey"
+        },
+        "refTarget": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.]*\\.[a-z][a-z0-9_]*$",
+          "minLength": 3,
+          "maxLength": 128
+        }
+      }
+    },
+    "registerResource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "kind"
+      ],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/identKey"
+        },
+        "kind": {
+          "enum": [
+            "money_minor",
+            "qty_scaled11"
+          ]
+        }
+      }
+    },
+    "accumulationRegisterSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "irUid",
+        "key",
+        "registerKind",
+        "checkpointGrain",
+        "dimensions",
+        "resources"
+      ],
+      "properties": {
+        "irUid": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "key": {
+          "$ref": "#/$defs/identKey"
+        },
+        "registerKind": {
+          "enum": [
+            "balances",
+            "turnovers"
+          ]
+        },
+        "checkpointGrain": {
+          "const": "month"
+        },
+        "dimensions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/registerDimension"
+          }
+        },
+        "resources": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/registerResource"
+          }
+        }
+      }
+    },
+    "infoRegisterSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "irUid",
+        "key",
+        "periodicity",
+        "bitemporal",
+        "dimensions",
+        "fields"
+      ],
+      "properties": {
+        "irUid": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "key": {
+          "$ref": "#/$defs/identKey"
+        },
+        "periodicity": {
+          "enum": [
+            "non_periodic",
+            "day",
+            "month"
+          ]
+        },
+        "bitemporal": {
+          "const": true
+        },
+        "dimensions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/registerDimension"
+          }
+        },
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/fieldSpec"
+          }
+        }
+      }
+    },
+    "calculationRegisterSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "irUid",
+        "key",
+        "dualPeriodActionRegistration",
+        "displacingCalcTypes"
+      ],
+      "properties": {
+        "irUid": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "key": {
+          "$ref": "#/$defs/identKey"
+        },
+        "dualPeriodActionRegistration": {
+          "const": true
+        },
+        "displacingCalcTypes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/identKey"
+          }
+        }
+      }
+    },
+    "semanticReportSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "irUid",
+        "key",
+        "rootEntity",
+        "childAggregateBranches",
+        "measures",
+        "mandatoryTwoLegSensitiveMask"
+      ],
+      "properties": {
+        "irUid": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "key": {
+          "$ref": "#/$defs/identKey"
+        },
+        "rootEntity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "childAggregateBranches": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "measures": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/identKey"
+          }
+        },
+        "mandatoryTwoLegSensitiveMask": {
+          "const": true
+        }
+      }
+    },
+    "roleSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "irUid",
+        "key",
+        "personaBinding",
+        "abilities",
+        "sodMode"
+      ],
+      "properties": {
+        "irUid": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "key": {
+          "$ref": "#/$defs/identKey"
+        },
+        "personaBinding": {
+          "enum": [
+            "owner",
+            "chief_accountant",
+            "accountant_primary",
+            "treasurer",
+            "hr_payroll",
+            "warehouse_manager",
+            "sales_manager",
+            "external_auditor"
+          ]
+        },
+        "abilities": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "sodMode": {
+          "enum": [
+            "advisory",
+            "strict"
+          ]
+        }
+      }
+    },
+    "uiNodeSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "component"
+      ],
+      "properties": {
+        "component": {
+          "enum": [
+            "AfPage",
+            "AfForm",
+            "AfSection",
+            "AfTabs",
+            "AfCard",
+            "AfField",
+            "AfEntityPicker",
+            "AfStatBadge",
+            "AfDataGrid",
+            "AfReportSkd",
+            "AfKpi",
+            "AfChart",
+            "AfWebViewSlot"
+          ]
+        },
+        "props": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "cel_expr": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 512
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/uiNodeSpec"
+          }
+        }
+      }
+    },
+    "moduleLinkExtensionSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "module_link",
+        "slot"
+      ],
+      "properties": {
+        "target": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.]*\\.[a-z][a-z0-9_]*$"
+        },
+        "module_link": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "table",
+            "field",
+            "ref",
+            "required"
+          ],
+          "properties": {
+            "table": {
+              "type": "string",
+              "pattern": "^cst_link_[a-z0-9_]{1,54}$"
+            },
+            "field": {
+              "$ref": "#/$defs/identKey"
+            },
+            "ref": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_.]*\\.[a-z][a-z0-9_]*$"
+            },
+            "required": {
+              "type": "boolean"
+            }
+          }
+        },
+        "slot": {
+          "type": "string",
+          "pattern": "^(doc\\.[a-z0-9_]+\\.(header\\.right|tabs|footer\\.summary)|nav\\.sidebar\\.after|dashboard\\.top|#ext_fields|#plugin_tabs|header\\.actions)$"
+        },
+        "ui_nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/uiNodeSpec"
+          }
+        }
+      }
+    },
+    "axfPageSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "irUid",
+        "uiSchemaVersion",
+        "route",
+        "layout",
+        "maxNestingDepth",
+        "primaryActionCount",
+        "slots",
+        "visibleRules"
+      ],
+      "properties": {
+        "irUid": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "uiSchemaVersion": {
+          "const": "UiSchemaV2",
+          "description": "Managed Forms 2.0 renderer-agnostic UI contract consumed identically by `apps/aifina-client` (Thin Flutter Native) and `apps/aifina-web` (Thin React 19 Web)."
+        },
+        "renderers": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "flutter_native",
+              "react_web"
+            ]
+          }
+        },
+        "route": {
+          "type": "string",
+          "pattern": "^/[a-z0-9_/-]+$"
+        },
+        "layout": {
+          "enum": [
+            "list",
+            "detailSplit",
+            "dashboard"
+          ]
+        },
+        "maxNestingDepth": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2
+        },
+        "primaryActionCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "slots": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(#ext_fields|#plugin_tabs|header\\.actions|doc\\.[a-z0-9_]+\\.(header\\.right|tabs|footer\\.summary)|nav\\.sidebar\\.after|dashboard\\.top)$"
+          }
+        },
+        "ui_nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/uiNodeSpec"
+          }
+        },
+        "visibleRules": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z][a-z0-9_]{0,62}$": {
+              "type": "string",
+              "maxLength": 256,
+              "description": "Google CEL visibility predicate (`cel_expr`)."
+            }
+          }
+        }
+      }
+    },
+    "scenarioSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "irUid",
+        "key",
+        "specRev",
+        "steps"
+      ],
+      "properties": {
+        "irUid": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "key": {
+          "$ref": "#/$defs/identKey"
+        },
+        "specRev": {
+          "const": "v1"
+        },
+        "compensationPeriodPolicy": {
+          "enum": [
+            "same_or_next_open_period",
+            "require_open_original_period"
+          ],
+          "default": "same_or_next_open_period"
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "stepId",
+              "tool"
+            ],
+            "properties": {
+              "stepId": {
+                "$ref": "#/$defs/identKey"
+              },
+              "stepSemantics": {
+                "enum": [
+                  "compensable",
+                  "pivot",
+                  "retriable"
+                ],
+                "default": "compensable",
+                "description": "Saga taxonomy: compensable steps appear before the pivot and require `compensateTool`; retriable steps appear after the pivot and cannot be rolled back (`aiForbidden=false` enforced across all scenario tools)."
+              },
+              "tool": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9]*(_[a-z0-9]+)+$",
+                "maxLength": 64
+              },
+              "whenExpr": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 256
+              },
+              "compensateTool": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[a-z][a-z0-9]*(_[a-z0-9]+)+$",
+                "maxLength": 64
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "schema": "axioma.ir.bundle.v2",
+      "irVersion": "2.0",
+      "moduleKey": "acme.fleet",
+      "version": "2.1.0",
+      "title": "Учёт автопарка и путевых листов",
+      "storageTier": "zero_ddl_cst",
+      "keyLedger": {
+        "schema": "axioma.ir.keys.v2",
+        "entries": {
+          "01963a90-1100-7000-8000-000000000001": {
+            "kind": "catalog",
+            "symbol": "vehicle",
+            "parentUid": null,
+            "state": "active"
+          },
+          "01963a90-1100-7000-8000-000000000002": {
+            "kind": "field",
+            "symbol": "plate_no",
+            "parentUid": "01963a90-1100-7000-8000-000000000001",
+            "state": "active"
+          },
+          "01963a90-1100-7000-8000-000000000003": {
+            "kind": "field",
+            "symbol": "legacy_dispatcher_note",
+            "parentUid": "01963a90-1100-7000-8000-000000000001",
+            "state": "deprecated_readonly"
+          },
+          "01963a90-1100-7000-8000-000000000004": {
+            "kind": "document",
+            "symbol": "waybill",
+            "parentUid": null,
+            "state": "active"
+          },
+          "01963a90-1100-7000-8000-000000000005": {
+            "kind": "hook",
+            "symbol": "WaybillPostingContributor",
+            "parentUid": "01963a90-1100-7000-8000-000000000004",
+            "state": "active"
+          },
+          "01963a90-1100-7000-8000-000000000006": {
+            "kind": "field",
+            "symbol": "vehicle_id",
+            "parentUid": "01963a90-1100-7000-8000-000000000004",
+            "state": "active"
+          },
+          "01963a90-1100-7000-8000-000000000007": {
+            "kind": "field",
+            "symbol": "fuel_cost_minor",
+            "parentUid": "01963a90-1100-7000-8000-000000000004",
+            "state": "active"
+          },
+          "01963a90-1100-7000-8000-000000000008": {
+            "kind": "line_collection",
+            "symbol": "routes",
+            "parentUid": "01963a90-1100-7000-8000-000000000004",
+            "state": "active"
+          },
+          "01963a90-1100-7000-8000-000000000009": {
+            "kind": "field",
+            "symbol": "distance_km_scaled11",
+            "parentUid": "01963a90-1100-7000-8000-000000000008",
+            "state": "active"
+          },
+          "01963a90-1100-7000-8000-00000000000a": {
+            "kind": "posting_rule",
+            "symbol": "waybill_fuel_writeoff_26_1003",
+            "parentUid": "01963a90-1100-7000-8000-000000000004",
+            "state": "active"
+          },
+          "01963a90-1100-7000-8000-00000000000b": {
+            "kind": "accumulation_register",
+            "symbol": "fuel_tank_balance",
+            "parentUid": null,
+            "state": "active"
+          },
+          "01963a90-1100-7000-8000-00000000000c": {
+            "kind": "report",
+            "symbol": "fleet_fuel_burn_report",
+            "parentUid": null,
+            "state": "active"
+          },
+          "01963a90-1100-7000-8000-00000000000d": {
+            "kind": "role",
+            "symbol": "fleet_dispatcher",
+            "parentUid": null,
+            "state": "active"
+          },
+          "01963a90-1100-7000-8000-00000000000e": {
+            "kind": "page",
+            "symbol": "fleet_waybills_page",
+            "parentUid": null,
+            "state": "active"
+          },
+          "01963a90-1100-7000-8000-00000000000f": {
+            "kind": "scenario",
+            "symbol": "close_monthly_waybills_saga",
+            "parentUid": null,
+            "state": "active"
+          }
+        }
+      },
+      "publishGates": {
+        "axf2dBudgetVerified": true,
+        "referenceLockChecked": true,
+        "glBalanceZeroDeltaVerified": true,
+        "queryCostLeadingOrgIndexVerified": true,
+        "attestation": {
+          "verifierId": "axioma_ir_gate_v2",
+          "bundleAstSha256": "sha256:cfdaf2b5374b1c94858b3d076287e77c131b03d13674df813adc9eafe744c7cc",
+          "verifiedAt": "2026-12-04T12:00:00Z",
+          "signatureEd25519": null
+        }
+      },
+      "catalogs": [
+        {
+          "irUid": "01963a90-1100-7000-8000-000000000001",
+          "key": "vehicle",
+          "temporalMode": "effectiveDated",
+          "hierarchyMode": "flat",
+          "codePolicy": {
+            "prefix": "VEH-",
+            "digits": 5
+          },
+          "fields": [
+            {
+              "irUid": "01963a90-1100-7000-8000-000000000002",
+              "key": "plate_no",
+              "kind": "text",
+              "refTarget": null,
+              "required": true,
+              "readOnly": false,
+              "indexed": true,
+              "isSensitive": false,
+              "defaultAxfExpr": null
+            },
+            {
+              "irUid": "01963a90-1100-7000-8000-000000000003",
+              "key": "legacy_dispatcher_note",
+              "kind": "text",
+              "refTarget": null,
+              "required": false,
+              "readOnly": true,
+              "indexed": false,
+              "isSensitive": false,
+              "defaultAxfExpr": null
+            }
+          ]
+        }
+      ],
+      "documents": [
+        {
+          "irUid": "01963a90-1100-7000-8000-000000000004",
+          "key": "waybill",
+          "numeratorPolicy": "late_bound_gapless_year",
+          "headerFields": [
+            {
+              "irUid": "01963a90-1100-7000-8000-000000000006",
+              "key": "vehicle_id",
+              "kind": "prefixed_ulid",
+              "refTarget": "acme.fleet.vehicle",
+              "ref": {
+                "targetKind": "catalog",
+                "targetModule": "acme.fleet",
+                "targetKey": "vehicle",
+                "onDelete": "restrict"
+              },
+              "required": true,
+              "readOnly": false,
+              "indexed": true,
+              "isSensitive": false,
+              "defaultAxfExpr": null
+            },
+            {
+              "irUid": "01963a90-1100-7000-8000-000000000007",
+              "key": "fuel_cost_minor",
+              "kind": "money_minor",
+              "refTarget": null,
+              "required": true,
+              "readOnly": false,
+              "indexed": false,
+              "isSensitive": false,
+              "defaultAxfExpr": "0"
+            }
+          ],
+          "lineCollections": [
+            {
+              "irUid": "01963a90-1100-7000-8000-000000000008",
+              "key": "routes",
+              "maxRows": 500,
+              "fields": [
+                {
+                  "irUid": "01963a90-1100-7000-8000-000000000009",
+                  "key": "distance_km_scaled11",
+                  "kind": "qty_scaled11",
+                  "refTarget": null,
+                  "required": true,
+                  "readOnly": false,
+                  "indexed": false,
+                  "isSensitive": false,
+                  "defaultAxfExpr": null
+                }
+              ]
+            }
+          ],
+          "postingRules": [
+            {
+              "irUid": "01963a90-1100-7000-8000-00000000000a",
+              "whenAxfExpr": "doc.fuel_cost_minor > 0",
+              "cel_expr": "doc.fuel_cost_minor > 0",
+              "bookCode": "RSBU",
+              "debitAccount": "26",
+              "creditAccount": "10.03",
+              "amountMinorExpr": "doc.fuel_cost_minor",
+              "nuPolicy": "same_as_bu",
+              "roundingMode": "HALF_UP",
+              "reconBridgeCode": "IDENTICAL"
+            }
+          ],
+          "proCodeHooks": [
+            {
+              "hookUid": "01963a90-1100-7000-8000-000000000005",
+              "hookId": "waybill_post_v1",
+              "handlerSymbol": "waybill_posting_hook",
+              "wasmExport": "on-post",
+              "wasiWorld": "aifina:docs/doc-posting-hook@1.0.0",
+              "sha256Wasm": "2d9b2a6abb917f02d65a611427fecedfd5dfa34f8543352aea7657dd87a98843",
+              "maxInstructions": 10000000,
+              "maxLinearMemoryBytes": 16777216,
+              "epochTimeoutMs": 15,
+              "timeoutOutcome": "INFRA_RETRYABLE",
+              "savepointRequired": true
+            }
+          ],
+          "printTemplates": [
+            {
+              "key": "waybill_form_4p",
+              "typstSourcePath": "templates/waybill_4p.typ",
+              "pdfProfile": "PDF_A_2U"
+            }
+          ]
+        }
+      ],
+      "accumulationRegisters": [
+        {
+          "irUid": "01963a90-1100-7000-8000-00000000000b",
+          "key": "fuel_tank_balance",
+          "registerKind": "balances",
+          "checkpointGrain": "month",
+          "dimensions": [
+            {
+              "key": "vehicle_id",
+              "refTarget": "acme.fleet.vehicle"
+            }
+          ],
+          "resources": [
+            {
+              "key": "liters_scaled11",
+              "kind": "qty_scaled11"
+            },
+            {
+              "key": "cost_minor",
+              "kind": "money_minor"
+            }
+          ]
+        }
+      ],
+      "infoRegisters": [],
+      "calculationRegisters": [],
+      "reports": [
+        {
+          "irUid": "01963a90-1100-7000-8000-00000000000c",
+          "key": "fleet_fuel_burn_report",
+          "rootEntity": "acme.fleet.waybill",
+          "childAggregateBranches": [
+            "routes"
+          ],
+          "measures": [
+            "fuel_cost_minor",
+            "distance_km_scaled11"
+          ],
+          "mandatoryTwoLegSensitiveMask": true
+        }
+      ],
+      "roles": [
+        {
+          "irUid": "01963a90-1100-7000-8000-00000000000d",
+          "key": "fleet_dispatcher",
+          "personaBinding": "warehouse_manager",
+          "abilities": [
+            "acme.fleet.waybill.draft",
+            "acme.fleet.vehicle.read"
+          ],
+          "sodMode": "advisory"
+        }
+      ],
+      "pages": [
+        {
+          "irUid": "01963a90-1100-7000-8000-00000000000e",
+          "uiSchemaVersion": "UiSchemaV2",
+          "renderers": [
+            "flutter_native",
+            "react_web"
+          ],
+          "route": "/fleet/waybills",
+          "layout": "detailSplit",
+          "maxNestingDepth": 2,
+          "primaryActionCount": 1,
+          "slots": [
+            "doc.waybill.header.right",
+            "#ext_fields",
+            "#plugin_tabs"
+          ],
+          "ui_nodes": [
+            {
+              "component": "AfPage",
+              "props": {
+                "title": "Путевые листы"
+              },
+              "children": [
+                {
+                  "component": "AfDataGrid",
+                  "props": {
+                    "entity": "acme.fleet.waybill"
+                  }
+                }
+              ]
+            }
+          ],
+          "visibleRules": {
+            "winter_coeff": "month(doc.date) in [11,12,1,2,3]"
+          }
+        }
+      ],
+      "moduleLinks": [
+        {
+          "target": "docs.sales_invoice",
+          "module_link": {
+            "table": "cst_link_invoice_vehicle",
+            "field": "vehicle_id",
+            "ref": "acme.fleet.vehicle",
+            "required": false
+          },
+          "slot": "doc.sales_invoice.header.right",
+          "ui_nodes": [
+            {
+              "component": "AfCard",
+              "props": {
+                "title": "Транспортное средство"
+              },
+              "children": [
+                {
+                  "component": "AfEntityPicker",
+                  "props": {
+                    "bind": "ext.vehicle_id",
+                    "entity": "acme.fleet.vehicle",
+                    "label": "Автомобиль"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "scenarios": [
+        {
+          "irUid": "01963a90-1100-7000-8000-00000000000f",
+          "key": "close_monthly_waybills_saga",
+          "specRev": "v1",
+          "compensationPeriodPolicy": "same_or_next_open_period",
+          "steps": [
+            {
+              "stepId": "s01_post_waybill",
+              "stepSemantics": "compensable",
+              "tool": "plg_acme_fleet_doc_post_waybill",
+              "whenExpr": null,
+              "compensateTool": "plg_acme_fleet_doc_storno_waybill"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

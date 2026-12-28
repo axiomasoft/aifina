@@ -1,8 +1,7 @@
 use super::*;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, model::*, service::RequestContext};
 use serde_json::json;
-const CATALOG: &str =
-    include_str!("../../../plan/examples/schemas/aifina-dev-mcp-tools.v1.schema.json");
+const CATALOG: &str = include_str!("../resources/schemas/aifina-dev-mcp-tools.v1.schema.json");
 struct Dev {
     tools: Vec<Tool>,
     schema: jsonschema::Validator,

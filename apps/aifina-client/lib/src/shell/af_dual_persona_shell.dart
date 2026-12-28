@@ -70,6 +70,12 @@ import 'org_admin_plugins_view.dart';
 import 'org_admin_roles_view.dart';
 import 'org_admin_settings_view.dart';
 import 'org_admin_studio_view.dart';
+import 'org_archive_controller.dart';
+import 'org_archive_http_source.dart';
+import 'org_archive_view.dart';
+import 'partner_handover_controller.dart';
+import 'partner_handover_http_source.dart';
+import 'partner_handover_view.dart';
 import 'owner_navigation.dart';
 import 'assets_stock_explain_view.dart';
 import 'role_views_http_sources.dart';
@@ -584,6 +590,13 @@ class AfDualPersonaShell extends StatefulWidget {
     this.orgRolesSource,
     this.orgStudioSource,
     this.orgSettingsSource,
+    this.orgArchiveSource,
+    this.orgArchiveTaskStore,
+    this.orgArchiveServiceTerminated = false,
+    this.orgArchiveSupportChannel = '',
+    this.partnerHandoverSource,
+    this.partnerHandoverAttemptStore,
+    this.partnerHandoverSupportChannel = '',
     this.instanceId,
     this.instancePluginsSource,
     this.instanceRolesSource,
@@ -718,6 +731,13 @@ class AfDualPersonaShell extends StatefulWidget {
   final OrgAdminRolesDataSource? orgRolesSource;
   final OrgAdminStudioDataSource? orgStudioSource;
   final OrgAdminSettingsDataSource? orgSettingsSource;
+  final OrgArchiveDataSource? orgArchiveSource;
+  final OrgArchiveTaskStore? orgArchiveTaskStore;
+  final bool orgArchiveServiceTerminated;
+  final String orgArchiveSupportChannel;
+  final PartnerHandoverDataSource? partnerHandoverSource;
+  final PartnerHandoverAttemptStore? partnerHandoverAttemptStore;
+  final String partnerHandoverSupportChannel;
   final String? instanceId;
   final InstanceAdminPluginsDataSource? instancePluginsSource;
   final InstanceAdminRolesDataSource? instanceRolesSource;
@@ -945,6 +965,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   PersonaTransport? _derivedTaxReturnExportApi;
   int _taxReturnExportSeq = 0;
   McSectionTab _monthCloseTab = McSectionTab.readiness;
+  String _monthCloseDecisionReturnFindingKey = '';
   int _monthCloseIntentSeq = 0;
   int _monthCloseD1Seq = 0;
   int _monthClosePostSeq = 0;
@@ -963,6 +984,18 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final OrgAdminRolesController _orgRolesController = OrgAdminRolesController();
   final OrgAdminStudioController _orgStudioController = OrgAdminStudioController();
   final OrgAdminSettingsController _orgSettingsController = OrgAdminSettingsController();
+  late final OrgArchiveController _orgArchiveController =
+      OrgArchiveController(taskStore: widget.orgArchiveTaskStore);
+  OrgArchiveDataSource? _derivedOrgArchiveSource;
+  PersonaTransport? _derivedOrgArchiveApi;
+  bool _orgArchiveMenuExpanded = false;
+  final FocusNode _orgArchiveMenuTriggerFocus = FocusNode(debugLabel: 'org_archive_menu_trigger');
+  final FocusNode _orgArchiveReverifyFocus = FocusNode(debugLabel: 'org_archive_reverify');
+  late final PartnerHandoverController _partnerHandoverController =
+      PartnerHandoverController(attemptStore: widget.partnerHandoverAttemptStore);
+  PartnerHandoverDataSource? _derivedPartnerHandoverSource;
+  PersonaTransport? _derivedPartnerHandoverApi;
+  final FocusNode _partnerHandoverRefreshFocus = FocusNode(debugLabel: 'partner_handover_refresh');
   final InstanceAdminPluginsController _instancePluginsController =
       InstanceAdminPluginsController();
   final InstanceAdminRolesController _instanceRolesController = InstanceAdminRolesController();
@@ -1829,6 +1862,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       node.dispose();
     }
     _bankRequestRowFocusNodes.clear();
+    _orgArchiveMenuTriggerFocus.dispose();
+    _orgArchiveReverifyFocus.dispose();
+    _orgArchiveController.dispose();
+    _partnerHandoverRefreshFocus.dispose();
     for (final node in _instancePluginRowFocusNodes.values) {
       node.dispose();
     }
@@ -2877,6 +2914,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       orgId: widget.orgId ?? '',
       permissionsVersion: '',
     );
+    _orgArchiveMenuExpanded = false;
+    _orgArchiveController.clearOnRevocationOrPause();
+    _partnerHandoverController.clearOnRevocationOrPause();
     _instancePluginsController.clearOnContextChange(
       instanceId: widget.instanceId ?? '',
       orgId: widget.orgId ?? '',
@@ -3002,6 +3042,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       permissionsVersion: '',
     );
     _monthCloseTab = McSectionTab.readiness;
+    _monthCloseDecisionReturnFindingKey = '';
     _monthCloseAckReasonController.clear();
     _monthCloseDecisionReasonController.clear();
     _monthCloseFilterController.clear();
@@ -3167,6 +3208,16 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     if (rawHorizon is int && (rawHorizon == 30 || rawHorizon == 90)) {
       _horizonDays = rawHorizon;
     }
+    _orgArchiveController.syncContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      permissionsVersion: _permissionsVersion,
+    );
+    _partnerHandoverController.syncContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      permissionsVersion: _permissionsVersion,
+    );
   }
 
   bool _matchesExpectedOrg(PersonaJson source, {String? expectedRole, String? expectedPermissionsVersion}) {
@@ -3213,6 +3264,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _ruleUpdateController.clearOnRevocation(
       message: 'Контекст компании не совпадает с выбранной областью',
     );
+    _orgArchiveMenuExpanded = false;
+    _orgArchiveController.clearOnRevocationOrPause();
+    _partnerHandoverController.clearOnRevocationOrPause();
     _clearContext(preserveReceipt: false);
     _protectedViewLocked = true;
     contextMismatch = true;
@@ -3370,6 +3424,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     }
     if (widget.bankHistorySnapshotStore != oldWidget.bankHistorySnapshotStore) {
       _bankHistoryController.attachSnapshotStore(widget.bankHistorySnapshotStore);
+    }
+    if (widget.orgArchiveTaskStore != oldWidget.orgArchiveTaskStore) {
+      _orgArchiveController.attachTaskStore(widget.orgArchiveTaskStore);
+    }
+    if (widget.partnerHandoverAttemptStore != oldWidget.partnerHandoverAttemptStore) {
+      _partnerHandoverController.attachAttemptStore(widget.partnerHandoverAttemptStore);
     }
     if (widget.bankBulkDecisionSnapshotStore != oldWidget.bankBulkDecisionSnapshotStore) {
       _bulkDecisionController.attachSnapshotStore(widget.bankBulkDecisionSnapshotStore);
@@ -5318,6 +5378,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         code: msg.isNotEmpty ? msg : 'aifina.authz.access_denied',
         message: msg,
       );
+      _orgArchiveMenuExpanded = false;
+      _orgArchiveController.clearOnRevocationOrPause();
+      _partnerHandoverController.clearOnRevocationOrPause();
       _savedTargetController.clearOnRevocation();
       _supportCodeController.clearOnCollapseOrRevocation();
       _clearContext(preserveReceipt: _lastAction != null);
@@ -6036,6 +6099,42 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                   child: const Text('Сохранённые', softWrap: true),
                 ),
               ),
+            if (active.isNotEmpty && !account && !_isProtectedViewClosed)
+              Semantics(
+                container: true,
+                label: 'Данные организации',
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    AfButton(
+                      key: const ValueKey('shell_org_data_menu_btn'),
+                      focusNode: _orgArchiveMenuTriggerFocus,
+                      primary:
+                          _orgArchiveMenuExpanded ||
+                          panel == 'org_archive' ||
+                          panel == 'partner_handover',
+                      onPressed: () => setState(() {
+                        _orgArchiveMenuExpanded = !_orgArchiveMenuExpanded;
+                      }),
+                      child: const Text('Данные организации', softWrap: true),
+                    ),
+                    if (_orgArchiveMenuExpanded) ...[
+                      AfButton(
+                        key: const ValueKey('shell_org_archive_open_btn'),
+                        onPressed: _openOrgArchivePanel,
+                        child: const Text('Получить архив', softWrap: true),
+                      ),
+                      AfButton(
+                        key: const ValueKey('shell_partner_handover_open_btn'),
+                        onPressed: _openPartnerHandoverPanel,
+                        child: const Text('Обслуживающая фирма', softWrap: true),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
           ],
         ),
       ),
@@ -6551,6 +6650,103 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         onOpenSupportCode: () => _openSupportCodePanel(origin: _panelOriginFocus),
       );
     }(),
+    'org_archive' => OrgArchiveView(
+      controller: _orgArchiveController,
+      hasSource: _effectiveOrgArchiveSource != null,
+      isLocalMode: _isLocalMode,
+      nowUtcSecs: _orgArchiveNowUtcSecs,
+      assignmentValidToSecs: _assignmentValidToSecs,
+      serviceTerminated: widget.orgArchiveServiceTerminated,
+      supportChannel: widget.orgArchiveSupportChannel,
+      reverifyFocusNode: _orgArchiveReverifyFocus,
+      onRequestArchive: () {
+        _syncOrgArchiveContext();
+        unawaited(
+          _orgArchiveController.requestExport(
+            _effectiveOrgArchiveSource,
+            onChanged: _onOrgArchiveChanged,
+          ),
+        );
+      },
+      onReverify: () {
+        _syncOrgArchiveContext();
+        unawaited(
+          _orgArchiveController.reverifyStatus(
+            _effectiveOrgArchiveSource,
+            onChanged: _onOrgArchiveChanged,
+          ),
+        );
+      },
+      onDownloadPart: (idx) {
+        _syncOrgArchiveContext();
+        unawaited(
+          _orgArchiveController.downloadPart(
+            _effectiveOrgArchiveSource,
+            partIndex: idx,
+            nowUtcSecs: _orgArchiveNowUtcSecs,
+            assignmentValidToSecs: _assignmentValidToSecs,
+            onChanged: _onOrgArchiveChanged,
+          ),
+        );
+      },
+      onCloseExport: () {
+        _syncOrgArchiveContext();
+        unawaited(
+          _orgArchiveController.closeExport(
+            _effectiveOrgArchiveSource,
+            onChanged: _onOrgArchiveChanged,
+          ),
+        );
+      },
+      onLoadHistory: () {
+        _syncOrgArchiveContext();
+        unawaited(
+          _orgArchiveController.loadHistory(
+            _effectiveOrgArchiveSource,
+            onChanged: _onOrgArchiveChanged,
+          ),
+        );
+      },
+      onCollapse: _closeTopPanel,
+      onOpenOsvReport: _openOsvReportFromArchive,
+      onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+      onDraftChanged: () {
+        _orgArchiveController.persistPointer();
+        setState(() {});
+      },
+    ),
+    'partner_handover' => PartnerHandoverView(
+      controller: _partnerHandoverController,
+      hasSource: _effectivePartnerHandoverSource != null,
+      isLocalMode: _isLocalMode,
+      supportChannel: widget.partnerHandoverSupportChannel,
+      refreshFocusNode: _partnerHandoverRefreshFocus,
+      onRefresh: () {
+        _syncPartnerHandoverContext();
+        unawaited(
+          _partnerHandoverController.fetchStatus(
+            _effectivePartnerHandoverSource,
+            onChanged: _onPartnerHandoverChanged,
+          ),
+        );
+      },
+      onToggleConfirm: (value) {
+        setState(() => _partnerHandoverController.setOwnerConfirmed(value));
+      },
+      onSubmit: () {
+        _syncPartnerHandoverContext();
+        unawaited(
+          _partnerHandoverController.submitHandover(
+            _effectivePartnerHandoverSource,
+            fallbackSupportChannel: widget.partnerHandoverSupportChannel,
+            onChanged: _onPartnerHandoverChanged,
+          ),
+        );
+      },
+      onCollapse: _closeTopPanel,
+      onOpenArchive: _openOrgArchivePanel,
+      onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+    ),
     'saved_targets' => SavedTargetPanelView(
       controller: _savedTargetController,
       canPinCurrent: _activePinRef() != null,
@@ -10364,25 +10560,39 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     );
   }
 
-  void _openMonthCloseDecisionTab() {
+  void _openMonthCloseDecisionTab({
+    String? externalPartKey,
+    String? returnFindingKey,
+  }) {
     _syncMonthCloseDecisionContext();
+    final partKey = (externalPartKey != null && externalPartKey.isNotEmpty)
+        ? externalPartKey
+        : 'S';
+    _monthCloseDecisionReturnFindingKey = returnFindingKey ?? '';
     setState(() => _monthCloseTab = McSectionTab.history);
-    if (_monthCloseDecisionController.latePart == null &&
+    if ((_monthCloseDecisionController.latePart == null ||
+            _monthCloseDecisionController.latePart!.externalPartKey != partKey) &&
         widget.monthCloseDecisionSource != null) {
       unawaited(
         _monthCloseDecisionController.loadLatePart(
           widget.monthCloseDecisionSource,
           sourceRunId: _monthCloseDecisionController.activeRunId,
-          externalPartKey: 'S',
+          externalPartKey: partKey,
         ),
       );
     }
   }
 
   void _returnFromMonthCloseConsent() {
-    final focus = _monthCloseTab == McSectionTab.history
-        ? _monthCloseDecisionTabFocus
-        : _monthCloseConsentTabFocus;
+    final returnFindingKey = _monthCloseTab == McSectionTab.history
+        ? _monthCloseDecisionReturnFindingKey
+        : '';
+    _monthCloseDecisionReturnFindingKey = '';
+    final FocusNode? focus = returnFindingKey.isNotEmpty
+        ? (_monthCloseRowFocusNodes[returnFindingKey] ?? _monthCloseDecisionTabFocus)
+        : (_monthCloseTab == McSectionTab.history
+              ? _monthCloseDecisionTabFocus
+              : _monthCloseConsentTabFocus);
     setState(() => _monthCloseTab = McSectionTab.readiness);
     _restoreFocusNode(focus, fallback: contentFocus);
   }
@@ -10621,6 +10831,19 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     return null;
   }
 
+  OrgArchiveDataSource? get _effectiveOrgArchiveSource {
+    if (widget.orgArchiveSource != null) return widget.orgArchiveSource;
+    final api = widget.api;
+    if (api is HttpPersonaTransport) {
+      if (!identical(_derivedOrgArchiveApi, api)) {
+        _derivedOrgArchiveApi = api;
+        _derivedOrgArchiveSource = HttpOrgArchiveDataSource(api);
+      }
+      return _derivedOrgArchiveSource;
+    }
+    return null;
+  }
+
   TaxReturnSignerPort get _effectiveTaxReturnSigner =>
       widget.taxReturnSigner ?? const UnavailableTaxReturnSignerPort();
 
@@ -10639,6 +10862,61 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         _derivedTaxReturnReceiptsSource = HttpTaxReturnReceiptsDataSource(api);
       }
       return _derivedTaxReturnReceiptsSource;
+    }
+    return null;
+  }
+
+  int get _orgArchiveNowUtcSecs {
+    final nowMs = (widget.clock?.call() ?? DateTime.now()).toUtc().millisecondsSinceEpoch;
+    return (nowMs + _serverClockOffsetMs) ~/ 1000;
+  }
+
+  int? get _assignmentValidToSecs =>
+      _assignmentExpiresAtUtcMs != null ? _assignmentExpiresAtUtcMs! ~/ 1000 : null;
+
+  void _syncOrgArchiveContext() {
+    _orgArchiveController.syncContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      permissionsVersion: _permissionsVersion,
+    );
+  }
+
+  void _onOrgArchiveChanged() {
+    if (!mounted) return;
+    setState(() {});
+    if (_orgArchiveController.errorText.isNotEmpty && panel == 'org_archive') {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && panel == 'org_archive' && _orgArchiveReverifyFocus.canRequestFocus) {
+          _orgArchiveReverifyFocus.requestFocus();
+        }
+      });
+    }
+  }
+
+  void _openOrgArchivePanel() {
+    _syncOrgArchiveContext();
+    setState(() {
+      _orgArchiveMenuExpanded = false;
+      _setPanel('org_archive', origin: _orgArchiveMenuTriggerFocus);
+    });
+    unawaited(
+      _orgArchiveController.restoreSavedTask(
+        _effectiveOrgArchiveSource,
+        onChanged: _onOrgArchiveChanged,
+      ),
+    );
+  }
+
+  PartnerHandoverDataSource? get _effectivePartnerHandoverSource {
+    if (widget.partnerHandoverSource != null) return widget.partnerHandoverSource;
+    final api = widget.api;
+    if (api is HttpPersonaTransport) {
+      if (!identical(_derivedPartnerHandoverApi, api)) {
+        _derivedPartnerHandoverApi = api;
+        _derivedPartnerHandoverSource = HttpPartnerHandoverDataSource(api);
+      }
+      return _derivedPartnerHandoverSource;
     }
     return null;
   }
@@ -10699,6 +10977,44 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             if (mounted) setState(() {});
           },
         ),
+      ),
+    );
+  }
+
+  void _syncPartnerHandoverContext() {
+    _partnerHandoverController.syncContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      permissionsVersion: _permissionsVersion,
+    );
+  }
+
+  void _onPartnerHandoverChanged() {
+    if (!mounted) return;
+    setState(() {});
+    if (_partnerHandoverController.focusRefreshAfterFailure && panel == 'partner_handover') {
+      _partnerHandoverController.consumeFocusRefreshFlag();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            panel == 'partner_handover' &&
+            _partnerHandoverRefreshFocus.canRequestFocus) {
+          _partnerHandoverRefreshFocus.requestFocus();
+        }
+      });
+    }
+  }
+
+  void _openPartnerHandoverPanel() {
+    _syncPartnerHandoverContext();
+    _partnerHandoverController.reloadSavedAttempt();
+    setState(() {
+      _orgArchiveMenuExpanded = false;
+      _setPanel('partner_handover', origin: _orgArchiveMenuTriggerFocus);
+    });
+    unawaited(
+      _partnerHandoverController.fetchStatus(
+        _effectivePartnerHandoverSource,
+        onChanged: _onPartnerHandoverChanged,
       ),
     );
   }
@@ -10829,6 +11145,21 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         },
       ),
     );
+  }
+
+  void _openOsvReportFromArchive() {
+    setState(() {
+      _setPanel('');
+      if (active == 'owner' && ownerAllowedKeys.contains(OwnerRouteKey.taxes)) {
+        _goToOwnerSection(OwnerRouteKey.taxes, recordBack: true);
+      } else if (rail.contains('trial_balance')) {
+        section = 'trial_balance';
+      } else if (rail.contains('reports')) {
+        section = 'reports';
+      } else if (rail.contains('taxes')) {
+        section = 'taxes';
+      }
+    });
   }
 
   void _clearTaxReturnAttempts() {
@@ -11113,6 +11444,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       );
     },
     onBackFromDrilldown: _closeMonthCloseDrilldown,
+    onOpenDecision: widget.monthCloseDecisionSource == null
+        ? null
+        : (finding, detail) => _openMonthCloseDecisionTab(
+            externalPartKey: detail?.linkedPartKey,
+            returnFindingKey: finding.findingKey,
+          ),
     onExport: (format) {
       unawaited(
         _monthCloseController.exportReport(

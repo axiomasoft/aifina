@@ -50,6 +50,8 @@ const String kMcMissingCandidateMsg =
     'Выбранное основание больше недоступно или удалено. Автоматическая подмена запрещена.';
 const String kMcForeignOrgMsg =
     'Ответ относится к другой организации и отброшен. Показана только текущая область.';
+const String kMcSourceUnavailableEmptyMsg =
+    'Невозможно подтвердить отсутствие препятствий: один или несколько источников недоступны.';
 const String kMcExportRevokedMsg =
     'Доступ отозван во время выгрузки. Частичный файл не создан; позиция и фильтр сохранены.';
 
@@ -548,6 +550,11 @@ final class McDrilldownDetail {
     required this.title,
     this.accountCode = '',
     this.documentId = '',
+    this.ownerRole = '',
+    this.itemCount,
+    this.originalVersion = '',
+    this.linkedPartKey = '',
+    this.linkedDecisionId = '',
     this.positionIndex,
     this.totalRows = 0,
     this.amountMinor = '',
@@ -563,6 +570,11 @@ final class McDrilldownDetail {
   final String title;
   final String accountCode;
   final String documentId;
+  final String ownerRole;
+  final int? itemCount;
+  final String originalVersion;
+  final String linkedPartKey;
+  final String linkedDecisionId;
   final int? positionIndex;
   final int totalRows;
   final String amountMinor;
@@ -904,6 +916,14 @@ final class MonthCloseReadinessController {
     }
     _selectedFindingKey = finding.findingKey;
     _selectedCandidateId = candidateId ?? '';
+    final findingOrg = finding.findingRef?.origin.orgId ?? '';
+    if (orgId.isNotEmpty && findingOrg.isNotEmpty && findingOrg != orgId) {
+      _drilldown = null;
+      _drilldownStatus = McDrilldownStatus.forbidden;
+      _drilldownError = kMcForeignOrgMsg;
+      onChanged();
+      return;
+    }
     if (!finding.canDrillDown) {
       _drilldown = null;
       _drilldownStatus = McDrilldownStatus.open;

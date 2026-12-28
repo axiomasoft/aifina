@@ -5,6 +5,11 @@ mod package;
 mod schema;
 
 use aifina_core::ProblemDetails;
+/// Sales-order contract types and scalar re-exports backed by the single `axioma-core` owner.
+pub use aifina_sdk_contracts::{
+    BusinessDate, ECONOMIC_DATE_DESCRIPTOR, QtyScaled11, SALES_ORDER_CONTRACT_DESCRIPTOR,
+    SalesOrderDraftDto, SalesOrderLineDto, ValidatedSalesOrderDraft,
+};
 pub use package::Package;
 
 type Result<T> = std::result::Result<T, ProblemDetails>;

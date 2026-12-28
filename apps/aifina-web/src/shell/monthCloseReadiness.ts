@@ -19,6 +19,8 @@ export const MONTH_CLOSE_SCOPE_MISMATCH_MESSAGE =
   'Ответ другого периода или книги отклонён. Обновите проверку для выбранного среза.';
 export const MONTH_CLOSE_EMPTY_MESSAGE =
   'Для выбранной книги и периода препятствий к закрытию не найдено.';
+export const MONTH_CLOSE_SOURCE_UNAVAILABLE_EMPTY_MESSAGE =
+  'Невозможно подтвердить отсутствие препятствий: один или несколько источников недоступны.';
 export const MONTH_CLOSE_MISSING_CANDIDATE_MESSAGE =
   'Запрошенное основание недоступно или скрыто правами. Автоподмена не выполняется.';
 export const MONTH_CLOSE_EXPORT_REVOKED_MESSAGE =
@@ -164,6 +166,7 @@ export type McReadinessSnapshot = {
 
 export type McDrilldownDetail = {
   readonly findingKey: string;
+  readonly orgId?: string;
   readonly originConfirmed: boolean;
   readonly sourceCode: string;
   readonly displayCode: string;
@@ -172,6 +175,8 @@ export type McDrilldownDetail = {
   readonly actionRoute: string;
   readonly title: string;
   readonly subtitle?: string;
+  readonly ownerRole?: string;
+  readonly itemCount?: number;
   readonly selectedCandidateId?: string;
   readonly primaryDocId?: string;
   readonly primaryDocLabel?: string;
@@ -697,10 +702,11 @@ export function parsePreflightPayload(
     findings.some(f => !f.originConfirmed) ||
     unmappedLedgerBlockers.some(f => !f.originConfirmed);
   const passed = envData['passed'] === true;
+  const hasBlockingSourceError = sourceErrors.some(e => e.blocksClose);
   const effectivePassed =
     typeof envData['effectivePassed'] === 'boolean'
-      ? envData['effectivePassed'] && unmappedLedgerBlockers.length === 0
-      : passed && unmappedLedgerBlockers.length === 0 && !sourceErrors.some(e => e.blocksClose);
+      ? envData['effectivePassed'] && unmappedLedgerBlockers.length === 0 && !hasBlockingSourceError
+      : passed && unmappedLedgerBlockers.length === 0 && !hasBlockingSourceError;
   const bookTitle =
     typeof envData['bookTitle'] === 'string' && envData['bookTitle'].trim()
       ? envData['bookTitle'].trim()

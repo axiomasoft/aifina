@@ -1,5 +1,52 @@
 use super::*;
 
+/// Rejects multi-organization SQLite databases before packaging a single-organization backup.
+///
+/// Checks whichever tenant-scoped tables are installed in `sqlite_schema` and fails closed if
+/// any row belongs to an organization other than `expected_org_id`.
+pub fn ensure_single_org_db_scope(
+    live_conn: &Connection,
+    expected_org_id: &str,
+) -> Result<(), BackupError> {
+    if expected_org_id.trim().is_empty() {
+        return Err(BackupError::ManifestInvalid(
+            "expected_org_id must not be empty".to_owned(),
+        ));
+    }
+    for table in [
+        "doc_header",
+        "doc_archive_manifest",
+        "doc_archive_artifact",
+        "custody_blob",
+        "sys_outbox",
+        "cmd_receipt",
+    ] {
+        let installed: bool = live_conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+                [table],
+                |r| r.get(0),
+            )
+            .map_err(|e| BackupError::Io(e.to_string()))?;
+        if !installed {
+            continue;
+        }
+        let foreign_count: i64 = live_conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE org_id <> ?1"),
+                [expected_org_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| BackupError::Io(e.to_string()))?;
+        if foreign_count > 0 {
+            return Err(BackupError::ManifestInvalid(format!(
+                "multi-org database rejected for single-org export: table '{table}' contains {foreign_count} foreign org row(s)"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Creates a complete self-contained `.aifina-backup` ZIP archive from a live `sqlite3mc`
 /// connection (strictly excluding `retention-keyring`).
 pub fn create_backup_archive(

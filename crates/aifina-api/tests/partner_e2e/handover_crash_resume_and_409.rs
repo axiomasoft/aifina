@@ -359,7 +359,7 @@ async fn handover_resumes_after_crash_and_rejects_stale_in_flight_tokens() -> Re
             ("Idempotency-Key", idemp_key),
             ("X-Human-Actor-Proof", "hp_owner_a"),
         ],
-        Some(json!({})),
+        Some(json!({ "confirmedByOwner": true, "intent": "TERMINATE_PARTNER_HANDOVER" })),
     )
     .await?;
     assert_eq!(
@@ -387,7 +387,7 @@ async fn handover_resumes_after_crash_and_rejects_stale_in_flight_tokens() -> Re
             ("Idempotency-Key", idemp_key),
             ("X-Human-Actor-Proof", "hp_owner_a"),
         ],
-        Some(json!({})),
+        Some(json!({ "confirmedByOwner": true, "intent": "TERMINATE_PARTNER_HANDOVER" })),
     )
     .await?;
     assert_eq!(

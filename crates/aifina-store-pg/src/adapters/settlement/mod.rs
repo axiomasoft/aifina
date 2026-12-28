@@ -2,6 +2,7 @@
 
 pub mod advance_lock;
 mod codec;
+pub mod deal_reads;
 mod fx;
 mod journal_bridge;
 pub(crate) mod locks;
@@ -9,6 +10,7 @@ mod migration;
 mod reads;
 mod repo_helpers;
 mod repository;
+pub mod subscription;
 
 pub use migration::apply_settlement_migration;
 pub(crate) use reads::query;
