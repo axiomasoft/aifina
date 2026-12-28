@@ -12,7 +12,9 @@ library;
 
 import '../transport/aifina_transport.dart';
 import 'hr_pii_cards_view.dart';
+import 'warehouse_sellers_view.dart';
 import 'warehouse_stock_view.dart';
+import 'warehouse_stocktake_view.dart';
 
 ProblemDetails _orgMismatchError(String detail) => ProblemDetails(
   type: 'urn:aifina:problem:client:org_mismatch',
@@ -393,5 +395,339 @@ final class HttpAssetsStockExplainDataSource implements AssetsStockExplainDataSo
       ],
       pendingOutflows: pending,
     );
+  }
+}
+
+/// Strictly read-only HTTP implementation of [WarehouseSellersDataSource] (`L53a` / `Z219`).
+/// Mirrors `crates/aifina-api/src/adapters/metadata.rs` and
+/// `crates/aifina-store-sqlite/src/adapters/seller_reports/{list,rs}`.
+final class HttpWarehouseSellersDataSource implements WarehouseSellersDataSource {
+  const HttpWarehouseSellersDataSource(this._api);
+
+  final HttpPersonaTransport _api;
+
+  static String _encodeFilters(Map<String, Object?> filters) {
+    final parts = <String>[];
+    filters.forEach((k, v) {
+      if (v == null) return;
+      final val = v is String ? '"${v.replaceAll('"', '\\"')}"' : '$v';
+      parts.add('"$k":$val');
+    });
+    return Uri.encodeQueryComponent('{${parts.join(',')}}');
+  }
+
+  static Map<Object?, Object?> _unwrapData(Map<Object?, Object?> envelope) {
+    final inner = envelope['data'];
+    if (inner is Map<Object?, Object?>) return inner;
+    throw _invalidPayloadError('Seller report response is missing data envelope.');
+  }
+
+  @override
+  Future<SellerReportListResponse> listReports({
+    required String orgId,
+    String cabinetId = '',
+    String? cursor,
+    int limit = 50,
+  }) async {
+    final filters = _encodeFilters(<String, Object?>{
+      'limit': limit.clamp(1, 100),
+      if (cabinetId.isNotEmpty) 'cabinetId': cabinetId,
+      if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
+    });
+    final envelope = await _api.request('metadata/views/sellers.report.list?filters=$filters');
+    final body = _unwrapData(envelope);
+    final respOrg = _optStr(body, 'orgId');
+    if (orgId.isNotEmpty && respOrg != orgId) {
+      throw _orgMismatchError('Seller report list belongs to a different organization.');
+    }
+    final rawItems = body['items'];
+    if (rawItems is! List<Object?>) {
+      throw _invalidPayloadError('Seller report list is missing items array.');
+    }
+    final rawCabinets = body['allowedCabinets'];
+    return SellerReportListResponse(
+      orgId: respOrg,
+      permissionsVersion: _optStr(body, 'permissionsVersion'),
+      canRead: body['canRead'] == true,
+      canIngestStage: body['canIngestStage'] == true,
+      canPost: body['canPost'] == true,
+      complete: body['complete'] == true,
+      nextCursor: _optCursor(body, 'nextCursor'),
+      allowedCabinets: <SellerCabinetRef>[
+        if (rawCabinets is List<Object?>)
+          for (final c in rawCabinets)
+            if (c is Map<Object?, Object?>)
+              SellerCabinetRef(id: _reqStr(c, 'id'), label: _optStr(c, 'label')),
+      ],
+      items: <SellerReportListItem>[
+        for (final raw in rawItems)
+          if (raw is Map<Object?, Object?>)
+            SellerReportListItem(
+              aggregateId: _reqStr(raw, 'aggregateId'),
+              orgId: _optStr(raw, 'orgId').isNotEmpty ? _optStr(raw, 'orgId') : respOrg,
+              cabinetId: _reqStr(raw, 'cabinetId'),
+              cabinetLabel: _optStr(raw, 'cabinetLabel'),
+              externalReportId: _reqStr(raw, 'externalReportId'),
+              postingStatus: _optStr(raw, 'postingStatus'),
+              payoutStatus: _optStr(raw, 'payoutStatus'),
+              periodStart: _optStr(raw, 'periodStart'),
+              periodEnd: _optStr(raw, 'periodEnd'),
+            ),
+      ],
+    );
+  }
+
+  @override
+  Future<SellerReportDetailResponse> getReport({
+    required String orgId,
+    required String cabinetId,
+    required String externalReportId,
+  }) async {
+    final filters = _encodeFilters(<String, Object?>{
+      'cabinetId': cabinetId,
+      'externalReportId': externalReportId,
+    });
+    final envelope = await _api.request('metadata/views/sellers.report.get?filters=$filters');
+    final body = _unwrapData(envelope);
+    final respOrg = _optStr(body, 'orgId');
+    if (orgId.isNotEmpty && respOrg != orgId) {
+      throw _orgMismatchError('Seller report detail belongs to a different organization.');
+    }
+    final period = body['period'] is Map<Object?, Object?>
+        ? body['period']! as Map<Object?, Object?>
+        : const <Object?, Object?>{};
+    final payoutRaw = body['payout'];
+    if (payoutRaw is! Map<Object?, Object?>) {
+      throw _invalidPayloadError('Seller report detail is missing payout object.');
+    }
+    final evidence = payoutRaw['evidence'];
+    final rawLines = body['lines'];
+    if (rawLines is! List<Object?>) {
+      throw _invalidPayloadError('Seller report detail is missing lines array.');
+    }
+    return SellerReportDetailResponse(
+      orgId: respOrg,
+      permissionsVersion: _optStr(body, 'permissionsVersion'),
+      aggregateId: _reqStr(body, 'aggregateId'),
+      cabinetId: cabinetId,
+      externalReportId: externalReportId,
+      postingStatus: _optStr(body, 'postingStatus'),
+      controlForPay: _parseMoney(body['controlForPay'], 'controlForPay'),
+      calculatedLinesNet: _parseMoney(body['calculatedLinesNet'], 'calculatedLinesNet'),
+      reconciliationDelta: _parseMoney(body['reconciliationDelta'], 'reconciliationDelta'),
+      documentId: _optStr(body, 'documentId'),
+      journalEntryId: _optStr(body, 'journalEntryId'),
+      periodStart: _optStr(period, 'start'),
+      periodEnd: _optStr(period, 'end'),
+      pageAcknowledged: body['pageAcknowledged'] == true,
+      nextCursor: _optCursor(body, 'nextCursor'),
+      complete: body['complete'] == true,
+      canRead: body['canRead'] == true,
+      canIngestStage: body['canIngestStage'] == true,
+      canPost: body['canPost'] == true,
+      payout: SellerPayoutSummary(
+        expected: _parseMoney(payoutRaw['expected'], 'payout.expected'),
+        settled: _parseMoney(payoutRaw['settled'], 'payout.settled'),
+        residual: _parseMoney(payoutRaw['residual'], 'payout.residual'),
+        status: _optStr(payoutRaw, 'status'),
+        evidenceCount: evidence is List<Object?> ? evidence.length : 0,
+      ),
+      lines: <SellerReportLine>[
+        for (final raw in rawLines)
+          if (raw is Map<Object?, Object?>)
+            SellerReportLine(
+              id: _reqStr(raw, 'id'),
+              fingerprint: _optStr(raw, 'fingerprint'),
+              operation: _optStr(raw, 'operation'),
+              qtyMicro: _optStr(raw, 'qtyMicro'),
+              netForPay: _parseMoney(raw['netForPay'], 'line.netForPay'),
+              originLineId: _optStr(raw, 'originLineId'),
+              buyerSegment: _optStr(raw, 'buyerSegment'),
+              paymentStatus: _optStr(raw, 'paymentStatus'),
+              bankOrderDate: _optStr(raw, 'bankOrderDate'),
+            ),
+      ],
+    );
+  }
+}
+
+/// Live HTTP implementation of [WarehouseStocktakeDataSource] and
+/// [WarehouseStocktakeCountWriter] (`L52a` / `Z218` + `L58` / `Z224`).
+/// Mirrors `crates/aifina-api/src/routes/inventory.rs` and
+/// `crates/aifina-store-sqlite/src/adapters/stock_reconciliation_audit.rs`.
+final class HttpWarehouseStocktakeDataSource
+    implements WarehouseStocktakeDataSource, WarehouseStocktakeCountWriter {
+  const HttpWarehouseStocktakeDataSource(this._api);
+
+  final HttpPersonaTransport _api;
+
+  static WarehouseStocktakeRecord _parseRecord(
+    Map<Object?, Object?> raw, {
+    String permissionsVersion = '',
+  }) {
+    final comm = raw['commission'] is Map<Object?, Object?>
+        ? raw['commission']! as Map<Object?, Object?>
+        : const <Object?, Object?>{};
+    final revRaw = raw['revision'];
+    final quorumRaw = raw['quorum'];
+    return WarehouseStocktakeRecord(
+      stocktakeId: _reqStr(raw, 'stocktakeId'),
+      orgId: _reqStr(raw, 'orgId'),
+      status: _reqStr(raw, 'status'),
+      revision: revRaw is int ? revRaw : 1,
+      warehouseId: _optStr(raw, 'warehouseId'),
+      itemId: _optStr(raw, 'itemId'),
+      itemVariantId: _optStr(raw, 'itemVariantId'),
+      custody: _optStr(raw, 'custody'),
+      accountId: _optStr(comm, 'accountId'),
+      method: _optStr(comm, 'method'),
+      members: _strList(comm['members']),
+      quorum: quorumRaw is int ? quorumRaw : 0,
+      attestedMembers: _strList(raw['attestedMembers']),
+      quorumMet: raw['quorumMet'] == true,
+      bookQtyMicro: _reqStr(raw, 'bookQtyMicro'),
+      rawQtyMicro: raw['rawQtyMicro'] is String ? raw['rawQtyMicro']! as String : null,
+      adjustedQtyMicro:
+          raw['adjustedQtyMicro'] is String ? raw['adjustedQtyMicro']! as String : null,
+      varianceQtyMicro:
+          raw['varianceQtyMicro'] is String ? raw['varianceQtyMicro']! as String : null,
+      recorder: raw['recorder'] is String ? raw['recorder']! as String : null,
+      approverUserId:
+          raw['approverUserId'] is String ? raw['approverUserId']! as String : null,
+      postingEntryId:
+          raw['postingEntryId'] is String ? raw['postingEntryId']! as String : null,
+      previousStocktakeId: raw['previousStocktakeId'] is String
+          ? raw['previousStocktakeId']! as String
+          : null,
+      supersededByStocktakeId: raw['supersededByStocktakeId'] is String
+          ? raw['supersededByStocktakeId']! as String
+          : null,
+      returnReason: raw['returnReason'] is String ? raw['returnReason']! as String : null,
+      previousReturnReason: raw['previousReturnReason'] is String
+          ? raw['previousReturnReason']! as String
+          : null,
+      permissionsVersion: permissionsVersion,
+    );
+  }
+
+  static StocktakeFailure _mapError(Object err) {
+    if (err is ProblemDetails) {
+      return StocktakeFailure(
+        statusCode: err.status,
+        code: err.code,
+        message: err.detail,
+        traceId: err.traceId,
+        unknownOutcome: err.status == 0 || err.status == 504,
+      );
+    }
+    return const StocktakeFailure(
+      statusCode: 0,
+      code: 'network_drop',
+      message: 'Связь прервана после отправки команды.',
+      unknownOutcome: true,
+    );
+  }
+
+  @override
+  Future<List<WarehouseStocktakeRecord>> listStocktakes({
+    required String orgId,
+    String statusFilter = '',
+  }) async {
+    try {
+      final query = statusFilter.isEmpty
+          ? ''
+          : '?status=${Uri.encodeQueryComponent(statusFilter)}';
+      final body = await _api.request('inventory/stocktakes$query');
+      final respOrg = _optStr(body, 'orgId');
+      if (orgId.isNotEmpty && respOrg != orgId) {
+        throw const StocktakeFailure(
+          statusCode: 403,
+          code: 'aifina.auth.permission_denied',
+          message: 'Stocktake list belongs to a different organization.',
+        );
+      }
+      final pv = _optStr(body, 'permissionsVersion');
+      final rawItems = body['items'];
+      if (rawItems is! List<Object?>) {
+        throw const StocktakeFailure(
+          statusCode: 502,
+          code: 'aifina.client.invalid_response',
+          message: 'Stocktakes response is missing items array.',
+        );
+      }
+      return <WarehouseStocktakeRecord>[
+        for (final raw in rawItems)
+          if (raw is Map<Object?, Object?>) _parseRecord(raw, permissionsVersion: pv),
+      ];
+    } on StocktakeFailure {
+      rethrow;
+    } catch (err) {
+      throw _mapError(err);
+    }
+  }
+
+  @override
+  Future<WarehouseStocktakeRecord> getStocktake({
+    required String orgId,
+    required String stocktakeId,
+  }) async {
+    try {
+      final body = await _api.request(
+        'inventory/stocktakes/${Uri.encodeComponent(stocktakeId)}',
+      );
+      final rec = _parseRecord(body, permissionsVersion: _optStr(body, 'permissionsVersion'));
+      if (orgId.isNotEmpty && rec.orgId != orgId) {
+        throw const StocktakeFailure(
+          statusCode: 403,
+          code: 'aifina.auth.permission_denied',
+          message: 'Stocktake detail belongs to a different organization.',
+        );
+      }
+      return rec;
+    } on StocktakeFailure {
+      rethrow;
+    } catch (err) {
+      throw _mapError(err);
+    }
+  }
+
+  @override
+  Future<String> recordCount({
+    required String orgId,
+    required String stocktakeId,
+    required String rawQtyMicro,
+    required String idempotencyKey,
+  }) async {
+    try {
+      await _api.request(
+        'inventory/stocktakes/${Uri.encodeComponent(stocktakeId)}/record',
+        body: <String, Object?>{
+          'stocktakeId': stocktakeId,
+          'rawQtyMicro': rawQtyMicro,
+        },
+        key: idempotencyKey,
+      );
+      return stocktakeId;
+    } catch (err) {
+      throw _mapError(err);
+    }
+  }
+
+  @override
+  Future<String> approveStocktake({
+    required String orgId,
+    required String stocktakeId,
+    required String idempotencyKey,
+  }) async {
+    try {
+      await _api.request(
+        'inventory/stocktakes/${Uri.encodeComponent(stocktakeId)}/approve',
+        body: <String, Object?>{'stocktakeId': stocktakeId},
+        key: idempotencyKey,
+      );
+      return stocktakeId;
+    } catch (err) {
+      throw _mapError(err);
+    }
   }
 }

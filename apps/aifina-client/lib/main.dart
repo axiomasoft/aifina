@@ -36,7 +36,9 @@ import 'src/shell/org_admin_http_sources.dart';
 import 'src/shell/org_admin_plugins_view.dart';
 import 'src/shell/org_admin_studio_view.dart';
 import 'src/shell/role_views_http_sources.dart';
+import 'src/shell/warehouse_sellers_view.dart';
 import 'src/shell/warehouse_stock_view.dart';
+import 'src/shell/warehouse_stocktake_view.dart';
 import 'src/shell/hr_pii_cards_view.dart';
 import 'src/shell/owner_navigation_registry.dart';
 import 'src/shell/offline_help_catalog.dart';
@@ -172,6 +174,8 @@ final class BootstrappedAifinaClient {
     this.orgPluginsSource,
     this.orgStudioSource,
     this.warehouseStockSource,
+    this.warehouseSellersSource,
+    this.warehouseStocktakeSource,
     this.hrPiiSource,
     this.assetsStockSource,
     this.monthCloseSource,
@@ -201,6 +205,8 @@ final class BootstrappedAifinaClient {
   final OrgAdminPluginsDataSource? orgPluginsSource;
   final OrgAdminStudioDataSource? orgStudioSource;
   final WarehouseStockDataSource? warehouseStockSource;
+  final WarehouseSellersDataSource? warehouseSellersSource;
+  final WarehouseStocktakeDataSource? warehouseStocktakeSource;
   final HrPiiCardsDataSource? hrPiiSource;
   final AssetsStockExplainDataSource? assetsStockSource;
   final MonthCloseReadinessDataSource? monthCloseSource;
@@ -246,6 +252,10 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         HttpOrgAdminStudioDataSource(persona);
     final WarehouseStockDataSource warehouseStockSource =
         HttpWarehouseStockDataSource(persona);
+    final WarehouseSellersDataSource warehouseSellersSource =
+        HttpWarehouseSellersDataSource(persona);
+    final WarehouseStocktakeDataSource warehouseStocktakeSource =
+        HttpWarehouseStocktakeDataSource(persona);
     final HrPiiCardsDataSource hrPiiSource =
         HttpHrPiiCardsDataSource(persona);
     final AssetsStockExplainDataSource assetsStockSource =
@@ -278,6 +288,8 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         orgPluginsSource: orgPluginsSource,
         orgStudioSource: orgStudioSource,
         warehouseStockSource: warehouseStockSource,
+        warehouseSellersSource: warehouseSellersSource,
+        warehouseStocktakeSource: warehouseStocktakeSource,
         hrPiiSource: hrPiiSource,
         assetsStockSource: assetsStockSource,
         monthCloseSource: monthCloseSource,
@@ -303,6 +315,8 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         orgPluginsSource: orgPluginsSource,
         orgStudioSource: orgStudioSource,
         warehouseStockSource: warehouseStockSource,
+        warehouseSellersSource: warehouseSellersSource,
+        warehouseStocktakeSource: warehouseStocktakeSource,
         hrPiiSource: hrPiiSource,
         assetsStockSource: assetsStockSource,
         monthCloseSource: monthCloseSource,
@@ -379,6 +393,8 @@ final class AifinaApp extends StatefulWidget {
     this.orgPluginsSource,
     this.orgStudioSource,
     this.warehouseStockSource,
+    this.warehouseSellersSource,
+    this.warehouseStocktakeSource,
     this.hrPiiSource,
     this.assetsStockSource,
     this.monthCloseSource,
@@ -430,6 +446,8 @@ final class AifinaApp extends StatefulWidget {
   final OrgAdminPluginsDataSource? orgPluginsSource;
   final OrgAdminStudioDataSource? orgStudioSource;
   final WarehouseStockDataSource? warehouseStockSource;
+  final WarehouseSellersDataSource? warehouseSellersSource;
+  final WarehouseStocktakeDataSource? warehouseStocktakeSource;
   final HrPiiCardsDataSource? hrPiiSource;
   final AssetsStockExplainDataSource? assetsStockSource;
   final MonthCloseReadinessDataSource? monthCloseSource;
@@ -657,6 +675,14 @@ final class _AifinaAppState extends State<AifinaApp> {
           widget.warehouseStockSource ??
               activeSession.warehouseStockSource ??
               (api is HttpPersonaTransport ? HttpWarehouseStockDataSource(api) : null);
+      final WarehouseSellersDataSource? warehouseSellersSource =
+          widget.warehouseSellersSource ??
+              activeSession.warehouseSellersSource ??
+              (api is HttpPersonaTransport ? HttpWarehouseSellersDataSource(api) : null);
+      final WarehouseStocktakeDataSource? warehouseStocktakeSource =
+          widget.warehouseStocktakeSource ??
+              activeSession.warehouseStocktakeSource ??
+              (api is HttpPersonaTransport ? HttpWarehouseStocktakeDataSource(api) : null);
       final HrPiiCardsDataSource? hrPiiSource =
           widget.hrPiiSource ??
               activeSession.hrPiiSource ??
@@ -710,6 +736,8 @@ final class _AifinaAppState extends State<AifinaApp> {
                 orgPluginsSource: orgPluginsSource,
                 orgStudioSource: orgStudioSource,
                 warehouseStockSource: warehouseStockSource,
+                warehouseSellersSource: warehouseSellersSource,
+                warehouseStocktakeSource: warehouseStocktakeSource,
                 hrPiiSource: hrPiiSource,
                 assetsStockSource: assetsStockSource,
                 monthCloseSource: monthCloseSource,

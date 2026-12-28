@@ -70,7 +70,9 @@ import 'org_admin_studio_view.dart';
 import 'owner_navigation.dart';
 import 'assets_stock_explain_view.dart';
 import 'role_views_http_sources.dart';
+import 'warehouse_sellers_view.dart';
 import 'warehouse_stock_view.dart';
+import 'warehouse_stocktake_view.dart';
 import 'hr_orders_view.dart';
 import 'hr_timesheets_controller.dart';
 import 'hr_timesheets_view.dart';
@@ -589,6 +591,10 @@ class AfDualPersonaShell extends StatefulWidget {
     this.auditorRegistersSource,
     this.auditorHistorySource,
     this.warehouseStockSource,
+    this.warehouseSellersSource,
+    this.warehouseStocktakeSource,
+    this.warehouseCanRecordStocktake,
+    this.warehouseCanApproveStocktake,
     this.assetsStockSource,
     this.hrOrdersSource,
     this.hrTimesheetsSource,
@@ -716,6 +722,10 @@ class AfDualPersonaShell extends StatefulWidget {
   final ExternalAuditorRegistersDataSource? auditorRegistersSource;
   final ExternalAuditorHistoryDataSource? auditorHistorySource;
   final WarehouseStockDataSource? warehouseStockSource;
+  final WarehouseSellersDataSource? warehouseSellersSource;
+  final WarehouseStocktakeDataSource? warehouseStocktakeSource;
+  final bool? warehouseCanRecordStocktake;
+  final bool? warehouseCanApproveStocktake;
   final AssetsStockExplainDataSource? assetsStockSource;
   final HrOrdersDataSource? hrOrdersSource;
   final HrTimesheetsDataSource? hrTimesheetsSource;
@@ -856,6 +866,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final Map<String, FocusNode> _auditorRegRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _auditorHistRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _warehouseStockRowFocusNodes = <String, FocusNode>{};
+  final Map<String, FocusNode> _warehouseSellerRowFocusNodes = <String, FocusNode>{};
+  final Map<String, FocusNode> _warehouseStocktakeRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _hrOrderRowFocusNodes = <String, FocusNode>{};
   final FocusNode _hrNewOrderFocus = FocusNode(debugLabel: 'hr_new_order');
   final TextEditingController _hrOrderDateController = TextEditingController();
@@ -956,6 +968,18 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final ExternalAuditorHistoryController _auditorHistoryController =
       ExternalAuditorHistoryController();
   final WarehouseStockController _warehouseStockController = WarehouseStockController();
+  final WarehouseSellersController _warehouseSellersController = WarehouseSellersController();
+  final WarehouseStocktakeController _warehouseStocktakeController = WarehouseStocktakeController();
+  bool _lastStocktakeCanGoBack = false;
+
+  void _onStocktakeChanged() {
+    final canBack =
+        _warehouseStocktakeController.hasDetailOpen || _warehouseStocktakeController.historyOpen;
+    if (canBack != _lastStocktakeCanGoBack && mounted) {
+      _lastStocktakeCanGoBack = canBack;
+      setState(() {});
+    }
+  }
   final AssetsStockExplainController _assetsStockController = AssetsStockExplainController();
   final HrOrdersController _hrOrdersController = HrOrdersController();
   final HrTimesheetsController _hrTimesheetsController = HrTimesheetsController();
@@ -1819,6 +1843,17 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       node.dispose();
     }
     _warehouseStockRowFocusNodes.clear();
+    for (final node in _warehouseSellerRowFocusNodes.values) {
+      node.dispose();
+    }
+    _warehouseSellerRowFocusNodes.clear();
+    for (final node in _warehouseStocktakeRowFocusNodes.values) {
+      node.dispose();
+    }
+    _warehouseStocktakeRowFocusNodes.clear();
+    _warehouseStocktakeController.removeListener(_onStocktakeChanged);
+    _warehouseSellersController.dispose();
+    _warehouseStocktakeController.dispose();
     for (final node in _hrOrderRowFocusNodes.values) {
       node.dispose();
     }
@@ -2861,6 +2896,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       warehouseId: widget.warehouseId,
       permissionsVersion: '',
     );
+    _warehouseSellersController.clearOnContextChange(
+      orgId: widget.orgId ?? '',
+      permissionsVersion: '',
+    );
+    _warehouseStocktakeController.clearOnContextChange(
+      orgId: widget.orgId ?? '',
+      permissionsVersion: '',
+    );
     _assetsStockController.clearOnContextChange(
       orgId: widget.orgId ?? '',
       directionId: widget.directionId,
@@ -3251,6 +3294,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    _warehouseStocktakeController.addListener(_onStocktakeChanged);
     _chiefSession.onBackAvailabilityChanged = (value) {
       if (mounted && _chiefCanGoBack.value != value) {
         _chiefCanGoBack.value = value;
@@ -3324,6 +3368,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           warehouseId: widget.warehouseId,
           permissionsVersion: _permissionsVersion,
         );
+        _warehouseSellersController.clearOnContextChange(
+          orgId: widget.orgId ?? '',
+          permissionsVersion: _permissionsVersion,
+        );
+        _warehouseStocktakeController.clearOnContextChange(
+          orgId: widget.orgId ?? '',
+          permissionsVersion: _permissionsVersion,
+        );
         _assetsStockController.clearOnContextChange(
           orgId: widget.orgId ?? '',
           directionId: widget.directionId,
@@ -3333,6 +3385,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       });
       if (active == 'warehouse_marketplace' && section == 'stock') {
         _loadWarehouseStock();
+      } else if (active == 'warehouse_marketplace' && section == 'sellers') {
+        _loadWarehouseSellers();
+      } else if (active == 'warehouse_marketplace' && section == 'stocktakes') {
+        _loadWarehouseStocktakes();
       } else if (active == 'chief_accountant' && section == 'assets_stock') {
         _loadAssetsStock();
       }
@@ -5596,6 +5652,20 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         }
         // Check route-level revocations regardless of the normalized current section
         // (rail.first may shadow the revoked route inside the if/else chain above).
+        if (active == 'warehouse_marketplace') {
+          if (!rail.contains('sellers')) {
+            if (section == 'sellers') section = '';
+            _warehouseSellersController.clearOnRevocation();
+          } else if (section == 'sellers') {
+            _loadWarehouseSellers();
+          }
+          if (!rail.contains('stocktakes')) {
+            if (section == 'stocktakes') section = '';
+            _warehouseStocktakeController.clearOnRevocation();
+          } else if (section == 'stocktakes') {
+            _loadWarehouseStocktakes();
+          }
+        }
         if (active == 'cfo') {
           if (!rail.contains('mgmt_pnl')) {
             if (section == 'mgmt_pnl') section = '';
@@ -5882,6 +5952,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               _loadAuditorHistory();
             } else if (active == 'warehouse_marketplace' && name == 'stock') {
               _loadWarehouseStock();
+            } else if (active == 'warehouse_marketplace' && name == 'sellers') {
+              _loadWarehouseSellers();
+            } else if (active == 'warehouse_marketplace' && name == 'stocktakes') {
+              _loadWarehouseStocktakes();
             } else if (active == 'chief_accountant' && name == 'assets_stock') {
               _loadAssetsStock();
             } else if (active == 'hr_payroll' && name == 'hr_orders' && rail.contains('hr_orders')) {
@@ -7247,6 +7321,71 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     final lotId = _warehouseStockController.selectedLotId;
     final rowNode = lotId.isNotEmpty ? _warehouseStockRowFocusNodes[lotId] : null;
     setState(() => _warehouseStockController.closeMoves());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _restoreFocusNode(rowNode, fallback: contentFocus);
+    });
+  }
+
+  FocusNode _warehouseSellerRowFocus(String aggregateId) =>
+      _warehouseSellerRowFocusNodes.putIfAbsent(
+        aggregateId,
+        () => FocusNode(debugLabel: 'warehouse_seller_$aggregateId'),
+      );
+
+  void _loadWarehouseSellers({bool loadMore = false, String cabinetId = ''}) {
+    if (active != 'warehouse_marketplace' || _isProtectedViewClosed) return;
+    unawaited(
+      _warehouseSellersController.loadReports(
+        widget.warehouseSellersSource,
+        orgId: widget.orgId ?? '',
+        permissionsVersion: _permissionsVersion,
+        cabinetId: cabinetId,
+        loadMore: loadMore,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  void _closeWarehouseSellerDetail() {
+    final aggId = _warehouseSellersController.selectedAggregateId;
+    final rowNode = aggId.isNotEmpty ? _warehouseSellerRowFocusNodes[aggId] : null;
+    _warehouseSellersController.closeDetail(
+      onChanged: () {
+        if (mounted) setState(() {});
+      },
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _restoreFocusNode(rowNode, fallback: contentFocus);
+    });
+  }
+
+  FocusNode _warehouseStocktakeRowFocus(String stocktakeId) =>
+      _warehouseStocktakeRowFocusNodes.putIfAbsent(
+        stocktakeId,
+        () => FocusNode(debugLabel: 'warehouse_stocktake_$stocktakeId'),
+      );
+
+  void _loadWarehouseStocktakes() {
+    if (active != 'warehouse_marketplace' || _isProtectedViewClosed) return;
+    unawaited(
+      _warehouseStocktakeController.load(
+        orgId: widget.orgId ?? '',
+        source: widget.warehouseStocktakeSource,
+        permissionsVersion: _permissionsVersion,
+        canRecordOverride:
+            widget.warehouseCanRecordStocktake ?? (active == 'warehouse_marketplace'),
+        canApproveOverride:
+            widget.warehouseCanApproveStocktake ?? (active == 'chief_accountant'),
+      ),
+    );
+  }
+
+  void _closeWarehouseStocktakeDetail() {
+    final sid = _warehouseStocktakeController.selected?.stocktakeId ?? '';
+    final rowNode = sid.isNotEmpty ? _warehouseStocktakeRowFocusNodes[sid] : null;
+    _warehouseStocktakeController.closeDetail();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _restoreFocusNode(rowNode, fallback: contentFocus);
     });
@@ -9296,6 +9435,47 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       });
     },
     onSelectMovementsPeriod: () => _loadWarehouseStock(),
+    stocktakeController: _warehouseStocktakeController,
+    onStartNewStocktake: _loadWarehouseStocktakes,
+    onCloseStocktakeDetail: _closeWarehouseStocktakeDetail,
+    stocktakeRowFocusFor: _warehouseStocktakeRowFocus,
+    sellersController: _warehouseSellersController,
+    onReloadSellers: () => _loadWarehouseSellers(),
+    onLoadMoreSellers: () => _loadWarehouseSellers(
+      loadMore: true,
+      cabinetId: _warehouseSellersController.selectedCabinetId,
+    ),
+    onSelectSellerCabinet: () => _loadWarehouseSellers(),
+    onCompareSellerReport: (item) {
+      unawaited(
+        _warehouseSellersController.selectReport(
+          widget.warehouseSellersSource,
+          item: item,
+          orgId: widget.orgId ?? '',
+          permissionsVersion: _permissionsVersion,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+    },
+    onCloseSellerDetail: _closeWarehouseSellerDetail,
+    onOpenSellerReturnBasis: (line) {
+      _warehouseSellersController.openReturnBasis(
+        line,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      );
+    },
+    onCloseSellerReturnBasis: () {
+      _warehouseSellersController.closeReturnBasis(
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      );
+    },
+    sellerRowFocusFor: _warehouseSellerRowFocus,
   );
 
   FocusNode _auditorDocRowFocus(String key) =>
@@ -11429,6 +11609,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                 (active == 'warehouse_marketplace' &&
                     _warehouseStockController.hasMovesOpen &&
                     !_isProtectedViewClosed) ||
+                (active == 'warehouse_marketplace' &&
+                    section == 'sellers' &&
+                    _warehouseSellersController.hasDetailOpen &&
+                    !_isProtectedViewClosed) ||
+                (active == 'warehouse_marketplace' &&
+                    section == 'stocktakes' &&
+                    _warehouseStocktakeController.hasDetailOpen &&
+                    !_isProtectedViewClosed) ||
                 (active == 'hr_payroll' &&
                     section == 'hr_orders' &&
                     rail.contains('hr_orders') &&
@@ -11515,6 +11703,28 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                     _warehouseStockController.hasMovesOpen &&
                     !_isProtectedViewClosed) {
                   _closeWarehouseMoves();
+                } else if (active == 'warehouse_marketplace' &&
+                    section == 'sellers' &&
+                    _warehouseSellersController.hasDetailOpen &&
+                    !_isProtectedViewClosed) {
+                  if (_warehouseSellersController.hasBasisOpen) {
+                    _warehouseSellersController.closeReturnBasis(
+                      onChanged: () {
+                        if (mounted) setState(() {});
+                      },
+                    );
+                  } else {
+                    _closeWarehouseSellerDetail();
+                  }
+                } else if (active == 'warehouse_marketplace' &&
+                    section == 'stocktakes' &&
+                    _warehouseStocktakeController.hasDetailOpen &&
+                    !_isProtectedViewClosed) {
+                  if (_warehouseStocktakeController.historyOpen) {
+                    _warehouseStocktakeController.closeCommissionHistory();
+                  } else {
+                    _closeWarehouseStocktakeDetail();
+                  }
                 } else if (active == 'hr_payroll' &&
                     section == 'hr_orders' &&
                     rail.contains('hr_orders') &&

@@ -1,22 +1,33 @@
-/// Stocktake queue and reconciliation view for `warehouse_marketplace` and `chief_accountant`.
+/// Stocktake queue, `enter_count` entry, commission history, and reconciliation view.
 ///
-/// Covers `L58` (`Z224`, `aifina.warehouse_marketplace.stocktakes`).
+/// Covers:
+/// - `L52a` (`Z218`, `aifina.warehouse_marketplace.stocktakes` + `enter_count`)
+/// - `L58` (`Z224`, multi-member SOD-07 writeoff approval and V1 -> RETURNED -> V2 lineage)
 /// - Requires an explicitly injected [WarehouseStocktakeDataSource]; otherwise stays fail-closed.
 /// - Quantities stay canonical decimal strings (zero `double`/`num`).
-/// - Pending/unknown-outcome state lives inside [WarehouseStocktakeController], outside the widget tree.
+/// - Pending/unknown-outcome state and count draft live inside [WarehouseStocktakeController],
+///   outside the widget tree, so resize/panel close never loses them.
 /// - Zero automatic retry of mutations on unknown outcome.
 library;
 
 import 'package:aifina_ui/aifina_ui.dart';
 
 const String kWarehouseStocktakesScreenId = 'aifina.warehouse_marketplace.stocktakes';
+const String kWarehouseStocktakesEnterCountActionId = 'enter_count';
 const String kWarehouseStocktakesUnconfiguredMsg =
     'Источник инвентаризации не подключён. Очередь закрыта до подтверждения источника.';
 const String kWarehouseStocktakesForbiddenMsg =
     'Доступ к инвентаризации закрыт или отозван. Данные очищены.';
 const String kWarehouseStocktakesEmptyMsg = 'Очередь пересчётов пуста.';
+const String kWarehouseStocktakesEmptyActionLabel = 'Выбрать склад и начать пересчёт';
 const String kWarehouseStocktakesUnknownMsg =
     'Ответ потерян после отправки. Повторите чтение статуса или явно повторите команду с тем же ключом.';
+const String kWarehouseStocktakesReturnNote =
+    'Возврат не списывает товар. Исправленная версия с основанием требует нового подтверждения.';
+const String kWarehouseStocktakesInvalidQtyMsg =
+    'Факт должен быть целым неотрицательным числом микроединиц (без дробной части).';
+
+final _kNonNegIntRe = RegExp(r'^(?:0|[1-9][0-9]{0,24})$');
 
 enum WarehouseStocktakeStatus {
   idle,
@@ -55,6 +66,7 @@ final class WarehouseStocktakeRecord {
     this.supersededByStocktakeId,
     this.returnReason,
     this.previousReturnReason,
+    this.permissionsVersion = '',
   });
 
   final String stocktakeId;
@@ -82,6 +94,27 @@ final class WarehouseStocktakeRecord {
   final String? supersededByStocktakeId;
   final String? returnReason;
   final String? previousReturnReason;
+  final String permissionsVersion;
+
+  /// Human-readable shortage magnitude (`BigInt`, zero `double`/`num`), if variance < 0.
+  String? get shortageQtyMicro {
+    final v = varianceQtyMicro;
+    if (v == null || v.isEmpty) return null;
+    final parsed = BigInt.tryParse(v);
+    if (parsed == null || parsed >= BigInt.zero) return null;
+    return (-parsed).toString();
+  }
+
+  /// Expected next decision label for the current lifecycle status.
+  String get expectedDecisionLabel {
+    if (status == 'CLOSED') return 'Списание утверждено';
+    if (status == 'RETURNED') return kWarehouseStocktakesReturnNote;
+    if (rawQtyMicro == null) return 'Ожидается внесение факта (inventory.stocktake.record)';
+    if (shortageQtyMicro != null) {
+      return 'Ожидает решения главбуха (inventory.stocktake.approve_writeoff)';
+    }
+    return 'Расхождений к списанию нет';
+  }
 }
 
 final class StocktakePendingAction {
@@ -89,11 +122,13 @@ final class StocktakePendingAction {
     required this.action,
     required this.stocktakeId,
     required this.idempotencyKey,
+    this.rawQtyMicro,
   });
 
   final String action;
   final String stocktakeId;
   final String idempotencyKey;
+  final String? rawQtyMicro;
 }
 
 final class StocktakeFailure {
@@ -102,12 +137,14 @@ final class StocktakeFailure {
     required this.code,
     required this.message,
     this.unknownOutcome = false,
+    this.traceId = '',
   });
 
   final int statusCode;
   final String code;
   final String message;
   final bool unknownOutcome;
+  final String traceId;
 }
 
 abstract interface class WarehouseStocktakeDataSource {
@@ -128,6 +165,16 @@ abstract interface class WarehouseStocktakeDataSource {
   });
 }
 
+/// Optional write extension for `L52a` (`enter_count` -> `inventory.stocktake.record`).
+abstract interface class WarehouseStocktakeCountWriter {
+  Future<String> recordCount({
+    required String orgId,
+    required String stocktakeId,
+    required String rawQtyMicro,
+    required String idempotencyKey,
+  });
+}
+
 final class WarehouseStocktakeController extends ChangeNotifier {
   WarehouseStocktakeController({
     this.dataSource,
@@ -135,31 +182,97 @@ final class WarehouseStocktakeController extends ChangeNotifier {
     this.canApprove = false,
   });
 
-  final WarehouseStocktakeDataSource? dataSource;
-  final bool canRecord;
-  final bool canApprove;
+  WarehouseStocktakeDataSource? dataSource;
+  bool canRecord;
+  bool canApprove;
 
   WarehouseStocktakeStatus status = WarehouseStocktakeStatus.idle;
   List<WarehouseStocktakeRecord> items = const [];
   WarehouseStocktakeRecord? selected;
   StocktakePendingAction? pendingAction;
+  String draftRawQtyMicro = '';
+  bool historyOpen = false;
   String errorMessage = '';
   String noticeMessage = '';
+  String supportRef = '';
   String activeOrgId = '';
+  String activePermissionsVersion = '';
   int _seq = 0;
+  int _contextEpoch = 0;
 
-  void clearOnRevocation({String message = kWarehouseStocktakesForbiddenMsg}) {
+  bool get hasDetailOpen => selected != null;
+
+  void clearOnContextChange({
+    required String orgId,
+    required String permissionsVersion,
+  }) {
+    _contextEpoch++;
+    _seq++;
+    activeOrgId = orgId;
+    activePermissionsVersion = permissionsVersion;
+    items = const [];
+    selected = null;
+    pendingAction = null;
+    draftRawQtyMicro = '';
+    historyOpen = false;
+    status = WarehouseStocktakeStatus.idle;
+    errorMessage = '';
+    noticeMessage = '';
+    supportRef = '';
+    notifyListeners();
+  }
+
+  void clearOnRevocation({
+    String message = kWarehouseStocktakesForbiddenMsg,
+    String traceId = '',
+  }) {
+    _contextEpoch++;
     _seq++;
     items = const [];
     selected = null;
     pendingAction = null;
+    draftRawQtyMicro = '';
+    historyOpen = false;
     status = WarehouseStocktakeStatus.forbidden;
     errorMessage = message;
     noticeMessage = '';
+    supportRef = traceId;
     notifyListeners();
   }
 
-  Future<void> load({required String orgId, String statusFilter = ''}) async {
+  void updateDraftRawQtyMicro(String value) {
+    draftRawQtyMicro = value;
+  }
+
+  void openCommissionHistory() {
+    if (selected == null) return;
+    historyOpen = true;
+    notifyListeners();
+  }
+
+  void closeCommissionHistory() {
+    historyOpen = false;
+    notifyListeners();
+  }
+
+  void closeDetail() {
+    _seq++;
+    selected = null;
+    historyOpen = false;
+    notifyListeners();
+  }
+
+  Future<void> load({
+    required String orgId,
+    String statusFilter = '',
+    WarehouseStocktakeDataSource? source,
+    String permissionsVersion = '',
+    bool? canRecordOverride,
+    bool? canApproveOverride,
+  }) async {
+    if (source != null) dataSource = source;
+    if (canRecordOverride != null) canRecord = canRecordOverride;
+    if (canApproveOverride != null) canApprove = canApproveOverride;
     final src = dataSource;
     if (src == null) {
       status = WarehouseStocktakeStatus.unconfigured;
@@ -167,6 +280,19 @@ final class WarehouseStocktakeController extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    if (activeOrgId.isNotEmpty &&
+        (activeOrgId != orgId ||
+            (activePermissionsVersion.isNotEmpty &&
+                permissionsVersion.isNotEmpty &&
+                activePermissionsVersion != permissionsVersion))) {
+      clearOnContextChange(
+        orgId: orgId,
+        permissionsVersion: permissionsVersion,
+      );
+    } else if (permissionsVersion.isNotEmpty) {
+      activePermissionsVersion = permissionsVersion;
+    }
+    final epoch = _contextEpoch;
     final reqSeq = ++_seq;
     activeOrgId = orgId;
     status = WarehouseStocktakeStatus.loading;
@@ -174,8 +300,17 @@ final class WarehouseStocktakeController extends ChangeNotifier {
     notifyListeners();
     try {
       final rows = await src.listStocktakes(orgId: orgId, statusFilter: statusFilter);
-      if (reqSeq != _seq || activeOrgId != orgId) return;
+      if (epoch != _contextEpoch || reqSeq != _seq || activeOrgId != orgId) return;
       if (rows.any((r) => r.orgId != orgId)) {
+        clearOnRevocation();
+        return;
+      }
+      if (activePermissionsVersion.isNotEmpty &&
+          rows.any(
+            (r) =>
+                r.permissionsVersion.isNotEmpty &&
+                r.permissionsVersion != activePermissionsVersion,
+          )) {
         clearOnRevocation();
         return;
       }
@@ -189,12 +324,13 @@ final class WarehouseStocktakeController extends ChangeNotifier {
       }
       notifyListeners();
     } on StocktakeFailure catch (err) {
-      if (reqSeq != _seq || activeOrgId != orgId) return;
+      if (epoch != _contextEpoch || reqSeq != _seq || activeOrgId != orgId) return;
       if (err.statusCode == 401 || err.statusCode == 403) {
-        clearOnRevocation(message: err.message);
+        clearOnRevocation(message: err.message, traceId: err.traceId);
       } else {
         status = WarehouseStocktakeStatus.error;
         errorMessage = err.message;
+        supportRef = err.traceId;
         notifyListeners();
       }
     }
@@ -203,25 +339,96 @@ final class WarehouseStocktakeController extends ChangeNotifier {
   Future<void> selectSheet(String stocktakeId) async {
     final src = dataSource;
     if (src == null) return;
+    final epoch = _contextEpoch;
     final reqSeq = ++_seq;
     final orgId = activeOrgId;
     try {
       final rec = await src.getStocktake(orgId: orgId, stocktakeId: stocktakeId);
-      if (reqSeq != _seq || activeOrgId != orgId) return;
+      if (epoch != _contextEpoch || reqSeq != _seq || activeOrgId != orgId) return;
       if (rec.orgId != orgId) {
         clearOnRevocation();
         return;
       }
+      if (activePermissionsVersion.isNotEmpty &&
+          rec.permissionsVersion.isNotEmpty &&
+          rec.permissionsVersion != activePermissionsVersion) {
+        clearOnRevocation();
+        return;
+      }
       selected = rec;
+      historyOpen = false;
+      if (rec.rawQtyMicro != null &&
+          pendingAction?.action == 'record_count' &&
+          pendingAction?.stocktakeId == stocktakeId) {
+        pendingAction = null;
+      }
       notifyListeners();
     } on StocktakeFailure catch (err) {
-      if (reqSeq != _seq || activeOrgId != orgId) return;
+      if (epoch != _contextEpoch || reqSeq != _seq || activeOrgId != orgId) return;
       if (err.statusCode == 401 || err.statusCode == 403) {
-        clearOnRevocation(message: err.message);
+        clearOnRevocation(message: err.message, traceId: err.traceId);
       } else {
         errorMessage = err.message;
+        supportRef = err.traceId;
         notifyListeners();
       }
+    }
+  }
+
+  Future<void> recordCount({
+    required String stocktakeId,
+    required String rawQtyMicro,
+    required String idempotencyKey,
+  }) async {
+    final src = dataSource;
+    if (src == null || !canRecord) return;
+    if (src is! WarehouseStocktakeCountWriter) {
+      errorMessage = 'Источник не поддерживает запись факта пересчёта.';
+      notifyListeners();
+      return;
+    }
+    final writer = src as WarehouseStocktakeCountWriter;
+    final trimmed = rawQtyMicro.trim();
+    if (!_kNonNegIntRe.hasMatch(trimmed)) {
+      errorMessage = kWarehouseStocktakesInvalidQtyMsg;
+      notifyListeners();
+      return;
+    }
+    final epoch = _contextEpoch;
+    final orgId = activeOrgId;
+    draftRawQtyMicro = trimmed;
+    errorMessage = '';
+    noticeMessage = '';
+    try {
+      await writer.recordCount(
+        orgId: orgId,
+        stocktakeId: stocktakeId,
+        rawQtyMicro: trimmed,
+        idempotencyKey: idempotencyKey,
+      );
+      if (epoch != _contextEpoch || activeOrgId != orgId) return;
+      pendingAction = null;
+      draftRawQtyMicro = '';
+      noticeMessage = 'Факт пересчёта сохранён. Ожидается проверка комиссии и главбуха.';
+      await load(orgId: orgId);
+      await selectSheet(stocktakeId);
+    } on StocktakeFailure catch (err) {
+      if (epoch != _contextEpoch || activeOrgId != orgId) return;
+      if (err.unknownOutcome) {
+        pendingAction = StocktakePendingAction(
+          action: 'record_count',
+          stocktakeId: stocktakeId,
+          idempotencyKey: idempotencyKey,
+          rawQtyMicro: trimmed,
+        );
+      } else if ((err.statusCode == 401 || err.statusCode == 403) &&
+          err.code != 'aifina.auth.sod_conflict') {
+        clearOnRevocation(message: err.message, traceId: err.traceId);
+        return;
+      }
+      errorMessage = err.message;
+      supportRef = err.traceId;
+      notifyListeners();
     }
   }
 
@@ -231,6 +438,7 @@ final class WarehouseStocktakeController extends ChangeNotifier {
   }) async {
     final src = dataSource;
     if (src == null || !canApprove) return;
+    final epoch = _contextEpoch;
     final orgId = activeOrgId;
     errorMessage = '';
     noticeMessage = '';
@@ -240,11 +448,13 @@ final class WarehouseStocktakeController extends ChangeNotifier {
         stocktakeId: stocktakeId,
         idempotencyKey: idempotencyKey,
       );
+      if (epoch != _contextEpoch || activeOrgId != orgId) return;
       pendingAction = null;
       noticeMessage = 'Списание подтверждено.';
       await load(orgId: orgId);
       await selectSheet(stocktakeId);
     } on StocktakeFailure catch (err) {
+      if (epoch != _contextEpoch || activeOrgId != orgId) return;
       if (err.unknownOutcome) {
         pendingAction = StocktakePendingAction(
           action: 'approve',
@@ -253,10 +463,11 @@ final class WarehouseStocktakeController extends ChangeNotifier {
         );
       } else if ((err.statusCode == 401 || err.statusCode == 403) &&
           err.code != 'aifina.auth.sod_conflict') {
-        clearOnRevocation(message: err.message);
+        clearOnRevocation(message: err.message, traceId: err.traceId);
         return;
       }
       errorMessage = err.message;
+      supportRef = err.traceId;
       notifyListeners();
     }
   }
@@ -272,10 +483,16 @@ class WarehouseStocktakeView extends StatelessWidget {
     super.key,
     required this.controller,
     required this.onOpenStockSection,
+    this.onStartNewStocktake,
+    this.onCloseDetail,
+    this.rowFocusFor,
   });
 
   final WarehouseStocktakeController controller;
   final VoidCallback onOpenStockSection;
+  final VoidCallback? onStartNewStocktake;
+  final VoidCallback? onCloseDetail;
+  final FocusNode Function(String stocktakeId)? rowFocusFor;
 
   @override
   Widget build(BuildContext context) {
@@ -284,8 +501,14 @@ class WarehouseStocktakeView extends StatelessWidget {
       builder: (context, _) {
         final children = <Widget>[
           const Text(
-            'Инвентаризация',
+            'Инвентаризация · Внести факт',
             key: ValueKey('warehouse_stocktakes_heading'),
+            softWrap: true,
+          ),
+          Text(
+            'Допуск: inventory.stocktake.record — ${controller.canRecord ? 'да' : 'нет'}'
+            ' · inventory.stocktake.approve_writeoff — ${controller.canApprove ? 'да' : 'нет'}',
+            key: const ValueKey('warehouse_stocktakes_abilities'),
             softWrap: true,
           ),
         ];
@@ -308,10 +531,16 @@ class WarehouseStocktakeView extends StatelessWidget {
                   ),
                   AfButton(
                     key: const ValueKey('warehouse_stocktake_retry_btn'),
-                    onPressed: () => controller.approve(
-                      stocktakeId: pending.stocktakeId,
-                      idempotencyKey: pending.idempotencyKey,
-                    ),
+                    onPressed: () => pending.action == 'record_count'
+                        ? controller.recordCount(
+                            stocktakeId: pending.stocktakeId,
+                            rawQtyMicro: pending.rawQtyMicro ?? controller.draftRawQtyMicro,
+                            idempotencyKey: pending.idempotencyKey,
+                          )
+                        : controller.approve(
+                            stocktakeId: pending.stocktakeId,
+                            idempotencyKey: pending.idempotencyKey,
+                          ),
                     child: const Text('Повторить с тем же ключом'),
                   ),
                 ],
@@ -330,20 +559,40 @@ class WarehouseStocktakeView extends StatelessWidget {
           );
         } else if (controller.status == WarehouseStocktakeStatus.forbidden) {
           children.add(
-            Text(
-              controller.errorMessage.isEmpty
-                  ? kWarehouseStocktakesForbiddenMsg
-                  : controller.errorMessage,
+            AfCard(
               key: const ValueKey('warehouse_stocktakes_forbidden'),
-              softWrap: true,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 4,
+                children: [
+                  Text(
+                    controller.errorMessage.isEmpty
+                        ? kWarehouseStocktakesForbiddenMsg
+                        : controller.errorMessage,
+                    softWrap: true,
+                  ),
+                  if (controller.supportRef.isNotEmpty)
+                    Text('Код обращения · ${controller.supportRef}', softWrap: true),
+                ],
+              ),
             ),
           );
         } else if (controller.status == WarehouseStocktakeStatus.empty) {
           children.add(
-            const Text(
-              kWarehouseStocktakesEmptyMsg,
-              key: ValueKey('warehouse_stocktakes_empty'),
-              softWrap: true,
+            AfCard(
+              key: const ValueKey('warehouse_stocktakes_empty'),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 6,
+                children: [
+                  const Text(kWarehouseStocktakesEmptyMsg, softWrap: true),
+                  AfButton(
+                    key: const ValueKey('warehouse_stocktake_start_btn'),
+                    onPressed: controller.canRecord ? onStartNewStocktake : null,
+                    child: const Text(kWarehouseStocktakesEmptyActionLabel),
+                  ),
+                ],
+              ),
             ),
           );
         } else {
@@ -356,10 +605,20 @@ class WarehouseStocktakeView extends StatelessWidget {
               ),
             );
           }
+          if (controller.noticeMessage.isNotEmpty) {
+            children.add(
+              Text(
+                controller.noticeMessage,
+                key: const ValueKey('warehouse_stocktakes_notice'),
+                softWrap: true,
+              ),
+            );
+          }
           for (final item in controller.items) {
             children.add(
               AfButton(
                 key: ValueKey('warehouse_stocktake_row_${item.stocktakeId}'),
+                focusNode: rowFocusFor?.call(item.stocktakeId),
                 onPressed: () => controller.selectSheet(item.stocktakeId),
                 child: Text(
                   '${item.stocktakeId} · V${item.revision} · ${item.status} · '
@@ -371,6 +630,7 @@ class WarehouseStocktakeView extends StatelessWidget {
           }
           final sel = controller.selected;
           if (sel != null) {
+            final shortage = sel.shortageQtyMicro;
             children.add(
               AfCard(
                 key: ValueKey('warehouse_stocktake_detail_${sel.stocktakeId}'),
@@ -378,8 +638,39 @@ class WarehouseStocktakeView extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   spacing: 4,
                   children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        Text('Версия: V${sel.revision} · ${sel.status}', softWrap: true),
+                        AfButton(
+                          key: const ValueKey('warehouse_stocktake_history_btn'),
+                          onPressed: controller.openCommissionHistory,
+                          child: const Text('История комиссии'),
+                        ),
+                        if (onCloseDetail != null)
+                          AfButton(
+                            key: const ValueKey('warehouse_stocktake_close_detail_btn'),
+                            onPressed: onCloseDetail,
+                            child: const Text('Закрыть пересчёт'),
+                          ),
+                      ],
+                    ),
                     Text('Склад: ${sel.warehouseId}', softWrap: true),
                     Text('Метод: ${sel.method} · Счёт: ${sel.accountId}', softWrap: true),
+                    Text('Учёт: ${sel.bookQtyMicro} микроед.', softWrap: true),
+                    Text('Факт: ${sel.rawQtyMicro ?? "—"} микроед.', softWrap: true),
+                    if (shortage != null)
+                      Text(
+                        'Недостача: $shortage микроед.',
+                        key: const ValueKey('warehouse_stocktake_shortage'),
+                        softWrap: true,
+                      ),
+                    Text(
+                      sel.expectedDecisionLabel,
+                      key: const ValueKey('warehouse_stocktake_expected_decision'),
+                      softWrap: true,
+                    ),
                     Text('Комиссия: ${sel.members.join(", ")}', softWrap: true),
                     Text('Автор: ${sel.recorder ?? "—"}', softWrap: true),
                     Text('Утвердил: ${sel.approverUserId ?? "—"}', softWrap: true),
@@ -388,6 +679,32 @@ class WarehouseStocktakeView extends StatelessWidget {
                       'Причина возврата: ${sel.returnReason ?? sel.previousReturnReason ?? "—"}',
                       softWrap: true,
                     ),
+                    if (sel.supersededByStocktakeId != null)
+                      Text(
+                        'Заменена версией ${sel.supersededByStocktakeId}. Требуется новое подтверждение.',
+                        key: const ValueKey('warehouse_stocktake_superseded_note'),
+                        softWrap: true,
+                      ),
+                    if (controller.canRecord &&
+                        sel.status == 'OPEN' &&
+                        sel.rawQtyMicro == null &&
+                        sel.supersededByStocktakeId == null) ...[
+                      AfTextField(
+                        key: const ValueKey('warehouse_stocktake_raw_qty_field'),
+                        label: 'Факт (микроед.)',
+                        initialValue: controller.draftRawQtyMicro,
+                        onChanged: controller.updateDraftRawQtyMicro,
+                      ),
+                      AfButton(
+                        key: const ValueKey('warehouse_stocktake_enter_count_btn'),
+                        onPressed: () => controller.recordCount(
+                          stocktakeId: sel.stocktakeId,
+                          rawQtyMicro: controller.draftRawQtyMicro,
+                          idempotencyKey: 'record_${sel.stocktakeId}_v${sel.revision}',
+                        ),
+                        child: const Text('Внести факт'),
+                      ),
+                    ],
                     if (sel.previousStocktakeId != null)
                       AfButton(
                         key: ValueKey('warehouse_stocktake_prev_${sel.previousStocktakeId}'),
@@ -402,6 +719,28 @@ class WarehouseStocktakeView extends StatelessWidget {
                           idempotencyKey: 'approve_${sel.stocktakeId}_v${sel.revision}',
                         ),
                         child: const Text('Утвердить списание'),
+                      ),
+                    if (controller.historyOpen)
+                      AfCard(
+                        key: const ValueKey('warehouse_stocktake_history_panel'),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          spacing: 4,
+                          children: [
+                            AfButton(
+                              key: const ValueKey('warehouse_stocktake_history_back_btn'),
+                              onPressed: controller.closeCommissionHistory,
+                              child: const Text('Назад к пересчёту'),
+                            ),
+                            Text('Актуальная версия: ${sel.stocktakeId} (V${sel.revision})', softWrap: true),
+                            Text('Кворум комиссии: ${sel.attestedMembers.length}/${sel.quorum} (${sel.quorumMet ? "собран" : "не собран"})', softWrap: true),
+                            Text('Подтвердили: ${sel.attestedMembers.isEmpty ? "—" : sel.attestedMembers.join(", ")}', softWrap: true),
+                            if (sel.previousStocktakeId != null)
+                              Text('Предыдущая версия: ${sel.previousStocktakeId}', softWrap: true),
+                            if (sel.returnReason != null || sel.previousReturnReason != null)
+                              Text('Основание возврата: ${sel.returnReason ?? sel.previousReturnReason}', softWrap: true),
+                          ],
+                        ),
                       ),
                   ],
                 ),

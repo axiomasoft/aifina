@@ -11,6 +11,7 @@ library;
 import 'package:aifina_ui/aifina_ui.dart';
 
 import '../transport/aifina_transport.dart';
+import 'warehouse_sellers_view.dart';
 import 'warehouse_stocktake_view.dart';
 
 const String kWarehouseStockScreenId = 'aifina.warehouse_marketplace.stock';
@@ -704,6 +705,18 @@ final class WarehouseStockView extends StatelessWidget {
     this.onCloseSourceBasis,
     this.onSelectMovementsPeriod,
     this.stocktakeController,
+    this.onStartNewStocktake,
+    this.onCloseStocktakeDetail,
+    this.stocktakeRowFocusFor,
+    this.sellersController,
+    this.onReloadSellers,
+    this.onLoadMoreSellers,
+    this.onSelectSellerCabinet,
+    this.onCompareSellerReport,
+    this.onCloseSellerDetail,
+    this.onOpenSellerReturnBasis,
+    this.onCloseSellerReturnBasis,
+    this.sellerRowFocusFor,
   });
 
   final WarehouseStockController controller;
@@ -721,6 +734,18 @@ final class WarehouseStockView extends StatelessWidget {
   final VoidCallback? onCloseSourceBasis;
   final VoidCallback? onSelectMovementsPeriod;
   final WarehouseStocktakeController? stocktakeController;
+  final VoidCallback? onStartNewStocktake;
+  final VoidCallback? onCloseStocktakeDetail;
+  final FocusNode Function(String stocktakeId)? stocktakeRowFocusFor;
+  final WarehouseSellersController? sellersController;
+  final VoidCallback? onReloadSellers;
+  final VoidCallback? onLoadMoreSellers;
+  final VoidCallback? onSelectSellerCabinet;
+  final ValueChanged<SellerReportListItem>? onCompareSellerReport;
+  final VoidCallback? onCloseSellerDetail;
+  final ValueChanged<SellerReportLine>? onOpenSellerReturnBasis;
+  final VoidCallback? onCloseSellerReturnBasis;
+  final FocusNode Function(String aggregateId)? sellerRowFocusFor;
 
   @override
   Widget build(BuildContext context) {
@@ -732,6 +757,23 @@ final class WarehouseStockView extends StatelessWidget {
         return WarehouseStocktakeView(
           controller: stocktakeController!,
           onOpenStockSection: onOpenStockSection,
+          onStartNewStocktake: onStartNewStocktake,
+          onCloseDetail: onCloseStocktakeDetail,
+          rowFocusFor: stocktakeRowFocusFor,
+        );
+      }
+      if (section == 'sellers' && sellersController != null) {
+        return WarehouseSellersView(
+          controller: sellersController!,
+          onReload: onReloadSellers ?? () {},
+          onLoadMore: onLoadMoreSellers ?? () {},
+          onSelectCabinet: onSelectSellerCabinet ?? () {},
+          onCompareReport: onCompareSellerReport ?? (_) {},
+          onCloseDetail: onCloseSellerDetail ?? () {},
+          onOpenReturnBasis: onOpenSellerReturnBasis ?? (_) {},
+          onCloseReturnBasis: onCloseSellerReturnBasis ?? () {},
+          onOpenStockSection: onOpenStockSection,
+          rowFocusFor: sellerRowFocusFor,
         );
       }
       final label = switch (section) {
