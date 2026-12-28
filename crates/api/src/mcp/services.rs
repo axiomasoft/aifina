@@ -2,10 +2,10 @@
 use super::McpJsonRpcRequest;
 use crate::authz_runtime::AuthzRuntime;
 use crate::{router::ApiState, wire::jcs_problem_response_with_headers};
-use axum::{body::Body, http::Response};
-use http_body_util::BodyExt;
 use aifina_core::{ProblemDetails, TenantCtx};
 use aifina_ports::{CommandBus, FileCustodyPort, SemanticQuery};
+use axum::{body::Body, http::Response};
+use http_body_util::BodyExt;
 
 /// Production ports and the active authorization runtime for one invocation.
 pub struct McpServices<'a> {
@@ -63,7 +63,7 @@ impl McpServices<'_> {
         let response = if !sibling && super::app::matches(&req) {
             super::app::dispatch(self, None, ctx, req, now).await
         } else {
-            super::dispatch(self, ctx, req, now, sibling, false, None, None).await
+            super::dispatch(self, ctx, req, now, sibling, false, None, None, None).await
         };
         let body = response
             .into_body()
@@ -148,6 +148,7 @@ pub(crate) async fn dispatch_versioned(
         legacy,
         key,
         Some(&ks),
+        Some(state.sdk_runtime.as_ref()),
     )
     .await
 }
@@ -197,5 +198,6 @@ pub(crate) async fn direct_report(
     let ctx = &pctx.tenant_ctx;
     let now = crate::middleware::current_epoch_secs(&state);
     let response = dispatch_versioned(&state, ctx, req, now, false, false, Some(key));
-    aifina_store_pg::with_pg_custody_context(ctx.clone(), pctx.held_shared_pod_permit, response).await
+    aifina_store_pg::with_pg_custody_context(ctx.clone(), pctx.held_shared_pod_permit, response)
+        .await
 }

@@ -20,13 +20,13 @@ use aifina_sdk::aifina_sdk_domain::ids::{
 };
 use aifina_sdk::aifina_sdk_domain::{
     AccountKind, AccountPlanPort, AccountRecord, AccumulationBalanceQuery, AccumulationBalanceRow,
-    AccumulationRegisterPort, AccumulationTurnoverQuery, AccumulationTurnoverRow,
-    AssetDirectoryPort, AssetRecord, BudgetLimitSnapshot, CatalogEntry, CatalogQuery,
-    ContractRecord, CurrencyRatePort, CurrencyRateRecord, CustomCatalogPort, DirectionRecord,
-    DocumentDraft, DocumentLinkRecord, DocumentQuery, DocumentRecord, DocumentStorePort,
-    InfoRegisterEntry, InfoRegisterPort, InfoRegisterQuery, JournalPostReceipt, JournalPostRequest,
-    LedgerPostingPort, OrgDirectoryPort, OrgRecord, PartyDirectoryPort, PartyRecord,
-    PaymentRequestDraft, PaymentRequestRecord, PrintFormPort, PrintRenderReceipt,
+    AccumulationBalanceTurnoverRow, AccumulationRegisterPort, AccumulationTurnoverQuery,
+    AccumulationTurnoverRow, AssetDirectoryPort, AssetRecord, BudgetLimitSnapshot, CatalogEntry,
+    CatalogQuery, ContractRecord, CurrencyRatePort, CurrencyRateRecord, CustomCatalogPort,
+    DirectionRecord, DocumentDraft, DocumentLinkRecord, DocumentQuery, DocumentRecord,
+    DocumentStorePort, InfoRegisterEntry, InfoRegisterPort, InfoRegisterQuery, JournalPostReceipt,
+    JournalPostRequest, LedgerPostingPort, OrgDirectoryPort, OrgRecord, PartyDirectoryPort,
+    PartyRecord, PaymentRequestDraft, PaymentRequestRecord, PrintFormPort, PrintRenderReceipt,
     PrintRenderRequest, ReportCellValue, ReportQueryPort, ReportQueryRequest, ReportResultRow,
     ReportResultSet, StockBalanceRow, StockCatalogPort, StockItemRecord, TaxCalculationPort,
     TaxLineInput, TaxLineResult, TaxRegimeSnapshot, TreasuryPort, TrialBalanceRow, WarehouseRecord,
@@ -561,6 +561,78 @@ impl CustomCatalogPort for HostCustomCatalogStore {
                 .map(|(_, e)| e.clone())
                 .collect();
             Ok(paginate(hits, query.page.limit))
+        })
+    }
+
+    fn children_of<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        catalog_key: &'a str,
+        parent_id: Option<&'a CatalogEntryId>,
+    ) -> BoxFuture<'a, Result<Vec<CatalogEntry>, ProblemDetails>> {
+        Box::pin(async move {
+            let oid = ctx.org_id.to_string();
+            let target = parent_id.cloned();
+            Ok(self
+                .entries
+                .read()
+                .map_err(|_| lock_err())?
+                .iter()
+                .filter(|((o, ck, _), e)| o == &oid && ck == catalog_key && e.parent_id == target)
+                .map(|(_, e)| e.clone())
+                .collect())
+        })
+    }
+
+    fn ancestors_of<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        catalog_key: &'a str,
+        id: &'a CatalogEntryId,
+    ) -> BoxFuture<'a, Result<Vec<CatalogEntry>, ProblemDetails>> {
+        Box::pin(async move {
+            let oid = ctx.org_id.to_string();
+            let map = self.entries.read().map_err(|_| lock_err())?;
+            let mut chain = Vec::new();
+            let mut current = map
+                .get(&(oid.clone(), catalog_key.to_owned(), id.to_string()))
+                .and_then(|e| e.parent_id.clone());
+            let mut steps = 0_usize;
+            while let Some(pid) = current {
+                if steps >= 64 {
+                    break;
+                }
+                steps = steps.checked_add(1).ok_or_else(lock_err)?;
+                if let Some(entry) =
+                    map.get(&(oid.clone(), catalog_key.to_owned(), pid.to_string()))
+                {
+                    current = entry.parent_id.clone();
+                    chain.push(entry.clone());
+                } else {
+                    break;
+                }
+            }
+            Ok(chain)
+        })
+    }
+
+    fn by_owner<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        catalog_key: &'a str,
+        owner_id: &'a CatalogEntryId,
+    ) -> BoxFuture<'a, Result<Vec<CatalogEntry>, ProblemDetails>> {
+        Box::pin(async move {
+            let oid = ctx.org_id.to_string();
+            let target = Some(owner_id.clone());
+            Ok(self
+                .entries
+                .read()
+                .map_err(|_| lock_err())?
+                .iter()
+                .filter(|((o, ck, _), e)| o == &oid && ck == catalog_key && e.owner_id == target)
+                .map(|(_, e)| e.clone())
+                .collect())
         })
     }
 }
@@ -1169,6 +1241,154 @@ impl AccumulationRegisterPort for HostAccumulationRegister {
                     let target = match m.delta.sign {
                         RegisterSign::Receipt => &mut row.qty_receipts,
                         RegisterSign::Expense => &mut row.qty_expenses,
+                    };
+                    let cur = target.get(res).copied().unwrap_or(QtyMicro(0));
+                    target.insert(res.clone(), checked_qty_add(cur, *qty)?);
+                }
+            }
+            Ok(rows.into_values().collect())
+        })
+    }
+
+    fn query_balances_and_turnovers<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        query: AccumulationTurnoverQuery,
+    ) -> BoxFuture<'a, Result<Vec<AccumulationBalanceTurnoverRow>, ProblemDetails>> {
+        Box::pin(async move {
+            let g = self.inner.read().map_err(|_| lock_err())?;
+            let opening_map = {
+                let mut m: BTreeMap<String, AccumulationBalanceRow> = BTreeMap::new();
+                for row in &g.movements {
+                    if row.org_id != ctx.org_id.as_str()
+                        || row.delta.register_key != query.register_key
+                        || row.economic_date >= query.from_date
+                        || !matches_filter(&row.delta.dimensions, &query.dimension_filter)
+                    {
+                        continue;
+                    }
+                    let entry = m.entry(dim_key(&row.delta.dimensions)).or_insert_with(|| {
+                        AccumulationBalanceRow {
+                            dimensions: row.delta.dimensions.clone(),
+                            money_balances: BTreeMap::new(),
+                            qty_balances: BTreeMap::new(),
+                        }
+                    });
+                    for (res, amt) in &row.delta.money_deltas {
+                        let signed = match row.delta.sign {
+                            RegisterSign::Receipt => *amt,
+                            RegisterSign::Expense => Money::new(
+                                amt.minor.checked_neg().ok_or_else(lock_err)?,
+                                amt.currency,
+                            )
+                            .map_err(|e| {
+                                ProblemDetails::from_code("aifina.math.overflow", e.to_string())
+                            })?,
+                        };
+                        let cur = entry
+                            .money_balances
+                            .get(res)
+                            .copied()
+                            .unwrap_or_else(|| Money::zero(amt.currency));
+                        entry
+                            .money_balances
+                            .insert(res.clone(), checked_money_add(cur, signed)?);
+                    }
+                    for (res, qty) in &row.delta.qty_deltas {
+                        let signed = match row.delta.sign {
+                            RegisterSign::Receipt => *qty,
+                            RegisterSign::Expense => {
+                                QtyMicro(qty.raw().checked_neg().ok_or_else(lock_err)?)
+                            }
+                        };
+                        let cur = entry.qty_balances.get(res).copied().unwrap_or(QtyMicro(0));
+                        entry
+                            .qty_balances
+                            .insert(res.clone(), checked_qty_add(cur, signed)?);
+                    }
+                }
+                m
+            };
+            let closing_map = fold_balances(
+                &g.movements,
+                ctx.org_id.as_str(),
+                &query.register_key,
+                Some(query.to_date),
+            )?;
+            let mut rows: BTreeMap<String, AccumulationBalanceTurnoverRow> = BTreeMap::new();
+            for (k, op) in opening_map {
+                rows.insert(
+                    k,
+                    AccumulationBalanceTurnoverRow {
+                        dimensions: op.dimensions,
+                        opening_money: op.money_balances,
+                        receipt_money: BTreeMap::new(),
+                        expense_money: BTreeMap::new(),
+                        closing_money: BTreeMap::new(),
+                        opening_qty: op.qty_balances,
+                        receipt_qty: BTreeMap::new(),
+                        expense_qty: BTreeMap::new(),
+                        closing_qty: BTreeMap::new(),
+                    },
+                );
+            }
+            for (k, cl) in closing_map {
+                if !matches_filter(&cl.dimensions, &query.dimension_filter) {
+                    continue;
+                }
+                let entry = rows
+                    .entry(k)
+                    .or_insert_with(|| AccumulationBalanceTurnoverRow {
+                        dimensions: cl.dimensions,
+                        opening_money: BTreeMap::new(),
+                        receipt_money: BTreeMap::new(),
+                        expense_money: BTreeMap::new(),
+                        closing_money: BTreeMap::new(),
+                        opening_qty: BTreeMap::new(),
+                        receipt_qty: BTreeMap::new(),
+                        expense_qty: BTreeMap::new(),
+                        closing_qty: BTreeMap::new(),
+                    });
+                entry.closing_money = cl.money_balances;
+                entry.closing_qty = cl.qty_balances;
+            }
+            for mv in &g.movements {
+                if mv.org_id != ctx.org_id.as_str()
+                    || mv.delta.register_key != query.register_key
+                    || mv.economic_date < query.from_date
+                    || mv.economic_date > query.to_date
+                    || !matches_filter(&mv.delta.dimensions, &query.dimension_filter)
+                {
+                    continue;
+                }
+                let entry = rows
+                    .entry(dim_key(&mv.delta.dimensions))
+                    .or_insert_with(|| AccumulationBalanceTurnoverRow {
+                        dimensions: mv.delta.dimensions.clone(),
+                        opening_money: BTreeMap::new(),
+                        receipt_money: BTreeMap::new(),
+                        expense_money: BTreeMap::new(),
+                        closing_money: BTreeMap::new(),
+                        opening_qty: BTreeMap::new(),
+                        receipt_qty: BTreeMap::new(),
+                        expense_qty: BTreeMap::new(),
+                        closing_qty: BTreeMap::new(),
+                    });
+                for (res, amt) in &mv.delta.money_deltas {
+                    let target = match mv.delta.sign {
+                        RegisterSign::Receipt => &mut entry.receipt_money,
+                        RegisterSign::Expense => &mut entry.expense_money,
+                    };
+                    let cur = target
+                        .get(res)
+                        .copied()
+                        .unwrap_or_else(|| Money::zero(amt.currency));
+                    target.insert(res.clone(), checked_money_add(cur, *amt)?);
+                }
+                for (res, qty) in &mv.delta.qty_deltas {
+                    let target = match mv.delta.sign {
+                        RegisterSign::Receipt => &mut entry.receipt_qty,
+                        RegisterSign::Expense => &mut entry.expense_qty,
                     };
                     let cur = target.get(res).copied().unwrap_or(QtyMicro(0));
                     target.insert(res.clone(), checked_qty_add(cur, *qty)?);

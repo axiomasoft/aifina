@@ -271,7 +271,8 @@ pub fn core_shell_module() -> Result<BuiltAifinaModule, ProblemDetails> {
         .build()
 }
 
-/// Runtime container bundling the embedded [`AifinaHost`], policy resolver, and outbox mirror.
+/// Runtime container bundling the embedded [`AifinaHost`], policy resolver, outbox mirror,
+/// inbox deduplicator, and per-webhook HMAC secrets.
 pub struct ApiSdkRuntime {
     /// Embedded modular SDK host.
     pub host: Arc<AifinaHost>,
@@ -279,20 +280,26 @@ pub struct ApiSdkRuntime {
     pub policy_resolver: Arc<AifinaPolicySnapshotResolver>,
     /// Transactional outbox mirror recording all `Integration` events published via `EventBus`.
     pub outbox: Arc<InMemoryOutboxPort>,
+    /// Inbox deduplicator used for inbound webhook idempotency.
+    pub inbox: Arc<InMemoryInboxPort>,
+    /// Per-`(module_id, hook_key)` HMAC-SHA256 webhook signing secrets.
+    webhook_secrets: RwLock<BTreeMap<(String, String), Vec<u8>>>,
 }
 
 impl ApiSdkRuntime {
-    /// Builds, wires default bridge/platform DI ports, registers core + enterprise modules,
-    /// and boots the embedded [`AifinaHost`] to `Ready`.
+    /// Builds, wires default bridge/platform/ecosystem DI ports, registers core + enterprise
+    /// modules, and boots the embedded [`AifinaHost`] to `Ready`.
     pub fn build_default(
         authz: AuthzRuntime,
         clock_fn: Arc<dyn Fn() -> i64 + Send + Sync>,
         ws_hub: Arc<WsIntentHub>,
         custody: Arc<dyn FileCustodyPort>,
+        pii_vault: Arc<crate::pii_vault_runtime::PiiVaultRuntime>,
         config: AifinaRuntimeConfig,
     ) -> Result<Self, ProblemDetails> {
         let policy_resolver = Arc::new(AifinaPolicySnapshotResolver::new(authz, clock_fn));
         let outbox = Arc::new(InMemoryOutboxPort::default());
+        let inbox = Arc::new(InMemoryInboxPort::default());
         let core_mod = Arc::new(core_shell_module()?);
         let enterprise_mod = Arc::new(aifina_config_enterprise::sdk_module::enterprise_module()?);
 
@@ -301,13 +308,20 @@ impl ApiSdkRuntime {
             .with_policy_resolver(Arc::clone(&policy_resolver) as Arc<dyn PolicySnapshotProvider>)
             .with_idempotency_store(Arc::new(InMemoryIdempotencyStore::default()))
             .with_outbox(Arc::clone(&outbox) as _)
-            .with_inbox(Arc::new(InMemoryInboxPort::default()))
+            .with_inbox(Arc::clone(&inbox) as _)
             .with_aifina_module(core_mod)
             .with_aifina_module(enterprise_mod)
             .build()?;
 
         let di = host.services();
         crate::sdk_domain_adapters::register_default_domain_ports(&di)?;
+        crate::sdk_ecosystem_adapters::register_default_ecosystem_ports(
+            &di,
+            pii_vault,
+            Arc::clone(&custody),
+            Arc::clone(&ws_hub),
+            host.event_bus(),
+        )?;
         di.register_default::<dyn BillingPort>(
             "billing.port",
             Arc::new(FinBridgeBillingAdapter::new()),
@@ -338,7 +352,52 @@ impl ApiSdkRuntime {
             host: Arc::new(host),
             policy_resolver,
             outbox,
+            inbox,
+            webhook_secrets: RwLock::new(BTreeMap::new()),
         })
+    }
+
+    /// Registers optional host signing and mandate verification ports into DI.
+    pub fn register_signing_ports(
+        &self,
+        signing_port: Option<Arc<dyn aifina_ports::DocumentSigningPort>>,
+        mandate_verifier: Option<Arc<dyn aifina_ports::MandateVerifierPort>>,
+    ) -> Result<(), ProblemDetails> {
+        let di = self.host.services();
+        if let Some(port) = signing_port {
+            di.register_default::<dyn aifina_ports::DocumentSigningPort>(
+                "signing.document.port",
+                port,
+            )?;
+        }
+        if let Some(verifier) = mandate_verifier {
+            di.register_default::<dyn aifina_ports::MandateVerifierPort>(
+                "signing.mandate_verifier.port",
+                verifier,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Configures the HMAC-SHA256 signing secret for `(module_id, hook_key)`.
+    pub fn set_webhook_secret(
+        &self,
+        module_id: impl Into<String>,
+        hook_key: impl Into<String>,
+        secret: Vec<u8>,
+    ) {
+        if let Ok(mut map) = self.webhook_secrets.write() {
+            map.insert((module_id.into(), hook_key.into()), secret);
+        }
+    }
+
+    /// Reads the configured HMAC-SHA256 signing secret for `(module_id, hook_key)`.
+    #[must_use]
+    pub fn webhook_secret(&self, module_id: &str, hook_key: &str) -> Option<Vec<u8>> {
+        self.webhook_secrets
+            .read()
+            .ok()
+            .and_then(|m| m.get(&(module_id.to_owned(), hook_key.to_owned())).cloned())
     }
 
     /// Dynamically registers, boots, and readies an additional module on the running host.
@@ -352,7 +411,7 @@ impl ApiSdkRuntime {
         Ok(())
     }
 
-    /// Dynamically registers, boots, and readies a full 1C-grade [`BuiltAifinaModule`].
+    /// Dynamically registers, boots, and readies a typed [`BuiltAifinaModule`].
     pub fn register_and_boot_aifina_module(
         &self,
         module: Arc<BuiltAifinaModule>,

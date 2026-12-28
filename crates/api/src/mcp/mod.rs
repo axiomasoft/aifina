@@ -32,11 +32,11 @@ pub(crate) use services::dispatch_versioned;
 use std::sync::Arc;
 
 use aifina_authz::AbacContext;
+use aifina_core::{ActorKind, ProblemDetails, TenantCtx};
+use aifina_ports::{CommandBus, QueryRequest, SemanticQuery};
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
-use aifina_core::{ActorKind, ProblemDetails, TenantCtx};
 use pagination::{JcsBudget, PageError};
-use aifina_ports::QueryRequest;
 use rmcp::model::Implementation;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -139,6 +139,7 @@ async fn dispatch(
     legacy: bool,
     key: Option<&str>,
     reghub_ks: Option<&aifina_reghub::FourBarrierKillSwitchCoordinator>,
+    sdk_runtime: Option<&crate::sdk_host::ApiSdkRuntime>,
 ) -> Response<Body> {
     let id = req.id.unwrap_or(Value::Null);
     if req.jsonrpc != "2.0" {
@@ -215,6 +216,42 @@ async fn dispatch(
             };
             match disclosure::list_live_tools(catalog, &tools, &req.params, ctx, &snap, sibling) {
                 Ok(mut result) => {
+                    // Merge authorized MCP tools contributed by aifina-sdk modules.
+                    if !sibling
+                        && let Some(sdk_runtime) = sdk_runtime
+                        && let Ok(sdk_snap) =
+                            erp_sdk_authz::PolicySnapshotProvider::resolve_snapshot(
+                                sdk_runtime.policy_resolver.as_ref(),
+                                ctx,
+                            )
+                            .await
+                        && let Some(arr) = result.get_mut("tools").and_then(Value::as_array_mut)
+                    {
+                        for spec in sdk_runtime.host.mcp_tools() {
+                            if !sdk_snap.granted_abilities.has(&spec.ability) {
+                                continue;
+                            }
+                            if arr.iter().any(|existing| {
+                                existing.get("name").and_then(Value::as_str)
+                                    == Some(spec.name.as_str())
+                            }) {
+                                continue;
+                            }
+                            arr.push(json!({
+                                "name": spec.name,
+                                "description": spec.description,
+                                "inputSchema": spec.input_schema,
+                                "annotations": {
+                                    "readOnlyHint": spec.read_only,
+                                },
+                                "_meta": {
+                                    "ability": spec.ability,
+                                    "requiresHumanProof": spec.requires_human_proof,
+                                    "source": "aifina-sdk",
+                                },
+                            }));
+                        }
+                    }
                     if let Some(ks) = reghub_ks {
                         crate::middleware::killswitch_guard::filter_mcp_tools_list(ks, &mut result);
                     }
@@ -238,6 +275,109 @@ async fn dispatch(
                     }
                     Ok(Some(ability)) => ability,
                     Ok(None) => {
+                        if !sibling
+                            && let Some(sdk_runtime) = sdk_runtime
+                            && let Some(spec) = sdk_runtime
+                                .host
+                                .mcp_tools()
+                                .into_iter()
+                                .find(|t| t.name == tool_name)
+                        {
+                            let sdk_snap =
+                                match erp_sdk_authz::PolicySnapshotProvider::resolve_snapshot(
+                                    sdk_runtime.policy_resolver.as_ref(),
+                                    ctx,
+                                )
+                                .await
+                                {
+                                    Ok(s) => s,
+                                    Err(prob) => {
+                                        return jcs_problem_response_with_headers(
+                                            &prob, None, None,
+                                        );
+                                    }
+                                };
+                            if ctx.policy_epoch != sdk_snap.expected_policy_epoch
+                                || ctx.staff_epoch != sdk_snap.expected_staff_epoch
+                            {
+                                let prob = ProblemDetails::from_code(
+                                    "aifina.auth.policy_epoch_stale",
+                                    "stale policy or staff epoch for SDK MCP tool",
+                                )
+                                .with_status(409);
+                                return jcs_problem_response_with_headers(&prob, None, None);
+                            }
+                            if !sdk_snap.granted_abilities.has(&spec.ability) {
+                                let prob = ProblemDetails::from_code(
+                                    "aifina.auth.permission_denied",
+                                    format!(
+                                        "missing ability `{}` for SDK MCP tool `{tool_name}`",
+                                        spec.ability
+                                    ),
+                                )
+                                .with_status(403);
+                                return jcs_problem_response_with_headers(&prob, None, None);
+                            }
+                            if spec.requires_human_proof && !sdk_snap.human_proof_verified {
+                                let prob = ProblemDetails::from_code(
+                                    "aifina.auth.human_proof_required",
+                                    format!("human confirmation required for `{tool_name}`"),
+                                )
+                                .with_status(403);
+                                return jcs_problem_response_with_headers(&prob, None, None);
+                            }
+                            let args = req
+                                .params
+                                .get("arguments")
+                                .cloned()
+                                .unwrap_or_else(|| json!({}));
+                            let outcome = if spec.read_only {
+                                sdk_runtime
+                                    .host
+                                    .query_bus()
+                                    .execute(
+                                        ctx,
+                                        QueryRequest {
+                                            view_key: spec.target_key.clone(),
+                                            filters: args,
+                                            cursor: None,
+                                            limit: 50,
+                                        },
+                                    )
+                                    .await
+                                    .map(|page| page.data)
+                            } else {
+                                let env = aifina_ports::CommandEnvelope {
+                                    command_key: spec.target_key.clone(),
+                                    idempotency_key: key.map(str::to_owned).unwrap_or_else(|| {
+                                        format!("mcp:{tool_name}:{}", ctx.correlation_id)
+                                    }),
+                                    payload: args,
+                                };
+                                sdk_runtime
+                                    .host
+                                    .command_bus()
+                                    .dispatch(ctx, env)
+                                    .await
+                                    .and_then(|receipt| {
+                                        serde_json::to_value(receipt).map_err(|e| {
+                                            ProblemDetails::from_code(
+                                                "aifina.infra.upstream_unavailable",
+                                                e.to_string(),
+                                            )
+                                            .with_status(500)
+                                        })
+                                    })
+                            };
+                            return match outcome {
+                                Ok(v) => jcs_json_response(
+                                    StatusCode::OK,
+                                    &json!({"jsonrpc":"2.0","id":id,"result":v}),
+                                    &[],
+                                ),
+                                Err(prob) => jcs_problem_response_with_headers(&prob, None, None),
+                            };
+                        }
                         return jcs_json_response(
                             StatusCode::OK,
                             &McpJsonRpcResponse {

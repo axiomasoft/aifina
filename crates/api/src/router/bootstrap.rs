@@ -54,12 +54,14 @@ impl ApiState {
         let raw_bus: Arc<dyn CommandBus> = Arc::new(DefaultInMemoryCommandBus);
         let raw_query: Arc<dyn SemanticQuery> = Arc::new(DefaultInMemorySemanticQuery);
         let custody: Arc<dyn FileCustodyPort> = Arc::new(InMemoryFileCustody::default());
+        let pii_vault = Arc::new(PiiVaultRuntime::new_standalone_sqlite());
         let sdk_runtime = Arc::new(
             crate::sdk_host::ApiSdkRuntime::build_default(
                 authz.clone(),
                 Arc::clone(&clock_fn),
                 Arc::clone(&ws_hub),
                 Arc::clone(&custody),
+                Arc::clone(&pii_vault),
                 aifina_sdk::AifinaRuntimeConfig::default(),
             )
             .unwrap_or_else(|e| {
@@ -106,7 +108,7 @@ impl ApiState {
             ),
             reghub_capabilities: None,
             authz,
-            pii_vault: Arc::new(PiiVaultRuntime::new_standalone_sqlite()),
+            pii_vault,
             idempotency: IdempotencyCoordinator::new(),
             action_attempts: Default::default(),
             org_archive: Default::default(),
@@ -237,6 +239,7 @@ impl ApiState {
                 Arc::clone(&clock_fn),
                 Arc::clone(&ws_hub),
                 Arc::clone(&custody),
+                Arc::clone(&pii_vault),
                 aifina_sdk::AifinaRuntimeConfig::default(),
             )
             .unwrap_or_else(|e| {
@@ -480,9 +483,12 @@ impl ApiState {
         mandate_verifier: Option<Arc<dyn aifina_ports::MandateVerifierPort>>,
         signature_upgrade: Option<Arc<dyn aifina_ports::SignatureUpgradePort>>,
     ) -> Self {
-        self.signing_port = signing_port;
-        self.mandate_verifier = mandate_verifier;
+        self.signing_port = signing_port.clone();
+        self.mandate_verifier = mandate_verifier.clone();
         self.signature_upgrade = signature_upgrade;
+        let _ = self
+            .sdk_runtime
+            .register_signing_ports(signing_port, mandate_verifier);
         self
     }
 

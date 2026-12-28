@@ -266,6 +266,35 @@ async fn load_search_v1(
                     action_id: None,
                 });
         }
+        // Merge ecosystem SearchProviderPort hits with fail-closed ability filtering.
+        for provider in s.sdk_runtime.host.ecosystem_search_providers() {
+            let limit = u32::try_from(req.limit.unwrap_or(20)).unwrap_or(20);
+            if let Ok(items) = provider.search(&effective_ctx, &req.query, limit).await {
+                for item in items {
+                    if let Some(ab) = item.required_ability.as_deref()
+                        && !sdk_snap.granted_abilities.has(ab)
+                    {
+                        continue;
+                    }
+                    result
+                        .items
+                        .push(aifina_studio::adapters::palette_search::SearchItemV1 {
+                            kind: if item.kind.eq_ignore_ascii_case("command") {
+                                aifina_studio::adapters::palette_search::SearchItemKind::Command
+                            } else {
+                                aifina_studio::adapters::palette_search::SearchItemKind::Document
+                            },
+                            key: item.id,
+                            label: item.title,
+                            version: 1,
+                            role: effective_ctx.active_role_id.clone(),
+                            route_key: item.route_path,
+                            screen_id: None,
+                            action_id: None,
+                        });
+                }
+            }
+        }
     }
 
     // Re-check assignment expiry (now >= T) and policy epoch right before emitting results.

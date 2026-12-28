@@ -25,6 +25,7 @@ pub mod production;
 pub mod router;
 pub mod routes;
 pub mod sdk_domain_adapters;
+pub mod sdk_ecosystem_adapters;
 pub mod sdk_host;
 pub mod tenancy;
 pub mod wire;
