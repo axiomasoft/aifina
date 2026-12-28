@@ -71,18 +71,19 @@ pub(super) async fn link(
     Ok(())
 }
 
-pub(super) async fn balance(
-    db: &mut impl TaxStorePort,
-    ctx: &TenantCtx,
-    h: &Row,
+pub(super) fn classify(
+    expected: WireMoney,
+    settled_minor: i64,
+    link_count: i64,
+    calendar_jcs: &str,
+    payout_due_on: BusinessDate,
     now: i64,
-) -> Result<Value> {
-    let expected = amount(h, "expected")?;
+) -> Result<(&'static str, WireMoney)> {
     let calendar = WorkCalendar {
-        overrides: serde_json::from_str(&h["calendar_jcs"]).map_err(invalid)?,
+        overrides: serde_json::from_str(calendar_jcs).map_err(invalid)?,
     };
     let as_of = BusinessDate::from_utc_ms(now).map_err(invalid)?;
-    let mut day: BusinessDate = field(h, "payout_due_on")?;
+    let mut day = payout_due_on;
     let mut days = 0;
     while day < as_of && days <= 5 {
         day = calendar.next_settlement_day(day)?;
@@ -90,6 +91,24 @@ pub(super) async fn balance(
             days += 1;
         }
     }
+    let settled = WireMoney::new(settled_minor, expected.currency);
+    let (status, residual) = match reconcile_bank(expected, settled, days)? {
+        BankDecision::Matched if link_count == 0 => ("AWAITING_RECEIPT", expected),
+        BankDecision::Matched => ("MATCHED_ZERO_DELTA", WireMoney::new(0, expected.currency)),
+        BankDecision::InTransit(residual) => ("PARTIAL_PAYOUT_IN_TRANSIT", residual),
+        BankDecision::Alert(residual) => ("DISCREPANCY_ALERT", residual),
+    };
+    Ok((status, residual))
+}
+
+pub(super) async fn balance(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    h: &Row,
+    now: i64,
+) -> Result<Value> {
+    let expected = amount(h, "expected")?;
+    let due_on: BusinessDate = field(h, "payout_due_on")?;
     let evidence=db.rows("SELECT bank_statement_row_id,journal_entry_id,CAST(amount_minor AS TEXT) AS minor
         FROM mkt_payout_reconciliation WHERE org_id=$1 AND report_id=$2 ORDER BY bank_statement_row_id",
         vec![ctx.org_id.as_str().into(),h["id"].as_str().into()]).await?;
@@ -102,12 +121,14 @@ pub(super) async fn balance(
         links.push(json!({"bankStatementRowId":r["bank_statement_row_id"],"journalEntryId":r["journal_entry_id"]}));
     }
     let settled = WireMoney::new(total, expected.currency);
-    let (status, residual) = match reconcile_bank(expected, settled, days)? {
-        BankDecision::Matched if links.is_empty() => ("AWAITING_RECEIPT", expected),
-        BankDecision::Matched => ("MATCHED_ZERO_DELTA", WireMoney::new(0, expected.currency)),
-        BankDecision::InTransit(residual) => ("PARTIAL_PAYOUT_IN_TRANSIT", residual),
-        BankDecision::Alert(residual) => ("DISCREPANCY_ALERT", residual),
-    };
+    let (status, residual) = classify(
+        expected,
+        total,
+        i64::try_from(links.len()).map_err(invalid)?,
+        &h["calendar_jcs"],
+        due_on,
+        now,
+    )?;
     Ok(
         json!({"expected":expected,"settled":settled,"residual":residual,"status":status,"evidence":links}),
     )

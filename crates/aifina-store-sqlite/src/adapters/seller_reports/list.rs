@@ -5,12 +5,12 @@
 
 use std::collections::BTreeMap;
 
-use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_core::{BusinessDate, CurrencyCode, ProblemDetails, TenantCtx, WireMoney};
 use aifina_ports::QueryPage;
 use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
 use serde_json::{Value, json};
 
-use super::Result;
+use super::{Result, payout};
 
 /// Semantic view key for listing seller cabinets and settlement reports.
 pub(crate) const LIST: &str = "sellers.report.list";
@@ -39,21 +39,12 @@ fn parse_i64(row: &Row, key: &str) -> Result<i64> {
     })
 }
 
-fn payout_status_from_amounts(expected: i64, settled: i64, link_count: i64) -> &'static str {
-    if link_count == 0 && settled == 0 {
-        "AWAITING_RECEIPT"
-    } else if settled == expected {
-        "MATCHED_ZERO_DELTA"
-    } else {
-        "PARTIAL_PAYOUT_IN_TRANSIT"
-    }
-}
-
 /// Lists allowed seller cabinets and paginated settlement reports for the active org.
 pub(crate) async fn list(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
     filters: &Value,
+    now: i64,
 ) -> Result<QueryPage> {
     verify_org(db, ctx).await?;
     let org = ctx.org_id.as_str();
@@ -90,8 +81,8 @@ pub(crate) async fn list(
     let report_rows = db
         .rows(
             "SELECT r.id AS aggregate_id, r.seller_cabinet_id AS cabinet_id, \
-                    c.profile, c.external_cabinet_id, r.external_report_id, \
-                    r.posting_status, r.period_start, r.period_end, \
+                    c.profile, c.external_cabinet_id, c.calendar_jcs, r.external_report_id, \
+                    r.posting_status, r.period_start, r.period_end, r.payout_due_on, r.currency, \
                     CAST(r.bank_payout_minor AS TEXT) AS expected_minor, \
                     CAST(COALESCE((SELECT SUM(p.amount_minor) FROM mkt_payout_reconciliation p \
                         WHERE p.org_id = r.org_id AND p.report_id = r.id), 0) AS TEXT) AS settled_minor, \
@@ -127,7 +118,22 @@ pub(crate) async fn list(
         let expected = parse_i64(&r, "expected_minor")?;
         let settled = parse_i64(&r, "settled_minor")?;
         let link_count = parse_i64(&r, "link_count")?;
-        let payout_status = payout_status_from_amounts(expected, settled, link_count);
+        let currency = CurrencyCode::parse(text(&r, "currency")).map_err(|_| {
+            ProblemDetails::from_code("aifina.infra.corrupt_row", "invalid currency")
+                .with_status(500)
+        })?;
+        let due_on = BusinessDate::parse(text(&r, "payout_due_on")).map_err(|_| {
+            ProblemDetails::from_code("aifina.infra.corrupt_row", "invalid payout_due_on")
+                .with_status(500)
+        })?;
+        let (payout_status, _) = payout::classify(
+            WireMoney::new(expected, currency),
+            settled,
+            link_count,
+            text(&r, "calendar_jcs"),
+            due_on,
+            now,
+        )?;
         next_cursor = Some(aggregate_id.clone());
         items.push(json!({
             "aggregateId": aggregate_id,

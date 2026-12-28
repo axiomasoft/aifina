@@ -178,7 +178,7 @@ pub async fn import_zup_reflection<R: PayrollRepo>(
         cmd.document_ref.trim(),
         cmd.document_version
     );
-    let dig = jcs_sha256_hex(&lines)
+    let dig = jcs_sha256_hex(&(&cmd.period_month, cmd.occurred_on, cmd.currency, &lines))
         .map_err(|e| payroll_err("aifina.payroll.zup_hash_failed", e.to_string(), 500))?;
     if let PayrollRepoAnswer::OptString(Some(prev)) = repo
         .query(PayrollRepoQuery::FindImportDigest(key.clone()))

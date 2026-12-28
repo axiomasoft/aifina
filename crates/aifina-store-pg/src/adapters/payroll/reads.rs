@@ -278,6 +278,7 @@ pub async fn query(
                     "amount": { "currency": cur.as_str(), "minor": amt.to_string() },
                     "isSensitiveEntry": r.try_get::<bool, _>("is_sensitive_entry").map_err(db_err)?,
                     "sourceImportKey": r.try_get::<Option<String>, _>("source_import_key").map_err(db_err)?,
+                    "sourceImportDigest": r.try_get::<Option<String>, _>("source_import_digest").map_err(db_err)?,
                     "postedEntryId": r.try_get::<Option<String>, _>("posted_entry_id").map_err(db_err)?,
                 }));
             }

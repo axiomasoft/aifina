@@ -210,6 +210,7 @@ pub fn query(
                             "amount": { "currency": cur.as_str(), "minor": amt.to_string() },
                             "isSensitiveEntry": r.get::<_, i64>("is_sensitive_entry")? != 0,
                             "sourceImportKey": r.get::<_, Option<String>>("source_import_key")?,
+                            "sourceImportDigest": r.get::<_, Option<String>>("source_import_digest")?,
                             "postedEntryId": r.get::<_, Option<String>>("posted_entry_id")?,
                         }),
                     ))

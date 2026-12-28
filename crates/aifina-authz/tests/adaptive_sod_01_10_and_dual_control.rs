@@ -232,3 +232,91 @@ fn all_sod_01_to_10_static_union_and_both_modes() -> Result<(), String> {
 
     Ok(())
 }
+
+#[test]
+fn payroll_registry_sod03_blocks_self_sign_under_second_role() -> Result<(), String> {
+    let org = org1();
+    let now = 1_775_100_000i64;
+    let mut engine = AdaptiveSodEngine::default();
+    let mut audit = InMemorySodAuditSink::default();
+
+    // Verify calculator mask cannot sign/push signed or unsigned registries directly.
+    let hr_keys: std::collections::BTreeSet<&str> = aifina_authz::PersonaId::HrPayroll
+        .spec()
+        .ability_mask
+        .to_sorted_keys()
+        .into_iter()
+        .collect();
+    assert!(hr_keys.contains("payroll.run.post"));
+    assert!(hr_keys.contains("bank.draft.create"));
+    assert!(!hr_keys.contains("bank.draft.push_signed"));
+    assert!(!hr_keys.contains("bank.draft.push_unsigned"));
+    assert!(!hr_keys.contains("bank.payment.sign_send"));
+
+    let calc_principal = "usr_hr_calc_a";
+    let signer_principal = "usr_owner_signer_b";
+    let reg_v1 = "reg_z222_1900000_v1";
+
+    // Same human taking a second role (or delegating through an agent) is blocked by SOD-03.
+    let effective = resolve_effective_principal(Some(calc_principal), None, "ai_worker_z222");
+    assert_eq!(effective, calc_principal);
+    for ability in ["bank.draft.push_signed", "bank.payment.sign_send"] {
+        let mut ctx_self = SodExecutionContext::new(
+            org.clone(),
+            effective,
+            ability,
+            "pay_bank_salary_registry",
+            reg_v1,
+            now,
+        );
+        ctx_self.mode = Some(SodGovernanceMode::ControlledMatrix);
+        ctx_self.amount_minor = Some(1_900_000);
+        ctx_self.prior_step_principal_id = Some(calc_principal.to_owned());
+        ctx_self.prior_step_ability = Some("payroll.run.post".to_owned());
+        let err = engine
+            .evaluate_and_record(&ctx_self, None, &mut audit)
+            .err()
+            .ok_or_else(|| format!("SOD-03 must block self-sign via {ability}"))?;
+        assert_eq!(err.status, 403);
+        assert_eq!(err.code, "aifina.auth.sod_conflict");
+    }
+
+    // Distinct human signer is allowed to push signed registry V1.
+    let mut ctx_other = SodExecutionContext::new(
+        org.clone(),
+        signer_principal,
+        "bank.draft.push_signed",
+        "pay_bank_salary_registry",
+        reg_v1,
+        now,
+    );
+    ctx_other.mode = Some(SodGovernanceMode::ControlledMatrix);
+    ctx_other.amount_minor = Some(1_900_000);
+    ctx_other.prior_step_principal_id = Some(calc_principal.to_owned());
+    ctx_other.prior_step_ability = Some("payroll.run.post".to_owned());
+    let ok = engine
+        .evaluate_and_record(&ctx_other, None, &mut audit)
+        .map_err(|e| e.detail)?;
+    assert!(ok.allowed);
+
+    // Revised registry V2 still requires a different signer than the V2 calculator.
+    let mut ctx_v2_self = SodExecutionContext::new(
+        org,
+        calc_principal,
+        "bank.draft.push_signed",
+        "pay_bank_salary_registry",
+        "reg_z222_1900001_v2",
+        now + 60,
+    );
+    ctx_v2_self.mode = Some(SodGovernanceMode::ControlledMatrix);
+    ctx_v2_self.amount_minor = Some(1_900_001);
+    ctx_v2_self.prior_step_principal_id = Some(calc_principal.to_owned());
+    ctx_v2_self.prior_step_ability = Some("payroll.run.calculate".to_owned());
+    let v2_err = engine
+        .evaluate_and_record(&ctx_v2_self, None, &mut audit)
+        .err()
+        .ok_or_else(|| "SOD-03 must block self-sign on revised V2".to_owned())?;
+    assert_eq!(v2_err.status, 403);
+    assert_eq!(v2_err.code, "aifina.auth.sod_conflict");
+    Ok(())
+}

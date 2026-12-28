@@ -237,7 +237,7 @@ pub async fn query_in_tx(
         return seller_reports::query(tx, ctx, filters, now).await;
     }
     if key == seller_reports::LIST {
-        return seller_reports::list(tx, ctx, filters).await;
+        return seller_reports::list(tx, ctx, filters, now).await;
     }
     if key == super::stock_traceability::GET {
         verify_org(tx, ctx).await?;

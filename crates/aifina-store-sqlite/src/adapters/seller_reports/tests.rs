@@ -553,5 +553,116 @@ async fn z225_final_page_conflict_and_unlinked_return_guard() -> Test {
     Ok(())
 }
 
+#[tokio::test]
+async fn z226_in_transit_overdue_split_receipt_replay_and_overpayment() -> Test {
+    // Expected payout 65000 kop.; DAY is 2026-03-06 (Friday), plain Mon-Fri calendar:
+    // +5 banking days = 2026-03-13 (InTransit), +6 banking days = 2026-03-16 (Alert OVERDUE).
+    let f = Fixture::new()?;
+    f.stage(65_000, 65_000, "pending", true, false).await?;
+    let basis = f.journal_amount(false, 65_000)?;
+    f.writer.0.lock().map_err(invalid)?.execute(
+        "UPDATE mkt_seller_report SET bank_payout_minor=65000 WHERE org_id=?1",
+        [f.ctx.org_id.as_str()],
+    )?;
+    assert_eq!(
+        f.write(POST, json!({"journalEntryId":basis})).await?["postingStatus"],
+        "POSTED"
+    );
+
+    let r1 = f.journal_amount(true, 60_000)?;
+    let row1 = delivery::statement(&f, &r1, 60_000, "12345")?;
+    f.write(PAYOUT, json!({"bankStatementRowId":row1})).await?;
+    let query_at = |f: &Fixture, day: &str, key: &str, filters: &Value| -> Test<Value> {
+        let ts = format!("{day}T00:00:00Z")
+            .parse::<jiff::Timestamp>()?
+            .as_millisecond();
+        Ok(f.writer
+            .with(|db| tax::query(db, &f.ctx, key, filters, ts))?
+            .data)
+    };
+    let get_day5 = query_at(&f, "2026-03-13", GET, &f.filter())?;
+    assert_eq!(get_day5["payout"]["status"], "PARTIAL_PAYOUT_IN_TRANSIT");
+    assert_eq!(get_day5["payout"]["residual"]["minor"], "5000");
+    assert_eq!(get_day5["notifications"].as_array().map(Vec::len), Some(0));
+    let list_day5 = query_at(&f, "2026-03-13", LIST, &json!({}))?;
+    assert_eq!(
+        list_day5["items"][0]["payoutStatus"],
+        "PARTIAL_PAYOUT_IN_TRANSIT"
+    );
+
+    let day6_ms = "2026-03-16T00:00:00Z"
+        .parse::<jiff::Timestamp>()?
+        .as_millisecond();
+    f.writer.with(|db| {
+        let tx = db.transaction().map_err(invalid)?;
+        let mut payload = f.filter();
+        payload["checkOnly"] = json!(true);
+        let mut ctx = f.ctx.clone();
+        ctx.correlation_id = CommandReceiptId::generate();
+        tax::command(
+            &tx,
+            &ctx,
+            PAYOUT,
+            &payload,
+            ctx.correlation_id.as_str(),
+            day6_ms,
+        )?;
+        tx.commit().map_err(invalid)
+    })?;
+    let get_day6 = query_at(&f, "2026-03-16", GET, &f.filter())?;
+    assert_eq!(get_day6["payout"]["status"], "DISCREPANCY_ALERT");
+    assert_eq!(get_day6["payout"]["residual"]["minor"], "5000");
+    assert_eq!(get_day6["notifications"][0]["reason"], "OVERDUE");
+    let list_day6 = query_at(&f, "2026-03-16", LIST, &json!({}))?;
+    assert_eq!(list_day6["items"][0]["payoutStatus"], "DISCREPANCY_ALERT");
+
+    // Settle remaining 5000 kop. as a second bank row, then replay (lost response).
+    let r2 = f.journal_amount(true, 5_000)?;
+    let row2 = delivery::statement(&f, &r2, 5_000, "12345")?;
+    let groups_before = f.group_count()?;
+    for _ in 0..2 {
+        f.write(PAYOUT, json!({"bankStatementRowId":row2})).await?;
+    }
+    assert_eq!(f.group_count()?, groups_before);
+    let settled = f.get().await?;
+    assert_eq!(settled["payout"]["status"], "MATCHED_ZERO_DELTA");
+    assert_eq!(settled["payout"]["settled"]["minor"], "65000");
+    assert_eq!(settled["payout"]["residual"]["minor"], "0");
+    assert_eq!(
+        settled["payout"]["evidence"].as_array().map(Vec::len),
+        Some(2)
+    );
+    assert_eq!(
+        query_at(&f, "2026-03-16", LIST, &json!({}))?["items"][0]["payoutStatus"],
+        "MATCHED_ZERO_DELTA"
+    );
+
+    // Separate copy: immediate overpayment 65001 kop. -> DISCREPANCY_ALERT (-1) on both GET and LIST.
+    let f_over = Fixture::new()?;
+    f_over.stage(65_000, 65_000, "pending", true, false).await?;
+    let basis_over = f_over.journal_amount(false, 65_000)?;
+    f_over.writer.0.lock().map_err(invalid)?.execute(
+        "UPDATE mkt_seller_report SET bank_payout_minor=65000 WHERE org_id=?1",
+        [f_over.ctx.org_id.as_str()],
+    )?;
+    f_over
+        .write(POST, json!({"journalEntryId":basis_over}))
+        .await?;
+    let r_over = f_over.journal_amount(true, 65_001)?;
+    let row_over = delivery::statement(&f_over, &r_over, 65_001, "12345")?;
+    f_over
+        .write(PAYOUT, json!({"bankStatementRowId":row_over}))
+        .await?;
+    let over_get = query_at(&f_over, DAY, GET, &f_over.filter())?;
+    assert_eq!(over_get["payout"]["status"], "DISCREPANCY_ALERT");
+    assert_eq!(over_get["payout"]["residual"]["minor"], "-1");
+    assert_eq!(over_get["reconciliationDelta"]["minor"], "0");
+    assert_eq!(over_get["calculatedLinesNet"]["minor"], "65000");
+    assert_eq!(over_get["notifications"][0]["reason"], "OVERPAYMENT");
+    let over_list = query_at(&f_over, DAY, LIST, &json!({}))?;
+    assert_eq!(over_list["items"][0]["payoutStatus"], "DISCREPANCY_ALERT");
+    Ok(())
+}
+
 #[path = "../../../tests/seller_reports/delivery.rs"]
 mod delivery;
