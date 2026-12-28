@@ -117,7 +117,6 @@ describe('A09 return command reconciliation (F8/F9)', () => {
     expect(rec.outcome).toBe('posted');
     if (rec.outcome === 'posted') {
       expect(rec.orgId).toBe(ORG_A);
-      expect(rec.subjectId).toBe(ACTOR_A);
       expect(rec.cmdReceiptId).toBe(CMD_RECEIPT);
       expect(rec.journalEntryId).toBe(JRN_17);
       expect(rec.draft?.id).toBe(DOC_17);

@@ -626,10 +626,6 @@ final class _AifinaAppState extends State<AifinaApp> {
                   formHandler: hostFormHandler,
                   extensionHandler: widget.extensionActionHandler,
                 );
-      final Json? resolvedFilters = widget.session.initialFilters ??
-          (widget.session.targetDocId != null && widget.session.targetDocId!.isNotEmpty
-              ? <String, Object?>{'id': widget.session.targetDocId}
-              : null);
       final account = AfFormRenderer(
           key: ValueKey((forms, transport, orgId, widget.session.targetDocId)),
           schema: schema,
