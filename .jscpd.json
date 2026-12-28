@@ -16,13 +16,13 @@
     {
       "name": "aifina-money-and-ledger-core",
       "code": [
-        "crates/aifina-core/**",
-        "crates/aifina-ledger/**"
+        "crates/core/**",
+        "crates/ledger/**"
       ],
       "notIn": [
         "packs/**",
         "apps/**",
-        "crates/aifina-server/**"
+        "crates/server/**"
       ],
       "thresholds": {
         "minTokens": 30,

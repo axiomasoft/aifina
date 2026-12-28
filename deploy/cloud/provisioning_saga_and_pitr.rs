@@ -1,19 +1,8 @@
 //! Signed host HTTP entrypoint, PG19 recovery and Caddy on a private Docker network.
 mod deploy_identifiers;
 mod recovery;
-use erp_sdk_core::{PrefixedUlid, TenantCtx, canonicalize_jcs_bytes, jcs_sha256_hex};
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::Request,
-};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use ed25519_dalek::{Signer, SigningKey};
 use aifina_host_deployer::router;
 use aifina_licensing::{PlaneAState, TrustedKeyRing, verify_installed_axlic};
-use serde_json::{Value, json};
-use sqlx::PgPool;
-use std::{os::unix::fs::MetadataExt, process::Command, sync::OnceLock};
 use aifina_store_pg::{
     apply_control_plane_migrations,
     licensing::state_cp::{CpApplyEnvelopeOutcome, apply_envelope_to_cp},
@@ -24,6 +13,17 @@ use aifina_testkit::{
     TestPg19, human_ctx,
     license::{signed_license_for_account, test_signing_key},
 };
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::Request,
+};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use ed25519_dalek::{Signer, SigningKey};
+use erp_sdk_core::{PrefixedUlid, TenantCtx, canonicalize_jcs_bytes, jcs_sha256_hex};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use std::{os::unix::fs::MetadataExt, process::Command, sync::OnceLock};
 use tower::ServiceExt;
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;

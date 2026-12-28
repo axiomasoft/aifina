@@ -248,7 +248,13 @@ describe('F11b journal read separation and multi-book scoping (K9, K12)', () => 
       });
     }));
     const rec = await personaTransport.reconcilePost!(DOC_1, 1, 'idem-f11b-34050');
-    expect(rec).toEqual({outcome: 'posted', journalEntryId: JRN_RSBU, cmdReceiptId: CMD_1});
+    expect(rec).toEqual({
+      outcome: 'posted',
+      journalEntryId: JRN_RSBU,
+      cmdReceiptId: CMD_1,
+      docId: DOC_1,
+      idempotencyKey: 'idem-f11b-34050',
+    });
 
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(
       {code: 'aifina.authz.forbidden'},

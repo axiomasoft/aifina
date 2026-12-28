@@ -111,10 +111,15 @@ function safeScopeSuffix(scopeKey: string): string {
   return cleaned.length > 0 ? cleaned.slice(0, 96) : 'default';
 }
 
-function getOrCreateProfileContextId(storage: StorageLike | null): string {
+export function seatProfileContextKey(scopeKey: string): string {
+  return `${SEAT_PROFILE_CTX_KEY}.${safeScopeSuffix(scopeKey)}`;
+}
+
+function getOrCreateScopedContextId(storage: StorageLike | null, scopeKey: string): string {
+  const storageKey = seatProfileContextKey(scopeKey);
   if (storage) {
     try {
-      const existing = storage.getItem(SEAT_PROFILE_CTX_KEY);
+      const existing = storage.getItem(storageKey);
       if (existing && SAFE_ID_RE.test(existing)) return existing;
     } catch {
       // Ignore storage read errors in restricted contexts.
@@ -123,7 +128,7 @@ function getOrCreateProfileContextId(storage: StorageLike | null): string {
   const fresh = makeUuid();
   if (storage) {
     try {
-      storage.setItem(SEAT_PROFILE_CTX_KEY, fresh);
+      storage.setItem(storageKey, fresh);
     } catch {
       // Ignore storage write errors in restricted contexts.
     }
@@ -180,8 +185,9 @@ export function createSeatTabCoordinator(options: SeatTabCoordinatorOptions): Se
   const staleMs = options.staleMs ?? TAB_STALE_MS;
   const syncWaitMs = options.syncWaitMs ?? 40;
   const tabId = options.tabId ?? makeUuid();
-  const registryKey = SEAT_TABS_KEY_PREFIX + safeScopeSuffix(scopeKey);
-  const executionContextId = getOrCreateProfileContextId(storage);
+  const suffix = safeScopeSuffix(scopeKey);
+  const registryKey = SEAT_TABS_KEY_PREFIX + suffix;
+  const executionContextId = getOrCreateScopedContextId(storage, scopeKey);
 
   let disposed = false;
   let channel: ChannelLike | null = null;
@@ -323,7 +329,7 @@ export function createSeatTabCoordinator(options: SeatTabCoordinatorOptions): Se
     },
     async withAcquireLock<T>(fn: () => Promise<T>): Promise<T> {
       if (!locks) return fn();
-      return locks.request(`aifina-seat-acquire:${safeScopeSuffix(scopeKey)}`, fn);
+      return locks.request(`aifina-seat-acquire:${suffix}`, fn);
     },
     dispose(): void {
       if (disposed) return;

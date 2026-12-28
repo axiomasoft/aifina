@@ -16,7 +16,7 @@ import {
   type SeatSnapshot,
 } from './seatLease';
 import {
-  SEAT_PROFILE_CTX_KEY,
+  seatProfileContextKey,
   type ChannelLike,
   type LockManagerLike,
   type StorageLike,
@@ -198,7 +198,7 @@ describe('S06b multi-tab seat lease lifecycle', () => {
     // All 10 tabs share the exact same profile executionContextId.
     const ctxIds = new Set(tenTabs.map(t => t.executionContextId));
     expect(ctxIds.size).toBe(1);
-    expect(liveStorage.getItem(SEAT_PROFILE_CTX_KEY)).toBe(tenTabs[0]!.executionContextId);
+    expect(liveStorage.getItem(seatProfileContextKey(ORG_A))).toBe(tenTabs[0]!.executionContextId);
 
     // All 10 tabs call acquire() concurrently -> strictly ONE POST /acquire (no 409 takeover!).
     const acquirePromises = tenTabs.map(t => t.acquire());

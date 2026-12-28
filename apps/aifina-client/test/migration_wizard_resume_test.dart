@@ -8,7 +8,7 @@ import 'package:aifina_ui/aifina_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 PersonaJson _loadCanonicalWizardSchema() {
-  final file = File('../../crates/aifina-migration/src/opening/wizard.json');
+  final file = File('../../crates/migration/src/opening/wizard.json');
   return jsonDecode(file.readAsStringSync()) as PersonaJson;
 }
 
@@ -42,7 +42,12 @@ final class _DispatchingFakeTransport extends HttpPersonaTransport {
   }
 
   @override
-  Future<PersonaJson> request(String path, {PersonaJson? body, String? key}) async {
+  Future<PersonaJson> request(
+    String path, {
+    PersonaJson? body,
+    String? key,
+    Map<String, String>? extraHeaders,
+  }) async {
     calls.add((path, body == null ? null : jsonDecode(jsonEncode(body)) as PersonaJson, key));
     return onOperation(path, body, key);
   }

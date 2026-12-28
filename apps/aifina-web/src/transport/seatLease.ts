@@ -77,6 +77,9 @@ export interface SeatSnapshot {
   readonly heartbeatAfterSec: number | null;
   readonly occupiedCount: number;
   readonly earliestExpirySecs: number | null;
+  readonly occupancyKnown?: boolean;
+  readonly occupancyError?: boolean;
+  readonly occupiedSeats?: readonly SeatSummary[];
   readonly errorCode: string;
   readonly requestId: string;
   readonly acquireUnknown?: boolean;
@@ -364,11 +367,21 @@ function initialSnapshot(): SeatSnapshot {
     heartbeatAfterSec: null,
     occupiedCount: 0,
     earliestExpirySecs: null,
+    occupancyKnown: false,
+    occupancyError: false,
+    occupiedSeats: [],
     errorCode: '',
     requestId: '',
     acquireUnknown: false,
     activeCheckedBeforeRetry: false,
   };
+}
+
+interface OccupancyRead {
+  readonly count: number;
+  readonly earliest: number | null;
+  readonly seats: readonly SeatSummary[];
+  readonly ok: boolean;
 }
 
 export function createSeatLeaseManager(options: {
@@ -432,8 +445,11 @@ export function createSeatLeaseManager(options: {
         status: 'revoked',
         expiresAtSecs: null,
         heartbeatAfterSec: null,
-        occupiedCount: 0,
-        earliestExpirySecs: null,
+        occupiedCount: snapshot.occupiedCount,
+        earliestExpirySecs: snapshot.earliestExpirySecs,
+        occupancyKnown: Boolean(snapshot.occupancyKnown),
+        occupancyError: Boolean(snapshot.occupancyError),
+        occupiedSeats: snapshot.occupiedSeats ?? [],
         errorCode: 'SEAT_LEASE_EXPIRED',
         requestId: '',
         acquireUnknown: false,
@@ -456,6 +472,17 @@ export function createSeatLeaseManager(options: {
   function adoptRemoteGrant(grant: SeatLeaseGrant, becomeOwner: boolean) {
     if (grant.expiresAtSecs <= nowSecs()) return;
     if (!isFresherGrant(current, grant)) return;
+    // Do not clear a renewal error with a sibling copy of the exact same unrenewed grant.
+    if (
+      snapshot.status === 'error'
+      && current !== null
+      && current.leaseId === grant.leaseId
+      && current.fencingSeq === grant.fencingSeq
+      && current.expiresAtSecs === grant.expiresAtSecs
+    ) {
+      if (becomeOwner) isOwner = true;
+      return;
+    }
     const version = ++generation;
     current = grant;
     lastKnownExpirySecs = grant.expiresAtSecs;
@@ -468,6 +495,9 @@ export function createSeatLeaseManager(options: {
       heartbeatAfterSec: grant.heartbeatAfterSec,
       occupiedCount: 0,
       earliestExpirySecs: null,
+      occupancyKnown: false,
+      occupancyError: false,
+      occupiedSeats: [],
       errorCode: '',
       requestId: '',
       acquireUnknown: false,
@@ -519,6 +549,9 @@ export function createSeatLeaseManager(options: {
         heartbeatAfterSec: null,
         occupiedCount: 0,
         earliestExpirySecs: null,
+        occupancyKnown: false,
+        occupancyError: false,
+        occupiedSeats: [],
         errorCode: msg.errorCode || 'SEAT_LEASE_INVALID',
         requestId: msg.requestId,
         acquireUnknown: false,
@@ -538,18 +571,50 @@ export function createSeatLeaseManager(options: {
       : null;
   const executionContextId = options.executionContextId ?? coordinator?.executionContextId ?? crypto.randomUUID();
 
-  async function loadOccupancy(version: number): Promise<{count: number; earliest: number | null; ok: boolean}> {
+  async function loadOccupancy(version: number, signal?: AbortSignal): Promise<OccupancyRead> {
     try {
-      const list = await options.api.active();
-      if (version !== generation) return {count: 0, earliest: null, ok: false};
+      const list = await options.api.active(signal);
+      if (version !== generation) return {count: 0, earliest: null, seats: [], ok: false};
       const future = list.map(s => s.expiresAtSecs).filter(t => t > nowSecs());
       return {
         count: list.length,
         earliest: future.length > 0 ? Math.min(...future) : null,
+        seats: list,
         ok: true,
       };
     } catch {
-      return {count: 0, earliest: null, ok: false};
+      return {count: 0, earliest: null, seats: [], ok: false};
+    }
+  }
+
+  async function refreshOccupancy(signal?: AbortSignal): Promise<boolean> {
+    const version = generation;
+    try {
+      const list = await options.api.active(signal);
+      if (version !== generation) return false;
+      const future = list.map(s => s.expiresAtSecs).filter(t => t > nowSecs());
+      emit({
+        ...snapshot,
+        occupiedCount: list.length,
+        earliestExpirySecs: future.length > 0 ? Math.min(...future) : null,
+        occupancyKnown: true,
+        occupancyError: false,
+        occupiedSeats: list,
+      });
+      return true;
+    } catch (error) {
+      if ((error instanceof DOMException || error instanceof Error) && error.name === 'AbortError') {
+        return false;
+      }
+      if (version !== generation) return false;
+      // An unreachable server MUST NOT be interpreted as a freed slot.
+      emit({
+        ...snapshot,
+        occupancyKnown: false,
+        occupancyError: true,
+        occupiedSeats: [],
+      });
+      return false;
     }
   }
 
@@ -595,16 +660,20 @@ export function createSeatLeaseManager(options: {
     }
     const errorCode = error instanceof HttpProblem ? error.code : 'SEAT_UNAVAILABLE';
     const requestId = error instanceof HttpProblem ? error.requestId : '';
-    const occupancy = (kind === 'pool_exhausted' || unknownAcquire)
+    const shouldLoadOccupancy = kind === 'pool_exhausted' || unknownAcquire || isRenewal;
+    const occupancy = shouldLoadOccupancy
       ? await loadOccupancy(failVersion)
-      : {count: 0, earliest: null, ok: false};
+      : {count: 0, earliest: null, seats: [], ok: false};
     if (failVersion !== generation) return;
     emit({
       status: nextStatus,
       expiresAtSecs: beforeExpiry && prevGrant ? prevGrant.expiresAtSecs : null,
       heartbeatAfterSec: null,
-      occupiedCount: occupancy.count,
-      earliestExpirySecs: occupancy.earliest,
+      occupiedCount: occupancy.ok ? occupancy.count : 0,
+      earliestExpirySecs: occupancy.ok ? occupancy.earliest : null,
+      occupancyKnown: shouldLoadOccupancy ? occupancy.ok : false,
+      occupancyError: shouldLoadOccupancy ? !occupancy.ok : false,
+      occupiedSeats: occupancy.ok ? occupancy.seats : [],
       errorCode,
       requestId,
       acquireUnknown,
@@ -633,6 +702,9 @@ export function createSeatLeaseManager(options: {
           heartbeatAfterSec: next.heartbeatAfterSec,
           occupiedCount: 0,
           earliestExpirySecs: null,
+          occupancyKnown: false,
+          occupancyError: false,
+          occupiedSeats: [],
           errorCode: '',
           requestId: '',
           acquireUnknown: false,
@@ -688,7 +760,7 @@ export function createSeatLeaseManager(options: {
       }
 
       // Unknown prior acquire outcome: MUST check active() BEFORE retrying acquire().
-      let checkedOccupancy: {count: number; earliest: number | null; ok: boolean} | null = null;
+      let checkedOccupancy: OccupancyRead | null = null;
       if (mustCheckActiveFirst) {
         try {
           const list = await options.api.active(signal);
@@ -697,6 +769,7 @@ export function createSeatLeaseManager(options: {
           checkedOccupancy = {
             count: list.length,
             earliest: future.length > 0 ? Math.min(...future) : null,
+            seats: list,
             ok: true,
           };
           acquireUnknown = false;
@@ -719,6 +792,9 @@ export function createSeatLeaseManager(options: {
               heartbeatAfterSec: null,
               occupiedCount: 0,
               earliestExpirySecs: null,
+              occupancyKnown: false,
+              occupancyError: true,
+              occupiedSeats: [],
               errorCode,
               requestId,
               acquireUnknown: kind !== 'license_invalid' && kind !== 'lease_invalid',
@@ -743,6 +819,9 @@ export function createSeatLeaseManager(options: {
           heartbeatAfterSec: grant.heartbeatAfterSec,
           occupiedCount: checkedOccupancy?.count ?? 0,
           earliestExpirySecs: checkedOccupancy?.earliest ?? null,
+          occupancyKnown: Boolean(checkedOccupancy?.ok),
+          occupancyError: false,
+          occupiedSeats: checkedOccupancy?.seats ?? [],
           errorCode: '',
           requestId: '',
           acquireUnknown: false,
@@ -837,6 +916,7 @@ export function createSeatLeaseManager(options: {
     acquire,
     ensureForWrite,
     handleWriteProblem,
+    refreshOccupancy,
     release,
     invalidate,
   };

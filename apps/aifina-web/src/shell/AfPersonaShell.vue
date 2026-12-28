@@ -15177,7 +15177,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           <button type="button" data-af-open-finbridge-recon @click="openFinBridgeRecon()">Сверка с Billium</button>
         </div>
         <DetailSplitDocWorkbench v-if="chief" ref="workbenchRef" :page="chief" :api="workbenchApi" :org-id="activeOrg"
-          :org-title="activeOrgTitle" :actor-scope="page?.actorId ?? chief?.actorId" :period="activePeriod"
+          :org-title="activeOrgTitle" :actor-scope="page?.actorId ?? chief?.actorId ?? props.actorId" :period="activePeriod"
           :initial-filter="queueFilter" :on-filter-change="updateFilter" :on-field-error="onWorkbenchFieldError"
           :suppress-auto-open="missingRequestedDoc"
           :active="(active?.role==='chief_accountant' || primaryWorkbenchActive) && !report && !chiefTaxesActive && !ruleUpdateOpen && !monthCloseActive && !bankStatementsActive && !paymentHandoffActive && !holdingConsolidationActive && !budgetPlanFactActive && !whatIfActive && !ocrMatchActive && !ukepActive && !bulkDecisionActive && !batchPostingActive && !finbridgeReconActive && !extension"

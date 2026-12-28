@@ -3,9 +3,9 @@ use crate::{
     Fault,
     protocol::{Action, HostDeployCommandV1},
 };
+use aifina_store_sqlite::rusqlite::{Connection, OptionalExtension, params};
 use erp_sdk_core::jcs_sha256_hex;
 use std::path::Path;
-use aifina_store_sqlite::rusqlite::{Connection, OptionalExtension, params};
 
 pub(crate) struct Journal {
     db: Connection,
