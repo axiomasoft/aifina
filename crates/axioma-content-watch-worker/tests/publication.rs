@@ -1,7 +1,7 @@
 //! Detached release approvals and TUF role credentials are independent authorities.
 use ed25519_dalek::Signer;
 use serde_json::{Value, json};
-use tax::application::trust::{BundleMetadata, TrustState};
+use aifina_tax::application::trust::{BundleMetadata, TrustState};
 #[path = "../../testkit/src/tax_bundle/signing.rs"]
 pub mod signing;
 use signing::*;

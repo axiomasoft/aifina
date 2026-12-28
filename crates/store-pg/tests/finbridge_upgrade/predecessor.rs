@@ -1,6 +1,6 @@
 use super::*;
-use ledger::domain::periods::statutory_policy::PinnedTaxRate;
-use testkit::journal_fixture::{CASH_VERSION, JournalFixture, RECEIVABLE_VERSION};
+use aifina_ledger::domain::periods::statutory_policy::PinnedTaxRate;
+use aifina_testkit::journal_fixture::{CASH_VERSION, JournalFixture, RECEIVABLE_VERSION};
 
 pub(super) const STREAM: &str = "ext_01J00000000000000000000001";
 pub(super) const OPEN: &str = "ext_01J00000000000000000000002";
@@ -102,12 +102,12 @@ pub(super) async fn subscriber(
 pub(super) fn signed(
     ctx: &TenantCtx,
     index: usize,
-) -> TestResult<(bridges::finbridge::ValidatedFact, String, &'static str)> {
+) -> TestResult<(aifina_bridges::finbridge::ValidatedFact, String, &'static str)> {
     let mut lines = fixtures::facts::SUBLEDGER_FACTS.lines().skip(index * 2);
     let sig = lines.next().ok_or("missing signature")?;
     let body = lines.next().ok_or("missing body")?;
     let service = fixtures::service(ctx, &signer());
-    let fact = bridges::finbridge::FactValidator::new()?.validate(
+    let fact = aifina_bridges::finbridge::FactValidator::new()?.validate(
         &service.source.source,
         body.as_bytes(),
         sig,

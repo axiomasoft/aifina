@@ -1,8 +1,8 @@
 //! Exercise the real isolated bank worker and typed AFSB response.
 #![forbid(unsafe_code)]
-use kernel::{BusinessDate, CurrencyCode, DateRange};
-use parser_sandbox::{SandboxedParserHost, resolve_parser_worker_binary};
-use ports::tabular::{BankFileCatalog, BankFileFormat, BankStatementParserPort};
+use aifina_core::{BusinessDate, CurrencyCode, DateRange};
+use aifina_parser_sandbox::{SandboxedParserHost, resolve_parser_worker_binary};
+use aifina_ports::tabular::{BankFileCatalog, BankFileFormat, BankStatementParserPort};
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn worker(format: BankFileFormat) -> Test<(SandboxedParserHost, BankFileCatalog)> {

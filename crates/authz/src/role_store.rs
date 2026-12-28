@@ -5,7 +5,7 @@ mod assignments;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::{OrgId, ProblemDetails, ProblemViolation, ulid::generate_id};
+use aifina_core::{OrgId, ProblemDetails, ProblemViolation, ulid::generate_id};
 use serde::{Deserialize, Serialize};
 
 use crate::ability_catalog::{WriteTier, lookup_ability};

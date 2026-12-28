@@ -8,7 +8,7 @@ use crate::{
     vat_scenario::fixtures,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use kernel::{DocumentId, OrgId, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_core::{DocumentId, OrgId, canonicalize_jcs_string, jcs_sha256_hex};
 use serde_json::{Value, json};
 use std::{fmt::Write, path::Path};
 type Check<T> = Result<T, Box<dyn std::error::Error>>;

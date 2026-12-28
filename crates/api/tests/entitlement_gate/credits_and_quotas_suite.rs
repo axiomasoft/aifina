@@ -3,12 +3,12 @@
 
 use std::sync::Arc;
 
-use kernel::{ActorId, ActorKind, CommandReceiptId, SessionId, TenantCtx};
-use licensing::{CreditReserveRequest, CreditSettleRequest, Tx1LeaseBinding};
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, SessionId, TenantCtx};
+use aifina_licensing::{CreditReserveRequest, CreditSettleRequest, Tx1LeaseBinding};
 use serde_json::json;
-use store_pg::licensing::PgEntitlementStore;
-use store_pg::licensing::state_apply::sync_account_org_quotas_cp_and_pod;
-use store_pg::{IdempotentClaimOutcome, PerOrgTokenBucket, PlacementRouter};
+use aifina_store_pg::licensing::PgEntitlementStore;
+use aifina_store_pg::licensing::state_apply::sync_account_org_quotas_cp_and_pod;
+use aifina_store_pg::{IdempotentClaimOutcome, PerOrgTokenBucket, PlacementRouter};
 
 async fn claim_tx1_lease(
     router: &PlacementRouter,

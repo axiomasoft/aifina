@@ -7,12 +7,12 @@ use std::sync::Arc;
 use aifina_config_payroll::adapters::PayrollHandler;
 use aifina_config_payroll::application::hr::HrVaultKeys;
 use hmac::{Hmac, Mac};
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use ports::ports::payroll::{PayrollCommandHandler, uses_controlled_egress};
-use ports::{BoxFuture, EgressPort, QueryPage, QueryRequest, SemanticQuery};
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_ports::ports::payroll::{PayrollCommandHandler, uses_controlled_egress};
+use aifina_ports::{BoxFuture, EgressPort, QueryPage, QueryRequest, SemanticQuery};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use store_sqlite::standalone_db_opener::{SqliteLifecycleHost, SqliteOpenError};
+use aifina_store_sqlite::standalone_db_opener::{SqliteLifecycleHost, SqliteOpenError};
 
 tokio::task_local! {
     static SCOPED_LOCAL_EGRESS: Arc<dyn EgressPort>;
@@ -117,7 +117,7 @@ pub(crate) fn redact_receipt_payload_jcs<'a>(
 )]
 pub(crate) async fn pre_tx_prepare_payroll(
     host: &SqliteLifecycleHost,
-    entitlement: Option<&store_sqlite::licensing::SqliteEntitlementStore>,
+    entitlement: Option<&aifina_store_sqlite::licensing::SqliteEntitlementStore>,
     host_secret: Option<&[u8; 32]>,
     ctx: &TenantCtx,
     key: &str,
@@ -137,7 +137,7 @@ pub(crate) async fn pre_tx_prepare_payroll(
         .with_status(503));
     };
     let handler = build_payroll_handler(sec);
-    let claims = store_sqlite::adapters::payroll::delivery::SqliteDeliveryClaims::new(
+    let claims = aifina_store_sqlite::adapters::payroll::delivery::SqliteDeliveryClaims::new(
         host,
         ctx,
         idempotency_key,
@@ -165,7 +165,7 @@ pub(crate) fn native_request(
     report: bool,
 ) -> Result<QueryRequest, serde_json::Error> {
     if !report {
-        let limit = if view_key == store_sqlite::adapters::journal::analytics::VIEW {
+        let limit = if view_key == aifina_store_sqlite::adapters::journal::analytics::VIEW {
             5000
         } else {
             1
@@ -202,7 +202,7 @@ pub(crate) fn receipt_data(
     mut metadata: serde_json::Value,
 ) -> Result<serde_json::Value, ProblemDetails> {
     if let Some(raw) = raw {
-        store_sqlite::adapters::tax::check_receipt(key, raw)?;
+        aifina_store_sqlite::adapters::tax::check_receipt(key, raw)?;
         let result: serde_json::Map<String, serde_json::Value> = serde_json::from_str(raw)
             .map_err(|e| ProblemDetails::from_code("aifina.tax.invalid_receipt", e.to_string()))?;
         if let Some(fields) = metadata.as_object_mut() {
@@ -215,8 +215,8 @@ pub(crate) fn receipt_data(
 /// Process standalone projections while this verified writer is open.
 pub(crate) fn start_rollups(
     host: &Arc<SqliteLifecycleHost>,
-    org: &kernel::OrgId,
-    authority: &Arc<std::sync::RwLock<store_sqlite::local_authority_anchor::LocalAuthorityAnchor>>,
+    org: &aifina_core::OrgId,
+    authority: &Arc<std::sync::RwLock<aifina_store_sqlite::local_authority_anchor::LocalAuthorityAnchor>>,
 ) {
     if host.is_read_only() {
         return;
@@ -242,9 +242,9 @@ pub(crate) fn start_rollups(
             if anchor.assert_write_allowed().is_err() {
                 break;
             }
-            if let Err(error) = store_sqlite::adapters::journal::analytics::compact(&tx, &org)
+            if let Err(error) = aifina_store_sqlite::adapters::journal::analytics::compact(&tx, &org)
                 .and_then(|_| {
-                    store_sqlite::adapters::metadata::studio_index::build(tx.conn()?, org.as_str())
+                    aifina_store_sqlite::adapters::metadata::studio_index::build(tx.conn()?, org.as_str())
                         .map_err(|e| SqliteOpenError::Backend(e.to_string()))
                 })
                 .and_then(|_| tx.commit())

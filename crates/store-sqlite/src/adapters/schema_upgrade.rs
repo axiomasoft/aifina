@@ -224,8 +224,8 @@ pub(super) fn migration_ingest(conn: &Connection) -> Result<(), SqliteOpenError>
             .map_err(|e| backend(e.to_string()))?;
     }
     // The stock invoice link creates its composite unique index on the document line.
-    use schema_gen::SchemaModule as _;
-    let tables: Vec<_> = schema_gen::baseline_table_specs()
+    use aifina_schema_gen::SchemaModule as _;
+    let tables: Vec<_> = aifina_schema_gen::baseline_table_specs()
         .into_iter()
         .filter(|s| {
             matches!(
@@ -233,26 +233,26 @@ pub(super) fn migration_ingest(conn: &Connection) -> Result<(), SqliteOpenError>
                 "doc_header" | "doc_line" | "imp_row" | "imp_batch" | "cmd_receipt"
             )
         })
-        .chain(schema_gen::migration_tables::tables())
-        .chain(schema_gen::stock_tables::tables())
-        .chain(schema_gen::ai_chat_tables())
-        .chain(schema_gen::agent_tables::tables())
-        .chain(schema_gen::legal_tables::tables())
-        .chain(schema_gen::catering_tables::tables())
-        .chain(schema_gen::seller_report_tables::tables())
-        .chain(schema_gen::construction_tables::tables())
-        .chain(schema_gen::holding_tables::tables())
-        .chain(schema_gen::schemas::holding::holding_multicountry_tables())
-        .chain(schema_gen::reghub_tables::tables())
-        .chain(schema_gen::BitemporalPackPinSchema.tables())
-        .chain(schema_gen::LeakFreeCasSchema.tables())
-        .chain(schema_gen::schemas::core::multi_country::MultiCountrySchema.tables())
-        .chain(schema_gen::AxiomaIntegrationsSchema.tables())
-        .chain(schema_gen::AxiomaEdoSchema.tables())
-        .chain(schema_gen::AxiomaBankingSchema.tables())
+        .chain(aifina_schema_gen::migration_tables::tables())
+        .chain(aifina_schema_gen::stock_tables::tables())
+        .chain(aifina_schema_gen::ai_chat_tables())
+        .chain(aifina_schema_gen::agent_tables::tables())
+        .chain(aifina_schema_gen::legal_tables::tables())
+        .chain(aifina_schema_gen::catering_tables::tables())
+        .chain(aifina_schema_gen::seller_report_tables::tables())
+        .chain(aifina_schema_gen::construction_tables::tables())
+        .chain(aifina_schema_gen::holding_tables::tables())
+        .chain(aifina_schema_gen::schemas::holding::holding_multicountry_tables())
+        .chain(aifina_schema_gen::reghub_tables::tables())
+        .chain(aifina_schema_gen::BitemporalPackPinSchema.tables())
+        .chain(aifina_schema_gen::LeakFreeCasSchema.tables())
+        .chain(aifina_schema_gen::schemas::core::multi_country::MultiCountrySchema.tables())
+        .chain(aifina_schema_gen::AxiomaIntegrationsSchema.tables())
+        .chain(aifina_schema_gen::AxiomaEdoSchema.tables())
+        .chain(aifina_schema_gen::AxiomaBankingSchema.tables())
         .collect();
     for spec in &tables {
-        let ddl = schema_gen::DualDbDdlCompiler::compile_sqlite_strict(spec)
+        let ddl = aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(spec)
             .map_err(|e| backend(e.to_string()))?;
         if spec.name == "mkt_seller_report_line" && has(spec.name, "id")? {
             upgrade_seller_lines(conn, &ddl)?;
@@ -265,12 +265,12 @@ pub(super) fn migration_ingest(conn: &Connection) -> Result<(), SqliteOpenError>
             .map_err(|e| backend(e.to_string()))?;
     }
     let embeddings =
-        schema_gen::scenario_tables::embedding_ddl(false).map_err(|e| backend(e.to_string()))?;
+        aifina_schema_gen::scenario_tables::embedding_ddl(false).map_err(|e| backend(e.to_string()))?;
     conn.execute_batch(&embeddings)
         .map_err(|e| backend(e.to_string()))?;
     install_cdc_if_enabled(conn, tables.iter().map(|spec| spec.name))
         .map_err(|e| backend(e.to_string()))?;
-    conn.execute_batch(org::SQLITE_STRICT_PII_VAULT_DDL)
+    conn.execute_batch(aifina_org::SQLITE_STRICT_PII_VAULT_DDL)
         .map_err(|e| backend(e.to_string()))
 }
 
@@ -329,12 +329,12 @@ mod cdc;
 #[cfg(test)]
 pub(super) fn install_baseline_cdc(conn: &Connection) -> rusqlite::Result<()> {
     let primary =
-        schema_gen::primary_doc_tables::upgrade_sql(false).expect("primary document SQLite DDL");
+        aifina_schema_gen::primary_doc_tables::upgrade_sql(false).expect("primary document SQLite DDL");
     conn.execute_batch(&primary)?;
     super::reghub::install_reghub_tables(conn).expect("RegHub SQLite DDL");
-    for table in schema_gen::ai_chat_tables() {
+    for table in aifina_schema_gen::ai_chat_tables() {
         let ddl =
-            schema_gen::DualDbDdlCompiler::compile_sqlite_strict(&table).expect("chat SQLite DDL");
+            aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(&table).expect("chat SQLite DDL");
         conn.execute_batch(&ddl)?;
     }
     conn.execute_batch(CDC_DDL)
@@ -344,7 +344,7 @@ pub(super) fn install_baseline_cdc(conn: &Connection) -> rusqlite::Result<()> {
 #[cfg(test)]
 pub(super) fn install_predecessor_cdc(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(&CDC_DDL[..CDC_TABLES[0].1.start])?;
-    let mut specs: std::collections::BTreeMap<_, _> = schema_gen::baseline_table_specs()
+    let mut specs: std::collections::BTreeMap<_, _> = aifina_schema_gen::baseline_table_specs()
         .into_iter()
         .map(|spec| (spec.name, spec))
         .collect();
@@ -359,7 +359,7 @@ pub(super) fn install_predecessor_cdc(conn: &Connection) -> rusqlite::Result<()>
         let sql = &CDC_DDL[range.clone()];
         if *name == "finbridge_acc62_recon" {
             let mut sql = sql.to_owned();
-            for column in schema_gen::finbridge_tables::RECON_BALANCE_COLUMNS {
+            for column in aifina_schema_gen::finbridge_tables::RECON_BALANCE_COLUMNS {
                 sql = sql.replace(column, &installed_column(conn, name, column)?);
             }
             conn.execute_batch(&sql)?;

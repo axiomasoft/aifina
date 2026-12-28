@@ -5,8 +5,8 @@
 #[path = "support/journal_host.rs"]
 mod journal_host;
 
-use client_bridge::api::{ProblemDetailsDto, apply_form_edit, open_form_session};
-use kernel::canonicalize_jcs_string;
+use aifina_client_bridge::api::{ProblemDetailsDto, apply_form_edit, open_form_session};
+use aifina_core::canonicalize_jcs_string;
 use serde_json::{Value, json};
 
 #[tokio::test]

@@ -4,23 +4,23 @@ use crate::adapters::{settlement::SqliteSettlementRepository, tax::transaction::
 use aifina_config_payroll::payroll_attendance::{
     self, AttendanceTransaction, PayrollAccount, PayrollResult,
 };
-use bridges::sibling::{
+use aifina_bridges::sibling::{
     attendance::{AttendanceEnvelope, Mode, Payload, Revision},
     deal::invalid,
     denied,
 };
 use futures_util::FutureExt;
-use kernel::{
+use aifina_core::{
     ActorKind, BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string,
     domain::temporal::TemporalSlice,
 };
-use ledger::domain::coa::BookScope;
-use ports::{CommandEnvelope, CommandReceipt};
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ports::{CommandEnvelope, CommandReceipt};
 use serde_json::{Value, json};
-use tax::ports::{DualDbSqlTx, TaxStorePort};
+use aifina_tax::ports::{DualDbSqlTx, TaxStorePort};
 
 pub(super) type Result<T> = std::result::Result<T, ProblemDetails>;
-macro_rules! bind { ($($v:expr),* $(,)?)=>{vec![$(tax::ports::Param::from($v)),*]} }
+macro_rules! bind { ($($v:expr),* $(,)?)=>{vec![$(aifina_tax::ports::Param::from($v)),*]} }
 pub(super) use bind;
 pub(super) fn new_id() -> Result<String> {
     Ok(PrefixedUlid::generate("ext").map_err(invalid)?.to_string())
@@ -61,7 +61,7 @@ impl Admission {
             Mode::RawTimesheetT13 => RAW,
         };
         Ok(Self {
-            external_system: org::ExternalSystemCode::parse(external_system)
+            external_system: aifina_org::ExternalSystemCode::parse(external_system)
                 .map_err(invalid)?
                 .as_str()
                 .to_owned(),
@@ -92,7 +92,7 @@ async fn write_admitted(
 ) -> Result<CommandReceipt> {
     let ctx = repo.tenant_ctx().clone();
     let org = ctx.org_id.as_str();
-    let raw = kernel::canonicalize_jcs_bytes(&cmd.payload).map_err(invalid)?;
+    let raw = aifina_core::canonicalize_jcs_bytes(&cmd.payload).map_err(invalid)?;
     let env = AttendanceEnvelope::parse(&raw)?;
     if ctx != admit.ctx
         || ctx.actor_kind != ActorKind::Service
@@ -255,8 +255,8 @@ pub fn local_write(
 fn seed_attendance(
     db: &rusqlite::Connection,
 ) -> std::result::Result<(), super::attendance_fixtures::Error> {
-    for table in schema_gen::baseline_table_specs() {
-        db.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+    for table in aifina_schema_gen::baseline_table_specs() {
+        db.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
             &table,
         )?)?;
     }
@@ -290,7 +290,7 @@ async fn attendance_closed_revision_queues_retro()
     tx.commit()?;
     let run = async |body: Value| -> std::result::Result<CommandReceipt, Error> {
         let ctx = context()?;
-        let signed = Admission::signed(&ctx, "SIBLING", &kernel::canonicalize_jcs_bytes(&body)?)?;
+        let signed = Admission::signed(&ctx, "SIBLING", &aifina_core::canonicalize_jcs_bytes(&body)?)?;
         let cmd = CommandEnvelope {
             command_key: RAW.into(),
             idempotency_key: body["batchId"].as_str().ok_or("batchId")?.into(),
@@ -394,7 +394,7 @@ async fn timesheet_batches_keep_duplicate_alias_outcome_across_chunks()
     let ctx = context()?;
     let mut payload = batch(1);
     payload["employeeShifts"] = Value::Array(shifts);
-    let signed = Admission::signed(&ctx, "SIBLING", &kernel::canonicalize_jcs_bytes(&payload)?)?;
+    let signed = Admission::signed(&ctx, "SIBLING", &aifina_core::canonicalize_jcs_bytes(&payload)?)?;
     let cmd = CommandEnvelope {
         command_key: RAW.into(),
         idempotency_key: "attendance".into(),

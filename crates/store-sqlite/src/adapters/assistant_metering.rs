@@ -6,15 +6,15 @@ use super::{
 };
 use crate::licensing::credits::CreditEvent;
 use futures_util::FutureExt;
-use kernel::{
+use aifina_core::{
     CommandReceiptId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string,
     jcs_sha256_hex,
 };
-use licensing::{CreditReserveRequest, CreditSettleRequest, Tx1LeaseBinding};
-use ports::assistant_metering::ProviderDecision;
-use ports::{CommandBus, CommandEnvelope, assistant_metering::MeteringIntent};
+use aifina_licensing::{CreditReserveRequest, CreditSettleRequest, Tx1LeaseBinding};
+use aifina_ports::assistant_metering::ProviderDecision;
+use aifina_ports::{CommandBus, CommandEnvelope, assistant_metering::MeteringIntent};
 use std::collections::BTreeMap;
-use tax::ports::{Param, TaxStorePort};
+use aifina_tax::ports::{Param, TaxStorePort};
 type Row = BTreeMap<String, String>;
 /// Credit mutation paired with a validated journal transition.
 pub enum Billing {
@@ -145,7 +145,7 @@ impl Change {
         self,
         bus: &dyn CommandBus,
         ctx: &TenantCtx,
-    ) -> Result<ports::CommandReceipt, ProblemDetails> {
+    ) -> Result<aifina_ports::CommandReceipt, ProblemDetails> {
         let evidence = serde_json::to_value(&self.transition).map_err(invalid)?;
         let scope = (&ctx.org_id, &ctx.session_id, &ctx.actor_id);
         let cmd = CommandEnvelope {
@@ -177,7 +177,7 @@ where
     F: Future<Output = Result<(), ProblemDetails>>,
 {
     let change = CHANGE.try_with(Clone::clone).map_err(|_| denied())?;
-    tax::adapters::dispatch::verify_org(db, ctx).await?;
+    aifina_tax::adapters::dispatch::verify_org(db, ctx).await?;
     let org = ctx.org_id.as_str();
     let session = ctx.session_id.as_str();
     let actor = ctx.actor_id.as_str();
@@ -208,7 +208,7 @@ where
             if i.decision == ProviderDecision::Cloud {
                 let tx1 = CommandReceiptId::generate();
                 let token = CommandReceiptId::generate();
-                let month = licensing::extract_period_ym_from_epoch_secs(now / 1000);
+                let month = aifina_licensing::extract_period_ym_from_epoch_secs(now / 1000);
                 db.execute("INSERT INTO cmd_receipt(org_id,id,command_type,idempotency_key,payload_sha256,status,lease_token,lease_until_epoch_secs,created_at,updated_at) VALUES($1,$2,'agent.provider_round',$3,$4,'IN_PROGRESS',$5,$6,$7,$7)",bind![org,tx1.as_str(),key.as_str(),i.fingerprint.as_str(),token.as_str(),i.expires_at_ms/1000,now]).await?;
                 db.execute("UPDATE cllm_metering_records SET tx1_id=$3,billing_month=$4 WHERE org_id=$1 AND operation_key=$2",bind![org,key,tx1.as_str(),month]).await?;
             }
@@ -351,11 +351,11 @@ pub const PENDING: &str = "assistant.pending";
 pub async fn pending(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
-) -> Result<ports::QueryPage, ProblemDetails> {
-    let worker = ctx.actor_kind == kernel::ActorKind::Service
+) -> Result<aifina_ports::QueryPage, ProblemDetails> {
+    let worker = ctx.actor_kind == aifina_core::ActorKind::Service
         && ctx.active_role_id == "sys.entitlement_reader";
     let rows=db.rows("SELECT m.run_id,m.operation_key,m.request_fingerprint,m.provider_terms,m.state,m.decision,s.actor_id,s.id AS session_id FROM cllm_metering_records m JOIN agt_run r ON (r.org_id,r.id)=(m.org_id,m.run_id) JOIN agt_session s ON (s.org_id,s.id)=(r.org_id,r.session_id) WHERE m.org_id=$1 AND ($2 OR (s.id=$3 AND s.actor_id=$4)) AND m.step=1 AND m.state NOT IN ('released','settled') AND m.expires_at_ms<=$5 ORDER BY m.expires_at_ms",vec![ctx.org_id.as_str().into(),Param::Bool(worker),ctx.session_id.as_str().into(),ctx.actor_id.as_str().into(),jiff::Timestamp::now().as_millisecond().into()]).await?;
-    Ok(ports::QueryPage {
+    Ok(aifina_ports::QueryPage {
         data: json!(rows),
         next_cursor: None,
     })

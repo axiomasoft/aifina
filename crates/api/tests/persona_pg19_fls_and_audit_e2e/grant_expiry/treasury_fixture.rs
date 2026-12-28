@@ -3,8 +3,8 @@
 //! preflight registry snapshot. The approvals then run through the real pack handler instead of
 //! a stub, so they need a persisted request whose creator differs from the approver.
 use super::*;
-use kernel::{BusinessDate, CurrencyCode, Money, PartyId, PaymentId, PrefixedUlid};
-use store_sqlite::engines::bank::{
+use aifina_core::{BusinessDate, CurrencyCode, Money, PartyId, PaymentId, PrefixedUlid};
+use aifina_store_sqlite::engines::bank::{
     order_58n_builder::PaymentHeader, order_58n_loader::PaymentRules, treasury_requests as treasury,
 };
 

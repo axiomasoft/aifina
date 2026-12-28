@@ -1,9 +1,9 @@
 use super::{LocalCommand, SqliteLocalCommandBus, write_problem};
-use kernel::ProblemDetails;
-use migration::ingest::staging;
+use aifina_core::ProblemDetails;
+use aifina_migration::ingest::staging;
 use serde_json::Value;
-use store_sqlite::engines::{art54_1_ru_registries::dossier, bfo};
-use store_sqlite::{
+use aifina_store_sqlite::engines::{art54_1_ru_registries::dossier, bfo};
+use aifina_store_sqlite::{
     adapters::{hitl, legal_evidence, metadata::pre_enrich},
     standalone_db_opener::LocalImmediateTx,
 };
@@ -24,7 +24,7 @@ impl LocalCommand<'_> {
         payload_jcs: &str,
         host_secret: Option<&[u8; 32]>,
     ) -> Result<PreparedInputs, ProblemDetails> {
-        use api::copilots::legal_registry as service;
+        use aifina_api::copilots::legal_registry as service;
         let Self {
             ctx,
             cmd,
@@ -33,9 +33,9 @@ impl LocalCommand<'_> {
         } = *self;
         pre_enrich::prepare(ctx, true, &cmd.command_key, &cmd.idempotency_key, payload).await?;
         use service::seal;
-        use store_sqlite::rusqlite::{OptionalExtension, params};
+        use aifina_store_sqlite::rusqlite::{OptionalExtension, params};
         let diligence = if cmd.command_key == legal_evidence::REFRESH {
-            let request = ports::CommandEnvelope {
+            let request = aifina_ports::CommandEnvelope {
                 command_key: cmd.command_key.clone(),
                 idempotency_key: cmd.idempotency_key.clone(),
                 payload: payload.clone(),
@@ -56,12 +56,12 @@ impl LocalCommand<'_> {
                         .begin_immediate_write()
                         .await
                         .map_err(write_problem)?;
-                    ports::DualDbSqlTx::verify_org(&mut tx, ctx).await?;
+                    aifina_ports::DualDbSqlTx::verify_org(&mut tx, ctx).await?;
                     let db = tx.conn().map_err(write_problem)?;
                     let org = ctx.org_id.as_str();
                     let pin = record.is_some();
                     if let Some((check, row)) = record {
-                        let kind = kernel::canonicalize_jcs_string(&ctx.actor_kind)
+                        let kind = aifina_core::canonicalize_jcs_string(&ctx.actor_kind)
                             .map_err(write_problem)?;
                         db.execute(
                             seal::PIN,

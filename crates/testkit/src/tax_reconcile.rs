@@ -6,7 +6,7 @@ use crate::{
         profile_account_id as acv, regional_overlay, release,
     },
 };
-use kernel::OrgId;
+use aifina_core::OrgId;
 use serde_json::{Value, json};
 
 /// Complete set of signed base, amendment, and regional overlay releases for a scenario run.

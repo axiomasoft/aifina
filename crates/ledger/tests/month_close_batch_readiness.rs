@@ -2,12 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use kernel::ProblemDetails;
-use ledger::domain::month_close::readiness::batches::{
+use aifina_core::ProblemDetails;
+use aifina_ledger::domain::month_close::readiness::batches::{
     BatchItemOutcome, BatchTransition, DEFAULT_MAX_BATCH_PAGES, POSTING_BATCH_ROUTE,
     PostingBatchPage, PostingBatchPort, PostingBatchRow, evaluate_batch_readiness,
 };
-use ledger::domain::month_close::readiness::{
+use aifina_ledger::domain::month_close::readiness::{
     ProviderState, ReadinessAction, ReadinessPermissions, evaluate_readiness,
 };
 

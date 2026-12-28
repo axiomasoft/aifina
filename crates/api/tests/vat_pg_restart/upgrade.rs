@@ -1,7 +1,7 @@
 use super::{HISTORY_DB, TestRes, ctx, database, fixtures};
-use kernel::{OrgId, TaxId, TenantId};
+use aifina_core::{OrgId, TaxId, TenantId};
 use sqlx::AssertSqlSafe;
-use store_pg::{
+use aifina_store_pg::{
     PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PgPool, TenantPrologueCtx, TenantTx, TenantTxPrologue,
 };
 
@@ -28,17 +28,17 @@ pub(super) async fn check_purchase_lookup_indexes(pool: &PgPool) -> TestRes {
     Ok(())
 }
 
-pub(super) async fn reopen_predecessor_upgrade(pg: &testkit::TestPg19) -> TestRes<PgPool> {
-    use store_pg::adapters::ru_vat;
-    use testkit::tax_history;
+pub(super) async fn reopen_predecessor_upgrade(pg: &aifina_testkit::TestPg19) -> TestRes<PgPool> {
+    use aifina_store_pg::adapters::ru_vat;
+    use aifina_testkit::tax_history;
     let dsn = pg.dsn(HISTORY_DB, "postgres", "metadata_admin");
     let pool = PgPool::connect(&dsn).await?;
     for sql in [
         include_str!("../../../../infra/pg19/init/00_cluster_roles_and_extensions.sql").to_owned(),
         PG19_8GUC_AND_PAIRED_RLS_DDL_SQL.to_owned(),
         fixtures::predecessor_p41_schema(true)?.0,
-        store_pg::ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL.to_owned(),
-        store_pg::ORG_LOCAL_EPOCH_CDC_TRIGGERS_DDL_SQL.to_owned(),
+        aifina_store_pg::ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL.to_owned(),
+        aifina_store_pg::ORG_LOCAL_EPOCH_CDC_TRIGGERS_DDL_SQL.to_owned(),
     ] {
         sqlx::raw_sql(AssertSqlSafe(sql)).execute(&pool).await?;
     }
@@ -83,10 +83,10 @@ pub(super) async fn reopen_predecessor_upgrade(pg: &testkit::TestPg19) -> TestRe
         .fetch_all(&pool)
         .await?;
     assert_eq!((b_gl.len(), b_p41.len(), previous_snap.len()), (2, 1, 1));
-    sqlx::raw_sql(store_pg::DATA_PLANE_IDEMPOTENCY_DDL_SQL)
+    sqlx::raw_sql(aifina_store_pg::DATA_PLANE_IDEMPOTENCY_DDL_SQL)
         .execute(&pool)
         .await?;
-    store_pg::apply_data_plane_p23_migrations(&pool).await?;
+    aifina_store_pg::apply_data_plane_p23_migrations(&pool).await?;
     install_missing_baseline_tables(&pool).await?;
     // The older P4.2 release already has the books, but neither lookup index.
     for index in fixtures::PURCHASE_LOOKUP_INDEXES {
@@ -156,7 +156,7 @@ pub(super) async fn reopen_predecessor_upgrade(pg: &testkit::TestPg19) -> TestRe
 /// as a fresh deployment has it.
 async fn install_missing_baseline_tables(pool: &PgPool) -> TestRes {
     const MARK: &str = "-- Table: public.";
-    let baseline = store_pg::PG19_SDK_BASELINE_TABLES_RLS_SQL;
+    let baseline = aifina_store_pg::PG19_SDK_BASELINE_TABLES_RLS_SQL;
     for section in baseline.split(MARK).skip(1) {
         let table = section.lines().next().unwrap_or_default().trim();
         let present: bool = sqlx::query_scalar("SELECT to_regclass('public.' || $1) IS NOT NULL")

@@ -1,8 +1,8 @@
 //! One statement snapshot for the lexical and optional semantic channels.
 use super::*;
-use kernel::PartyId;
-use ports::{scenario::CategorizationMemory, sql::SqlCell};
-use treasury::categorization_memory::{Embedding, TenantCategorizationMemoryRrf};
+use aifina_core::PartyId;
+use aifina_ports::{scenario::CategorizationMemory, sql::SqlCell};
+use aifina_treasury::categorization_memory::{Embedding, TenantCategorizationMemoryRrf};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

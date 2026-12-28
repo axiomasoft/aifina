@@ -9,9 +9,9 @@
 mod journal_host;
 include!("support/primary_sqlite.rs");
 
-use docs::workbench::{Edit, IntentScope, PendingPosts};
-use kernel::{CommandReceiptId, canonicalize_jcs_string};
-use ports::{CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
+use aifina_docs::workbench::{Edit, IntentScope, PendingPosts};
+use aifina_core::{CommandReceiptId, canonicalize_jcs_string};
+use aifina_ports::{CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
 
 const K_DOC: &str = "doc_00000000000000000000000071";
 const K_LINE_1: &str = "lin_00000000000000000000000071";

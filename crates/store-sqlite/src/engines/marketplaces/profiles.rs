@@ -1,7 +1,7 @@
 use super::*;
-use kernel::Money;
-use parser_sandbox::tabular_batch::WorkbookSheet;
-use xml_xsd::encoding_1c::parse_decimal_to_minor_i64;
+use aifina_core::Money;
+use aifina_parser_sandbox::tabular_batch::WorkbookSheet;
+use aifina_xml_xsd::encoding_1c::parse_decimal_to_minor_i64;
 
 pub(super) fn amount(raw: &str, currency: CurrencyCode) -> Result<WireMoney> {
     let minor = parse_decimal_to_minor_i64(raw).map_err(invalid)?;
@@ -90,7 +90,7 @@ pub(super) fn sheet_lines(
     report: &Report,
     sheets: Vec<WorkbookSheet>,
 ) -> Result<Vec<ReportLine>> {
-    parser_sandbox::tabular_batch::map_records(sheets, |name, row| {
+    aifina_parser_sandbox::tabular_batch::map_records(sheets, |name, row| {
         line(cab, report, json!(row), Some(name))
     })
 }

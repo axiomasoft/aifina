@@ -6,7 +6,7 @@ use crate::payment_calendar::{
 use ContractSide::{Borrower, Lender};
 use FinancialContractKind::*;
 use RoundingMode::*;
-use kernel::{CurrencyCode, OrgId};
+use aifina_core::{CurrencyCode, OrgId};
 use std::collections::BTreeMap;
 
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;

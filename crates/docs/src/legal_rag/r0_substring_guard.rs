@@ -1,5 +1,5 @@
 use super::{DirectCard, LegalAnswer, LegalCitationClaim};
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use sha2::{Digest, Sha256};
 
 pub(super) fn verified_card(card: &DirectCard<'_>) -> bool {

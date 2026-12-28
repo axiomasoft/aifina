@@ -1,7 +1,7 @@
 //! Transfer the signed cut amount through the existing VAT purchase-book writer.
 use super::*;
 use crate::engines::vat::vat_books_1137_service::vat_period_for_date;
-use kernel::{BusinessDate, Money};
+use aifina_core::{BusinessDate, Money};
 
 /// The lot coordinator and purchase-book writer share the same admitted transaction.
 pub trait UsnStore: TaxStorePort {
@@ -17,7 +17,7 @@ pub trait UsnStore: TaxStorePort {
 #[derive(Deserialize)]
 pub(super) struct Cut {
     pub category: String,
-    pub root_cost_lot_id: kernel::PrefixedUlid,
+    pub root_cost_lot_id: aifina_core::PrefixedUlid,
     pub operation_date: BusinessDate,
     pub purchase_book_vat: Money,
     pub recognized_vat: Money,

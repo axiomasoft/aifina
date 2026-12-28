@@ -4,8 +4,8 @@ use crate::{
     application::evidence::Publication,
     ports::{Param, TaxStorePort},
 };
-use axioma_content_watch::ReviewQueue;
-use kernel::{ProblemDetails, TaxId, canonicalize_jcs_string};
+use erp_sdk_content_watch::ReviewQueue;
+use aifina_core::{ProblemDetails, TaxId, canonicalize_jcs_string};
 
 async fn append(
     db: &mut impl TaxStorePort,

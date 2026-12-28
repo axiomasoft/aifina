@@ -2,8 +2,8 @@ use super::{
     service::{self, Service},
     *,
 };
-use kernel::{BusinessDate, canonicalize_jcs_string};
-use ports::{CommandBus, CommandEnvelope, SemanticQuery};
+use aifina_core::{BusinessDate, canonicalize_jcs_string};
+use aifina_ports::{CommandBus, CommandEnvelope, SemanticQuery};
 use serde_json::{Value, json};
 use std::sync::{Arc, atomic::Ordering};
 
@@ -70,7 +70,7 @@ impl Service {
         ctx: &TenantCtx,
     ) -> Result<()> {
         let mut ctx = ctx.clone();
-        ctx.correlation_id = kernel::CommandReceiptId::generate();
+        ctx.correlation_id = aifina_core::CommandReceiptId::generate();
         self.send(
             bus,
             &ctx,
@@ -120,18 +120,18 @@ impl Service {
             }
             let command = CommandEnvelope {
                 command_key: "coa.profile.bootstrap".into(),
-                idempotency_key: kernel::jcs_sha256_hex(&(
+                idempotency_key: aifina_core::jcs_sha256_hex(&(
                     "finbridge.stock.v3",
                     &ctx.org_id,
                     route.earliest_date,
                 ))
                 .map_err(invalid)?,
-                payload: json!({"profileJcs":ledger::domain::coa::MGMT_BASELINE_PROFILE_JCS,
+                payload: json!({"profileJcs":aifina_ledger::domain::coa::MGMT_BASELINE_PROFILE_JCS,
                     "currency":chart["currency"],"effectiveOn":route.earliest_date,"requireStockV2":true}),
             };
             bus.dispatch(
                 &TenantCtx {
-                    correlation_id: kernel::CommandReceiptId::generate(),
+                    correlation_id: aifina_core::CommandReceiptId::generate(),
                     ..ctx.clone()
                 },
                 command,
@@ -141,7 +141,7 @@ impl Service {
                 return Err(invalid("management chart remains incomplete"));
             }
         }
-        ctx.correlation_id = kernel::CommandReceiptId::generate();
+        ctx.correlation_id = aifina_core::CommandReceiptId::generate();
         self.send(
             bus,
             &ctx,
@@ -249,7 +249,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
         let mut currencies = route.currencies.clone();
         if let Some(value) = self.setting_value(&stream, "currencies").await? {
             currencies.extend(
-                serde_json::from_str::<Vec<kernel::CurrencyCode>>(&value).map_err(invalid)?,
+                serde_json::from_str::<Vec<aifina_core::CurrencyCode>>(&value).map_err(invalid)?,
             );
         }
         if serde_json::from_str::<Value>(raw).map_err(invalid)?["validate"] == true {

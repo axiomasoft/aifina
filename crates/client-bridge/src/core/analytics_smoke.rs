@@ -1,10 +1,10 @@
 //! Sealed postings traverse the production native command and semantic query dispatchers.
 use super::journal_host::{envelope, initialize};
 use crate::api::{dispatch_command, query_metadata};
-use kernel::{JournalEntryId, OrgId, canonicalize_jcs_bytes, canonicalize_jcs_string};
+use aifina_core::{JournalEntryId, OrgId, canonicalize_jcs_bytes, canonicalize_jcs_string};
 use serde_json::{Value, json};
-use store_sqlite::adapters::journal::analytics::{VIEW, compact};
-use testkit::{
+use aifina_store_sqlite::adapters::journal::analytics::{VIEW, compact};
+use aifina_testkit::{
     document_scenario::Call,
     journal_fixture::{
         CASH_VERSION, JournalFixture, RECEIVABLE_VERSION, cash_and_receivable_accounts,
@@ -155,7 +155,7 @@ async fn grid_window_smoke_native() -> Result<(), Box<dyn std::error::Error>> {
     let (_root, _db, _seal, org, init) = initialize().await?;
     let tx = init.core.engine.host.begin_immediate_write().await?;
     tx.conn()?
-        .execute_batch(&testkit::journal_grid::seed(&org)?)?;
+        .execute_batch(&aifina_testkit::journal_grid::seed(&org)?)?;
     tx.commit()?;
     let form = crate::api::open_form_session(&init.core, "ledger.manual_memo".into(), None).await?;
     let op = json!({"rowId":"row_01J00000000000000000000051","field":"amount","clientOpId":"cmd_01J00000000000000000000051","value":{"minor":"47","currency":"EUR"}});
@@ -166,7 +166,7 @@ async fn grid_window_smoke_native() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(ack["ackClientOpId"], op["clientOpId"]);
     assert_eq!(ack["patch"][0]["value"], op["value"]);
     let handle = open_grid_session(&init.core, "reports.card".into()).await?;
-    let oversized = testkit::journal_grid::request(81);
+    let oversized = aifina_testkit::journal_grid::request(81);
     assert_eq!(
         fetch_grid_window(&handle, canonicalize_jcs_string(&oversized)?)
             .await
@@ -175,7 +175,7 @@ async fn grid_window_smoke_native() -> Result<(), Box<dyn std::error::Error>> {
             .status,
         422
     );
-    testkit::journal_grid::verify(async |q| {
+    aifina_testkit::journal_grid::verify(async |q| {
         let wire = fetch_grid_window(&handle, canonicalize_jcs_string(&q)?).await?;
         Ok(serde_json::from_str(&wire)?)
     })

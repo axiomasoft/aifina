@@ -12,12 +12,12 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use kernel::{PaymentId, ProblemDetails, TenantCtx};
+use aifina_core::{PaymentId, ProblemDetails, TenantCtx};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use store_sqlite::engines::bank::webhook_verifier::{Notice, Verified, denied};
-use treasury::adapters::bank as storage;
+use aifina_store_sqlite::engines::bank::webhook_verifier::{Notice, Verified, denied};
+use aifina_treasury::adapters::bank as storage;
 
 pub(crate) const WEBHOOK: &str = "/api/v1/webhooks/bank/{provider}";
 pub(crate) const QR: &str = "/api/v1/bank/sbp/qr";

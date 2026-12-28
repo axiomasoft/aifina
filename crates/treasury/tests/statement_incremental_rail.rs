@@ -1,9 +1,9 @@
 //! Incremental bank statement replay checks by payment rail reference and position policy.
 #![forbid(unsafe_code)]
 
-use kernel::{BusinessDate, CurrencyCode, JournalEntryId, Money, OrgId, PaymentId, PrefixedUlid};
-use ports::{BankStatementEntryStatus as Status, RawBankStatementEntry, bank::SettledRail};
-use treasury::dedup::{DedupError, IncrementalPositionMode, StatementDedupEngine, StatementScope};
+use aifina_core::{BusinessDate, CurrencyCode, JournalEntryId, Money, OrgId, PaymentId, PrefixedUlid};
+use aifina_ports::{BankStatementEntryStatus as Status, RawBankStatementEntry, bank::SettledRail};
+use aifina_treasury::dedup::{DedupError, IncrementalPositionMode, StatementDedupEngine, StatementScope};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 

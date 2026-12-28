@@ -1,8 +1,8 @@
 //! Restore journal history while the upgrade holds the database writer lock.
 use super::migration::backend;
 use crate::standalone_db_opener::SqliteOpenError;
-use kernel::{canonicalize_jcs_string, jcs_sha256_hex};
-use ledger::application::journal_recovery::recover_group;
+use aifina_core::{canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_ledger::application::journal_recovery::recover_group;
 pub(super) fn recover(conn: &rusqlite::Connection) -> Result<(), SqliteOpenError> {
     let groups = conn
         .prepare(include_str!(
@@ -76,12 +76,12 @@ pub(super) fn recover(conn: &rusqlite::Connection) -> Result<(), SqliteOpenError
         .map_err(backend)?;
         for identity in &group.identities {
             let mode = identity.reversal.as_ref().map(|r| match r.mode {
-                ledger::domain::journal::storno::StornoMode::RedNegative => "red_negative",
-                ledger::domain::journal::storno::StornoMode::CounterEntry => "counter_entry",
+                aifina_ledger::domain::journal::storno::StornoMode::RedNegative => "red_negative",
+                aifina_ledger::domain::journal::storno::StornoMode::CounterEntry => "counter_entry",
             });
             let scope = identity.reversal.as_ref().map(|r| match r.scope {
-                ledger::domain::journal::storno::StornoScope::Full => "full",
-                ledger::domain::journal::storno::StornoScope::Partial => "partial",
+                aifina_ledger::domain::journal::storno::StornoScope::Full => "full",
+                aifina_ledger::domain::journal::storno::StornoScope::Partial => "partial",
             });
             if conn
                 .execute(

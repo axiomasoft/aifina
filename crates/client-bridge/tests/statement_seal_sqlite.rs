@@ -1,17 +1,17 @@
 //! Annual filing through the encrypted native writer and an independent frozen predecessor.
 #![forbid(unsafe_code)]
-use client_bridge::api::*;
-use kernel::{OrgId, TenantCtx, TenantId};
-use ports::CommandEnvelope;
+use aifina_client_bridge::api::*;
+use aifina_core::{OrgId, TenantCtx, TenantId};
+use aifina_ports::CommandEnvelope;
 use s::{EDGES, ID, Res as TestRes, TABLES};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::apply_data_plane_migrations,
     rusqlite::Connection,
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
     three_slot_keystore::ThreeSlotKeystoreFile,
 };
-use testkit::license::{signed_license, test_signing_key};
-use testkit::{statement_seal_scenario as s, vat_scenario::fixtures};
+use aifina_testkit::license::{signed_license, test_signing_key};
+use aifina_testkit::{statement_seal_scenario as s, vat_scenario::fixtures};
 
 #[path = "support/encrypted_connection.rs"]
 mod encrypted_connection;
@@ -56,7 +56,7 @@ async fn populated_predecessor() -> TestRes {
     let (root, _, _, _, init) = journal_host::initialize().await?;
     let mut c = init.core.settlement_ports().3?;
     c.org_id = OrgId::parse(fixtures::P41_ORG_ID)?;
-    c.tenant_id = TenantId::parse(testkit::regcloud::TENANT)?;
+    c.tenant_id = TenantId::parse(aifina_testkit::regcloud::TENANT)?;
     shutdown_graceful(&init.core, 5000).await?;
     drop(init);
     let path = root.path().join("store");

@@ -1,12 +1,12 @@
 //! Boundary tests for versioned (`aifina.search/v1`) palette search (`L76c`, `Z242`, `Z243`).
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, OrgId, ProblemDetails, SessionId,
     TenantCtx, TenantId,
 };
-use ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
+use aifina_ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
 use serde_json::{Value, json};
 use std::sync::Mutex;
-use studio::{
+use aifina_studio::{
     adapters::{
         palette_search::{
             CommandDescriptor, PaletteSearchSession, SEARCH_SCHEMA_V1, SearchHostState,
@@ -65,7 +65,7 @@ impl SemanticQuery for LabeledTargetsStub {
                 });
             }
             assert_eq!(req.view_key, TARGETS_VIEW_KEY);
-            // Match live `store_sqlite::adapters::tax::query` contract: JSON payload lives in `filters["id"]`.
+            // Match live `aifina_store_sqlite::adapters::tax::query` contract: JSON payload lives in `filters["id"]`.
             let raw_id = req.filters["id"]
                 .as_str()
                 .expect("filters[\"id\"] must carry serialized TargetSearchRequest JSON");

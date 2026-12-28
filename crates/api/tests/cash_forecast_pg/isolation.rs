@@ -1,7 +1,7 @@
 //! Exercise the live catalog and raw policies independently of application predicates.
 use super::{Check, PgPool, TenantCtx, TestPg19, database, role_tx};
-use kernel::OrgId;
-use store_pg::{PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL, adapters::tax};
+use aifina_core::OrgId;
+use aifina_store_pg::{PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL, adapters::tax};
 
 // The PG root migration enforces this FK before the generated bank schema is installed.
 pub(super) const CURRENCY: &str = "INSERT INTO ref_currency(id,code,numeric_code,minor_exponent,rounding_mode_amount,rounding_mode_price,created_at)

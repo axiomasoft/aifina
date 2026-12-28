@@ -1,14 +1,14 @@
 //! Reopen real journal, receipt and custody records through the PG application login.
 use super::{placed::export, *};
-use kernel::{CommandReceiptId, OrgId};
-use ports::{CommandBus, CommandEnvelope};
+use aifina_core::{CommandReceiptId, OrgId};
+use aifina_ports::{CommandBus, CommandEnvelope};
 use sqlx::AssertSqlSafe;
 use std::{process::Command, time::Duration};
-use store_pg::{
+use aifina_store_pg::{
     PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, TenantPrologueCtx, TenantTx,
     adapters::journal, begin_read_tx, begin_write_tx, metadata_database as database,
 };
-use testkit::{
+use aifina_testkit::{
     journal_compaction_scenario::{
         COUNTS, DELTAS, DIRECT, Fact, HISTORY, LEGACY, OWNER, post as posting, recovered,
     },

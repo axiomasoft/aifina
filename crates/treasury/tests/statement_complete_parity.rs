@@ -1,13 +1,13 @@
-//! Complete ordered bank statement parity checks against `axioma_banking::dedup`.
+//! Complete ordered bank statement parity checks against `erp_sdk_banking::dedup`.
 #![forbid(unsafe_code)]
 
-use axioma_banking::{
+use erp_sdk_banking::{
     dedup::{StatementDedup as SdkDedup, econ_fp_sha256 as sdk_econ_fp},
     domain::NormalizedStatementEntry,
 };
-use kernel::{BusinessDate, CurrencyCode, JournalEntryId, Money, OrgId, PaymentId, PrefixedUlid};
-use ports::{BankStatementEntryStatus as Status, RawBankStatementEntry, bank::SettledRail};
-use treasury::dedup::{
+use aifina_core::{BusinessDate, CurrencyCode, JournalEntryId, Money, OrgId, PaymentId, PrefixedUlid};
+use aifina_ports::{BankStatementEntryStatus as Status, RawBankStatementEntry, bank::SettledRail};
+use aifina_treasury::dedup::{
     DedupError, IncrementalPositionMode, StatementDedupEngine, StatementScope, econ_fp_sha256,
 };
 

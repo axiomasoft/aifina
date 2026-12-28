@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use serde::{Deserialize, Serialize};
 
 /// Wildcard axis token matching any semantic value on that axis.

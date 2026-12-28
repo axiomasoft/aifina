@@ -4,7 +4,7 @@
 //! readiness, external import boundary shifts, and warning acknowledgements **under the period
 //! lock and before any fingerprint fast-return or DAG launch**.
 
-use kernel::{ProblemDetails, jcs_sha256_hex};
+use aifina_core::{ProblemDetails, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
 
 use crate::application::month_close_dag::MonthCloseDagOrchestrator;

@@ -2,16 +2,16 @@
 use pg_session::client as seat_client;
 #[path = "support/pg_session.rs"]
 mod pg_session;
-use authz::TrustedMfaEvidence;
+use aifina_authz::TrustedMfaEvidence;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use kernel::{ActorKind, TaxId, TenantCtx};
-use ports::HumanActorProof;
+use aifina_core::{ActorKind, TaxId, TenantCtx};
+use aifina_ports::HumanActorProof;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{AssertSqlSafe, Row};
 use std::sync::OnceLock;
-use store_pg::{TenantPrologueCtx, begin_read_tx, begin_write_tx, metadata_database as database};
-use testkit::{TestPg19, document_scenario::Call, vat_scenario::fixtures};
+use aifina_store_pg::{TenantPrologueCtx, begin_read_tx, begin_write_tx, metadata_database as database};
+use aifina_testkit::{TestPg19, document_scenario::Call, vat_scenario::fixtures};
 #[path = "support/authenticated_http.rs"]
 mod http;
 #[path = "support/journal_host.rs"]
@@ -46,7 +46,7 @@ async fn refusals(pg: &TestPg19, c: &TenantCtx, ready: &str, rejected: &str) -> 
     let now = jiff::Timestamp::now().as_second();
     let body = |id: &str| json!({"authorityCode":"7701","returnId":id,"signatureB64":testkit::tks_receipts::signature()});
     let token = |id: &str, at: i64, p: &Value| -> TestResult<String> {
-        let digest = kernel::jcs_sha256_hex(
+        let digest = aifina_core::jcs_sha256_hex(
             &json!({"ability":"tax.declaration.sign_submit","tenantId":c.tenant_id,
             "orgId":c.org_id,"actorId":c.actor_id,"sessionId":c.session_id,"issuedAt":at,"payload":p}),
         )?;
@@ -265,7 +265,7 @@ async fn sealed_declarations_and_refused_control() -> TestResult {
         );
         assert_eq!(
             get("cel_rules_sha256"),
-            kernel::jcs_sha256_hex(
+            aifina_core::jcs_sha256_hex(
                 &json!({"KS_VAT_S3_L010_NONNEG":"tag_sum('RU:VAT:S3:L010:TAX') >= 0"})
             )?
         );

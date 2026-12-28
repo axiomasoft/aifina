@@ -1,9 +1,9 @@
 //! Fault between late allocation and sealing on the real SQLite repository.
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, DocumentId, OrgId, SessionId, TenantCtx, TenantId,
 };
 use serde_json::{Value, json};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::metadata::dispatch,
     rusqlite::{Connection, TransactionBehavior},
 };

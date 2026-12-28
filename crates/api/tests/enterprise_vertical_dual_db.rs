@@ -11,13 +11,13 @@ use seat_client::license as licensed_bus;
 #[path = "support/seated_bus.rs"]
 mod seated_bus;
 use aifina_config_enterprise::{LocalEnterprise, Package};
-use kernel::{CommandReceiptId, ProblemDetails, TenantCtx};
-use ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
+use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx};
+use aifina_ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
-use testkit::human_ctx;
-use wasm_host::{DeploymentProfile, WasmHostRuntime};
+use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
+use aifina_testkit::human_ctx;
+use aifina_wasm_host::{DeploymentProfile, WasmHostRuntime};
 use zeroize::Zeroizing;
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const PROJECT: &str = "prj_01J00000000000000000000001";
@@ -207,7 +207,7 @@ fn base_commands() -> [(&'static str, Value); 4] {
 
 #[tokio::test]
 async fn encrypted_orders_and_tombstones() -> Test {
-    use store_sqlite::adapters::metadata::{apply_metadata_migration, dispatch};
+    use aifina_store_sqlite::adapters::metadata::{apply_metadata_migration, dispatch};
     let mut ctx = human_ctx("chief_accountant");
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("orders.aifina");
@@ -246,7 +246,7 @@ async fn encrypted_orders_and_tombstones() -> Test {
     let engine = LocalEnterprise(host, || AT);
     scenario(&engine, &engine, &ctx).await?;
     let mut check = engine.0.begin_immediate_write().await?;
-    ports::DualDbSqlTx::verify_org(&mut check, &ctx).await?;
+    aifina_ports::DualDbSqlTx::verify_org(&mut check, &ctx).await?;
     verify_movements(&mut check, &ctx).await?;
     let failure = check
         .conn()?
@@ -272,10 +272,10 @@ async fn encrypted_orders_and_tombstones() -> Test {
 use axum::{body::Body, http::Request};
 use http_body_util::BodyExt;
 use std::sync::OnceLock;
-use store_pg::{
+use aifina_store_pg::{
     PgPool, PgSemanticQuery, PlacementRouter, TenantPrologueCtx, begin_write_tx, metadata_database,
 };
-use testkit::TestPg19;
+use aifina_testkit::TestPg19;
 use tower::ServiceExt;
 
 #[path = "metadata_restart/http_host.rs"]
@@ -304,7 +304,7 @@ async fn tenant_orders_and_archived_invoice_http() -> Test {
         .execute(&admin)
         .await?;
     metadata_database::apply_dp_ddl(&admin).await?;
-    store_pg::adapters::metadata::apply_metadata_migration(&admin).await?;
+    aifina_store_pg::adapters::metadata::apply_metadata_migration(&admin).await?;
     let ctx = human_ctx("chief_accountant");
     let other = human_ctx("chief_accountant");
     for c in [&ctx, &other] {
@@ -373,7 +373,7 @@ async fn tenant_orders_and_archived_invoice_http() -> Test {
         body["data"],
         json!({"id":PROJECT,"name":"Harbor","archived":true})
     );
-    let header = axum::http::HeaderValue::from_str(&kernel::canonicalize_jcs_string(&bus.grant)?)?;
+    let header = axum::http::HeaderValue::from_str(&aifina_core::canonicalize_jcs_string(&bus.grant)?)?;
     let app = app.layer(axum::middleware::map_request(
         move |mut req: Request<Body>| {
             req.headers_mut().insert("x-seat-grant", header.clone());
@@ -394,7 +394,7 @@ async fn tenant_orders_and_archived_invoice_http() -> Test {
     Ok(())
 }
 
-async fn verify_movements(db: &mut impl ports::DualDbSqlTx, c: &TenantCtx) -> Test {
+async fn verify_movements(db: &mut impl aifina_ports::DualDbSqlTx, c: &TenantCtx) -> Test {
     let args = || vec![c.tenant_id.as_str().into(), c.org_id.as_str().into()];
     let rows=db.query_rows("SELECT economic_date,qty_micro,active,row_version,substr(id,1,4) AS prefix FROM ent_acc_stock_reserve_mov
         WHERE tenant_id=$1 AND org_id=$2 ORDER BY economic_date,active",args()).await?;

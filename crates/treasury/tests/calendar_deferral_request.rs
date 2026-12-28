@@ -2,8 +2,8 @@
 
 use std::time::Instant;
 
-use kernel::{ActorId, BusinessDate, CurrencyCode, Money, OrgId, PaymentId, PrefixedUlid};
-use treasury::calendar_deferral::{
+use aifina_core::{ActorId, BusinessDate, CurrencyCode, Money, OrgId, PaymentId, PrefixedUlid};
+use aifina_treasury::calendar_deferral::{
     CalendarDeferralService, DeferralPermissions, DeferralRequestInput, DeferralStatus,
     ScheduleProjectionInput, rebuild_schedule_projection, unverified_link_calculation,
 };

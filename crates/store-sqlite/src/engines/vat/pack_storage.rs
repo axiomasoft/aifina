@@ -7,12 +7,12 @@ use crate::engines::vat::stage_6v_bridge::{
     PendingSeparateProp, finalize_stage_6v_with_rounding, installed_stage_6v_pack,
     prepare_stage_6v_wasm,
 };
-use kernel::{CurrencyCode, ProblemDetails, WireMoney};
-use ledger::domain::coa::BookScope;
-use ledger::domain::month_close::inputs::Vat170Input;
-use ledger::domain::month_close::stages_tax::Vat170Plan;
-use ledger::domain::month_close::{QuarterVatTurnover, is_quarter_end_period, quarter_for_period};
-use ledger::domain::periods::statutory_policy::PinnedMonthClosePolicy;
+use aifina_core::{CurrencyCode, ProblemDetails, WireMoney};
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::month_close::inputs::Vat170Input;
+use aifina_ledger::domain::month_close::stages_tax::Vat170Plan;
+use aifina_ledger::domain::month_close::{QuarterVatTurnover, is_quarter_end_period, quarter_for_period};
+use aifina_ledger::domain::periods::statutory_policy::PinnedMonthClosePolicy;
 
 macro_rules! pack_sql {
     ($sel:literal, $extra:literal) => {

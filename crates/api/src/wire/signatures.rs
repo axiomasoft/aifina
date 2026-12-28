@@ -1,7 +1,7 @@
 use super::*;
-use kernel::{ActorId, ActorKind, TenantId};
+use aifina_core::{ActorId, ActorKind, TenantId};
 
-pub use bridges::sibling::{SiblingJwsClaims, SiblingJwsHeader};
+pub use aifina_bridges::sibling::{SiblingJwsClaims, SiblingJwsHeader};
 
 /// Thread-safe `JtiReplayStore` enforcing single-use `jti` within a 60-second window.
 #[derive(Debug, Default)]

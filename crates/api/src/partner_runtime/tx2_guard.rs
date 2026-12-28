@@ -4,13 +4,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use authz::{
+use aifina_authz::{
     BackgroundJobStatus, BackgroundRunAsStep, DecisionEffect, Pdp, PreparedAuthzCommand,
     revalidate_background_step,
 };
-use kernel::{ProblemDetails, TenantCtx};
-use partners::staff_epoch_revoker::PartnerEpochRepository as _;
-use store_pg::{
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_partners::staff_epoch_revoker::PartnerEpochRepository as _;
+use aifina_store_pg::{
     ActiveCpDelegation, PgPartnerEpochRepository, PgPool, PgPreCommitGuard, PgStoreError,
     PlacementRouter, acquire_cp_partner_shared_lock,
 };
@@ -319,7 +319,7 @@ pub async fn revalidate_background_step_live_cp(
 mod tests {
     use super::*;
     use crate::partner_runtime::with_active_partner_ctx;
-    use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantId};
+    use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantId};
 
     #[tokio::test]
     async fn active_partner_context_fails_closed_when_control_plane_missing() {

@@ -1,19 +1,19 @@
 //! Signed aggregate mapping and independent VAT mirror diagnostics.
-use ports::XsdValidator;
+use aifina_ports::XsdValidator;
 use sha2::{Digest, Sha256};
-use tax::{
+use aifina_tax::{
     adapters::dispatch::{InstallRequest, PackHost},
     application::trust::TrustState,
 };
-use tax_host::{CountryPackHost, TaxPackHost};
+use aifina_tax_host::{CountryPackHost, TaxPackHost};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
 fn statutory_stream_schema_inventory() -> TestResult {
     use std::{fs, path::Path};
-    use tax_host::atcp_archive::validate_schema;
+    use aifina_tax_host::atcp_archive::validate_schema;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let release = testkit::vat_scenario::fixtures::build_ru_vat_release(1_750_000_000)?;
+    let release = aifina_testkit::vat_scenario::fixtures::build_ru_vat_release(1_750_000_000)?;
     let req: InstallRequest = serde_json::from_value(release.request)?;
     let archive = CountryPackHost.archive(&req)?;
     let trust = TrustState::from_anchor(&release.root)?;
@@ -40,9 +40,9 @@ fn statutory_stream_schema_inventory() -> TestResult {
         &archive.manifest,
         &archive.signature,
     )?;
-    let calendar = tax::domain::calendar::JurisdictionCalendar::from_archive_files(&archive.files)?;
+    let calendar = aifina_tax::domain::calendar::JurisdictionCalendar::from_archive_files(&archive.files)?;
     let missing = calendar
-        .is_business_day(kernel::BusinessDate::parse("2026-12-26")?)
+        .is_business_day(aifina_core::BusinessDate::parse("2026-12-26")?)
         .expect_err("no signed dates in this release")
         .problem();
     assert_eq!(missing.code, "aifina.tax.calendar_error");
@@ -100,8 +100,8 @@ fn statutory_stream_schema_inventory() -> TestResult {
     let dir = root.join("tools/statutory_harness/xsd_mirror");
     let lock: serde_json::Value =
         serde_json::from_slice(&fs::read(dir.join("xsd_manifest.lock.json"))?)?;
-    let worker = parser_sandbox::resolve_parser_worker_binary().ok_or("missing parser worker")?;
-    let sandbox = parser_sandbox::SandboxedParserHost::new(worker, Some(dir.to_owned()));
+    let worker = aifina_parser_sandbox::resolve_parser_worker_binary().ok_or("missing parser worker")?;
+    let sandbox = aifina_parser_sandbox::SandboxedParserHost::new(worker, Some(dir.to_owned()));
     // Diagnostic only. The mirror has no signed binding to these three outputs.
     for (section, name, sha, output_sha) in [
         (
@@ -147,7 +147,7 @@ fn statutory_stream_schema_inventory() -> TestResult {
         )?;
         assert_eq!(hex::encode(Sha256::digest(&bytes)), output_sha);
         let report = sandbox.validate(&bytes, id)?;
-        assert_eq!(report.engine, xml_xsd::Libxml2XsdValidator::ENGINE);
+        assert_eq!(report.engine, aifina_xml_xsd::Libxml2XsdValidator::ENGINE);
         if !report.valid {
             // Differentiate the known missing file identity from malformed output or an unusable schema.
             let violation = report

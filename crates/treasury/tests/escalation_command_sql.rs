@@ -6,14 +6,14 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use authz::{AdaptiveSodEngine, SodGovernanceMode};
-use kernel::{
+use aifina_authz::{AdaptiveSodEngine, SodGovernanceMode};
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, Money, OrgId, PartyId,
     PrefixedUlid, ProblemDetails, SessionId, TenantCtx, TenantId,
 };
-use ports::{DualDbSqlTx, SqlCell, SqlParam, SqlRow, ValidatedPaymentOrder58n};
+use aifina_ports::{DualDbSqlTx, SqlCell, SqlParam, SqlRow, ValidatedPaymentOrder58n};
 use serde_json::{Value, json};
-use treasury::{
+use aifina_treasury::{
     adapters::sql::treasury_requests::{
         APPROVE, AUTHORIZATION, ApprovalContext, ESCALATION_CANCEL_REPLACE, ESCALATION_REJECT,
         ESCALATION_REREVIEW, PREFLIGHT_DIR, TreasurySqlHost, command,

@@ -8,10 +8,10 @@ use adapter::{
     adapt_verified_to_input, attach_provenance, encode_unavailable,
     validate_client_permissions_version, wants_verified_path,
 };
-use analytics::planner::owner_ledger::{HAS_ABNORMAL_BALANCE, MONTH_TO_DATE_PROFIT};
-use kernel::{ProblemDetails, TenantCtx};
+use aifina_analytics::planner::owner_ledger::{HAS_ABNORMAL_BALANCE, MONTH_TO_DATE_PROFIT};
+use aifina_core::{ProblemDetails, TenantCtx};
 use serde_json::Value;
-use studio::{
+use aifina_studio::{
     axf_compiler::{AxfCompiler, ShellPersona},
     personas::owner_cockpit_schema::{
         CashOutlook, CockpitProfile, OwnerActionCenter, OwnerAnalytics, OwnerMeasures,
@@ -19,8 +19,8 @@ use studio::{
         owner_cockpit_for_profile, owner_cockpit_schema, parse_cockpit_profile,
     },
 };
-pub(crate) use treasury::adapters::sql::forecast::cockpit::VIEW;
-use treasury::adapters::sql::forecast::cockpit::{
+pub(crate) use aifina_treasury::adapters::sql::forecast::cockpit::VIEW;
+use aifina_treasury::adapters::sql::forecast::cockpit::{
     SnapshotProvenance, SnapshotVerificationEvidence, VerifiedCockpitData, load,
     load_verified_with_evidence,
 };
@@ -87,7 +87,7 @@ fn render_verified(
     let requested_profile = args.get("profile").and_then(Value::as_str);
     let is_v2 = parse_cockpit_profile(requested_profile) == Some(CockpitProfile::SignalTargetsV2);
     let can_confirm = data.confirmation
-        && tax::adapters::dispatch::authorize(ctx, Some("bank.draft.push_signed"), true).is_ok();
+        && aifina_tax::adapters::dispatch::authorize(ctx, Some("bank.draft.push_signed"), true).is_ok();
     let compiler = AxfCompiler {
         persona: ShellPersona::Owner,
         eligible: &|_| true,
@@ -127,7 +127,7 @@ fn attach_proposal_preview(
         return Ok(());
     };
     let can_view =
-        tax::adapters::dispatch::authorize(ctx, Some(PROPOSAL_VIEW_PERMISSION), true).is_ok();
+        aifina_tax::adapters::dispatch::authorize(ctx, Some(PROPOSAL_VIEW_PERMISSION), true).is_ok();
     let invalid_req = |msg: String| {
         ProblemDetails::from_code("aifina.studio.invalid_request", msg).with_status(422)
     };
@@ -164,7 +164,7 @@ fn attach_proposal_preview(
     }
     if let Some(expected_hash) = raw.get("expectedRevisionHash").and_then(Value::as_str) {
         let can_decide =
-            tax::adapters::dispatch::authorize(ctx, Some(PROPOSAL_DECISION_PERMISSION), true)
+            aifina_tax::adapters::dispatch::authorize(ctx, Some(PROPOSAL_DECISION_PERMISSION), true)
                 .is_ok();
         let gate = OwnerActionCenter::guard_proposal_decision_from_source(
             ctx,
@@ -186,7 +186,7 @@ pub(crate) async fn read<S: StatementStore>(
     ctx: &TenantCtx,
     raw: &str,
 ) -> Result<String, ProblemDetails> {
-    tax::adapters::dispatch::authorize(ctx, Some("report.mgmt.read"), true)?;
+    aifina_tax::adapters::dispatch::authorize(ctx, Some("report.mgmt.read"), true)?;
     let args: Value = serde_json::from_str(raw)
         .map_err(|e| ProblemDetails::from_code("aifina.studio.invalid_request", e.to_string()))?;
     if wants_verified_path(&args) {
@@ -215,7 +215,7 @@ pub(crate) async fn read<S: StatementStore>(
     )
     .await?;
     let can_confirm = data.confirmation
-        && tax::adapters::dispatch::authorize(ctx, Some("bank.draft.push_signed"), true).is_ok();
+        && aifina_tax::adapters::dispatch::authorize(ctx, Some("bank.draft.push_signed"), true).is_ok();
     let compiler = AxfCompiler {
         persona: ShellPersona::Owner,
         eligible: &|_| true,

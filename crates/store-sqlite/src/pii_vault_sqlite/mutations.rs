@@ -1,6 +1,6 @@
 //! SQLite 3.54+ `STRICT` transactional mutations (`BEGIN IMMEDIATE`) for PII Vault.
 
-use org::pii_vault::{
+use aifina_org::pii_vault::{
     BlindIndexRecord, DestructionActRecord, DestructionAuditAttribution, DestructionSlot,
     PiiVaultError, SubjectRecord, VaultCipherRecord, VaultKeyRecord,
 };

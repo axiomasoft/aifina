@@ -30,21 +30,21 @@ mod journal_audit;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use api::{ApiConfig, ApiState, BearerSession};
-use authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_api::{ApiConfig, ApiState, BearerSession};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,
 };
 use pg_database::TestDatabase;
-use ports::{CommandBus, CommandEnvelope, HumanActorProof, SemanticQuery};
+use aifina_ports::{CommandBus, CommandEnvelope, HumanActorProof, SemanticQuery};
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgPool, Row};
-use store_pg::{
+use aifina_store_pg::{
     DataPlanePoolFactory, PerOrgTokenBucket, PgCommandBus, PgSemanticQuery, PgStoreError,
     PlacementFreezeState, PlacementRouter, PodRoute, PodTierKind, PoolFactoryConfig, PoolProfile,
     TenantPrologueCtx, TenantTx, TenantTxPrologue, bump_authz_rules_version_in_tx,

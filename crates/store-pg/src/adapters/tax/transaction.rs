@@ -1,10 +1,10 @@
 //! Bound statements on the current TenantTx connection.
 use std::collections::BTreeMap;
 
-use kernel::{ProblemDetails, TenantCtx};
-use ports::sql::{DualDbSqlTx, SqlParam, SqlRow};
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::sql::{DualDbSqlTx, SqlParam, SqlRow};
 use sqlx::{AssertSqlSafe, Column, PgConnection, Row};
-use tax::{
+use aifina_tax::{
     adapters::storage::failure,
     ports::{Param, TaxStorePort},
 };
@@ -56,7 +56,7 @@ impl DualDbSqlTx for Transaction<'_> {
 }
 
 impl TaxStorePort for Transaction<'_> {
-    const PERIOD_INPUTS: &'static str = schema_gen::tax_tables::PERIOD_INPUTS;
+    const PERIOD_INPUTS: &'static str = aifina_schema_gen::tax_tables::PERIOD_INPUTS;
 
     fn json_value_sql(&self, index: usize) -> String {
         pg_json_value_sql(index)
@@ -76,7 +76,7 @@ impl TaxStorePort for Transaction<'_> {
             let [_, Param::Text(org), Param::Text(month)] = args.as_slice() else {
                 return Err(failure("invalid posting period parameters"));
             };
-            let book = ledger::domain::coa::BookScope::Rsbu.as_str();
+            let book = aifina_ledger::domain::coa::BookScope::Rsbu.as_str();
             sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))")
                 .bind(format!("{org}:period:{book}:{month}"))
                 .execute(&mut *self.0)

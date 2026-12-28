@@ -8,7 +8,7 @@ use crate::domain::{
         storno::{Reversal, StornoMode, StornoScope},
     },
 };
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, JournalEntryId, Money, PrefixedUlid, ProblemDetails,
 };
 use serde::Deserialize;

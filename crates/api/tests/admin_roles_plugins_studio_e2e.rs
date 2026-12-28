@@ -11,9 +11,9 @@ mod jwt_harness;
 #[path = "support/reghub.rs"]
 mod reghub_fixture;
 
-use api::{ApiConfig, ApiState, BearerSession, build_router, routes::reghub::CapabilityTokenStore};
-use authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
-use kernel::{ActorId, ActorKind, OrgId, SessionId, TenantCtx, TenantId};
+use aifina_api::{ApiConfig, ApiState, BearerSession, build_router, routes::reghub::CapabilityTokenStore};
+use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
+use aifina_core::{ActorId, ActorKind, OrgId, SessionId, TenantCtx, TenantId};
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -121,7 +121,7 @@ async fn live_admin_z241_z232_z233_sqlite_http_e2e() -> Result<(), Box<dyn std::
         active_role_id: "org_admin".to_owned(),
         policy_epoch: 1,
         staff_epoch: 1,
-        correlation_id: kernel::CommandReceiptId::from_parts(1, 0, 1),
+        correlation_id: aifina_core::CommandReceiptId::from_parts(1, 0, 1),
         visible_direction_ids: String::new(),
         read_sensitive: false,
         operational_unit_id: None,

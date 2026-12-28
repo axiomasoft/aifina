@@ -14,7 +14,7 @@ pub async fn import_finbridge_archive(
         .load(std::sync::atomic::Ordering::Acquire)
     {
         return Err(crate::core::problem_from_core(
-            kernel::ProblemDetails::from_code(
+            aifina_core::ProblemDetails::from_code(
                 "aifina.runtime.shutting_down",
                 "Native host is shutting down",
             )

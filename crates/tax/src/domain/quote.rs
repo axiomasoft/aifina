@@ -5,7 +5,7 @@ use super::{
     entry_kind::EntryKind,
 };
 use cel::{Interrupt, Value as CelValue};
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, MoneyAllocation, ProblemDetails, RationalRate, RoundingMode,
     TaxId, jcs_sha256_hex,
 };
@@ -198,7 +198,7 @@ pub fn quote_lines<I: Interrupt>(
         }
         let den = i128::from(basis.amount.minor);
         let num = i128::from(m.minor) * i128::from(basis.reporting_amount.minor);
-        let minor = kernel::div_rounded(num * den.signum(), den.abs(), RoundingMode::HalfEven)
+        let minor = aifina_core::div_rounded(num * den.signum(), den.abs(), RoundingMode::HalfEven)
             .map_err(invalid)?;
         Money::new(
             i64::try_from(minor).map_err(invalid)?,

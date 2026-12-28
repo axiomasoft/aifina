@@ -2,13 +2,13 @@
 
 use super::*;
 use crate::router::{ApiConfig, BearerSession, build_router};
-use authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
+use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, PaymentId, SessionId, TenantCtx, TenantId,
 };
-use ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 use tower::ServiceExt;
@@ -240,7 +240,7 @@ async fn b46b_z130_z137_z147_z155_http_action_recovery_origin_revocation_and_com
         };
         let claim = state.idempotency.claim_lease(
             org_a.as_str(),
-            treasury::adapters::sql::treasury_requests::APPROVE,
+            aifina_treasury::adapters::sql::treasury_requests::APPROVE,
             attempt_key,
             "fp-z130",
             100,
@@ -248,7 +248,7 @@ async fn b46b_z130_z137_z147_z155_http_action_recovery_origin_revocation_and_com
         )?;
         let mut pctx = pctx;
         pctx.idempotency_claim = Some(crate::middleware::ActiveIdempotencyClaim {
-            command_key: treasury::adapters::sql::treasury_requests::APPROVE.into(),
+            command_key: aifina_treasury::adapters::sql::treasury_requests::APPROVE.into(),
             idempotency_key: attempt_key.into(),
             cmd_receipt_id: claim.cmd_receipt_id.clone(),
             lease_token: claim.lease_token,
@@ -256,7 +256,7 @@ async fn b46b_z130_z137_z147_z155_http_action_recovery_origin_revocation_and_com
         let resp = crate::router::dispatch_idempotent_command(
             state.clone(),
             pctx,
-            treasury::adapters::sql::treasury_requests::APPROVE,
+            aifina_treasury::adapters::sql::treasury_requests::APPROVE,
             StatusCode::OK,
             |_| json!({}),
         )
@@ -637,8 +637,8 @@ async fn pg19_completed_approve_without_in_memory_idempotency_returns_reserved_a
     let reserved_receipt = CommandReceiptId::generate().to_string();
     state.action_attempts.record_pending(ActionAttemptRecord {
         org_id: org_a.to_string(),
-        command_key: treasury::adapters::sql::treasury_requests::APPROVE.into(),
-        idempotency_command_key: treasury::adapters::sql::treasury_requests::APPROVE.into(),
+        command_key: aifina_treasury::adapters::sql::treasury_requests::APPROVE.into(),
+        idempotency_command_key: aifina_treasury::adapters::sql::treasury_requests::APPROVE.into(),
         attempt_key: reserved_key.into(),
         actor_id: actor_a.to_string(),
         actor_kind: ActorKind::Human,
@@ -668,8 +668,8 @@ async fn pg19_completed_approve_without_in_memory_idempotency_returns_reserved_a
     let cfo_receipt = CommandReceiptId::generate().to_string();
     state.action_attempts.record_pending(ActionAttemptRecord {
         org_id: org_a.to_string(),
-        command_key: treasury::adapters::sql::treasury_requests::APPROVE.into(),
-        idempotency_command_key: treasury::adapters::sql::treasury_requests::APPROVE.into(),
+        command_key: aifina_treasury::adapters::sql::treasury_requests::APPROVE.into(),
+        idempotency_command_key: aifina_treasury::adapters::sql::treasury_requests::APPROVE.into(),
         attempt_key: cfo_key.into(),
         actor_id: actor_a.to_string(),
         actor_kind: ActorKind::Human,
@@ -699,8 +699,8 @@ async fn pg19_completed_approve_without_in_memory_idempotency_returns_reserved_a
     let unknown_key = "att_pg19_approve_unknown_01";
     state.action_attempts.record_pending(ActionAttemptRecord {
         org_id: org_a.to_string(),
-        command_key: treasury::adapters::sql::treasury_requests::APPROVE.into(),
-        idempotency_command_key: treasury::adapters::sql::treasury_requests::APPROVE.into(),
+        command_key: aifina_treasury::adapters::sql::treasury_requests::APPROVE.into(),
+        idempotency_command_key: aifina_treasury::adapters::sql::treasury_requests::APPROVE.into(),
         attempt_key: unknown_key.into(),
         actor_id: actor_a.to_string(),
         actor_kind: ActorKind::Human,
@@ -811,7 +811,7 @@ async fn escalation_and_replacement_action_results_preserve_recovery_fields() ->
     let cases = [
         (
             "att_esc_reject_01",
-            treasury::adapters::sql::treasury_requests::ESCALATION_REJECT,
+            aifina_treasury::adapters::sql::treasury_requests::ESCALATION_REJECT,
             json!({
                 "aggregateId": PaymentId::generate().to_string(),
                 "status": "CANCELLED",
@@ -825,7 +825,7 @@ async fn escalation_and_replacement_action_results_preserve_recovery_fields() ->
         ),
         (
             "att_esc_rereview_01",
-            treasury::adapters::sql::treasury_requests::ESCALATION_REREVIEW,
+            aifina_treasury::adapters::sql::treasury_requests::ESCALATION_REREVIEW,
             json!({
                 "aggregateId": PaymentId::generate().to_string(),
                 "status": "APPROVED_IN_CALENDAR",
@@ -839,7 +839,7 @@ async fn escalation_and_replacement_action_results_preserve_recovery_fields() ->
         ),
         (
             "att_esc_replace_01",
-            treasury::adapters::sql::treasury_requests::ESCALATION_CANCEL_REPLACE,
+            aifina_treasury::adapters::sql::treasury_requests::ESCALATION_CANCEL_REPLACE,
             json!({
                 "aggregateId": PaymentId::generate().to_string(),
                 "newRequestId": PaymentId::generate().to_string(),
@@ -855,7 +855,7 @@ async fn escalation_and_replacement_action_results_preserve_recovery_fields() ->
         ),
         (
             "att_b44_replace_01",
-            treasury::adapters::sql::treasury_requests::REPLACE,
+            aifina_treasury::adapters::sql::treasury_requests::REPLACE,
             json!({
                 "aggregateId": PaymentId::generate().to_string(),
                 "newRequestId": PaymentId::generate().to_string(),

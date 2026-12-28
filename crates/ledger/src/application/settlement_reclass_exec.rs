@@ -1,6 +1,6 @@
 //! Retrospective reclassification (`Mode 3: retro_reclass`) execution helper.
 
-use kernel::{JournalEntryId, Money, PrefixedUlid, ProblemDetails, RoundingMode};
+use aifina_core::{JournalEntryId, Money, PrefixedUlid, ProblemDetails, RoundingMode};
 
 use crate::application::posting_pipeline::PostingPipeline;
 use crate::application::settlement_allocation_engine::SettlementAllocationEngine;
@@ -35,7 +35,7 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
         adv: &OpenItem,
         restorations: &[(JournalEntryId, Option<JournalEntryId>)],
         vat_amount: Money,
-        occurred_on: kernel::BusinessDate,
+        occurred_on: aifina_core::BusinessDate,
         rounding: RoundingMode,
         now_ms: i64,
     ) -> Result<Option<JournalEntryId>, ProblemDetails> {

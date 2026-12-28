@@ -1,10 +1,10 @@
 use super::vat_http::http_cmd;
 use axum::Router;
-use kernel::OrgId;
+use aifina_core::OrgId;
 use sqlx::AssertSqlSafe;
 use std::collections::BTreeMap;
-use store_pg::PgPool;
-use testkit::vat_scenario::rollback;
+use aifina_store_pg::PgPool;
+use aifina_testkit::vat_scenario::rollback;
 
 pub(super) async fn verify(
     admin: &PgPool,

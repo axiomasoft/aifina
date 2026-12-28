@@ -10,7 +10,7 @@ use crate::{
     domain::journal::invalid,
     ports::journal::JournalRepository,
 };
-use kernel::{JournalEntryId, OrgId, ProblemDetails, canonicalize_jcs_string};
+use aifina_core::{JournalEntryId, OrgId, ProblemDetails, canonicalize_jcs_string};
 use serde::{Deserialize, Serialize};
 
 /// Command key for guarded single-shot full red storno.

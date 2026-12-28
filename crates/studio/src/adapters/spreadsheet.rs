@@ -4,7 +4,7 @@ use crate::{
     domain::form_session::DirtyConeDag,
     ports::domain_calculator::{AccumulatorView, Calculation, DocState},
 };
-use kernel::{CurrencyCode, Money, QtyScaled11, RoundingMode, div_rounded};
+use aifina_core::{CurrencyCode, Money, QtyScaled11, RoundingMode, div_rounded};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 

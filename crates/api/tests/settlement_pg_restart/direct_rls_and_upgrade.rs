@@ -1,13 +1,13 @@
 //! Direct PG 19 paired FORCE RLS, TRUE P3.3 upgrade preservation, rollback receipt audit,
 //! WORM, trigger-only UPDATE, 4-component CHECK, deferred seal FK, and 2-leg view checks.
 
-use kernel::{DocumentId, PrefixedUlid, TenantCtx};
+use aifina_core::{DocumentId, PrefixedUlid, TenantCtx};
 use sqlx::AssertSqlSafe;
-use store_pg::{
+use aifina_store_pg::{
     PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PgPool, TenantPrologueCtx, TenantTx, TenantTxPrologue,
     apply_journal_migration, apply_settlement_migration,
 };
-use testkit::{
+use aifina_testkit::{
     TestPg19,
     journal_history::{RECOVERED, history, predecessor_schema},
     settlement_scenario::SettlementScenario,
@@ -66,17 +66,17 @@ pub(super) async fn verify_p33_upgrade_preserves_legacy_seal(
         .await
         .map_err(|e| e.to_string())?;
     for ddl in [
-        store_pg::DATA_PLANE_IDEMPOTENCY_DDL_SQL,
-        store_pg::ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL,
-        store_pg::ORG_LOCAL_EPOCH_CDC_TRIGGERS_DDL_SQL,
-        store_pg::DATA_PLANE_P27_PARTNER_TX2_DDL_SQL,
+        aifina_store_pg::DATA_PLANE_IDEMPOTENCY_DDL_SQL,
+        aifina_store_pg::ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL,
+        aifina_store_pg::ORG_LOCAL_EPOCH_CDC_TRIGGERS_DDL_SQL,
+        aifina_store_pg::DATA_PLANE_P27_PARTNER_TX2_DDL_SQL,
     ] {
         sqlx::raw_sql(AssertSqlSafe(ddl.to_owned()))
             .execute(&up)
             .await
             .map_err(|e| e.to_string())?;
     }
-    store_pg::adapters::coa::apply_coa_dimensions_migration(&up)
+    aifina_store_pg::adapters::coa::apply_coa_dimensions_migration(&up)
         .await
         .map_err(|e| e.to_string())?;
 

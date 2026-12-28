@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::{ActorId, Money, OrgId, PrefixedUlid, ProblemDetails, TenantCtx, TenantId};
+use aifina_core::{ActorId, Money, OrgId, PrefixedUlid, ProblemDetails, TenantCtx, TenantId};
 use serde_json::Value;
 
 use super::model::{

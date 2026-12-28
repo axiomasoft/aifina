@@ -1,6 +1,6 @@
 //! Receipt recognition and VAT routing before a posting is persisted.
-use kernel::{BusinessDate, Money, PrefixedUlid, ProblemDetails, QtyScaled11};
-use ledger::domain::{
+use aifina_core::{BusinessDate, Money, PrefixedUlid, ProblemDetails, QtyScaled11};
+use aifina_ledger::domain::{
     balance::{Movement, ScopeKind},
     periods::vat_registration::{VatRegistration, VatRouting},
     posting::{DocumentPostingContributor, PostingLine, RegisterMovementContributor},

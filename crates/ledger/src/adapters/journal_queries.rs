@@ -1,14 +1,14 @@
 //! Typed semantic selectors for sealed journal and period routing facts.
 use crate::domain::journal::invalid;
 use crate::ports::pagination::{CreatedCursor, PageSize};
-use kernel::{CurrencyCode, DocumentId, JournalEntryId, PrefixedUlid, ProblemDetails};
+use aifina_core::{CurrencyCode, DocumentId, JournalEntryId, PrefixedUlid, ProblemDetails};
 use serde::Deserialize;
 
 /// Supported journal and period read views.
 #[derive(Clone)]
 pub enum JournalQuery {
     /// Financial book month and its current admission epoch.
-    Period(crate::domain::coa::BookScope, kernel::BusinessDate),
+    Period(crate::domain::coa::BookScope, aifina_core::BusinessDate),
     /// Tax regime period lock and filing snapshot evidence.
     TaxPeriod(String, String),
     /// Persisted prior-year amendment deltas and snapshot links for a document.
@@ -86,7 +86,7 @@ pub fn query(key: &str, raw: &str) -> Result<Option<JournalQuery>, ProblemDetail
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
             struct Target {
                 book_code: crate::domain::coa::BookScope,
-                period_date: kernel::BusinessDate,
+                period_date: aifina_core::BusinessDate,
             }
             let target: Target = serde_json::from_str(raw).map_err(invalid)?;
             return Ok(Some(JournalQuery::Period(

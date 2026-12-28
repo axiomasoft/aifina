@@ -1,4 +1,4 @@
-use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
 
 pub(super) fn context(role: &str) -> TenantCtx {
     TenantCtx {
@@ -18,7 +18,7 @@ pub(super) fn context(role: &str) -> TenantCtx {
     }
 }
 
-use ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
 use serde_json::json;
 use std::sync::Mutex;
 
@@ -30,7 +30,7 @@ impl CommandBus for ReceiptBus {
         &'a self,
         ctx: &'a TenantCtx,
         command: CommandEnvelope,
-    ) -> BoxFuture<'a, std::result::Result<CommandReceipt, kernel::ProblemDetails>> {
+    ) -> BoxFuture<'a, std::result::Result<CommandReceipt, aifina_core::ProblemDetails>> {
         Box::pin(async move {
             self.0
                 .lock()

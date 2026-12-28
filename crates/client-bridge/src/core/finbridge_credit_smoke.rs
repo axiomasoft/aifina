@@ -1,9 +1,9 @@
 use super::*;
-use kernel::{DocumentId, PrefixedUlid};
-use store_sqlite::{
+use aifina_core::{DocumentId, PrefixedUlid};
+use aifina_store_sqlite::{
     adapters::finbridge::service::RECOGNIZE, standalone_db_opener::LocalImmediateTx,
 };
-use testkit::vat_scenario::fixtures::*;
+use aifina_testkit::vat_scenario::fixtures::*;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn residual(tx: &LocalImmediateTx, invoice: &str) -> TestResult<(i64, i64)> {
@@ -67,7 +67,7 @@ async fn exercise(
             &init.core,
             super::super::journal_host::envelope(
                 &org,
-                testkit::document_scenario::Call::new(key, id, payload),
+                aifina_testkit::document_scenario::Call::new(key, id, payload),
             )?,
         )
         .await?;
@@ -215,7 +215,7 @@ async fn exercise(
         let mode = if closed { "HALF_UP" } else { "HALF_EVEN" };
         release::configure(&mut next, mode, 2)?;
         let tx = engine.host.begin_immediate_write().await?;
-        tx.conn()?.execute("INSERT INTO regc_package(id,created_at,version,channel,scope,content_schema_version,signature_meta,manifest_hash,pack_kind) SELECT ?1,created_at,?2,channel,scope,content_schema_version,signature_meta,?3,pack_kind FROM regc_package WHERE manifest_hash=?4",(kernel::TaxId::generate().as_str(),&next.version,&next.digest,&release.digest))?;
+        tx.conn()?.execute("INSERT INTO regc_package(id,created_at,version,channel,scope,content_schema_version,signature_meta,manifest_hash,pack_kind) SELECT ?1,created_at,?2,channel,scope,content_schema_version,signature_meta,?3,pack_kind FROM regc_package WHERE manifest_hash=?4",(aifina_core::TaxId::generate().as_str(),&next.version,&next.digest,&release.digest))?;
         tx.commit()?;
         owner("tax.install_pack", "updated-rounding", next.request).await?;
         let tx = engine.host.begin_immediate_write().await?;
@@ -223,7 +223,7 @@ async fn exercise(
         assert_eq!(active, mode);
         tx.commit()?;
     }
-    let dispatch = async |op: &str, payload: Value| -> Result<Value, kernel::ProblemDetails> {
+    let dispatch = async |op: &str, payload: Value| -> Result<Value, aifina_core::ProblemDetails> {
         Ok(svc.dispatch(bus, &ctx, op, payload).await?.data)
     };
     let dates = ["2026-04-30", "2026-05-31", "2026-06-30"];
@@ -325,7 +325,7 @@ async fn exercise(
             if index == 1 { (2, 1 - vat) } else { (0, 0) }
         );
         let register: (String, String, i64, i64, i64, i64, String, String) = tx.conn()?.query_row(
-            store_sqlite::adapters::finbridge::fixtures::sql::CREDIT_REGISTER,
+            aifina_store_sqlite::adapters::finbridge::fixtures::sql::CREDIT_REGISTER,
             [reference.as_str(), if archival { "20" } else { "22" }],
             |r| r.try_into(),
         )?;
@@ -399,7 +399,7 @@ async fn exercise(
         }
         let mut actual = tx
             .conn()?
-            .prepare(store_sqlite::adapters::finbridge::fixtures::sql::EXPOSURE_PAIRS)?
+            .prepare(aifina_store_sqlite::adapters::finbridge::fixtures::sql::EXPOSURE_PAIRS)?
             .query_map([&reference], |r| r.try_into())?
             .collect::<Result<Vec<(String, String, String, i64)>, _>>()?;
         actual.sort();
@@ -444,7 +444,7 @@ async fn exercise(
         }
         let tx = engine.host.begin_immediate_write().await?;
         let totals: (i64, i64, i64, i64, i64, i64, i64) = tx.conn()?.query_row(
-            store_sqlite::adapters::finbridge::fixtures::sql::CREDIT_TOTALS,
+            aifina_store_sqlite::adapters::finbridge::fixtures::sql::CREDIT_TOTALS,
             [&invoice],
             |r| r.try_into(),
         )?;

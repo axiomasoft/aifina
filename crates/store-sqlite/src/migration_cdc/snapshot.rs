@@ -144,9 +144,9 @@ pub fn canonical_json_columns(
                     .as_str()
                     .ok_or_else(|| format!("{table}.{col}: expected JSON text"))?;
                 let parsed: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
-                kernel::canonicalize_jcs_string(&parsed)
+                aifina_core::canonicalize_jcs_string(&parsed)
             } else {
-                kernel::canonicalize_jcs_string(value)
+                aifina_core::canonicalize_jcs_string(value)
             }
             .map_err(|e| e.to_string())?;
             *value = Value::String(text);

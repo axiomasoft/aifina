@@ -1,6 +1,6 @@
 //! Apply the journal upgrade atomically under a migration lock.
 use crate::PgStoreError;
-use schema_gen::{DualDbDdlCompiler, universal_journal_tables};
+use aifina_schema_gen::{DualDbDdlCompiler, universal_journal_tables};
 use sqlx::{AssertSqlSafe, PgPool};
 pub(super) fn backend(e: impl ToString) -> PgStoreError {
     PgStoreError::Backend(e.to_string())
@@ -30,7 +30,7 @@ pub async fn apply_journal_migration(pool: &PgPool) -> Result<(), PgStoreError> 
     .execute(&mut *tx)
     .await
     .map_err(backend)?;
-    for spec in schema_gen::baseline_table_specs()
+    for spec in aifina_schema_gen::baseline_table_specs()
         .into_iter()
         .filter(|s| s.name.starts_with("rpt_rollup_"))
     {
@@ -50,7 +50,7 @@ pub async fn apply_journal_migration(pool: &PgPool) -> Result<(), PgStoreError> 
         .into_iter()
         .filter(|s| !s.name.starts_with("rpt_rollup_"))
         .chain(
-            schema_gen::baseline_table_specs()
+            aifina_schema_gen::baseline_table_specs()
                 .into_iter()
                 .filter(|s| s.name.starts_with("rpt_")),
         )
@@ -114,7 +114,7 @@ pub async fn apply_journal_migration(pool: &PgPool) -> Result<(), PgStoreError> 
     .execute(&mut *tx)
     .await
     .map_err(backend)?;
-    for table in schema_gen::period_tables::new_tables() {
+    for table in aifina_schema_gen::period_tables::new_tables() {
         let ddl = DualDbDdlCompiler::compile_pg19(&table).map_err(backend)?;
         sqlx::raw_sql(AssertSqlSafe(ddl))
             .execute(&mut *tx)
@@ -145,11 +145,11 @@ pub async fn apply_journal_migration(pool: &PgPool) -> Result<(), PgStoreError> 
         .await
         .map_err(backend)?;
     }
-    for spec in schema_gen::baseline_table_specs()
+    for spec in aifina_schema_gen::baseline_table_specs()
         .iter()
         .filter(|s| matches!(s.name, "fin_posting_group" | "fin_journal_entry"))
     {
-        let rls = schema_gen::rls_compiler::compile_pg19_rls_block(spec);
+        let rls = aifina_schema_gen::rls_compiler::compile_pg19_rls_block(spec);
         sqlx::raw_sql(AssertSqlSafe(rls))
             .execute(&mut *tx)
             .await

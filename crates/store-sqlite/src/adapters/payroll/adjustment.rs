@@ -7,11 +7,11 @@ use crate::adapters::tax::transaction::Transaction;
 use aifina_config_payroll::payroll_adjustment::AdjustmentTransaction;
 #[cfg(test)]
 use native::Host;
-use ports::ports::payroll::{PayrollRepo, SyncRepoAdapter};
+use aifina_ports::ports::payroll::{PayrollRepo, SyncRepoAdapter};
 use serde_json::Value;
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 #[cfg(not(test))]
-use tax_host::CountryPackHost as Host;
+use aifina_tax_host::CountryPackHost as Host;
 
 pub(super) type Result<T> = std::result::Result<T, ProblemDetails>;
 type Fields = BTreeMap<String, String>;
@@ -40,7 +40,7 @@ pub(super) fn amount(row: &Fields, k: &str) -> Result<i64> {
 
 macro_rules! bind {
     ($($value:expr),* $(,)?) => {
-        vec![$(tax::ports::Param::from($value)),*]
+        vec![$(aifina_tax::ports::Param::from($value)),*]
     };
 }
 pub(super) use bind;
@@ -77,15 +77,15 @@ impl AdjustmentTransaction for SqlitePayrollRepo<'_> {
 #[cfg(test)]
 mod native {
     use super::{Result, invalid};
-    use kernel::canonicalize_jcs_string;
+    use aifina_core::canonicalize_jcs_string;
     use serde_json::json;
     use sha2::{Digest, Sha256};
-    use tax::{
+    use aifina_tax::{
         adapters::dispatch::{InstallRequest, PackHost},
         domain::pack::Archive,
         ports::CountryTaxPackRunner,
     };
-    use tax_host::CountryPackHost;
+    use aifina_tax_host::CountryPackHost;
 
     pub(crate) struct Host;
     impl PackHost for Host {

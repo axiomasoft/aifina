@@ -1,7 +1,7 @@
 //! Persistent snapshots of signed privacy evidence.
 
 use crate::pii_vault::{PiiVaultError, ScheduledRetentionMandate, SignedWormActHistory};
-use kernel::canonicalize_jcs_bytes;
+use aifina_core::canonicalize_jcs_bytes;
 use serde::Serialize;
 use std::{fs, io::Write, path::Path};
 

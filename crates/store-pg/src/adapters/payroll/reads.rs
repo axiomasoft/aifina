@@ -3,9 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use authz::{PayrollAccrualInput, StickyPayrollRouter};
-use kernel::{CurrencyCode, PrefixedUlid, ProblemDetails, TenantCtx};
-use ports::QueryPage;
+use aifina_authz::{PayrollAccrualInput, StickyPayrollRouter};
+use aifina_core::{CurrencyCode, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ports::QueryPage;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
 
@@ -134,7 +134,7 @@ pub async fn execute_routed_query(
     Ok(page)
 }
 
-pub use ports::ports::payroll::query_ability;
+pub use aifina_ports::ports::payroll::query_ability;
 
 /// Executes an HR / payroll `SemanticQuery` on the tenant-scoped PG connection.
 pub async fn query(
@@ -144,7 +144,7 @@ pub async fn query(
     filters: &Value,
     now_ms: i64,
 ) -> Result<QueryPage, ProblemDetails> {
-    if migration::opening::view(key) {
+    if aifina_migration::opening::view(key) {
         return crate::adapters::onec_import::query(conn, ctx, key, filters).await;
     }
     if crate::adapters::tax::query_ability(key).is_some() {

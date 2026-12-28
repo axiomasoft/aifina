@@ -1,8 +1,8 @@
 //! Prior validation, batch classification, compatibility checks, and row updates.
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::PrefixedUlid;
-use ports::{BankStatementEntryStatus as Status, RawBankStatementEntry};
+use aifina_core::PrefixedUlid;
+use aifina_ports::{BankStatementEntryStatus as Status, RawBankStatementEntry};
 
 use super::super::{
     DedupError, IncrementalPositionMode, StatementRow, StatementScope, econ_fp_sha256,

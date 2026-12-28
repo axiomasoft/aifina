@@ -3,13 +3,13 @@
 #[macro_use]
 #[path = "support/journal_host.rs"]
 mod journal_host;
-use client_bridge::api::*;
+use aifina_client_bridge::api::*;
 use flutter_rust_bridge::RustOpaqueNom;
 use journal_host::*;
-use kernel::{OrgId, canonicalize_jcs_string};
+use aifina_core::{OrgId, canonicalize_jcs_string};
 use serde_json::{Value, json};
 use std::path::Path;
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::apply_data_plane_migrations,
     rusqlite::Connection,
     standalone_db_opener::{
@@ -17,7 +17,7 @@ use store_sqlite::{
     },
     three_slot_keystore::ThreeSlotKeystoreFile,
 };
-use testkit::{
+use aifina_testkit::{
     asset_history_scenario::{Host, Reply, Res},
     document_scenario::Call,
     lease_history_scenario::{self as scenario, register::*, *},
@@ -65,9 +65,9 @@ fn schema(db: &Connection) -> Res {
 
 // The local UI synthesizes a tenant from the selected organization. Exercise
 // an explicitly shared tenant through the same SQL handlers in an immediate tx.
-fn sibling_scope(db: &Connection, org: OrgId, tenant_id: kernel::TenantId) -> Res {
-    use kernel::{ActorId, ActorKind, CommandReceiptId, SessionId, TenantCtx};
-    use store_sqlite::adapters::tax::{command, query};
+fn sibling_scope(db: &Connection, org: OrgId, tenant_id: aifina_core::TenantId) -> Res {
+    use aifina_core::{ActorId, ActorKind, CommandReceiptId, SessionId, TenantCtx};
+    use aifina_store_sqlite::adapters::tax::{command, query};
     let ctx = TenantCtx {
         org_id: org,
         actor_id: ActorId::generate(),
@@ -130,7 +130,7 @@ impl Native {
     }
     async fn create(
         upgrade: bool,
-    ) -> Res<(Self, OrgId, OrgId, kernel::TenantId, kernel::TenantId)> {
+    ) -> Res<(Self, OrgId, OrgId, aifina_core::TenantId, aifina_core::TenantId)> {
         let (root, dir, seal, org, init) = initialize().await?;
         shutdown_graceful(&init.core, 5000)
             .await
@@ -160,9 +160,9 @@ impl Native {
         let sibling = OrgId::generate();
         let other = OrgId::generate();
         let local = |org: &OrgId| {
-            kernel::TenantId::parse(&format!(
+            aifina_core::TenantId::parse(&format!(
                 "{}_{}",
-                kernel::TenantId::PREFIX,
+                aifina_core::TenantId::PREFIX,
                 &org.as_str()[4..]
             ))
         };

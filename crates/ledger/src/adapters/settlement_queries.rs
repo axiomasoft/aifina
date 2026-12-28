@@ -1,6 +1,6 @@
 //! Settlement query dispatch and access paths shared by both storage adapters.
 
-use kernel::{ProblemDetails, scan_json_strict};
+use aifina_core::{ProblemDetails, scan_json_strict};
 
 use crate::domain::settlement::invalid_settlement;
 pub use crate::ports::fx::FxRevaluationQueryFilter;

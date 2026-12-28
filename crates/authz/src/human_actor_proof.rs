@@ -1,10 +1,10 @@
-//! `HumanActorProofVerifier` (reusing `ports::HumanActorProof`), 3-barrier
+//! `HumanActorProofVerifier` (reusing `aifina_ports::HumanActorProof`), 3-barrier
 //! `AiForbiddenCommitGuard`, and startup-checked MCP tool registration (`Access 01 §3`).
 
 use std::collections::BTreeMap;
 
-use kernel::{ActorId, ActorKind, ProblemDetails, SessionId};
-use ports::HumanActorProof;
+use aifina_core::{ActorId, ActorKind, ProblemDetails, SessionId};
+use aifina_ports::HumanActorProof;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -27,7 +27,7 @@ pub struct TrustedMfaEvidence {
     pub issued_at_epoch_seconds: i64,
     /// Exact organization and payment ID confirmed in the MFA ceremony.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub payment_scope: Option<(kernel::OrgId, kernel::PaymentId)>,
+    pub payment_scope: Option<(aifina_core::OrgId, aifina_core::PaymentId)>,
     /// Optional bound ability key (mandatory for `bank.draft.push_unsigned` and strict Tier 3 ops).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bound_operation: Option<String>,
@@ -40,10 +40,10 @@ pub struct TrustedMfaEvidence {
 }
 
 impl TrustedMfaEvidence {
-    /// Converts into the platform-neutral [`axioma_authz::TrustedMfaEvidence`].
+    /// Converts into the platform-neutral [`erp_sdk_authz::TrustedMfaEvidence`].
     #[must_use]
-    pub fn to_axioma(&self) -> axioma_authz::TrustedMfaEvidence {
-        axioma_authz::TrustedMfaEvidence {
+    pub fn to_axioma(&self) -> erp_sdk_authz::TrustedMfaEvidence {
+        erp_sdk_authz::TrustedMfaEvidence {
             actor_user_id: self.actor_user_id.clone(),
             session_id: self.session_id.clone(),
             factor_kind: self.factor_kind.clone(),
@@ -64,7 +64,7 @@ impl TrustedMfaEvidence {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperationProofBinding {
     /// Organization and order selected by the authenticated command.
-    pub payment_scope: Option<(kernel::OrgId, kernel::PaymentId)>,
+    pub payment_scope: Option<(aifina_core::OrgId, aifina_core::PaymentId)>,
     /// Canonical ability key (e.g. `"bank.draft.push_unsigned"`).
     pub ability_key: String,
     /// Target amount in minor units (required for `bank.draft.push_unsigned`).
@@ -75,7 +75,7 @@ pub struct OperationProofBinding {
 
 impl OperationProofBinding {
     /// Resolve the same operation, amount, account and order at HTTP admission and command commit.
-    pub fn from_payload(ability: &str, org: &kernel::OrgId, payload: &Value) -> Self {
+    pub fn from_payload(ability: &str, org: &aifina_core::OrgId, payload: &Value) -> Self {
         Self {
             payment_scope: payload["orderId"]
                 .as_str()
@@ -94,7 +94,7 @@ impl TrustedMfaEvidence {
     /// Require the target authenticated by the factor before admitting a draft or replay.
     pub fn verify_payment_scope(
         &self,
-        org: &kernel::OrgId,
+        org: &aifina_core::OrgId,
         order: &str,
     ) -> Result<(), ProblemDetails> {
         if self
@@ -112,7 +112,7 @@ impl TrustedMfaEvidence {
     }
 }
 
-/// Fail-closed verifier for `ports::HumanActorProof` (`0 <= age <= min(max_age, 300s)`).
+/// Fail-closed verifier for `aifina_ports::HumanActorProof` (`0 <= age <= min(max_age, 300s)`).
 pub struct HumanActorProofVerifier;
 
 impl HumanActorProofVerifier {
@@ -413,8 +413,8 @@ impl McpToolRegistry {
 
 #[test]
 fn payment_order_smoke_evidence_cannot_cross_order_or_organization() {
-    let org = kernel::OrgId::generate();
-    let order = kernel::PaymentId::generate();
+    let org = aifina_core::OrgId::generate();
+    let order = aifina_core::PaymentId::generate();
     let evidence = TrustedMfaEvidence {
         actor_user_id: ActorId::generate(),
         session_id: SessionId::generate(),
@@ -429,14 +429,14 @@ fn payment_order_smoke_evidence_cannot_cross_order_or_organization() {
     assert!(evidence.verify_payment_scope(&org, order.as_str()).is_ok());
     assert_eq!(
         evidence
-            .verify_payment_scope(&org, kernel::PaymentId::generate().as_str())
+            .verify_payment_scope(&org, aifina_core::PaymentId::generate().as_str())
             .expect_err("other order")
             .status,
         403
     );
     assert_eq!(
         evidence
-            .verify_payment_scope(&kernel::OrgId::generate(), order.as_str())
+            .verify_payment_scope(&aifina_core::OrgId::generate(), order.as_str())
             .expect_err("other organization")
             .status,
         403

@@ -12,8 +12,8 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use kernel::{ProblemDetails, scan_json_strict};
-use ports::QueryRequest;
+use aifina_core::{ProblemDetails, scan_json_strict};
+use aifina_ports::QueryRequest;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -266,39 +266,39 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
         .route("/api/v1/metadata/operations/{key}", get(operation))
 }
 pub(crate) fn command_ability(key: &str) -> Option<&'static str> {
-    if let Some(a) = docs::adapters::legal_evidence::command_ability(key) {
+    if let Some(a) = aifina_docs::adapters::legal_evidence::command_ability(key) {
         return Some(a);
     }
-    store_pg::adapters::metadata::command_ability(key, store_pg::current_pg_sandbox_mode())
+    aifina_store_pg::adapters::metadata::command_ability(key, aifina_store_pg::current_pg_sandbox_mode())
 }
 pub(crate) fn query_ability(key: &str) -> Option<&'static str> {
     if let Some(a) = aifina_config_enterprise::query_ability(key) {
         return Some(a);
     }
-    if let Some(a) = docs::adapters::legal_evidence::query_ability(key) {
+    if let Some(a) = aifina_docs::adapters::legal_evidence::query_ability(key) {
         return Some(a);
     }
-    if let Some(a) = ledger::adapters::coa::query_ability(key)
-        .or_else(|| ledger::adapters::settlement::query_ability(key))
-        .or_else(|| ledger::adapters::month_close::query_ability(key))
-        .or_else(|| store_pg::adapters::payroll::reads::query_ability(key))
-        .or_else(|| store_pg::adapters::tax::query_ability(key))
-        .or_else(|| store_pg::adapters::ru_vat::query_ability(key))
-        .or_else(|| store_pg::adapters::ru_regimes::query_ability(key))
+    if let Some(a) = aifina_ledger::adapters::coa::query_ability(key)
+        .or_else(|| aifina_ledger::adapters::settlement::query_ability(key))
+        .or_else(|| aifina_ledger::adapters::month_close::query_ability(key))
+        .or_else(|| aifina_store_pg::adapters::payroll::reads::query_ability(key))
+        .or_else(|| aifina_store_pg::adapters::tax::query_ability(key))
+        .or_else(|| aifina_store_pg::adapters::ru_vat::query_ability(key))
+        .or_else(|| aifina_store_pg::adapters::ru_regimes::query_ability(key))
     {
         return Some(a);
     }
-    if let Some(ability) = analytics::adapters::reports::copilot::ability(key) {
+    if let Some(ability) = aifina_analytics::adapters::reports::copilot::ability(key) {
         return Some(ability);
     }
-    if store_pg::adapters::reports::registered(key) {
+    if aifina_store_pg::adapters::reports::registered(key) {
         return Some("ledger.entry.read");
     }
     match key {
-        store_sqlite::adapters::scenario::DIGEST | store_sqlite::adapters::scenario::MEMORY => {
+        aifina_store_sqlite::adapters::scenario::DIGEST | aifina_store_sqlite::adapters::scenario::MEMORY => {
             Some("bank.statement.read")
         }
-        store_pg::adapters::journal::analytics::VIEW
+        aifina_store_pg::adapters::journal::analytics::VIEW
         | "fin.period_lock"
         | "fin.tax_period_lock"
         | "fin.tax_amended_delta"
@@ -327,7 +327,7 @@ async fn command(
     if command_ability(&key).is_none() {
         return unknown();
     }
-    use treasury::adapters::sql::treasury_requests as treasury;
+    use aifina_treasury::adapters::sql::treasury_requests as treasury;
     if matches!(
         key.as_str(),
         treasury::CREATE
@@ -343,7 +343,7 @@ async fn command(
     ) {
         return crate::routes::treasury::command(s, ctx, &key, StatusCode::CREATED).await;
     }
-    if docs::adapters::legal_evidence::command_ability(&key).is_some() {
+    if aifina_docs::adapters::legal_evidence::command_ability(&key).is_some() {
         return dispatch_idempotent_command(s, ctx, &key, StatusCode::CREATED, |_| {
             serde_json::json!({})
         })
@@ -443,7 +443,7 @@ async fn read(
         .execute(
             &query_ctx,
             QueryRequest {
-                limit: if analytics::adapters::reports::copilot::ability(&key).is_some() {
+                limit: if aifina_analytics::adapters::reports::copilot::ability(&key).is_some() {
                     5000
                 } else {
                     1

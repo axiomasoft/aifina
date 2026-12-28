@@ -3,8 +3,8 @@ use crate::{
     document_scenario::Call, edo_delivery_scenario::Res, ocr_attachment_scenario::*,
     primary_posting_scenario as primary,
 };
-use kernel::{ProblemDetails, TenantCtx};
-use ports::{CommandBus, FileCustodyPort, SemanticQuery};
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::{CommandBus, FileCustodyPort, SemanticQuery};
 use serde_json::{Value, json};
 use std::{
     io::{Cursor, Write},
@@ -410,7 +410,7 @@ pub fn primary_release(at: i64) -> Res<crate::tax_bundle::Release> {
     Ok(crate::vat_scenario::fixtures::sign_with_rules(
         at,
         &[],
-        Some(kernel::canonicalize_jcs_bytes(&rules)?),
+        Some(aifina_core::canonicalize_jcs_bytes(&rules)?),
     )?)
 }
 
@@ -448,7 +448,7 @@ pub async fn check_pdf(q: &dyn SemanticQuery, ctx: &TenantCtx, id: &str) -> Res 
     let value = draft(q, ctx, id).await?;
     assert_eq!(value["facts"]["suppressedSpans"], 2);
     assert_eq!(value["facts"]["sanitizedPages"], 2);
-    let text = kernel::canonicalize_jcs_string(&value)?;
+    let text = aifina_core::canonicalize_jcs_string(&value)?;
     assert!(!text.contains("IBAN") && !text.contains("OVERRIDE") && !text.contains("IGNORE"));
     assert!(text.contains("PROMPT_INJECTION_ATTEMPT"));
     Ok(())

@@ -1,5 +1,5 @@
 use std::sync::OnceLock;
-use testkit::TestPg19;
+use aifina_testkit::TestPg19;
 
 pub(crate) struct TestConnections {
     pub(crate) superuser_dsn: String,

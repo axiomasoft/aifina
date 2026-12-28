@@ -1,12 +1,12 @@
 //! Shadow FIFO lot group-cost (`I-GRP-SHADOW`), NRV (`I-GRP-CARRY`), and FA URP over `aifina-stock`/`aifina-assets`.
 
-use assets::model::{AssetRevision, DepreciationMethod};
-use kernel::{
+use aifina_assets::model::{AssetRevision, DepreciationMethod};
+use aifina_core::{
     CurrencyCode, DocumentId, Money, MoneyAllocation, OrgId, ProblemDetails, QtyMicro,
     RoundingMode, StockId, canonicalize_jcs_string, div_rounded,
 };
 use serde::{Deserialize, Serialize};
-use stock::{Consumption, Custody, Lineage, Lot};
+use aifina_stock::{Consumption, Custody, Lineage, Lot};
 
 use super::{TransferDirection, bad_input};
 

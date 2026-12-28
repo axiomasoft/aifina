@@ -1,5 +1,5 @@
 //! Typed command, query and receipt contracts shared by both engine transports.
-use kernel::{BusinessDate, Money, TaxId};
+use aifina_core::{BusinessDate, Money, TaxId};
 use serde::{Deserialize, Serialize};
 /// External metadata files, separated from the pack archive.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -48,7 +48,7 @@ pub struct TaxContext {
     /// Filing entity selected by the operator.
     pub filing_unit_id: TaxId,
     /// Document whose stored amounts and business date drive this calculation.
-    pub source_doc_id: kernel::DocumentId,
+    pub source_doc_id: aifina_core::DocumentId,
 }
 pub use crate::domain::return_inputs::{
     AppliedRuleRef, ClassifiedReturnRequest, ConstituentMonthInput, LEGACY_CLOSE_ORIGIN_UNKNOWN,

@@ -1,6 +1,6 @@
 //! Pinned FX policy and contractual quote resolution in the current transaction.
 
-use kernel::{BusinessDate, CurrencyCode, PrefixedUlid, ProblemDetails};
+use aifina_core::{BusinessDate, CurrencyCode, PrefixedUlid, ProblemDetails};
 
 use super::FxRevaluationService;
 use crate::application::settlement_gl::resolve_code;

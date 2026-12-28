@@ -40,7 +40,7 @@ pub async fn apply_control_plane_migrations(admin_pool: &PgPool) -> Result<(), P
         .map_err(|e| {
             PgStoreError::Backend(format!("aifina_cp p2.7 partners migration failed: {e}"))
         })?;
-    let mut registry = schema_gen::sibling_replay::replay_schema(true)
+    let mut registry = aifina_schema_gen::sibling_replay::replay_schema(true)
         .map_err(|e| PgStoreError::Backend(e.to_string()))?;
     registry.push_str(&crate::adapters::schema_upgrade::rename_prefixed_column(
         "aifina_cp.auth_jti_seen",
@@ -64,21 +64,21 @@ pub async fn apply_control_plane_migrations(admin_pool: &PgPool) -> Result<(), P
 }
 
 /// Ordered register manifest shared by installation and offline DDL checks.
-pub(crate) fn data_plane_registers() -> impl Iterator<Item = schema_gen::TableSpec> {
-    schema_gen::migration_tables::tables()
+pub(crate) fn data_plane_registers() -> impl Iterator<Item = aifina_schema_gen::TableSpec> {
+    aifina_schema_gen::migration_tables::tables()
         .into_iter()
-        .chain(schema_gen::stock_tables::tables())
-        .chain(schema_gen::ai_chat_tables())
-        .chain(schema_gen::agent_tables::tables())
-        .chain(schema_gen::legal_tables::tables())
-        .chain(schema_gen::catering_tables::tables())
-        .chain(schema_gen::seller_report_tables::tables())
-        .chain(schema_gen::construction_tables::tables())
-        .chain(schema_gen::holding_tables::tables())
+        .chain(aifina_schema_gen::stock_tables::tables())
+        .chain(aifina_schema_gen::ai_chat_tables())
+        .chain(aifina_schema_gen::agent_tables::tables())
+        .chain(aifina_schema_gen::legal_tables::tables())
+        .chain(aifina_schema_gen::catering_tables::tables())
+        .chain(aifina_schema_gen::seller_report_tables::tables())
+        .chain(aifina_schema_gen::construction_tables::tables())
+        .chain(aifina_schema_gen::holding_tables::tables())
         .chain(std::iter::once(
-            schema_gen::sibling_basis::basis_table_spec(),
+            aifina_schema_gen::sibling_basis::basis_table_spec(),
         ))
-        .chain(schema_gen::reghub_tables::tables().into_iter().filter(|s| {
+        .chain(aifina_schema_gen::reghub_tables::tables().into_iter().filter(|s| {
             matches!(
                 s.name,
                 "plg_module_epoch" | "reghub_capability_tokens" | "reghub_delivery"
@@ -95,7 +95,7 @@ pub async fn apply_data_plane_p23_migrations(admin_pool: &PgPool) -> Result<(), 
         ("p26_licensing", DATA_PLANE_P26_LICENSING_DDL_SQL),
         (
             "seat_leases",
-            schema_gen::seat_lease_tables::postgres().as_str(),
+            aifina_schema_gen::seat_lease_tables::postgres().as_str(),
         ),
         ("p26_credits", DATA_PLANE_P26_CREDITS_DDL_SQL),
         ("p27_partner_tx2", DATA_PLANE_P27_PARTNER_TX2_DDL_SQL),
@@ -125,7 +125,7 @@ pub async fn apply_data_plane_p23_migrations(admin_pool: &PgPool) -> Result<(), 
         ADD COLUMN IF NOT EXISTS reserved_microcredits BIGINT NOT NULL DEFAULT 0 CHECK(reserved_microcredits>=0),
         ADD COLUMN IF NOT EXISTS captured_microcredits BIGINT NOT NULL DEFAULT 0 CHECK(captured_microcredits>=0)")
         .execute(&mut *tx).await.map_err(|e| PgStoreError::Backend(e.to_string()))?;
-    sqlx::raw_sql(AssertSqlSafe(schema_gen::onboarding_tables::ddl(true)))
+    sqlx::raw_sql(AssertSqlSafe(aifina_schema_gen::onboarding_tables::ddl(true)))
         .execute(&mut *tx)
         .await
         .map_err(|e| PgStoreError::Backend(format!("onboarding migration failed: {e}")))?;
@@ -133,14 +133,14 @@ pub async fn apply_data_plane_p23_migrations(admin_pool: &PgPool) -> Result<(), 
         if table.name == "agt_events" {
             sqlx::raw_sql("DO $$ BEGIN IF to_regclass('public.agt_events') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('public.agt_events') AND attname='confirmation_id') THEN ALTER TABLE public.agt_events ADD COLUMN confirmation_id TEXT, ADD COLUMN hitl_decision TEXT CHECK(hitl_decision IN ('approve','reject','edit_and_commit')), ADD CHECK ((confirmation_id IS NULL)=(hitl_decision IS NULL)), ADD FOREIGN KEY(org_id,run_id,confirmation_id) REFERENCES public.agt_confirmation_tokens(org_id,run_id,id); END IF; END $$;").execute(&mut *tx).await.map_err(|e|PgStoreError::Backend(e.to_string()))?;
         }
-        let sql = schema_gen::DualDbDdlCompiler::compile_pg19(&table)
+        let sql = aifina_schema_gen::DualDbDdlCompiler::compile_pg19(&table)
             .map_err(|e| PgStoreError::Backend(e.to_string()))?;
         sqlx::raw_sql(AssertSqlSafe(sql))
             .execute(&mut *tx)
             .await
             .map_err(|e| PgStoreError::Backend(e.to_string()))?;
     }
-    sqlx::raw_sql(AssertSqlSafe(schema_gen::reghub_tables::read_only_guards(
+    sqlx::raw_sql(AssertSqlSafe(aifina_schema_gen::reghub_tables::read_only_guards(
         true,
     )))
     .execute(&mut *tx)
@@ -152,7 +152,7 @@ pub async fn apply_data_plane_p23_migrations(admin_pool: &PgPool) -> Result<(), 
             .await
             .map_err(|e| PgStoreError::Backend(e.to_string()))?;
     if vector {
-        let sql = schema_gen::scenario_tables::embedding_ddl(true)
+        let sql = aifina_schema_gen::scenario_tables::embedding_ddl(true)
             .map_err(|e| PgStoreError::Backend(e.to_string()))?;
         sqlx::raw_sql(AssertSqlSafe(sql))
             .execute(&mut *tx)
@@ -204,7 +204,7 @@ pub async fn apply_data_plane_p26_licensing_migrations(
         ("p26_licensing", DATA_PLANE_P26_LICENSING_DDL_SQL),
         (
             "seat_leases",
-            schema_gen::seat_lease_tables::postgres().as_str(),
+            aifina_schema_gen::seat_lease_tables::postgres().as_str(),
         ),
         ("p26_credits", DATA_PLANE_P26_CREDITS_DDL_SQL),
         ("p27_partner_tx2", DATA_PLANE_P27_PARTNER_TX2_DDL_SQL),

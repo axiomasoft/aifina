@@ -3,17 +3,17 @@ use super::{
     AfmigAdapter, DonorTopology, EnterpriseDataAdapter, MigrationSourceAdapter,
     ZeroEpfBundleAdapter,
 };
-use kernel::{
+use aifina_core::{
     CurrencyCode, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
 };
-use ports::CustodyBlobRef;
+use aifina_ports::CustodyBlobRef;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader};
-use tax::{
+use aifina_tax::{
     adapters::{dispatch::verify_org, storage::failure},
     ports::TaxStorePort,
 };
-use xml_xsd::{XmlXsdError, ZipGuardPolicy, stream_zip_entries};
+use aifina_xml_xsd::{XmlXsdError, ZipGuardPolicy, stream_zip_entries};
 
 /// Public command key on both transports.
 pub const INGEST: &str = "migration.ingest";
@@ -108,7 +108,7 @@ pub fn project(
                     if line.trim().is_empty() {
                         continue;
                     }
-                    kernel::scan_json_strict(line.as_bytes())
+                    aifina_core::scan_json_strict(line.as_bytes())
                         .map_err(|_| super::source_adapter::invalid("invalid subject JSON"))?;
                     let record: serde_json::Map<String, serde_json::Value> =
                         serde_json::from_str(&line).map_err(|_| {
@@ -164,7 +164,7 @@ pub struct Prepared {
 
 /// Check migration scope before accessing custody or staging.
 pub fn authorize(ctx: &TenantCtx, local: bool) -> Result<(), ProblemDetails> {
-    tax::adapters::dispatch::authorize(ctx, Some(ABILITY), local)?;
+    aifina_tax::adapters::dispatch::authorize(ctx, Some(ABILITY), local)?;
     if !ctx.read_sensitive || ctx.visible_direction_ids != "*" {
         return Err(ProblemDetails::from_code(
             "aifina.authz.access_denied",
@@ -177,13 +177,13 @@ pub fn authorize(ctx: &TenantCtx, local: bool) -> Result<(), ProblemDetails> {
 
 /// Encrypt both vault slots and derive blind indexes using the keyring shared with vault reads.
 pub fn encrypt_subject(
-    keyring: &dyn ports::ExternalRetentionKeyringPort,
-    org: &kernel::OrgId,
+    keyring: &dyn aifina_ports::ExternalRetentionKeyringPort,
+    org: &aifina_core::OrgId,
     id: String,
     record: &str,
     now: i64,
-) -> Result<org::pii_vault::PreparedSubjectBundle, ProblemDetails> {
-    use org::pii_vault::*;
+) -> Result<aifina_org::pii_vault::PreparedSubjectBundle, ProblemDetails> {
+    use aifina_org::pii_vault::*;
     let (core, operational, fields) = partition_person_pii_payload_bytes(Some(record.as_bytes()))
         .map_err(|_| failure("invalid private subject"))?;
     let root = keyring
@@ -264,7 +264,7 @@ pub async fn stage<'a>(
             batch.as_str().into(),
             raw.into(),
             hash.into(),
-            tax::ports::Param::Bool(sensitive),
+            aifina_tax::ports::Param::Bool(sensitive),
         ])
     };
     let mut inserted = 0;

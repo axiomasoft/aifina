@@ -1,7 +1,7 @@
 //! Shared clock and independent gateway journal. Only the store is restored during PITR.
 use super::bank_lease::{CONN, Check};
-use kernel::{ProblemDetails, TenantCtx};
-use ports::BoxFuture;
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::BoxFuture;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicI64, AtomicUsize, Ordering::SeqCst},
@@ -10,7 +10,7 @@ use tokio::{
     sync::{Barrier, Notify},
     task::JoinSet,
 };
-use treasury::sync_worker::*;
+use aifina_treasury::sync_worker::*;
 
 #[path = "job_recovery.rs"]
 mod jobs;

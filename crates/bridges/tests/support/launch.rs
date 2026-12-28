@@ -1,6 +1,6 @@
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::canonicalize_jcs_bytes;
+use aifina_core::canonicalize_jcs_bytes;
 use serde_json::{Value, json};
 
 pub(super) fn claims(jti: &str, now: i64) -> Value {

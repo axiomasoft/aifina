@@ -19,9 +19,9 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::Response,
 };
-use bridges::sibling::uuid_v7;
-use kernel::{BusinessDate, CurrencyCode, PartyId, PrefixedUlid};
-use ports::QueryRequest;
+use aifina_bridges::sibling::uuid_v7;
+use aifina_core::{BusinessDate, CurrencyCode, PartyId, PrefixedUlid};
+use aifina_ports::QueryRequest;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};

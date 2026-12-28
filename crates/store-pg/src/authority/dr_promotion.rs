@@ -2,8 +2,8 @@
 //! external receipt reconciliation, and `SignedReconciliationClearance` (`ADR-015`).
 
 use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
-use kernel::{TenantCtx, canonicalize_jcs_bytes, canonicalize_jcs_string};
-use ports::HumanActorProof;
+use aifina_core::{TenantCtx, canonicalize_jcs_bytes, canonicalize_jcs_string};
+use aifina_ports::HumanActorProof;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
 

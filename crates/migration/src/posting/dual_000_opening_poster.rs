@@ -1,9 +1,9 @@
 //! Plan balanced opening entries on the last donor day, preserving historical FX carrying values.
 use arrow::array::{Int64Array, RecordBatch, StringArray};
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid, QtyMicro, RationalRate, RoundingMode,
 };
-use ledger::domain::coa::{BRIDGE_ACCOUNT_CODE, LegSide};
+use aifina_ledger::domain::coa::{BRIDGE_ACCOUNT_CODE, LegSide};
 use serde::Serialize;
 use std::sync::Arc;
 
@@ -189,7 +189,7 @@ impl OpeningEntry {
     /// resolved analytical key so opposite sides remain independently reconcilable.
     pub fn manual_open_item(
         &self,
-        document: Option<&kernel::DocumentId>,
+        document: Option<&aifina_core::DocumentId>,
     ) -> Result<(&'static str, crate::OpenItemRow), OlapError> {
         if !matches!(self.account.split('.').next(), Some("60" | "62" | "76")) {
             return Err(OlapError::QueryFailed("invalid settlement account".into()));

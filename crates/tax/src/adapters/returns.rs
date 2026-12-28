@@ -11,7 +11,7 @@ use crate::{
     },
     ports::{CountryTaxPackRunner, Param, TaxStorePort},
 };
-use kernel::{
+use aifina_core::{
     CurrencyCode, ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
 };
 use serde::Deserialize;

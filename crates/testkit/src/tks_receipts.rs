@@ -4,8 +4,8 @@ use crate::{
     vat_scenario::fixtures,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use kernel::{OrgId, ProblemDetails, canonicalize_jcs_string};
-use ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
+use aifina_core::{OrgId, ProblemDetails, canonicalize_jcs_string};
+use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 

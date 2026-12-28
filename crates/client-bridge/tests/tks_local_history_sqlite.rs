@@ -5,13 +5,13 @@
 #[path = "support/journal_host.rs"]
 mod journal_host;
 
-use client_bridge::api::{
+use aifina_client_bridge::api::{
     KeystoreUnlockCredential, KeystoreUnlockKind, open_local_core, shutdown_graceful,
 };
-use kernel::TenantId;
+use aifina_core::TenantId;
 use serde_json::{Value, json};
 use std::path::Path;
-use store_sqlite::{
+use aifina_store_sqlite::{
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
     three_slot_keystore::ThreeSlotKeystoreFile,
 };

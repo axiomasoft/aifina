@@ -21,9 +21,9 @@ use axum::http::{StatusCode, Uri, header};
 use axum::response::Response;
 use axum::routing::{get, post};
 use bytes::Bytes;
-use docs::archive::org_archive_v1::{FULL_EXPORT_CAPABILITY, ORG_ARCHIVE_SCHEMA_VERSION};
-use kernel::{ActorKind, OrgId, canonicalize_jcs_bytes};
-use ports::EntitlementMode;
+use aifina_docs::archive::org_archive_v1::{FULL_EXPORT_CAPABILITY, ORG_ARCHIVE_SCHEMA_VERSION};
+use aifina_core::{ActorKind, OrgId, canonicalize_jcs_bytes};
+use aifina_ports::EntitlementMode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -611,7 +611,7 @@ async fn handle_create_export(
         position: parsed.snapshot_position,
     };
     let manifest_blake3_hex = parsed.manifest_blake3_hex.unwrap_or_else(|| {
-        docs::archive::worm_custody_service::manifest_blake3(
+        aifina_docs::archive::worm_custody_service::manifest_blake3(
             format!("{export_id}:{org_key}:{}", parsed.snapshot_position).as_bytes(),
         )
         .map(hex::encode)

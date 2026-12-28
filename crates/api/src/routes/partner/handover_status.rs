@@ -21,12 +21,12 @@ use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::get;
-use kernel::{ActorKind, ProblemDetails};
-use partners::PartnerError;
-use ports::BoxFuture;
+use aifina_core::{ActorKind, ProblemDetails};
+use aifina_partners::PartnerError;
+use aifina_ports::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use store_pg::{
+use aifina_store_pg::{
     GRACE_BASIS_GRANTED, HandoverCommandReceiptSummary, HandoverOutboxStepDetail,
     HandoverStatusSnapshot,
 };
@@ -283,7 +283,7 @@ pub(crate) trait HandoverStatusReader: Send + Sync {
     ) -> BoxFuture<'a, Result<Option<HandoverCommandReceiptSummary>, PartnerError>>;
 }
 
-impl HandoverStatusReader for store_pg::PgPartnerHandoverRepository {
+impl HandoverStatusReader for aifina_store_pg::PgPartnerHandoverRepository {
     fn read_status_snapshot<'a>(
         &'a self,
         org_id: &'a str,

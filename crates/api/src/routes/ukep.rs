@@ -14,13 +14,13 @@ use axum::{
     routing::{get, post},
 };
 use ed25519_dalek::SigningKey;
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use serde_json::json;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use store_sqlite::engines::ukep::{self, Runtime};
+use aifina_store_sqlite::engines::ukep::{self, Runtime};
 use zeroize::Zeroizing;
 
 pub(super) const PREPARE: &str = "/api/v1/edo/envelopes/{envId}/prepare-sign";
@@ -127,7 +127,7 @@ async fn run(
         factors.as_ref(),
         false,
     );
-    let p = match store_pg::with_pg_custody_context(c.tenant_ctx.clone(), false, preflight).await {
+    let p = match aifina_store_pg::with_pg_custody_context(c.tenant_ctx.clone(), false, preflight).await {
         Ok(p) => p,
         Err(e) => {
             if key == ukep::SUBMIT
@@ -197,7 +197,7 @@ async fn run(
                 s.custody.as_ref(),
                 jiff::Timestamp::now(),
             );
-            if let Err(e) = store_pg::with_pg_custody_context(ctx.clone(), false, work).await {
+            if let Err(e) = aifina_store_pg::with_pg_custody_context(ctx.clone(), false, work).await {
                 tracing::warn!(org=%ctx.org_id,code=%e.code,"MChD hold receipt pending")
             }
         });
@@ -227,12 +227,12 @@ pub(crate) fn open(path: &Path, state: &mut ApiState) -> Result<(), ProblemDetai
             .try_into()
             .map_err(|_| ukep::unavailable())?,
     );
-    let worker = parser_sandbox::resolve_parser_worker_binary().ok_or_else(ukep::unavailable)?;
+    let worker = aifina_parser_sandbox::resolve_parser_worker_binary().ok_or_else(ukep::unavailable)?;
     let schemas = dir
         .join(cfg.schema_dir)
         .canonicalize()
         .map_err(|_| ukep::unavailable())?;
-    let validator = parser_sandbox::SandboxedParserHost::new(worker, Some(schemas));
+    let validator = aifina_parser_sandbox::SandboxedParserHost::new(worker, Some(schemas));
     let gateway = PayrollGateway::open(&dir.join(cfg.gateway_config))?;
     let devices = device::Devices::new(key.clone(), cfg.signing_devices)?;
     state.ukep = Some(Arc::new(Runtime::new(

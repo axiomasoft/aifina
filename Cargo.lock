@@ -73,14 +73,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "analytics"
+name = "aifina-analytics"
 version = "0.1.0"
 dependencies = [
- "assets",
- "kernel",
- "ledger",
- "ports",
- "tax",
+ "aifina-assets",
+ "aifina-core",
+ "aifina-ledger",
+ "aifina-ports",
+ "aifina-tax",
  "base64 0.23.1",
  "cel",
  "hex",
@@ -93,46 +93,42 @@ dependencies = [
 ]
 
 [[package]]
-name = "api"
+name = "aifina-api"
 version = "0.1.0"
 dependencies = [
- "analytics",
- "app-mcp",
- "assets",
- "authz",
- "bridges",
- "ci",
+ "aifina-analytics",
+ "aifina-app-mcp",
+ "aifina-assets",
+ "aifina-authz",
+ "aifina-bridges",
+ "aifina-ci",
  "aifina-config-enterprise",
  "aifina-config-payroll",
  "aifina-config-trade",
- "kernel",
- "docs",
- "ledger",
- "licensing",
- "migration",
- "org",
+ "aifina-core",
+ "aifina-docs",
+ "aifina-ledger",
+ "aifina-licensing",
+ "aifina-migration",
+ "aifina-org",
  "aifina-pack-ru-pack-builder",
  "aifina-pack-ru-transport-bank",
  "aifina-pack-ru-transport-gov",
- "parser-sandbox",
- "partners",
- "ports",
- "reghub",
- "render",
- "schema-gen",
- "store-pg",
- "store-sqlite",
- "studio",
- "tax-host",
- "testkit",
- "treasury",
- "wasm-host",
- "xml-xsd",
+ "aifina-parser-sandbox",
+ "aifina-partners",
+ "aifina-ports",
+ "aifina-reghub",
+ "aifina-render",
+ "aifina-schema-gen",
+ "aifina-store-pg",
+ "aifina-store-sqlite",
+ "aifina-studio",
+ "aifina-tax-host",
+ "aifina-testkit",
+ "aifina-treasury",
+ "aifina-wasm-host",
+ "aifina-xml-xsd",
  "arc-swap",
- "axioma-api",
- "axioma-banking",
- "axioma-edo",
- "axioma-submission",
  "axum",
  "base64 0.23.1",
  "blake3",
@@ -140,6 +136,10 @@ dependencies = [
  "calamine",
  "chacha20poly1305",
  "ed25519-dalek",
+ "erp-sdk-api",
+ "erp-sdk-banking",
+ "erp-sdk-edo",
+ "erp-sdk-submission",
  "futures-util",
  "getrandom 0.4.3",
  "hex",
@@ -176,12 +176,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "app-mcp"
+name = "aifina-app-mcp"
 version = "0.1.0"
 dependencies = [
- "authz",
- "kernel",
- "ports",
+ "aifina-authz",
+ "aifina-core",
+ "aifina-ports",
  "arc-swap",
  "regex",
  "rmcp",
@@ -191,26 +191,26 @@ dependencies = [
 ]
 
 [[package]]
-name = "assets"
+name = "aifina-assets"
 version = "0.1.0"
 dependencies = [
- "kernel",
- "ledger",
- "ports",
- "treasury",
+ "aifina-core",
+ "aifina-ledger",
+ "aifina-ports",
+ "aifina-treasury",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "authz"
+name = "aifina-authz"
 version = "0.1.0"
 dependencies = [
  "aho-corasick",
- "kernel",
- "ports",
- "axioma-authz",
+ "aifina-core",
+ "aifina-ports",
  "base64 0.23.1",
+ "erp-sdk-authz",
  "hex",
  "hmac 0.12.1",
  "proptest",
@@ -220,16 +220,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "bridges"
+name = "aifina-bridges"
 version = "0.1.0"
 dependencies = [
- "kernel",
- "ledger",
- "ports",
- "tax",
- "axioma-integrations",
+ "aifina-core",
+ "aifina-ledger",
+ "aifina-ports",
+ "aifina-tax",
  "base64 0.23.1",
  "ed25519-dalek",
+ "erp-sdk-integrations",
  "hmac 0.12.1",
  "jiff 0.2.46",
  "jsonschema",
@@ -243,25 +243,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "chaos"
+name = "aifina-chaos"
 version = "0.1.0"
 dependencies = [
- "api",
- "authz",
- "bridges",
- "kernel",
- "ledger",
- "migration",
- "parser-sandbox",
- "partners",
- "ports",
- "schema-gen",
- "store-pg",
- "store-sqlite",
- "tax",
- "treasury",
- "wasm-host",
- "xml-xsd",
+ "aifina-api",
+ "aifina-authz",
+ "aifina-bridges",
+ "aifina-core",
+ "aifina-ledger",
+ "aifina-migration",
+ "aifina-parser-sandbox",
+ "aifina-partners",
+ "aifina-ports",
+ "aifina-schema-gen",
+ "aifina-store-pg",
+ "aifina-store-sqlite",
+ "aifina-tax",
+ "aifina-treasury",
+ "aifina-wasm-host",
+ "aifina-xml-xsd",
  "base64 0.23.1",
  "cel",
  "ed25519-dalek",
@@ -278,20 +278,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "ci"
+name = "aifina-ci"
 version = "0.1.0"
 dependencies = [
- "chaos",
- "kernel",
- "licensing",
- "org",
- "parser-sandbox",
- "ports",
- "store-pg",
- "store-sqlite",
- "tax",
- "testkit",
- "vopr",
+ "aifina-chaos",
+ "aifina-core",
+ "aifina-licensing",
+ "aifina-org",
+ "aifina-parser-sandbox",
+ "aifina-ports",
+ "aifina-store-pg",
+ "aifina-store-sqlite",
+ "aifina-tax",
+ "aifina-testkit",
+ "aifina-vopr",
  "base64 0.23.1",
  "getrandom 0.4.3",
  "hex",
@@ -314,23 +314,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "cli"
+name = "aifina-cli"
 version = "0.1.0"
 dependencies = [
- "kernel",
- "docs",
- "ledger",
- "ports",
- "reghub",
- "render",
- "schema-gen",
+ "aifina-core",
+ "aifina-docs",
+ "aifina-ledger",
+ "aifina-ports",
+ "aifina-reghub",
+ "aifina-render",
+ "aifina-schema-gen",
  "aifina-sdk-contracts",
- "store-pg",
- "store-sqlite",
- "studio",
- "tax",
- "wasm-host",
- "xml-xsd",
+ "aifina-store-pg",
+ "aifina-store-sqlite",
+ "aifina-studio",
+ "aifina-tax",
+ "aifina-wasm-host",
+ "aifina-xml-xsd",
  "base64 0.23.1",
  "cel",
  "ed25519-dalek",
@@ -350,40 +350,40 @@ dependencies = [
 ]
 
 [[package]]
-name = "client-bridge"
+name = "aifina-client-bridge"
 version = "0.1.0"
 dependencies = [
- "analytics",
- "api",
- "authz",
+ "aifina-analytics",
+ "aifina-api",
+ "aifina-authz",
  "aifina-config-payroll",
- "kernel",
- "crypto-gost",
- "docs",
- "ledger",
- "licensing",
- "migration",
- "org",
+ "aifina-core",
+ "aifina-crypto-gost",
+ "aifina-docs",
+ "aifina-ledger",
+ "aifina-licensing",
+ "aifina-migration",
+ "aifina-org",
  "aifina-pack-ru-pack-builder",
  "aifina-pack-ru-transport-bank",
  "aifina-pack-ru-transport-edo",
  "aifina-pack-ru-transport-gov",
- "parser-worker",
- "ports",
- "render",
- "schema-gen",
- "store-sqlite",
- "studio",
- "testkit",
- "treasury",
- "axioma-banking",
- "axioma-client-bridge",
- "axioma-edo",
- "axioma-submission",
+ "aifina-parser-worker",
+ "aifina-ports",
+ "aifina-render",
+ "aifina-schema-gen",
+ "aifina-store-sqlite",
+ "aifina-studio",
+ "aifina-testkit",
+ "aifina-treasury",
  "axum",
  "base64 0.23.1",
  "ed25519-dalek",
  "encoding_rs",
+ "erp-sdk-banking",
+ "erp-sdk-client-bridge",
+ "erp-sdk-edo",
+ "erp-sdk-submission",
  "flutter_rust_bridge",
  "getrandom 0.4.3",
  "hex",
@@ -408,10 +408,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "cloud-mcp"
+name = "aifina-cloud-mcp"
 version = "0.1.0"
 dependencies = [
- "kernel",
+ "aifina-core",
  "axum",
  "ed25519-dalek",
  "serde",
@@ -425,11 +425,11 @@ dependencies = [
 name = "aifina-config-construction"
 version = "0.1.0"
 dependencies = [
- "bridges",
- "kernel",
- "ledger",
- "stock",
- "tax",
+ "aifina-bridges",
+ "aifina-core",
+ "aifina-ledger",
+ "aifina-stock",
+ "aifina-tax",
  "serde",
 ]
 
@@ -437,16 +437,16 @@ dependencies = [
 name = "aifina-config-enterprise"
 version = "0.1.0"
 dependencies = [
- "kernel",
- "docs",
- "ledger",
- "ports",
- "schema-gen",
+ "aifina-core",
+ "aifina-docs",
+ "aifina-ledger",
+ "aifina-ports",
+ "aifina-schema-gen",
  "aifina-sdk-contracts",
- "store-sqlite",
- "studio",
- "tax",
- "wasm-host",
+ "aifina-store-sqlite",
+ "aifina-studio",
+ "aifina-tax",
+ "aifina-wasm-host",
  "cel",
  "hex",
  "serde",
@@ -459,13 +459,13 @@ dependencies = [
 name = "aifina-config-holding"
 version = "0.1.0"
 dependencies = [
- "assets",
- "kernel",
- "docs",
- "ledger",
- "org",
- "stock",
- "tax",
+ "aifina-assets",
+ "aifina-core",
+ "aifina-docs",
+ "aifina-ledger",
+ "aifina-org",
+ "aifina-stock",
+ "aifina-tax",
  "serde",
  "serde_json",
 ]
@@ -474,8 +474,8 @@ dependencies = [
 name = "aifina-config-marketplaces"
 version = "0.1.0"
 dependencies = [
- "kernel",
- "ports",
+ "aifina-core",
+ "aifina-ports",
  "blake3",
  "hex",
  "jiff 0.2.46",
@@ -489,14 +489,14 @@ dependencies = [
 name = "aifina-config-payroll"
 version = "0.1.0"
 dependencies = [
- "authz",
- "bridges",
- "kernel",
- "ledger",
- "org",
- "ports",
- "tax",
- "xml-xsd",
+ "aifina-authz",
+ "aifina-bridges",
+ "aifina-core",
+ "aifina-ledger",
+ "aifina-org",
+ "aifina-ports",
+ "aifina-tax",
+ "aifina-xml-xsd",
  "cel",
  "futures-util",
  "hex",
@@ -514,28 +514,28 @@ dependencies = [
 name = "aifina-config-trade"
 version = "0.1.0"
 dependencies = [
- "authz",
- "kernel",
- "ledger",
- "tax",
+ "aifina-authz",
+ "aifina-core",
+ "aifina-ledger",
+ "aifina-tax",
  "serde",
 ]
 
 [[package]]
-name = "kernel"
+name = "aifina-core"
 version = "0.1.0"
 dependencies = [
- "axioma-core",
+ "erp-sdk-core",
  "hex",
  "serde_json",
 ]
 
 [[package]]
-name = "crypto-gost"
+name = "aifina-crypto-gost"
 version = "0.1.0"
 dependencies = [
- "kernel",
- "ports",
+ "aifina-core",
+ "aifina-ports",
  "base64 0.23.1",
  "chacha20poly1305",
  "cms",
@@ -559,10 +559,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "ctx"
+name = "aifina-ctx"
 version = "0.1.0"
 dependencies = [
- "kernel",
+ "aifina-core",
  "hex",
  "proc-macro2",
  "serde",
@@ -575,27 +575,27 @@ dependencies = [
 ]
 
 [[package]]
-name = "docs"
+name = "aifina-docs"
 version = "0.1.0"
 dependencies = [
- "authz",
- "kernel",
- "ledger",
- "licensing",
- "ports",
- "render",
- "schema-gen",
- "store-pg",
- "store-sqlite",
- "studio",
- "tax",
- "testkit",
- "wasm-host",
- "axioma-authz",
- "axioma-ocr",
+ "aifina-authz",
+ "aifina-core",
+ "aifina-ledger",
+ "aifina-licensing",
+ "aifina-ports",
+ "aifina-render",
+ "aifina-schema-gen",
+ "aifina-store-pg",
+ "aifina-store-sqlite",
+ "aifina-studio",
+ "aifina-tax",
+ "aifina-testkit",
+ "aifina-wasm-host",
  "base64 0.23.1",
  "blake3",
  "ed25519-dalek",
+ "erp-sdk-authz",
+ "erp-sdk-ocr",
  "hex",
  "rusqlite",
  "serde",
@@ -609,20 +609,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "host-deployer"
+name = "aifina-host-deployer"
 version = "0.1.0"
 dependencies = [
- "api",
- "authz",
- "licensing",
- "ports",
- "store-pg",
- "store-sqlite",
- "testkit",
- "axioma-core",
+ "aifina-api",
+ "aifina-authz",
+ "aifina-licensing",
+ "aifina-ports",
+ "aifina-store-pg",
+ "aifina-store-sqlite",
+ "aifina-testkit",
  "axum",
  "base64 0.23.1",
  "ed25519-dalek",
+ "erp-sdk-core",
  "hex",
  "reqwest",
  "serde",
@@ -634,13 +634,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "launcher"
+name = "aifina-launcher"
 version = "0.1.0"
 dependencies = [
- "kernel",
- "store-sqlite",
- "axioma-launcher",
+ "aifina-core",
+ "aifina-store-sqlite",
  "ed25519-dalek",
+ "erp-sdk-launcher",
  "hex",
  "jiff 0.2.46",
  "semver",
@@ -655,11 +655,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "ledger"
+name = "aifina-ledger"
 version = "0.1.0"
 dependencies = [
- "kernel",
- "ports",
+ "aifina-core",
+ "aifina-ports",
  "blake3",
  "jiff 0.2.46",
  "proptest",
@@ -669,33 +669,33 @@ dependencies = [
 ]
 
 [[package]]
-name = "licensing"
+name = "aifina-licensing"
 version = "0.1.0"
 dependencies = [
- "kernel",
- "crypto-gost",
- "ports",
- "axioma-licensing",
+ "aifina-core",
+ "aifina-crypto-gost",
+ "aifina-ports",
  "ed25519-dalek",
+ "erp-sdk-licensing",
  "proptest",
  "serde_json",
  "sha2 0.10.9",
 ]
 
 [[package]]
-name = "migration"
+name = "aifina-migration"
 version = "0.1.0"
 dependencies = [
- "authz",
- "kernel",
- "ledger",
- "olap",
- "org",
- "ports",
- "render",
- "tax",
- "testkit",
- "xml-xsd",
+ "aifina-authz",
+ "aifina-core",
+ "aifina-ledger",
+ "aifina-olap",
+ "aifina-org",
+ "aifina-ports",
+ "aifina-render",
+ "aifina-tax",
+ "aifina-testkit",
+ "aifina-xml-xsd",
  "arrow",
  "ed25519-dalek",
  "hex",
@@ -709,15 +709,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "oem-uniffi"
+name = "aifina-oem-uniffi"
 version = "0.1.0"
 dependencies = [
- "kernel",
- "ledger",
- "org",
- "parties",
- "stock",
- "tax",
+ "aifina-core",
+ "aifina-ledger",
+ "aifina-org",
+ "aifina-parties",
+ "aifina-stock",
+ "aifina-tax",
  "cel",
  "thiserror 2.0.21",
  "tokio",
@@ -725,28 +725,28 @@ dependencies = [
 ]
 
 [[package]]
-name = "olap"
+name = "aifina-olap"
 version = "0.1.0"
 dependencies = [
  "arrow",
- "axioma-olap",
+ "erp-sdk-olap",
  "parquet",
  "serde_json",
 ]
 
 [[package]]
-name = "org"
+name = "aifina-org"
 version = "0.1.0"
 dependencies = [
- "kernel",
- "ports",
- "render",
- "store-pg",
- "store-sqlite",
- "testkit",
- "axioma-org",
+ "aifina-core",
+ "aifina-ports",
+ "aifina-render",
+ "aifina-store-pg",
+ "aifina-store-sqlite",
+ "aifina-testkit",
  "chacha20poly1305",
  "ed25519-dalek",
+ "erp-sdk-org",
  "getrandom 0.4.3",
  "hex",
  "hkdf 0.12.4",
@@ -780,12 +780,12 @@ version = "0.1.0"
 name = "aifina-pack-ru-pack-builder"
 version = "0.1.0"
 dependencies = [
- "kernel",
+ "aifina-core",
  "aifina-pack-ru-wasm",
- "parser-sandbox",
- "tax",
- "tax-host",
- "wasm-host",
+ "aifina-parser-sandbox",
+ "aifina-tax",
+ "aifina-tax-host",
+ "aifina-wasm-host",
  "base64 0.23.1",
  "ed25519-dalek",
  "hex",
@@ -801,12 +801,12 @@ dependencies = [
 name = "aifina-pack-ru-transport-bank"
 version = "0.1.0"
 dependencies = [
- "authz",
- "kernel",
- "ports",
- "axioma-banking",
+ "aifina-authz",
+ "aifina-core",
+ "aifina-ports",
  "base64 0.23.1",
  "ed25519-dalek",
+ "erp-sdk-banking",
  "jiff 0.2.46",
  "serde",
  "serde_json",
@@ -817,11 +817,11 @@ dependencies = [
 name = "aifina-pack-ru-transport-edo"
 version = "0.1.0"
 dependencies = [
- "kernel",
- "ports",
- "axioma-edo",
+ "aifina-core",
+ "aifina-ports",
  "base64 0.23.1",
  "encoding_rs",
+ "erp-sdk-edo",
  "hex",
  "jiff 0.2.46",
  "quick-xml 0.41.0",
@@ -835,21 +835,21 @@ dependencies = [
 name = "aifina-pack-ru-transport-gov"
 version = "0.1.0"
 dependencies = [
- "authz",
+ "aifina-authz",
  "aifina-config-marketplaces",
  "aifina-config-payroll",
  "aifina-config-trade",
- "kernel",
- "crypto-gost",
+ "aifina-core",
+ "aifina-crypto-gost",
  "aifina-pack-ru-transport-skzi",
  "aifina-pack-ru-wasm",
- "parties",
- "ports",
- "render",
- "tax",
- "axioma-submission",
+ "aifina-parties",
+ "aifina-ports",
+ "aifina-render",
+ "aifina-tax",
  "base64 0.23.1",
  "ed25519-dalek",
+ "erp-sdk-submission",
  "hex",
  "jiff 0.2.46",
  "quick-xml 0.41.0",
@@ -864,10 +864,10 @@ dependencies = [
 name = "aifina-pack-ru-transport-skzi"
 version = "0.1.0"
 dependencies = [
- "kernel",
- "crypto-gost",
- "parser-sandbox",
- "ports",
+ "aifina-core",
+ "aifina-crypto-gost",
+ "aifina-parser-sandbox",
+ "aifina-ports",
  "hex",
  "jiff 0.2.46",
  "serde",
@@ -881,12 +881,12 @@ dependencies = [
 name = "aifina-pack-ru-wasm"
 version = "0.1.0"
 dependencies = [
- "kernel",
- "ledger",
+ "aifina-core",
+ "aifina-ledger",
  "aifina-pack-common-wasm",
- "parser-sandbox",
- "ports",
- "xml-xsd",
+ "aifina-parser-sandbox",
+ "aifina-ports",
+ "aifina-xml-xsd",
  "dlmalloc",
  "encoding_rs",
  "proptest",
@@ -898,14 +898,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "parser-sandbox"
+name = "aifina-parser-sandbox"
 version = "0.1.0"
 dependencies = [
- "kernel",
- "ports",
- "tax",
- "testkit",
- "xml-xsd",
+ "aifina-core",
+ "aifina-ports",
+ "aifina-tax",
+ "aifina-testkit",
+ "aifina-xml-xsd",
  "base64 0.23.1",
  "ed25519-dalek",
  "hex",
@@ -926,14 +926,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "parser-worker"
+name = "aifina-parser-worker"
 version = "0.1.0"
 dependencies = [
- "kernel",
- "migration",
- "parser-sandbox",
- "ports",
- "testkit",
+ "aifina-core",
+ "aifina-migration",
+ "aifina-parser-sandbox",
+ "aifina-ports",
+ "aifina-testkit",
  "hex",
  "serde",
  "serde_json",
@@ -942,25 +942,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "parties"
+name = "aifina-parties"
 version = "0.1.0"
 dependencies = [
- "kernel",
- "ports",
- "axioma-parties",
+ "aifina-core",
+ "aifina-ports",
+ "erp-sdk-parties",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "partners"
+name = "aifina-partners"
 version = "0.1.0"
 dependencies = [
- "kernel",
- "licensing",
- "ports",
- "axioma-partners",
+ "aifina-core",
+ "aifina-licensing",
+ "aifina-ports",
  "ed25519-dalek",
+ "erp-sdk-partners",
  "hex",
  "jiff 0.2.46",
  "serde",
@@ -970,23 +970,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "ports"
+name = "aifina-ports"
 version = "0.1.0"
 dependencies = [
- "kernel",
- "axioma-ports",
+ "aifina-core",
+ "erp-sdk-ports",
  "serde",
  "serde_json",
  "utoipa",
 ]
 
 [[package]]
-name = "qualification"
+name = "aifina-qualification"
 version = "0.1.0"
 dependencies = [
- "ci",
- "kernel",
- "studio",
+ "aifina-ci",
+ "aifina-core",
+ "aifina-studio",
  "serde",
  "serde_json",
  "tempfile",
@@ -994,16 +994,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "reghub"
+name = "aifina-reghub"
 version = "0.1.0"
 dependencies = [
- "kernel",
- "docs",
- "ports",
- "studio",
- "axioma-marketplace",
+ "aifina-core",
+ "aifina-docs",
+ "aifina-ports",
+ "aifina-studio",
  "base64 0.23.1",
  "ed25519-dalek",
+ "erp-sdk-marketplace",
  "hex",
  "serde",
  "serde_json",
@@ -1014,16 +1014,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "release-gate"
+name = "aifina-release-gate"
 version = "0.1.0"
 dependencies = [
- "ci",
- "kernel",
- "launcher",
- "parser-sandbox",
- "ports",
- "studio",
- "wasm-host",
+ "aifina-ci",
+ "aifina-core",
+ "aifina-launcher",
+ "aifina-parser-sandbox",
+ "aifina-ports",
+ "aifina-studio",
+ "aifina-wasm-host",
  "ed25519-dalek",
  "hex",
  "semver",
@@ -1038,14 +1038,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "render"
+name = "aifina-render"
 version = "0.1.0"
 dependencies = [
- "kernel",
- "ports",
- "axioma-render",
+ "aifina-core",
+ "aifina-ports",
  "blake3",
  "calamine",
+ "erp-sdk-render",
  "flate2",
  "hex",
  "lopdf",
@@ -1064,19 +1064,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "schema-gen"
+name = "aifina-schema-gen"
 version = "0.1.0"
 dependencies = [
- "axioma-schema-gen",
+ "erp-sdk-schema-gen",
  "tempfile",
 ]
 
 [[package]]
 name = "aifina-sdk-contracts"
 version = "0.1.0"
-source = "git+file:///home/vostrikov/projects/packages/aifina-sdk?rev=b8637fda26e7c3c74be927edff9d8d76bd3b86ce#b8637fda26e7c3c74be927edff9d8d76bd3b86ce"
+source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=34c4e09da08cc40cd4df223d30268950a87b2932#34c4e09da08cc40cd4df223d30268950a87b2932"
 dependencies = [
- "axioma-core",
+ "erp-sdk-core",
  "hex",
  "serde",
  "serde_json",
@@ -1085,28 +1085,28 @@ dependencies = [
 ]
 
 [[package]]
-name = "server"
+name = "aifina-server"
 version = "0.1.0"
 dependencies = [
- "api",
- "authz",
- "kernel",
- "licensing",
+ "aifina-api",
+ "aifina-authz",
+ "aifina-core",
+ "aifina-licensing",
  "aifina-pack-ru-transport-bank",
  "aifina-pack-ru-transport-edo",
  "aifina-pack-ru-transport-gov",
  "aifina-pack-ru-transport-skzi",
- "ports",
- "store-pg",
- "store-sqlite",
- "wasm-host",
- "axioma-api",
- "axioma-banking",
- "axioma-edo",
- "axioma-submission",
+ "aifina-ports",
+ "aifina-store-pg",
+ "aifina-store-sqlite",
+ "aifina-wasm-host",
  "axum",
  "base64 0.23.1",
  "ed25519-dalek",
+ "erp-sdk-api",
+ "erp-sdk-banking",
+ "erp-sdk-edo",
+ "erp-sdk-submission",
  "futures-util",
  "getrandom 0.4.3",
  "hex",
@@ -1131,51 +1131,51 @@ dependencies = [
 ]
 
 [[package]]
-name = "stock"
+name = "aifina-stock"
 version = "0.1.0"
 dependencies = [
- "kernel",
- "axioma-stock",
+ "aifina-core",
+ "erp-sdk-stock",
 ]
 
 [[package]]
-name = "store-pg"
+name = "aifina-store-pg"
 version = "0.1.0"
 dependencies = [
- "analytics",
- "api",
- "assets",
- "authz",
- "bridges",
- "client-bridge",
+ "aifina-analytics",
+ "aifina-api",
+ "aifina-assets",
+ "aifina-authz",
+ "aifina-bridges",
+ "aifina-client-bridge",
  "aifina-config-construction",
  "aifina-config-enterprise",
  "aifina-config-payroll",
- "kernel",
- "docs",
- "ledger",
- "licensing",
- "migration",
- "org",
- "parser-worker",
- "parties",
- "partners",
- "ports",
- "reghub",
- "schema-gen",
- "stock",
- "store-sqlite",
- "studio",
- "tax",
- "tax-host",
- "testkit",
- "treasury",
- "axioma-mode-migration",
- "axioma-store-pg",
+ "aifina-core",
+ "aifina-docs",
+ "aifina-ledger",
+ "aifina-licensing",
+ "aifina-migration",
+ "aifina-org",
+ "aifina-parser-worker",
+ "aifina-parties",
+ "aifina-partners",
+ "aifina-ports",
+ "aifina-reghub",
+ "aifina-schema-gen",
+ "aifina-stock",
+ "aifina-store-sqlite",
+ "aifina-studio",
+ "aifina-tax",
+ "aifina-tax-host",
+ "aifina-testkit",
+ "aifina-treasury",
  "axum",
  "base64 0.23.1",
  "blake3",
  "ed25519-dalek",
+ "erp-sdk-mode-migration",
+ "erp-sdk-store-pg",
  "getrandom 0.4.3",
  "hex",
  "hmac 0.12.1",
@@ -1203,49 +1203,49 @@ dependencies = [
 ]
 
 [[package]]
-name = "store-sqlite"
+name = "aifina-store-sqlite"
 version = "0.1.0"
 dependencies = [
- "analytics",
- "assets",
- "authz",
- "bridges",
- "client-bridge",
+ "aifina-analytics",
+ "aifina-assets",
+ "aifina-authz",
+ "aifina-bridges",
+ "aifina-client-bridge",
  "aifina-config-construction",
  "aifina-config-marketplaces",
  "aifina-config-payroll",
  "aifina-config-trade",
- "kernel",
- "crypto-gost",
- "docs",
- "ledger",
- "licensing",
- "migration",
- "org",
+ "aifina-core",
+ "aifina-crypto-gost",
+ "aifina-docs",
+ "aifina-ledger",
+ "aifina-licensing",
+ "aifina-migration",
+ "aifina-org",
  "aifina-pack-ru-pack-builder",
  "aifina-pack-ru-wasm",
- "parser-sandbox",
- "parties",
- "partners",
- "ports",
- "reghub",
- "render",
- "schema-gen",
- "stock",
- "studio",
- "tax",
- "tax-host",
- "testkit",
- "treasury",
- "wasm-host",
- "xml-xsd",
+ "aifina-parser-sandbox",
+ "aifina-parties",
+ "aifina-partners",
+ "aifina-ports",
+ "aifina-reghub",
+ "aifina-render",
+ "aifina-schema-gen",
+ "aifina-stock",
+ "aifina-studio",
+ "aifina-tax",
+ "aifina-tax-host",
+ "aifina-testkit",
+ "aifina-treasury",
+ "aifina-wasm-host",
+ "aifina-xml-xsd",
  "android-native-keyring-store",
- "axioma-store-sqlite",
  "base64 0.23.1",
  "blake3",
  "cel",
  "ed25519-dalek",
  "encoding_rs",
+ "erp-sdk-store-sqlite",
  "futures-util",
  "getrandom 0.4.3",
  "hex",
@@ -1279,20 +1279,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "studio"
+name = "aifina-studio"
 version = "0.1.0"
 dependencies = [
- "authz",
- "kernel",
- "ports",
- "testkit",
- "treasury",
- "wasm-host",
+ "aifina-authz",
+ "aifina-core",
+ "aifina-ports",
+ "aifina-testkit",
+ "aifina-treasury",
+ "aifina-wasm-host",
  "arc-swap",
- "axioma-studio",
  "base64 0.23.1",
  "blake3",
  "ed25519-dalek",
+ "erp-sdk-studio",
  "oneyaml",
  "serde",
  "serde_json",
@@ -1302,17 +1302,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "tax"
+name = "aifina-tax"
 version = "0.1.0"
 dependencies = [
- "authz",
- "kernel",
- "parser-sandbox",
- "ports",
- "axioma-content-watch",
+ "aifina-authz",
+ "aifina-core",
+ "aifina-parser-sandbox",
+ "aifina-ports",
  "base64 0.23.1",
  "cel",
  "ed25519-dalek",
+ "erp-sdk-content-watch",
  "hex",
  "jiff 0.2.46",
  "proptest",
@@ -1324,15 +1324,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "tax-host"
+name = "aifina-tax-host"
 version = "0.1.0"
 dependencies = [
- "kernel",
- "parser-sandbox",
- "tax",
- "testkit",
- "wasm-host",
- "xml-xsd",
+ "aifina-core",
+ "aifina-parser-sandbox",
+ "aifina-tax",
+ "aifina-testkit",
+ "aifina-wasm-host",
+ "aifina-xml-xsd",
  "base64 0.23.1",
  "ed25519-dalek",
  "getrandom 0.4.3",
@@ -1348,24 +1348,24 @@ dependencies = [
 ]
 
 [[package]]
-name = "testkit"
+name = "aifina-testkit"
 version = "0.1.0"
 dependencies = [
- "bridges",
- "kernel",
- "ledger",
+ "aifina-bridges",
+ "aifina-core",
+ "aifina-ledger",
  "aifina-pack-ru-pack-builder",
  "aifina-pack-ru-transport-bank",
  "aifina-pack-ru-transport-edo",
  "aifina-pack-ru-transport-gov",
  "aifina-pack-ru-transport-skzi",
- "ports",
- "schema-gen",
- "axioma-banking",
- "axioma-edo",
- "axioma-submission",
+ "aifina-ports",
+ "aifina-schema-gen",
  "base64 0.23.1",
  "ed25519-dalek",
+ "erp-sdk-banking",
+ "erp-sdk-edo",
+ "erp-sdk-submission",
  "futures-util",
  "hex",
  "jiff 0.2.46",
@@ -1380,28 +1380,28 @@ dependencies = [
 ]
 
 [[package]]
-name = "treasury"
+name = "aifina-treasury"
 version = "0.1.0"
 dependencies = [
- "authz",
- "kernel",
- "ledger",
- "ports",
- "axioma-banking",
+ "aifina-authz",
+ "aifina-core",
+ "aifina-ledger",
+ "aifina-ports",
+ "erp-sdk-banking",
  "serde",
  "serde_json",
  "tokio",
 ]
 
 [[package]]
-name = "vopr"
+name = "aifina-vopr"
 version = "0.1.0"
 dependencies = [
- "kernel",
- "ledger",
- "schema-gen",
- "stock",
- "store-sqlite",
+ "aifina-core",
+ "aifina-ledger",
+ "aifina-schema-gen",
+ "aifina-stock",
+ "aifina-store-sqlite",
  "blake3",
  "jiff 0.2.46",
  "proptest",
@@ -1413,12 +1413,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "wasm-host"
+name = "aifina-wasm-host"
 version = "0.1.0"
 dependencies = [
- "kernel",
- "axioma-wasm-host",
+ "aifina-core",
  "ed25519-dalek",
+ "erp-sdk-wasm-host",
  "libc",
  "sha2 0.10.9",
  "tempfile",
@@ -1429,17 +1429,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "xml-xsd"
+name = "aifina-xml-xsd"
 version = "0.1.0"
 dependencies = [
- "kernel",
- "ports",
- "axioma-xml-xsd",
+ "aifina-core",
+ "aifina-ports",
  "blake3",
  "calamine",
  "cc",
  "csv",
  "encoding_rs",
+ "erp-sdk-xml-xsd",
  "hex",
  "jiff 0.2.46",
  "quick-xml 0.41.0",
@@ -1950,97 +1950,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "axioma-api"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "axioma-authz",
- "axioma-core",
- "axioma-ports",
- "axum",
- "base64 0.23.1",
- "getrandom 0.4.3",
- "rmcp",
- "serde",
- "serde_json",
- "tokio",
- "tokio-util",
- "tower",
- "utoipa",
- "utoipa-axum",
-]
-
-[[package]]
-name = "axioma-authz"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "aho-corasick",
- "axioma-core",
- "axioma-ports",
- "base64 0.23.1",
- "hex",
- "hmac 0.13.0",
- "regex",
- "serde",
- "serde_json",
- "sha2 0.11.3",
-]
-
-[[package]]
-name = "axioma-banking"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "axioma-authz",
- "axioma-core",
- "axioma-parties",
- "axioma-ports",
- "base64 0.23.1",
- "ed25519-dalek",
- "hex",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "thiserror 2.0.21",
- "tokio",
- "url",
-]
-
-[[package]]
-name = "axioma-client-bridge"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "axioma-core",
- "serde",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
-name = "axioma-content-watch"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "axioma-core",
- "serde",
- "sha2 0.11.3",
-]
-
-[[package]]
 name = "axioma-content-watch-worker"
 version = "0.1.0"
 dependencies = [
- "kernel",
- "parser-sandbox",
- "ports",
- "store-sqlite",
- "tax",
- "axioma-content-watch",
+ "aifina-core",
+ "aifina-parser-sandbox",
+ "aifina-ports",
+ "aifina-store-sqlite",
+ "aifina-tax",
  "base64 0.23.1",
  "ed25519-dalek",
+ "erp-sdk-content-watch",
  "hex",
  "jiff 0.2.46",
  "serde",
@@ -2049,442 +1969,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "zeroize",
-]
-
-[[package]]
-name = "axioma-core"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "getrandom 0.4.3",
- "hex",
- "jiff 0.2.46",
- "serde",
- "serde_json",
- "serde_json_canonicalizer",
- "sha2 0.11.3",
- "thiserror 2.0.21",
- "unicode-normalization",
-]
-
-[[package]]
-name = "axioma-edo"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "axioma-authz",
- "axioma-core",
- "axioma-ports",
- "base64 0.23.1",
- "ed25519-dalek",
- "hex",
- "jiff 0.2.46",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tempfile",
- "url",
- "zip",
-]
-
-[[package]]
-name = "axioma-integrations"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "axioma-core",
- "axioma-ports",
- "base64 0.23.1",
- "ed25519-dalek",
- "hex",
- "hmac 0.13.0",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "subtle",
- "uuid",
-]
-
-[[package]]
-name = "axioma-launcher"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "axioma-core",
- "axioma-ports",
- "axioma-store-sqlite",
- "base64 0.23.1",
- "ed25519-dalek",
- "futures-util",
- "hex",
- "jiff 0.2.46",
- "rustix",
- "rustls",
- "rustls-platform-verifier",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "thiserror 2.0.21",
- "tough",
- "url",
- "zeroize",
- "zip",
-]
-
-[[package]]
-name = "axioma-licensing"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "axioma-core",
- "axioma-ports",
- "base64 0.23.1",
- "ed25519-dalek",
- "getrandom 0.4.3",
- "hex",
- "hmac 0.13.0",
- "jiff 0.2.46",
- "jsonschema",
- "rand_chacha 0.9.0",
- "serde",
- "serde_json",
- "sha1 0.11.0",
- "sha2 0.11.3",
- "subtle",
- "zeroize",
-]
-
-[[package]]
-name = "axioma-marketplace"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "arc-swap",
- "axioma-core",
- "axioma-ports",
- "base64 0.23.1",
- "ed25519-dalek",
- "futures-util",
- "hex",
- "hmac 0.13.0",
- "jiff 0.2.46",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "subtle",
- "thiserror 2.0.21",
- "tough",
- "url",
- "zstd",
-]
-
-[[package]]
-name = "axioma-mode-migration"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "axioma-ports",
- "axioma-schema-gen",
- "axioma-store-pg",
- "axioma-store-sqlite",
- "blake3",
- "serde_json",
- "serde_json_canonicalizer",
- "sqlx",
- "zeroize",
-]
-
-[[package]]
-name = "axioma-ocr"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "axioma-authz",
- "axioma-core",
- "axioma-parser-sandbox",
- "axioma-ports",
- "base64 0.23.1",
- "hex",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "axioma-olap"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "arrow",
- "axioma-core",
- "bytes",
- "parquet",
- "rust_decimal",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "axioma-org"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "axioma-core",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "axioma-parser-sandbox"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "axioma-core",
- "axioma-ports",
- "axioma-xml-xsd",
- "image",
- "libc",
- "nix",
- "rxing",
- "seccompiler",
- "serde",
- "serde_json",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "axioma-parties"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "axioma-core",
- "axioma-ports",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "axioma-partners"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "axioma-core",
- "axioma-licensing",
- "axioma-ports",
- "ed25519-dalek",
- "hex",
- "jiff 0.2.46",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
-name = "axioma-ports"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "axioma-core",
- "hex",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "thiserror 2.0.21",
- "url",
- "utoipa",
- "zeroize",
-]
-
-[[package]]
-name = "axioma-render"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "axioma-core",
- "axioma-ports",
- "blake3",
- "hex",
- "qrcode",
- "rust_decimal",
- "rust_xlsxwriter",
- "rustix",
- "rxing",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "thiserror 2.0.21",
- "typst",
- "typst-layout",
- "typst-pdf",
-]
-
-[[package]]
-name = "axioma-schema-gen"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "axioma-stock"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "axioma-core",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "axioma-store-pg"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "axioma-core",
- "axioma-ports",
- "axioma-schema-gen",
- "blake3",
- "hex",
- "hmac 0.13.0",
- "jiff 0.2.46",
- "rustix",
- "sea-query",
- "sea-query-sqlx",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "sqlx",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "axioma-store-sqlite"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "android-native-keyring-store",
- "argon2",
- "axioma-core",
- "axioma-ports",
- "axioma-schema-gen",
- "bip39",
- "blake3",
- "chacha20poly1305",
- "ed25519-dalek",
- "getrandom 0.4.3",
- "hex",
- "hkdf 0.13.0",
- "jiff 0.2.46",
- "jni 0.21.1",
- "keyring-core",
- "libc",
- "libsqlite3-sys",
- "linux-keyutils-keyring-store",
- "ndk-context",
- "nix",
- "oo7",
- "rusqlite",
- "rustix",
- "security-framework",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "windows-sys 0.61.2",
- "zeroize",
- "zip",
-]
-
-[[package]]
-name = "axioma-studio"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "arc-swap",
- "axioma-core",
- "axioma-ports",
- "axioma-schema-gen",
- "base64 0.23.1",
- "cel",
- "ed25519-dalek",
- "hex",
- "jsonschema",
- "oneyaml",
- "petgraph",
- "proc-macro2",
- "serde",
- "serde-saphyr",
- "serde_json",
- "sha2 0.11.3",
- "syn 2.0.119",
- "tokio",
-]
-
-[[package]]
-name = "axioma-submission"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "axioma-authz",
- "axioma-core",
- "axioma-ports",
- "hex",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tokio",
-]
-
-[[package]]
-name = "axioma-wasm-host"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "axioma-core",
- "blake3",
- "ed25519-dalek",
- "hex",
- "hmac 0.13.0",
- "libc",
- "rand_chacha 0.9.0",
- "serde",
- "sha2 0.11.3",
- "subtle",
- "thiserror 2.0.21",
- "tokio",
- "wasmparser 0.263.0",
- "wasmtime",
- "wasmtime-wasi",
-]
-
-[[package]]
-name = "axioma-xml-xsd"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
-dependencies = [
- "axioma-core",
- "axioma-ports",
- "calamine",
- "cc",
- "encoding_rs",
- "quick-xml 0.42.0",
- "rust_decimal",
- "serde",
- "sha2 0.11.3",
- "thiserror 2.0.21",
- "zip",
 ]
 
 [[package]]
@@ -3988,6 +3472,522 @@ name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
+
+[[package]]
+name = "erp-sdk-api"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "erp-sdk-authz",
+ "erp-sdk-core",
+ "erp-sdk-ports",
+ "getrandom 0.4.3",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tower",
+ "utoipa",
+ "utoipa-axum",
+]
+
+[[package]]
+name = "erp-sdk-authz"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "aho-corasick",
+ "base64 0.23.1",
+ "erp-sdk-core",
+ "erp-sdk-ports",
+ "hex",
+ "hmac 0.13.0",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+]
+
+[[package]]
+name = "erp-sdk-banking"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "base64 0.23.1",
+ "ed25519-dalek",
+ "erp-sdk-authz",
+ "erp-sdk-core",
+ "erp-sdk-parties",
+ "erp-sdk-ports",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "erp-sdk-client-bridge"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "erp-sdk-core",
+ "serde",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "erp-sdk-content-watch"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "erp-sdk-core",
+ "serde",
+ "sha2 0.11.3",
+]
+
+[[package]]
+name = "erp-sdk-core"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "getrandom 0.4.3",
+ "hex",
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+ "serde_json_canonicalizer",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "erp-sdk-edo"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "base64 0.23.1",
+ "ed25519-dalek",
+ "erp-sdk-authz",
+ "erp-sdk-core",
+ "erp-sdk-ports",
+ "hex",
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "url",
+ "zip",
+]
+
+[[package]]
+name = "erp-sdk-integrations"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "base64 0.23.1",
+ "ed25519-dalek",
+ "erp-sdk-core",
+ "erp-sdk-ports",
+ "hex",
+ "hmac 0.13.0",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "subtle",
+ "uuid",
+]
+
+[[package]]
+name = "erp-sdk-launcher"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "base64 0.23.1",
+ "ed25519-dalek",
+ "erp-sdk-core",
+ "erp-sdk-ports",
+ "erp-sdk-store-sqlite",
+ "futures-util",
+ "hex",
+ "jiff 0.2.46",
+ "rustix",
+ "rustls",
+ "rustls-platform-verifier",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "tough",
+ "url",
+ "zeroize",
+ "zip",
+]
+
+[[package]]
+name = "erp-sdk-licensing"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "base64 0.23.1",
+ "ed25519-dalek",
+ "erp-sdk-core",
+ "erp-sdk-ports",
+ "getrandom 0.4.3",
+ "hex",
+ "hmac 0.13.0",
+ "jiff 0.2.46",
+ "jsonschema",
+ "rand_chacha 0.9.0",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+ "sha2 0.11.3",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
+name = "erp-sdk-marketplace"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "arc-swap",
+ "base64 0.23.1",
+ "ed25519-dalek",
+ "erp-sdk-core",
+ "erp-sdk-ports",
+ "futures-util",
+ "hex",
+ "hmac 0.13.0",
+ "jiff 0.2.46",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "subtle",
+ "thiserror 2.0.21",
+ "tough",
+ "url",
+ "zstd",
+]
+
+[[package]]
+name = "erp-sdk-mode-migration"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "blake3",
+ "erp-sdk-ports",
+ "erp-sdk-schema-gen",
+ "erp-sdk-store-pg",
+ "erp-sdk-store-sqlite",
+ "serde_json",
+ "serde_json_canonicalizer",
+ "sqlx",
+ "zeroize",
+]
+
+[[package]]
+name = "erp-sdk-ocr"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "base64 0.23.1",
+ "erp-sdk-authz",
+ "erp-sdk-core",
+ "erp-sdk-parser-sandbox",
+ "erp-sdk-ports",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "erp-sdk-olap"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "arrow",
+ "bytes",
+ "erp-sdk-core",
+ "parquet",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "erp-sdk-org"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "erp-sdk-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "erp-sdk-parser-sandbox"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "erp-sdk-core",
+ "erp-sdk-ports",
+ "erp-sdk-xml-xsd",
+ "image",
+ "libc",
+ "nix",
+ "rxing",
+ "seccompiler",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "erp-sdk-parties"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "erp-sdk-core",
+ "erp-sdk-ports",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "erp-sdk-partners"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "ed25519-dalek",
+ "erp-sdk-core",
+ "erp-sdk-licensing",
+ "erp-sdk-ports",
+ "hex",
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "erp-sdk-ports"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "erp-sdk-core",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "url",
+ "utoipa",
+ "zeroize",
+]
+
+[[package]]
+name = "erp-sdk-render"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "blake3",
+ "erp-sdk-core",
+ "erp-sdk-ports",
+ "hex",
+ "qrcode",
+ "rust_decimal",
+ "rust_xlsxwriter",
+ "rustix",
+ "rxing",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "typst",
+ "typst-layout",
+ "typst-pdf",
+]
+
+[[package]]
+name = "erp-sdk-schema-gen"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "erp-sdk-stock"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "erp-sdk-core",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "erp-sdk-store-pg"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "blake3",
+ "erp-sdk-core",
+ "erp-sdk-ports",
+ "erp-sdk-schema-gen",
+ "hex",
+ "hmac 0.13.0",
+ "jiff 0.2.46",
+ "rustix",
+ "sea-query",
+ "sea-query-sqlx",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "erp-sdk-store-sqlite"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "android-native-keyring-store",
+ "argon2",
+ "bip39",
+ "blake3",
+ "chacha20poly1305",
+ "ed25519-dalek",
+ "erp-sdk-core",
+ "erp-sdk-ports",
+ "erp-sdk-schema-gen",
+ "getrandom 0.4.3",
+ "hex",
+ "hkdf 0.13.0",
+ "jiff 0.2.46",
+ "jni 0.21.1",
+ "keyring-core",
+ "libc",
+ "libsqlite3-sys",
+ "linux-keyutils-keyring-store",
+ "ndk-context",
+ "nix",
+ "oo7",
+ "rusqlite",
+ "rustix",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "windows-sys 0.61.2",
+ "zeroize",
+ "zip",
+]
+
+[[package]]
+name = "erp-sdk-studio"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "arc-swap",
+ "base64 0.23.1",
+ "cel",
+ "ed25519-dalek",
+ "erp-sdk-core",
+ "erp-sdk-ports",
+ "erp-sdk-schema-gen",
+ "hex",
+ "jsonschema",
+ "oneyaml",
+ "petgraph",
+ "proc-macro2",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "sha2 0.11.3",
+ "syn 2.0.119",
+ "tokio",
+]
+
+[[package]]
+name = "erp-sdk-submission"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "erp-sdk-authz",
+ "erp-sdk-core",
+ "erp-sdk-ports",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tokio",
+]
+
+[[package]]
+name = "erp-sdk-wasm-host"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "blake3",
+ "ed25519-dalek",
+ "erp-sdk-core",
+ "hex",
+ "hmac 0.13.0",
+ "libc",
+ "rand_chacha 0.9.0",
+ "serde",
+ "sha2 0.11.3",
+ "subtle",
+ "thiserror 2.0.21",
+ "tokio",
+ "wasmparser 0.263.0",
+ "wasmtime",
+ "wasmtime-wasi",
+]
+
+[[package]]
+name = "erp-sdk-xml-xsd"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
+dependencies = [
+ "calamine",
+ "cc",
+ "encoding_rs",
+ "erp-sdk-core",
+ "erp-sdk-ports",
+ "quick-xml 0.42.0",
+ "rust_decimal",
+ "serde",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "zip",
+]
 
 [[package]]
 name = "errno"
@@ -5653,7 +5653,7 @@ dependencies = [
 [[package]]
 name = "libsqlite3-sys"
 version = "0.40.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=e7e286a0fe008f6efff1d883f8ea376602101de9#e7e286a0fe008f6efff1d883f8ea376602101de9"
 dependencies = [
  "cc",
  "sha2 0.11.3",

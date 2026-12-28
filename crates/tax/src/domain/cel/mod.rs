@@ -8,7 +8,7 @@ use cel::{
     common::{ast::IdedExpr, value::CowVal},
     context::VariableResolver,
 };
-use kernel::MAX_GL_MINOR;
+use aifina_core::MAX_GL_MINOR;
 use std::collections::BTreeMap;
 use std::sync::{
     Arc, OnceLock,
@@ -35,14 +35,14 @@ pub enum RuleError {
 
 impl RuleError {
     /// Preserve the CEL refusal code across staging, reads and command receipts.
-    pub fn problem(self) -> kernel::ProblemDetails {
+    pub fn problem(self) -> aifina_core::ProblemDetails {
         let code = match &self {
             Self::Limit => "aifina.tax.cel_dos_limit_exceeded",
             Self::Float => "aifina.tax.cel_float_forbidden",
             Self::Forbidden => "aifina.tax.cel_forbidden",
             Self::Invalid(_) => "aifina.tax.cel_invalid",
         };
-        kernel::ProblemDetails::from_code(code, self.to_string()).with_status(422)
+        aifina_core::ProblemDetails::from_code(code, self.to_string()).with_status(422)
     }
 }
 

@@ -1,5 +1,5 @@
 //! Durable queue shared by both index workers.
-use kernel::{ProblemDetails, jcs_sha256_hex};
+use aifina_core::{ProblemDetails, jcs_sha256_hex};
 use rusqlite::{Connection, OptionalExtension};
 
 /// Pick a single scoped index request.

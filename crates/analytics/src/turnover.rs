@@ -6,8 +6,8 @@ use crate::planner::{
         SemanticQueryPlan,
     },
 };
-use kernel::{CurrencyCode, Money, OrgId, PrefixedUlid, ProblemDetails};
-use ports::{QueryPage, QueryRequest};
+use aifina_core::{CurrencyCode, Money, OrgId, PrefixedUlid, ProblemDetails};
+use aifina_ports::{QueryPage, QueryRequest};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -39,7 +39,7 @@ struct Filters {
     book_code: String,
     currency: CurrencyCode,
     #[serde(rename = "period")]
-    _period: kernel::DateRange,
+    _period: aifina_core::DateRange,
     grouping: Option<String>,
     partial_policy: Option<String>,
     #[serde(rename = "minWalLsn")]

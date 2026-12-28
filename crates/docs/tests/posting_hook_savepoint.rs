@@ -1,19 +1,19 @@
 //! Dual-DB (SQLite 3.54+ STRICT & PG 19 FORCE RLS) production verification of
 //! `422 WASM_FLOAT_FORBIDDEN`, 6-phase posting savepoints, quarantine backlog, and UI L1 Kill-Switch.
 #![forbid(unsafe_code)]
-use docs::posting_sandbox::PostingSandbox;
-use kernel::*;
-use ports::{CommandBus, CommandEnvelope};
+use aifina_docs::posting_sandbox::PostingSandbox;
+use aifina_core::*;
+use aifina_ports::{CommandBus, CommandEnvelope};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock, atomic::AtomicU8, atomic::Ordering};
 use std::time::Instant;
-use store_pg::{adapters::metadata::apply_metadata_migration as pg_mig, *};
-use store_sqlite::adapters::metadata::{apply_metadata_migration as sq_mig, dispatch};
-use store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
-use studio::ui_plugin_l1::*;
-use testkit::{TestPg19, journal_fixture::*, posting_guest as pg_w};
+use aifina_store_pg::{adapters::metadata::apply_metadata_migration as pg_mig, *};
+use aifina_store_sqlite::adapters::metadata::{apply_metadata_migration as sq_mig, dispatch};
+use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
+use aifina_studio::ui_plugin_l1::*;
+use aifina_testkit::{TestPg19, journal_fixture::*, posting_guest as pg_w};
 use wasm_encoder::{Instruction::*, MemArg};
 use zeroize::Zeroizing;
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -76,7 +76,7 @@ async fn sq(h: &S, c: &C, k: &str, v: &Value, t: i64) -> Result<(), P> {
 async fn sq_exec(h: &S, c: Option<&C>, sql: &str) -> Res {
     let tx = h.begin_immediate_write().await?;
     if let Some(c) = c {
-        store_sqlite::tenant_isolation::bind_tenant_context(tx.conn()?, c)?;
+        aifina_store_sqlite::tenant_isolation::bind_tenant_context(tx.conn()?, c)?;
     }
     tx.conn()?.execute_batch(sql)?;
     Ok(tx.commit()?)
@@ -135,8 +135,8 @@ async fn pg1(p: &PgPool, c: &C, sql: &'static str, a: &str) -> Res<String> {
 }
 #[tokio::test]
 async fn dual_db_six_phase_posting_savepoints_float_guard_and_force_rls() -> Res {
-    let prof = wasm_host::DeploymentProfile::OfficeDesktop4GiB;
-    let rt = wasm_host::WasmHostRuntime::new(prof, false)?;
+    let prof = aifina_wasm_host::DeploymentProfile::OfficeDesktop4GiB;
+    let rt = aifina_wasm_host::WasmHostRuntime::new(prof, false)?;
     let fw = *b"\0asm\x01\0\0\0\x01\x04\x01`\0\0\x03\x02\x01\0\x0a\x08\x01\x06\0B\x01\xbf\x1a\x0b";
     let fe = PostingSandbox::prepare_checked(&rt, &fw, "{}".into()).err();
     is_err(fe.ok_or("f")?, 422, "WASM_FLOAT_FORBIDDEN");
@@ -151,7 +151,7 @@ async fn dual_db_six_phase_posting_savepoints_float_guard_and_force_rls() -> Res
     let bad_o = pg_w::metered_guest(43, "USD", 1, &[I32Const(112), I64Const(16), I64Store(m0)])?;
     let o2 = [I32Const(220), I32Const(0x39), I32Store8(m1)];
     let bad_a = pg_w::metered_guest(43, "USD", 1, &o2)?;
-    let hc = || testkit::human_ctx("chief_accountant");
+    let hc = || aifina_testkit::human_ctx("chief_accountant");
     let (ca, mut ca2, cb) = (hc(), hc(), hc());
     ca2.tenant_id = ca.tenant_id.clone();
     let (e1, e2) = (ExtensionId::generate(), ExtensionId::generate());
@@ -186,7 +186,7 @@ async fn dual_db_six_phase_posting_savepoints_float_guard_and_force_rls() -> Res
     );
     let tx = host.begin_immediate_write().await?;
     sq_mig(tx.conn()?)?;
-    store_sqlite::apply_journal_migration(tx.conn()?)?;
+    aifina_store_sqlite::apply_journal_migration(tx.conn()?)?;
     tx.conn()?.execute_batch(&seed)?;
     tx.commit()?;
     let (h, c) = (&host, &ca);

@@ -2,14 +2,14 @@
 fn bad_pack(detail: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code("aifina.tax.invalid_pack_data", detail.to_string()).with_status(422)
 }
-use bridges::shift_close::{Network, Receipt, Shift, Tender};
-use kernel::{
+use aifina_bridges::shift_close::{Network, Receipt, Shift, Tender};
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, ProblemDetails, RationalRate, RoundingMode, WireMoney,
     money::apply_rational_rate,
 };
 use std::collections::BTreeMap;
-use tax::domain::pack::PackData;
-use treasury::acquiring::reconciliation_engine::{
+use aifina_tax::domain::pack::PackData;
+use aifina_treasury::acquiring::reconciliation_engine::{
     AcquiringReconciliationEngine, FiscalReceipt, MatchReferences, ReceiptLink, RegistryEvidence,
 };
 
@@ -259,7 +259,7 @@ pub struct Inventory<'a> {
 /// Match electronic payment evidence in the owning bank scope. Each slip requires a fiscal ID.
 pub fn reconcile(
     shift: &Shift,
-    scope: &treasury::dedup::StatementScope,
+    scope: &aifina_treasury::dedup::StatementScope,
     registry: &RegistryEvidence<'_>,
 ) -> Result<Vec<Option<ReceiptLink>>, ProblemDetails> {
     let mut facts = Vec::new();

@@ -1,5 +1,5 @@
 [package]
-name = "app-mcp"
+name = "aifina-app-mcp"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,9 +9,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-kernel.workspace = true
-authz.workspace = true
-ports.workspace = true
+aifina-core.workspace = true
+aifina-authz.workspace = true
+aifina-ports.workspace = true
 arc-swap.workspace = true
 regex.workspace = true
 serde.workspace = true

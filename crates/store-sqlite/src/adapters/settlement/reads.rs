@@ -1,15 +1,15 @@
 //! SQLite 3.54+ STRICT semantic query handlers for settlement views.
 
-use kernel::{
+use aifina_core::{
     CurrencyCode, JournalEntryId, Money, PartyId, PrefixedUlid, ProblemDetails, TenantCtx,
 };
-use ledger::adapters::settlement_queries::{
+use aifina_ledger::adapters::settlement_queries::{
     AccountCursor, AllocationsAccess, BalancesAccess, BatchesAccess, CreatedCursor, OpenItemCursor,
     OpenItemsAccess, PageSize, SettlementAccountTurnoverRow, SettlementAllocationViewRow,
     SettlementQuery, trim_page,
 };
-use ledger::domain::coa::BookScope;
-use ports::QueryPage;
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ports::QueryPage;
 use rusqlite::Connection;
 
 use super::codec::{batch_from_row, open_item_from_row};

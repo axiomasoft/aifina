@@ -1,5 +1,5 @@
 use super::fixture::{Error, Fixture, command};
-use kernel::jcs_sha256_hex;
+use aifina_core::jcs_sha256_hex;
 use serde_json::json;
 #[tokio::test]
 async fn inbound_request_has_one_deadline() -> Result<(), Error> {
@@ -12,7 +12,7 @@ async fn inbound_request_has_one_deadline() -> Result<(), Error> {
     let mut altered = request.clone();
     altered["receivedOn"] = json!("2026-06-15");
     let err = f.inbox(&altered).await.unwrap_err();
-    assert_eq!(err.downcast::<kernel::ProblemDetails>()?.status, 409);
+    assert_eq!(err.downcast::<aifina_core::ProblemDetails>()?.status, 409);
     let tx = f.host.begin_immediate_write().await?;
     let db = tx.conn()?;
     let (phase, deadline, revision): (String, String, i64) = db.query_row(
@@ -37,10 +37,10 @@ async fn inbound_request_has_one_deadline() -> Result<(), Error> {
     Ok(())
 }
 
-use kernel::{BusinessDate, CurrencyCode, PrefixedUlid};
+use aifina_core::{BusinessDate, CurrencyCode, PrefixedUlid};
 use rusqlite::{Connection, params};
 use serde_json::Value;
-use testkit::month_close_fixtures::rub_json;
+use aifina_testkit::month_close_fixtures::rub_json;
 #[path = "../../../../../ledger/tests/support/month_close_policy.rs"]
 mod close_policy;
 
@@ -133,11 +133,11 @@ fn leave_order(
 #[tokio::test]
 async fn leave_posts_once_and_feeds_close() -> Result<(), Error> {
     use crate::adapters::tax::transaction::Transaction;
-    use ledger::domain::month_close::{
+    use aifina_ledger::domain::month_close::{
         deferred_tax::{Pbu18BalanceService, Pbu18ReconciliationInput},
         stages_ops::plan_stage_1c_vacation_reserve,
     };
-    use ledger::ports::month_close::LoadedCloseBundle;
+    use aifina_ledger::ports::month_close::LoadedCloseBundle;
     let key = "payroll.average_earnings.post";
     let (f, emp) = earnings_fixture(15_000_000, 5_000_000).await?;
     let tx = f.host.begin_immediate_write().await?;

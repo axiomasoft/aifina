@@ -5,7 +5,7 @@ use crate::forecast::{
     query::{CoverAction, CoverOption},
     tax_piggy_bank::{OutflowKind, ScheduledOutflow},
 };
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, PrefixedUlid, ProblemDetails, RoundingMode, WireMoney,
 };
 use serde::Deserialize;

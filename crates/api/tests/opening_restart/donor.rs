@@ -1,10 +1,10 @@
 //! Reviewed cutover fixture shared by both production hosts.
 use super::projection::Check;
-use kernel::{OrgId, PrefixedUlid, canonicalize_jcs_string, jcs_sha256_hex};
-use migration::posting::seven_subledgers_seeder::Subledger;
+use aifina_core::{OrgId, PrefixedUlid, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_migration::posting::seven_subledgers_seeder::Subledger;
 use serde_json::{Value, json};
 use std::fmt::Write;
-use testkit::{document_scenario::Call, vat_scenario::fixtures::*};
+use aifina_testkit::{document_scenario::Call, vat_scenario::fixtures::*};
 
 pub(super) const RUN: &str = "mig_01J00000000000000000000010";
 const BATCH: &str = "imp_01J00000000000000000000011";
@@ -15,7 +15,7 @@ pub(super) fn money(n: i64) -> Value {
 
 pub(super) fn seed(
     org: &OrgId,
-    rel: &testkit::tax_bundle::Release,
+    rel: &aifina_testkit::tax_bundle::Release,
     postgres: bool,
 ) -> Check<String> {
     let mut sql = seed_ru_vat_sql(org, rel, postgres)?;
@@ -80,7 +80,7 @@ pub(super) fn shipment(unit: &str) -> Call {
 }
 
 pub(super) fn package(org: &OrgId, unit: &str, event: &str, pg: bool) -> Check<(String, Value)> {
-    let event = kernel::TaxId::parse(event)?;
+    let event = aifina_core::TaxId::parse(event)?;
     let bytes = if pg { "decode('01','hex')" } else { "X'01'" };
     let hash = "a".repeat(64);
     let mut sql=format!("

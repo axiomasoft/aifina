@@ -10,23 +10,23 @@ mod close_policy;
 use std::collections::BTreeMap;
 
 use close_policy::policy;
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, PrefixedUlid, QtyMicro, RationalRate, RoundingMode,
 };
-use ledger::domain::coa::{BookScope, LegInput, LegSide};
-use ledger::domain::dimensions::HotDimensionSlots;
-use ledger::domain::journal::storno::{StornoMode, reverse_full_entry};
-use ledger::domain::journal::{JournalEntry, JournalLine, JournalPair};
-use ledger::domain::month_close::PlannedCloseEntry;
-use ledger::domain::month_close::deferred_tax::{Pbu18BalanceService, Pbu18ReconciliationInput};
-use ledger::domain::month_close::inputs::{
+use aifina_ledger::domain::coa::{BookScope, LegInput, LegSide};
+use aifina_ledger::domain::dimensions::HotDimensionSlots;
+use aifina_ledger::domain::journal::storno::{StornoMode, reverse_full_entry};
+use aifina_ledger::domain::journal::{JournalEntry, JournalLine, JournalPair};
+use aifina_ledger::domain::month_close::PlannedCloseEntry;
+use aifina_ledger::domain::month_close::deferred_tax::{Pbu18BalanceService, Pbu18ReconciliationInput};
+use aifina_ledger::domain::month_close::inputs::{
     CostAllocationTarget, CostClosingInput, DoubtfulDebtInput, NormativeExpenseInput, Vat170Input,
 };
-use ledger::domain::month_close::stages_ops::{
+use aifina_ledger::domain::month_close::stages_ops::{
     evaluate_stage_4_normative_expenses, plan_stage_3_doubtful_debt, plan_stage_5_6_cost_closing,
     plan_stage_7_financial_result,
 };
-use ledger::domain::month_close::stages_tax::{
+use aifina_ledger::domain::month_close::stages_tax::{
     plan_stage_6v_vat_proportion, plan_stage_8_current_tax,
 };
 

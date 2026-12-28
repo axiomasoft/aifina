@@ -6,18 +6,18 @@ mod valuate;
 use super::{metadata::Repository, sibling::SeamCommandSpec};
 use crate::standalone_db_opener::{LocalImmediateTx, verify_foreign_keys_barrier};
 pub use apply::write;
-use bridges::sibling::{deal::invalid, denied, unavailable};
+use aifina_bridges::sibling::{deal::invalid, denied, unavailable};
 use futures_util::FutureExt;
 pub use journal::CateringTransaction;
-use kernel::{
+use aifina_core::{
     ActorKind, BusinessDate, ExtensionId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes,
     canonicalize_jcs_string, jcs_sha256_hex,
 };
-use ports::{CommandEnvelope, CommandReceipt, CustodyBlobRef, FileCustodyPort, QueryPage};
+use aifina_ports::{CommandEnvelope, CommandReceipt, CustodyBlobRef, FileCustodyPort, QueryPage};
 use serde_json::{Value, json};
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 type Result<T> = std::result::Result<T, ProblemDetails>;
-macro_rules! bind { ($($v:expr),* $(,)?)=>{vec![$(tax::ports::Param::from($v)),*]} }
+macro_rules! bind { ($($v:expr),* $(,)?)=>{vec![$(aifina_tax::ports::Param::from($v)),*]} }
 use bind;
 /// Fiscal shift import.
 pub const SHIFT: &str = "catering.shift";
@@ -81,7 +81,7 @@ impl Admission {
             }
         } else if !matches!(key, DELTA | STATUS) {
             let (schema, id) = match key {
-                SHIFT => (bridges::shift_close::SHIFT_SCHEMA, "shiftUlid"),
+                SHIFT => (aifina_bridges::shift_close::SHIFT_SCHEMA, "shiftUlid"),
                 KITCHEN => (KITCHEN_SCHEMA, "externalDocRef"),
                 INVENTORY => (INVENTORY_SCHEMA, "externalDocRef"),
                 _ => return Err(denied()),
@@ -131,7 +131,7 @@ impl Admission {
         {
             return Err(denied());
         }
-        tax::adapters::dispatch::authorize(ctx, super::sibling::command_ability(self.key), false)
+        aifina_tax::adapters::dispatch::authorize(ctx, super::sibling::command_ability(self.key), false)
     }
 }
 /// Apply using the native fenced writer's connection.
@@ -180,7 +180,7 @@ pub async fn doc_status(
     ctx: &TenantCtx,
     filters: &Value,
 ) -> Result<QueryPage> {
-    tax::adapters::dispatch::verify_org(db, ctx).await?;
+    aifina_tax::adapters::dispatch::verify_org(db, ctx).await?;
     let ext_ref = filters["externalDocRef"]
         .as_str()
         .map(str::trim)

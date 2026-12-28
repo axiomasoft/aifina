@@ -75,7 +75,7 @@ fn signed_release() -> Result {
             .map_err(|_| "public key")?,
     )?;
     key.verify_strict(
-        &kernel::canonicalize_jcs_bytes(&package["payload"])?,
+        &aifina_core::canonicalize_jcs_bytes(&package["payload"])?,
         &Signature::from_slice(&decode(&package["signatureEd25519"])?)?,
     )?;
     let files = &package["payload"]["files"];

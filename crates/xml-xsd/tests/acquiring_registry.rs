@@ -1,7 +1,7 @@
 //! Textual reference preservation and the version boundary on provider files.
 #![forbid(unsafe_code)]
-use ports::{SandboxQuota, tabular::AcquiringFormat};
-use xml_xsd::acquiring_registry_parser::parse;
+use aifina_ports::{SandboxQuota, tabular::AcquiringFormat};
+use aifina_xml_xsd::acquiring_registry_parser::parse;
 
 #[test]
 fn legacy_reference_is_opaque_and_contradictory_extensions_fail()

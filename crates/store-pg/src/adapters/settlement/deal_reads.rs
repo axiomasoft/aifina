@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use bridges::sibling::{
+use aifina_bridges::sibling::{
     deal::{F1_MAX_PAGE_LIMIT, hidden, invalid, snapshot_stale},
     default_external_system,
     settlement_v2::{
@@ -16,8 +16,8 @@ use bridges::sibling::{
     },
     unavailable, uuid_v7,
 };
-use kernel::{CurrencyCode, DocumentId, PrefixedUlid, ProblemDetails, TenantCtx, WireMoney};
-use ports::QueryPage;
+use aifina_core::{CurrencyCode, DocumentId, PrefixedUlid, ProblemDetails, TenantCtx, WireMoney};
+use aifina_ports::QueryPage;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, Row};
@@ -1239,7 +1239,7 @@ pub async fn execute_v2_query(
     filters: &Value,
     default_now_ms: i64,
 ) -> Result<QueryPage, ProblemDetails> {
-    if view_key == bridges::sibling::settlement_v2::SETTLEMENT_BATCH_SNAPSHOT_V2_VIEW {
+    if view_key == aifina_bridges::sibling::settlement_v2::SETTLEMENT_BATCH_SNAPSHOT_V2_VIEW {
         let params = DealBatchReadParams::from_filters(filters, default_now_ms)?;
         let batch = read_deal_batch_snapshot_v2(conn, ctx, &params).await?;
         let next_cursor = batch.next_cursor.clone();
@@ -1249,14 +1249,14 @@ pub async fn execute_v2_query(
         });
     }
     let params = DealReadParams::from_filters(filters, default_now_ms)?;
-    if view_key == bridges::sibling::settlement_v2::SETTLEMENT_SNAPSHOT_V2_VIEW {
+    if view_key == aifina_bridges::sibling::settlement_v2::SETTLEMENT_SNAPSHOT_V2_VIEW {
         let snap = read_deal_snapshot_v2(conn, ctx, &params).await?;
         let next_cursor = snap.next_cursor.clone();
         Ok(QueryPage {
             data: serde_json::to_value(snap).map_err(unavailable)?,
             next_cursor,
         })
-    } else if view_key == bridges::sibling::settlement_v2::SETTLEMENT_HISTORY_V2_VIEW {
+    } else if view_key == aifina_bridges::sibling::settlement_v2::SETTLEMENT_HISTORY_V2_VIEW {
         let hist = read_invoice_history_v2(conn, ctx, &params).await?;
         let next_cursor = hist.next_cursor.clone();
         Ok(QueryPage {

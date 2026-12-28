@@ -1,6 +1,6 @@
-use kernel::ProblemDetails;
-use licensing::{HwTraitKind, TrustedKeyRing, parse_hw_traits_json};
-use org::pii_vault::Rkn179EntityDetails;
+use aifina_core::ProblemDetails;
+use aifina_licensing::{HwTraitKind, TrustedKeyRing, parse_hw_traits_json};
+use aifina_org::pii_vault::Rkn179EntityDetails;
 use std::{collections::BTreeMap, path::PathBuf};
 
 /// Production OIDC Ed25519 JWKS configuration loaded into [`crate::router::ApiState::new_production_pg`].

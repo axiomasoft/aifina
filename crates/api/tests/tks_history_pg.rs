@@ -1,13 +1,13 @@
 //! Populated TKS upgrades under PostgreSQL 19 FORCE RLS.
-use kernel::TenantCtx;
+use aifina_core::TenantCtx;
 use serde_json::json;
 use sqlx::{AssertSqlSafe, PgConnection};
 use std::{sync::OnceLock, time::Duration};
-use store_pg::{
+use aifina_store_pg::{
     self as pg, PgPool, PgStoreError, TenantPrologueCtx, adapters::tax,
     metadata_database as database,
 };
-use testkit::{TestPg19, regcloud::historical_rows, tks_history::*};
+use aifina_testkit::{TestPg19, regcloud::historical_rows, tks_history::*};
 use tokio::{sync::Barrier, time::timeout};
 #[expect(
     dead_code,

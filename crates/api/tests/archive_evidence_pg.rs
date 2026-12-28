@@ -11,14 +11,14 @@ use seat_client::license as licensed_bus;
 #[path = "support/pg_session.rs"]
 mod pg_session;
 use journal_host::*;
-use kernel::{BusinessDate, CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
+use aifina_core::{BusinessDate, CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
 use licensed_bus::{activate_license, licensed_bus};
-use ports::{CommandBus, CommandEnvelope};
+use aifina_ports::{CommandBus, CommandEnvelope};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::{Arc, OnceLock};
-use store_pg::{adapters::ru_tks::PgDeliveryStore, metadata_database as database, *};
-use testkit::{
+use aifina_store_pg::{adapters::ru_tks::PgDeliveryStore, metadata_database as database, *};
+use aifina_testkit::{
     TestPg19,
     archive_evidence_scenario::*,
     archive_retention_scenario::{CONTROL, Res, VIEW, seal},

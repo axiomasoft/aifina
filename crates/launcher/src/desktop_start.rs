@@ -5,7 +5,7 @@ use std::process::Command;
 
 use crate::desktop_update::recover;
 use crate::release_compatibility::StartupPreflight;
-use launcher::slot_ab_coordinator::{
+use aifina_launcher::slot_ab_coordinator::{
     LauncherError, LauncherUpdateMode, SlotAbCoordinator, WATCHDOG_TIMEOUT,
 };
 
@@ -44,7 +44,7 @@ pub(super) fn start() -> Result<(), LauncherError> {
         coord.reconcile_state()?
     } else {
         let version = crate::release_compatibility::baseline(&resources)?;
-        let slot = coord.slot_dir(launcher::slot_ab_coordinator::SlotId::SlotA);
+        let slot = coord.slot_dir(aifina_launcher::slot_ab_coordinator::SlotId::SlotA);
         if slot.is_symlink() || dir.join("slots").is_symlink() {
             return Err(LauncherError::Io("invalid slot directory".into()));
         }

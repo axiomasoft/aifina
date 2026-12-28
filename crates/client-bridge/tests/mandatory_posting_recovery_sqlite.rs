@@ -9,8 +9,8 @@
 mod journal_host;
 include!("support/primary_sqlite.rs");
 
-use kernel::canonicalize_jcs_string;
-use ports::{QueryRequest, SemanticQuery};
+use aifina_core::canonicalize_jcs_string;
+use aifina_ports::{QueryRequest, SemanticQuery};
 
 const M_DOC_1: &str = "doc_00000000000000000000000051";
 const M_DOC_2: &str = "doc_00000000000000000000000052";

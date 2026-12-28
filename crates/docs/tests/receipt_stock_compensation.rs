@@ -3,16 +3,16 @@
 //! second-author guards, late consumption, closed period, and legacy reader compatibility.
 #![forbid(unsafe_code)]
 
-use docs::storage::{
+use aifina_docs::storage::{
     APPROVED_COMPENSATION_METHOD, COMPENSATE_STOCK, COMPENSATION_PREFLIGHT, COMPENSATION_RECOVER,
     StockCompensationPreflight, StockCompensationReceipt, StockCompensationRecovery,
 };
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, DocumentId, JournalEntryId,
     Money, OrgId, PrefixedUlid, ProblemDetails, QtyMicro, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,
 };
-use ledger::{
+use aifina_ledger::{
     adapters::journal::{FullStornoDispatchPayload, RED_STORNO_ONCE},
     application::red_storno_service::{
         FullStornoReceipt, FullStornoRequest, StockCompensationCheck, StockPositionCheck,
@@ -27,12 +27,12 @@ use ledger::{
     },
 };
 use serde_json::{Value, json};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{apply_data_plane_migrations, journal, tax},
     rusqlite::Connection,
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
 };
-use testkit::journal_fixture::{self, CASH_VERSION, RECEIVABLE_VERSION};
+use aifina_testkit::journal_fixture::{self, CASH_VERSION, RECEIVABLE_VERSION};
 use zeroize::Zeroizing;
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -785,7 +785,7 @@ async fn sqlite_receipt_stock_compensation_k18_abort_replay_conflict_and_rollbac
         let legacy_doc = tax::query(
             tx.conn()?,
             &ctx,
-            docs::commands::GET,
+            aifina_docs::commands::GET,
             &json!({"id": DOC_RECEIPT}),
             NOW_MS,
         )?;

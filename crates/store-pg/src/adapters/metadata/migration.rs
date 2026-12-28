@@ -1,6 +1,6 @@
 //! Transactional upgrade from the physical legacy header to its compatibility view.
 use crate::PgStoreError;
-use schema_gen::{DualDbDdlCompiler, baseline_table_specs};
+use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs};
 use sqlx::{AssertSqlSafe, PgPool};
 /// Apply exactly once under a transaction-scoped migration lock.
 pub async fn apply_metadata_migration(pool: &PgPool) -> Result<(), PgStoreError> {
@@ -87,7 +87,7 @@ pub async fn apply_metadata_migration(pool: &PgPool) -> Result<(), PgStoreError>
         .await
         .map_err(backend)?;
     for spec in baseline_table_specs().into_iter().filter(|s| {
-        schema_gen::is_metadata_table(s.name)
+        aifina_schema_gen::is_metadata_table(s.name)
             || matches!(s.name, "axioma_ref_tombstone" | "ext_quarantine_backlog")
     }) {
         let ddl = DualDbDdlCompiler::compile_pg19(&spec)
@@ -109,7 +109,7 @@ pub async fn apply_metadata_migration(pool: &PgPool) -> Result<(), PgStoreError>
         .await
         .map_err(backend)?;
         for (id, org, kind, number) in numbers {
-            if let Some(series) = ledger::domain::sequence::recover_series(&number)
+            if let Some(series) = aifina_ledger::domain::sequence::recover_series(&number)
                 .map_err(|e| PgStoreError::Backend(format!("{id}: {e}")))?
                 && sqlx::query(include_str!("../../../sql/metadata/recover_watermarks.sql"))
                     .bind(org)
@@ -135,7 +135,7 @@ pub async fn apply_metadata_migration(pool: &PgPool) -> Result<(), PgStoreError>
             .await
             .map_err(backend)?;
     }
-    sqlx::raw_sql(AssertSqlSafe(schema_gen::METADATA_PG_GUARDS.to_owned()))
+    sqlx::raw_sql(AssertSqlSafe(aifina_schema_gen::METADATA_PG_GUARDS.to_owned()))
         .execute(&mut *tx)
         .await
         .map_err(backend)?;

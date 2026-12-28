@@ -1,18 +1,18 @@
 //! One local control plane and data plane. Only the provisioning command has DDL access.
 use super::{Result, key, managed_pg19, pairing, tls_spki_binding};
-use api::{ApiState, PgServerConfig};
+use aifina_api::{ApiState, PgServerConfig};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::SigningKey;
-use kernel::{
+use aifina_core::{
     ActorKind, CommandReceiptId, OrgId, PrefixedUlid, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,
 };
-use licensing::{TrustedKeyRing, VerifiedAxlicEnvelope, verify_installed_axlic};
-use ports::{CommandBus, CommandEnvelope};
+use aifina_licensing::{TrustedKeyRing, VerifiedAxlicEnvelope, verify_installed_axlic};
+use aifina_ports::{CommandBus, CommandEnvelope};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf, sync::Arc};
-use store_pg::{PgCommandBus, control_plane::office::OfficePlacement};
+use aifina_store_pg::{PgCommandBus, control_plane::office::OfficePlacement};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -179,7 +179,7 @@ impl LocalLanAuthorityAdapter {
                     },
                 )
                 .await?;
-            let saved = store_pg::licensing::state_apply::office_receipt(
+            let saved = aifina_store_pg::licensing::state_apply::office_receipt(
                 store,
                 &self.ctx,
                 jiff::Timestamp::now().as_second(),

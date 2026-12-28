@@ -1,8 +1,8 @@
 use crate::placement_router::PlacementRouter;
 use crate::pool_factory::PgStoreError;
 use crate::tenant_tx::TenantTx;
-use kernel::{OrgId, ProblemDetails, ProblemViolation, TenantCtx};
-use ports::CommandEnvelope;
+use aifina_core::{OrgId, ProblemDetails, ProblemViolation, TenantCtx};
+use aifina_ports::CommandEnvelope;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -99,7 +99,7 @@ pub(super) async fn enforce_command_bus_art86_barriers(
         {
             let inns_csv = distinct_inns.into_iter().collect::<Vec<_>>().join(", ");
             let orgs_csv = distinct_orgs.into_iter().collect::<Vec<_>>().join(", ");
-            return Err(kernel::problem_from_code("aifina.auth.tax_hygiene_cross_inn_ban",
+            return Err(aifina_core::problem_from_code("aifina.auth.tax_hygiene_cross_inn_ban",
                 format!(
                     "SOD-08 (Art. 86 NK RF): batch signing across multiple legal entities/INNs is strictly prohibited (orgs=[{orgs_csv}], inns=[{inns_csv}])"
                 ),
@@ -134,7 +134,7 @@ pub(super) async fn enforce_command_bus_art86_barriers(
                     )
                 })?;
                 if parsed != ctx.org_id {
-                    return Err(kernel::problem_from_code(
+                    return Err(aifina_core::problem_from_code(
                         "aifina.auth.tax_hygiene_cross_inn_ban",
                         format!(
                             "independent legal entity `{}` cannot route direct bank/TKS session through foreign tunnel `{parsed}` (Art. 86 NK RF)",
@@ -151,7 +151,7 @@ pub(super) async fn enforce_command_bus_art86_barriers(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| {
-                        kernel::problem_from_code("aifina.auth.mchd_required",
+                        aifina_core::problem_from_code("aifina.auth.mchd_required",
                             "partner_l0_gateway requires non-empty `partnerFirmId` and active MChD 003",
                         )
                     })?;
@@ -169,7 +169,7 @@ pub(super) async fn enforce_command_bus_art86_barriers(
                             })
                 });
                 if !valid {
-                    return Err(kernel::problem_from_code(
+                    return Err(aifina_core::problem_from_code(
                         "aifina.auth.mchd_required",
                         format!(
                             "L0 partner gateway `{firm_id}` lacks an ACTIVE cp_partner_client_grant with valid MChD 003 for org `{}`",

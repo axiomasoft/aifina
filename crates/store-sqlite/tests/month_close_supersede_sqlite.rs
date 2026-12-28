@@ -10,30 +10,30 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, JournalEntryId, OrgId,
     PrefixedUlid, SessionId, TenantCtx, TenantId, WireMoney, domain::temporal::TemporalSlice,
     jcs_sha256_hex,
 };
-use ledger::adapters::month_close::MonthCloseQuery;
-use ledger::adapters::periods::SOFT_POST;
-use ledger::application::coa_profile_loader::{CoaLoaderConfig, CoaProfileLoader};
-use ledger::application::month_close_admission::{CloseAdmissionOutcome, CloseIntakeGate};
-use ledger::domain::coa::BookScope;
-use ledger::domain::month_close::CloseRunStatus;
-use ledger::domain::month_close::consent::{
+use aifina_ledger::adapters::month_close::MonthCloseQuery;
+use aifina_ledger::adapters::periods::SOFT_POST;
+use aifina_ledger::application::coa_profile_loader::{CoaLoaderConfig, CoaProfileLoader};
+use aifina_ledger::application::month_close_admission::{CloseAdmissionOutcome, CloseIntakeGate};
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::month_close::CloseRunStatus;
+use aifina_ledger::domain::month_close::consent::{
     BudgetSliceRef, CLOSE_CONSENT_SCHEMA_V2, CloseConfirmationV2, LEGACY_CLOSE_SCHEMA_V1,
     verify_supersede_entry_sets,
 };
-use ledger::domain::month_close::precheck::{PrecheckReport, PrecheckSeverity};
-use ledger::domain::month_close::readiness::{
+use aifina_ledger::domain::month_close::precheck::{PrecheckReport, PrecheckSeverity};
+use aifina_ledger::domain::month_close::readiness::{
     ExceptionStatus, MandatorySourcePorts, ReadinessAggregationInput, ReadinessException,
     ReadinessPermissions, ReadinessProviderKind,
 };
-use ledger::ports::coa::CoaRepository;
-use schema_gen::{DualDbDdlCompiler, baseline_table_specs, budget_version_tables};
+use aifina_ledger::ports::coa::CoaRepository;
+use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs, budget_version_tables};
 use serde_json::{Value, json};
-use store_sqlite::adapters::{
+use aifina_store_sqlite::adapters::{
     apply_data_plane_migrations,
     coa::SqliteCoaRepository,
     journal,
@@ -47,12 +47,12 @@ use store_sqlite::adapters::{
         record_late_doc_posting_link,
     },
 };
-use store_sqlite::rusqlite::{Connection, params};
-use store_sqlite::standalone_db_opener::{
+use aifina_store_sqlite::rusqlite::{Connection, params};
+use aifina_store_sqlite::standalone_db_opener::{
     DeviceProfile, SqliteLifecycleHost, SqliteOpenError, SyncProfile,
 };
 use tempfile::TempDir;
-use testkit::month_close_fixtures::{
+use aifina_testkit::month_close_fixtures::{
     close_elections_json, rub_json, seed_month_close_tax_pack_sql,
     seed_weekday_production_calendar_sql,
 };

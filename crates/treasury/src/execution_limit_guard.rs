@@ -8,8 +8,8 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{ActorId, ActorKind, Money, PaymentId, PrefixedUlid, ProblemDetails};
-use ports::BankStatementEntryStatus;
+use aifina_core::{ActorId, ActorKind, Money, PaymentId, PrefixedUlid, ProblemDetails};
+use aifina_ports::BankStatementEntryStatus;
 use serde::{Deserialize, Serialize};
 
 use crate::{

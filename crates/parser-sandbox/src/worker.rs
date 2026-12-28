@@ -11,9 +11,9 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use kernel::ProblemDetails;
-use ports::ParsedTabularSheet;
-use xml_xsd::{
+use aifina_core::ProblemDetails;
+use aifina_ports::ParsedTabularSheet;
+use aifina_xml_xsd::{
     AfmigUnpackPolicy, CalamineParseOptions, CellValue, Libxml2XsdValidator, unpack_afmig_bytes,
 };
 
@@ -240,7 +240,7 @@ pub(crate) fn dispatch_worker_request(
         WorkerRequest::DecodeRaster => crate::ocr_raster::decode(body)
             .unwrap_or_else(|e| err_response("aifina.validation.invalid_payload", e)),
         WorkerRequest::ParseAcquiring { format, quota } => {
-            match xml_xsd::acquiring_registry_parser::parse(format, body, &quota) {
+            match aifina_xml_xsd::acquiring_registry_parser::parse(format, body, &quota) {
                 Ok(registry) => ok_body_response(&registry),
                 Err(error) => err_response(&error.code, error.detail),
             }
@@ -298,17 +298,17 @@ pub(crate) fn dispatch_worker_request(
             max_cells,
             max_zip_ratio,
         } => {
-            let hard = ports::SandboxQuota::default_spreadsheet();
-            let policy = xml_xsd::zip_bomb_guard::ZipGuardPolicy {
+            let hard = aifina_ports::SandboxQuota::default_spreadsheet();
+            let policy = aifina_xml_xsd::zip_bomb_guard::ZipGuardPolicy {
                 max_unpacked_bytes: max_uncompressed_bytes.min(hard.max_uncompressed_bytes),
                 max_compression_ratio: u64::from(max_zip_ratio.min(hard.max_zip_ratio)),
-                ..xml_xsd::zip_bomb_guard::ZipGuardPolicy::spreadsheet_strict()
+                ..aifina_xml_xsd::zip_bomb_guard::ZipGuardPolicy::spreadsheet_strict()
             };
             let opts = CalamineParseOptions {
                 max_cells: usize::try_from(max_cells.min(hard.max_cells)).unwrap_or(500_000),
                 ..CalamineParseOptions::default()
             };
-            match xml_xsd::spreadsheet_calamine::parse_calamine_bounded(body, &opts, policy) {
+            match aifina_xml_xsd::spreadsheet_calamine::parse_calamine_bounded(body, &opts, policy) {
                 Ok(parsed) => {
                     let sheets: Vec<ParsedTabularSheet> = parsed
                         .sheets

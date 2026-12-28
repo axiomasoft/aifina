@@ -4,7 +4,7 @@ use super::{
     fixed_discount_math::{SCALE, annual, daily_factors, mul_div_i128, xirr},
 };
 use crate::model::AssetError;
-use kernel::{CurrencyCode, Money, MoneyError, RoundingMode, div_rounded};
+use aifina_core::{CurrencyCode, Money, MoneyError, RoundingMode, div_rounded};
 
 fn money(value: i128, currency: CurrencyCode) -> Result<Money, AssetError> {
     Ok(Money::new(

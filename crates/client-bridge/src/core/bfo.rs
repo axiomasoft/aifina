@@ -1,6 +1,6 @@
 use super::SqliteLocalCommandBus;
-use kernel::{ProblemDetails, TenantCtx};
-use store_sqlite::engines::bfo;
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_store_sqlite::engines::bfo;
 impl SqliteLocalCommandBus {
     pub(super) async fn prepare_bfo(
         &self,
@@ -47,7 +47,7 @@ pub(super) fn aggregate_id(result: &str) -> Result<String, ProblemDetails> {
 impl crate::api::AifinaLocalCore {
     /// Borrow the active host's custody port for interrupted filing tests.
     #[doc(hidden)]
-    pub fn statement_custody(&self) -> &dyn ports::FileCustodyPort {
+    pub fn statement_custody(&self) -> &dyn aifina_ports::FileCustodyPort {
         self.engine.cas.as_ref()
     }
 }

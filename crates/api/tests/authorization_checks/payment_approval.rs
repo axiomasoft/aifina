@@ -82,7 +82,7 @@ pub(super) async fn verify_bank_account(ctx: VerifyBankAccountContext<'_>) -> Re
     // Failed bank account upsert does NOT latch!
     fail_next_bus.store(true, Ordering::SeqCst);
     assert!(
-        api::authz_cqrs::with_human_proof_ctx(
+        aifina_api::authz_cqrs::with_human_proof_ctx(
             Some(proof_own_m3.clone()),
             state.command_bus.dispatch(
                 &ctx_owner_chief,
@@ -106,7 +106,7 @@ pub(super) async fn verify_bank_account(ctx: VerifyBankAccountContext<'_>) -> Re
             .map_err(|e| e.to_string())?
     );
     // Successful upsert latches -> owner self-approval blocked -> CFO payment clears latch -> owner payment succeeds!
-    api::authz_cqrs::with_human_proof_ctx(
+    aifina_api::authz_cqrs::with_human_proof_ctx(
         Some(proof_own_m3.clone()),
         state.command_bus.dispatch(
             &ctx_owner_chief,
@@ -120,7 +120,7 @@ pub(super) async fn verify_bank_account(ctx: VerifyBankAccountContext<'_>) -> Re
     .await
     .map_err(|e| e.to_string())?;
 
-    let err_self_pay = api::authz_cqrs::with_human_proof_ctx(
+    let err_self_pay = aifina_api::authz_cqrs::with_human_proof_ctx(
         Some(proof_own_m3.clone()),
         state.command_bus.dispatch(
             &ctx_owner,
@@ -141,7 +141,7 @@ pub(super) async fn verify_bank_account(ctx: VerifyBankAccountContext<'_>) -> Re
     assert_eq!(err_self_pay.code, "aifina.auth.sod_conflict");
 
     // Distinct principal CFO approves first payment -> clears latch!
-    api::authz_cqrs::with_human_proof_ctx(
+    aifina_api::authz_cqrs::with_human_proof_ctx(
         Some(proof_cfo_m3),
         state.command_bus.dispatch(
             &ctx_cfo,
@@ -159,7 +159,7 @@ pub(super) async fn verify_bank_account(ctx: VerifyBankAccountContext<'_>) -> Re
     .await
     .map_err(|e| e.to_string())?;
     // Now owner can approve subsequent payment on the verified bank account!
-    api::authz_cqrs::with_human_proof_ctx(
+    aifina_api::authz_cqrs::with_human_proof_ctx(
         Some(proof_own_m3),
         state.command_bus.dispatch(
             &ctx_owner,

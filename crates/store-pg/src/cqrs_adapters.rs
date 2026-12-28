@@ -1,4 +1,4 @@
-//! Production PostgreSQL 19 [`ports::CommandBus`] and [`ports::SemanticQuery`] adapters wired through
+//! Production PostgreSQL 19 [`aifina_ports::CommandBus`] and [`aifina_ports::SemanticQuery`] adapters wired through
 //! [`PlacementRouter`], [`PerOrgTokenBucket`], [`TenantTx`], atomic PG 19 T14 `cmd_receipt` +
 //! `sys_outbox` co-commit, verified persona scope propagation, and `WAIT FOR LSN`.
 
@@ -17,9 +17,9 @@ use crate::placement_router::PlacementRouter;
 use crate::pool_factory::PgStoreError;
 use crate::tenant_tx::TenantTx;
 use crate::token_bucket::PerOrgTokenBucket;
-use kernel::ProblemDetails;
-use ports::BoxFuture;
-use ports::ports::payroll::PayrollCommandHandler;
+use aifina_core::ProblemDetails;
+use aifina_ports::BoxFuture;
+use aifina_ports::ports::payroll::PayrollCommandHandler;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
@@ -75,9 +75,9 @@ struct HttpTx2BridgeInner {
     committed: Option<CommittedHttpResponse>,
 }
 
-/// Scoped HTTP Barrier-9 TX2 execution bridge allowing [`ports::CommandBus::dispatch`] to atomically
+/// Scoped HTTP Barrier-9 TX2 execution bridge allowing [`aifina_ports::CommandBus::dispatch`] to atomically
 /// co-commit `sys_outbox` + `cmd_receipt` CAS (`lease_token`) inside an already-claimed HTTP
-/// Barrier-8 lease while strictly honoring [`ports::CommandBus`] invocation and rejection semantics.
+/// Barrier-8 lease while strictly honoring [`aifina_ports::CommandBus`] invocation and rejection semantics.
 #[derive(Clone)]
 pub struct HttpTx2Bridge {
     inner: Arc<Mutex<HttpTx2BridgeInner>>,
@@ -109,7 +109,7 @@ impl HttpTx2Bridge {
         }
     }
 
-    /// Returns the persisted response body and WAL location if [`ports::CommandBus::dispatch`] atomically
+    /// Returns the persisted response body and WAL location if [`aifina_ports::CommandBus::dispatch`] atomically
     /// committed TX2 inside this bridge.
     #[must_use]
     pub fn take_committed(&self) -> Option<CommittedHttpResponse> {
@@ -166,7 +166,7 @@ pub async fn with_http_tx2_bridge<F: Future>(bridge: HttpTx2Bridge, fut: F) -> F
 
 /// Runs `fut` with an extra in-transaction [`PgTx2Hook`] (e.g. same-TX `sys_audit_record` insert
 /// for SoD advisory bypass or Owner Break-Glass) that executes inside the SAME `TenantTx` as
-/// [`ports::CommandBus::dispatch`], rolling back atomically if the mutation fails.
+/// [`aifina_ports::CommandBus::dispatch`], rolling back atomically if the mutation fails.
 pub async fn with_pg_tx_hook<F: Future>(hook: PgTx2Hook, fut: F) -> F::Output {
     EXTRA_PG_TX_HOOK.scope(hook, fut).await
 }
@@ -183,7 +183,7 @@ pub fn current_pg_pre_commit_guard() -> Option<PgPreCommitGuard> {
     EXTRA_PG_PRE_COMMIT_GUARD.try_with(Arc::clone).ok()
 }
 
-/// Production PostgreSQL [`ports::CommandBus`] wired through [`PlacementRouter`] (L1 hint +
+/// Production PostgreSQL [`aifina_ports::CommandBus`] wired through [`PlacementRouter`] (L1 hint +
 /// `55000 AXIOMA_PLACEMENT_FENCED` reload), [`PerOrgTokenBucket`] admission control (including
 /// retry admission if a dedicated route reloads onto a shared pod), verified `TenantCtx`
 /// `visible_direction_ids` / `read_sensitive` scope, atomic PG 19 T14 `cmd_receipt` +
@@ -193,8 +193,8 @@ pub struct PgCommandBus {
     admission: Arc<PerOrgTokenBucket>,
     pre_admitted_shared: bool,
     entitlement_store: Option<Arc<PgEntitlementStore>>,
-    migration_keyring: Option<Arc<dyn ports::ExternalRetentionKeyringPort>>,
-    registry: Option<Arc<store_sqlite::engines::art54_1_ru_registries::RegistryHost>>,
+    migration_keyring: Option<Arc<dyn aifina_ports::ExternalRetentionKeyringPort>>,
+    registry: Option<Arc<aifina_store_sqlite::engines::art54_1_ru_registries::RegistryHost>>,
     payroll_handler: Option<Arc<dyn PayrollCommandHandler>>,
 }
 
@@ -243,7 +243,7 @@ impl PgCommandBus {
     /// Use the configured registry for evidence refreshes.
     pub fn with_registry(
         mut self,
-        registry: Option<Arc<store_sqlite::engines::art54_1_ru_registries::RegistryHost>>,
+        registry: Option<Arc<aifina_store_sqlite::engines::art54_1_ru_registries::RegistryHost>>,
     ) -> Self {
         self.registry = registry;
         self
@@ -252,7 +252,7 @@ impl PgCommandBus {
     /// Share the production PII vault keyring with migration writes.
     pub fn with_migration_keyring(
         mut self,
-        keyring: Arc<dyn ports::ExternalRetentionKeyringPort>,
+        keyring: Arc<dyn aifina_ports::ExternalRetentionKeyringPort>,
     ) -> Self {
         self.migration_keyring = Some(keyring);
         self

@@ -5,13 +5,13 @@ use crate::wire::{jcs_json_response, jcs_problem_response};
 use axum::http::{HeaderMap as H, HeaderValue, Method as M, Response, StatusCode as Sc, header};
 use axum::{body::Body, extract::State};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-use kernel::{ProblemDetails as P, TenantCtx as Ctx, WireMoney as Wm, jcs_sha256_hex};
-use ports::HumanActorProof as Proof;
+use aifina_core::{ProblemDetails as P, TenantCtx as Ctx, WireMoney as Wm, jcs_sha256_hex};
+use aifina_ports::HumanActorProof as Proof;
 use serde_json::{Value as V, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use store_pg::{AUTH_EPOCH_NOTIFY_CHANNEL as CH, EpochPair as Ep, PgListener, PgPool, *};
+use aifina_store_pg::{AUTH_EPOCH_NOTIFY_CHANNEL as CH, EpochPair as Ep, PgListener, PgPool, *};
 use subtle::ConstantTimeEq;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken as Stop;
@@ -389,7 +389,7 @@ mod tests {
     };
     use crate::router::{ApiConfig, ApiState, BearerSession};
     use axum::http::{HeaderMap, HeaderValue, Method, header};
-    use kernel::{ActorId, ActorKind, OrgId, SessionId, TenantId};
+    use aifina_core::{ActorId, ActorKind, OrgId, SessionId, TenantId};
     use tokio_util::sync::CancellationToken;
 
     fn sample_session(org: OrgId, actor: ActorId) -> BearerSession {

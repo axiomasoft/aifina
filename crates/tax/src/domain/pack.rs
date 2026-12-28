@@ -3,7 +3,7 @@ use super::{
     cel::Predicate,
     quote::{Basis, Rule, quote, total},
 };
-use kernel::{BusinessDate, CurrencyCode, Money, ProblemDetails, TaxId};
+use aifina_core::{BusinessDate, CurrencyCode, Money, ProblemDetails, TaxId};
 use semver::Version;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};

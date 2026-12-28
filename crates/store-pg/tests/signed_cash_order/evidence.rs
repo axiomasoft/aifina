@@ -1,6 +1,6 @@
 //! Independent tax views and ordered before/after evidence for the cash journal.
 use super::*;
-use ports::{QueryRequest, SemanticQuery};
+use aifina_ports::{QueryRequest, SemanticQuery};
 
 impl Cash {
     pub(super) async fn thresholds(&self, q2: &str) -> TestResult {
@@ -150,7 +150,7 @@ impl Cash {
         let mut rows = Vec::new();
         for table in tables {
             let contents = self.db().snapshot(table).await?;
-            rows.push((table, kernel::jcs_sha256_hex(&contents)?));
+            rows.push((table, aifina_core::jcs_sha256_hex(&contents)?));
         }
         Ok(rows)
     }

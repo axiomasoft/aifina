@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 
 use crate::sync::{
     OfflineSyncOperation, assert_cloud_offline_allowed, assert_offline_push_command_admissible,

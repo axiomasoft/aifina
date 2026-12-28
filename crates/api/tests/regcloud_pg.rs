@@ -2,12 +2,12 @@
 use pg_session::client as seat_client;
 #[path = "support/pg_session.rs"]
 mod pg_session;
-use kernel::{TenantCtx, canonicalize_jcs_string};
-use ports::{CommandBus, CommandEnvelope};
+use aifina_core::{TenantCtx, canonicalize_jcs_string};
+use aifina_ports::{CommandBus, CommandEnvelope};
 use sqlx::AssertSqlSafe;
 use std::{sync::OnceLock, time::Duration};
-use store_pg::{PgPool, metadata_database as database};
-use testkit::{
+use aifina_store_pg::{PgPool, metadata_database as database};
+use aifina_testkit::{
     TestPg19,
     document_scenario::Call,
     regcloud::{fault, filing::*, projections},
@@ -95,12 +95,12 @@ async fn import(
     let batch;
     let (s, catalog) = if scopes.is_some() {
         let dir = tempfile::tempdir()?;
-        let cas = store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter::new(
+        let cas = aifina_store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter::new(
             dir.path().join("vault"),
             zeroize::Zeroizing::new([42; 32]),
         )?;
         batch = Some(
-            Box::pin(testkit::regcloud_import::Series::issue(
+            Box::pin(aifina_testkit::regcloud_import::Series::issue(
                 &c.org_id,
                 dir.path(),
                 &cas,
@@ -197,7 +197,7 @@ async fn import(
         .execute(&admin)
         .await?;
     let mut mismatch = manager.clone();
-    mismatch.tenant_id = kernel::TenantId::generate();
+    mismatch.tenant_id = aifina_core::TenantId::generate();
     for (who, call, status, code) in [
         (&c, s.invalid()?, 403, "aifina.authz.access_denied"),
         (&mismatch, s.apply("tenant"), 403, "SEAT_LEASE_INVALID"),

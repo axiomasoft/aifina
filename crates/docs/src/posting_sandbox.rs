@@ -1,5 +1,5 @@
 //! Synchronous document hooks on the shared, epoch-ticked micro-hook engine.
-use kernel::{
+use aifina_core::{
     AccountId, CurrencyCode, DocumentId, ExtensionId, Money, OrgId, PrefixedUlid, ProblemDetails,
     WireMoney,
 };
@@ -7,19 +7,19 @@ use std::{
     sync::{Arc, atomic::AtomicU8},
     time::{Duration, Instant},
 };
-use studio::hooks::lifecycle_runner::{HookFailure, PostingDelta, PostingLine};
-use wasm_host::wasmparser::{self, Parser, Payload};
-use wasm_host::wasmtime::{self, Store, Trap, component::Component};
-use wasm_host::{
+use aifina_studio::hooks::lifecycle_runner::{HookFailure, PostingDelta, PostingLine};
+use aifina_wasm_host::wasmparser::{self, Parser, Payload};
+use aifina_wasm_host::wasmtime::{self, Store, Trap, component::Component};
+use aifina_wasm_host::{
     HostStoreState, INIT_FUEL_BUDGET, MAX_HOOK_WASM_BYTES, PolicyViolation, WasmHostRuntime,
     WorkloadClass, create_sandboxed_store, map_trap_to_rfc9457, validate_wasm_policy,
 };
 
 mod bindings {
-    wasm_host::wasmtime::component::bindgen!({
+    aifina_wasm_host::wasmtime::component::bindgen!({
         path: "../../contracts/wit/aifina-docs.wit",
         world: "doc-posting-hook",
-        wasmtime_crate: wasm_host::wasmtime,
+        wasmtime_crate: aifina_wasm_host::wasmtime,
     });
 }
 use bindings::aifina::docs::types as wit;
@@ -101,7 +101,7 @@ impl<'a> PostingSandbox<'a> {
     pub fn map_prepare_error(err: wasmtime::Error) -> ProblemDetails {
         err.downcast_ref::<PolicyViolation>().map_or_else(
             || crate::invalid(&err),
-            wasm_host::map_policy_violation_to_problem,
+            aifina_wasm_host::map_policy_violation_to_problem,
         )
     }
     /// Validates, compiles, and links a posting hook component with RFC 9457 error mapping.
@@ -251,7 +251,7 @@ impl<'a> PostingSandbox<'a> {
 }
 
 #[cfg(test)]
-use testkit::posting_guest;
+use aifina_testkit::posting_guest;
 
 #[cfg(test)]
 mod budgets;
@@ -259,12 +259,12 @@ mod budgets;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel::canonicalize_jcs_bytes;
+    use aifina_core::canonicalize_jcs_bytes;
     use wasm_encoder as enc;
     const TOTAL: i64 = 9_007_199_254_740_993;
     #[test]
     fn posting_hook_wit_and_import_guard() -> Result<(), Box<dyn std::error::Error>> {
-        let runtime = WasmHostRuntime::new(wasm_host::DeploymentProfile::OfficeDesktop4GiB, true)?;
+        let runtime = WasmHostRuntime::new(aifina_wasm_host::DeploymentProfile::OfficeDesktop4GiB, true)?;
         let sandbox = PostingSandbox::prepare(&runtime, &posting_guest::guest(TOTAL, "USD")?)?;
         let doc = DocumentId::from_parts(1, 0, 1);
         let total = WireMoney::new(TOTAL, CurrencyCode::USD);

@@ -2,12 +2,12 @@
 //! consumes the unique challenge and CPRR request together with the receipt and outbox.
 use crate::engines::edo_commands::{invalid, jcs};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use kernel::{ActorKind, DocumentId, PrefixedUlid, ProblemDetails, TenantCtx};
-use ports::{CustodyBlobRef, EdoEnvelopeRef, OneTimeSignChallenge, QueryPage};
+use aifina_core::{ActorKind, DocumentId, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ports::{CustodyBlobRef, EdoEnvelopeRef, OneTimeSignChallenge, QueryPage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use tax::ports::{Param, TaxStorePort};
+use aifina_tax::ports::{Param, TaxStorePort};
 mod mandate;
 mod recovery;
 mod runtime;
@@ -324,8 +324,8 @@ impl Prepared {
     }
 }
 fn body_hash(body: &Value) -> Result<[u8; 32], ProblemDetails> {
-    Ok(crypto_gost::streebog_256(
-        &kernel::canonicalize_jcs_bytes(body).map_err(invalid)?,
+    Ok(aifina_crypto_gost::streebog_256(
+        &aifina_core::canonicalize_jcs_bytes(body).map_err(invalid)?,
     ))
 }
 /// Check the verified request before serving a cached command receipt.

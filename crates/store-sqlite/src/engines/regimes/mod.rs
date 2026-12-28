@@ -9,14 +9,14 @@ pub mod osno_close_adapter;
 /// PSN (`6%` PVD + cross-limit), municipal tourist tax, and corporate property coordinator.
 pub mod psn_and_local_coordinator;
 
-use kernel::{
+use aifina_core::{
     BusinessDate, OrgId, PrefixedUlid, ProblemDetails, TaxId, TenantId, canonicalize_jcs_string,
     scan_json_strict,
 };
-use ledger::domain::month_close::period_end_date;
-use ports::OutboxEvent;
+use aifina_ledger::domain::month_close::period_end_date;
+use aifina_ports::OutboxEvent;
 use serde_json::{Map, Value, json};
-use tax::domain::pack::{Manifest, PackData};
+use aifina_tax::domain::pack::{Manifest, PackData};
 
 use crate::engines::vat::{
     codec::{err_pd, map_db_error as db_err, mk_money},

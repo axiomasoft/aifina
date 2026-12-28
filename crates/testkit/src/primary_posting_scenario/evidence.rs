@@ -1,6 +1,6 @@
 //! Portable fixtures and ordered projections. Only identifiers from typed fixture inputs enter DDL.
 use super::{AGREEMENT, OTHER};
-use kernel::OrgId;
+use aifina_core::OrgId;
 
 /// Shared stock document and period, with independent contracts.
 pub fn seed(org: &OrgId) -> String {
@@ -53,11 +53,11 @@ pub fn history(org: &OrgId) -> String {
 #[cfg(feature = "wasm-guest")]
 pub fn hook(org: &OrgId) -> super::Res<String> {
     let wasm = hex::encode(crate::posting_guest::guest(14884, "RUB")?);
-    let manifest = kernel::canonicalize_jcs_string(
+    let manifest = aifina_core::canonicalize_jcs_string(
         &serde_json::json!({"postingHook":{"priority":1,"componentHex":wasm}}),
     )?;
     let accounts = crate::journal_fixture::cash_and_receivable_accounts(org.as_str(), "RUB");
-    let ext = kernel::ExtensionId::generate();
+    let ext = aifina_core::ExtensionId::generate();
     Ok(format!("{accounts}
         INSERT INTO ext_plugin VALUES('{ext}',1,'receipt-{org}','1','1','{manifest}','ACTIVE','third_party_wasm',FALSE);
         INSERT INTO ext_plugin_org VALUES('{ext}','{org}',1,'receipt-{org}',TRUE,NULL,NULL);"))
@@ -109,8 +109,8 @@ pub(super) const GENERATED: &[&str] = &[
 
 /// Live predecessor before the additive link. Native installs use the SDK compiler
 /// (the older checked-in SQL snapshot predates strict ULID validation).
-pub fn sqlite_predecessor() -> Result<String, schema_gen::SchemaGenError> {
-    use schema_gen::{DualDbDdlCompiler, baseline_table_specs};
+pub fn sqlite_predecessor() -> Result<String, aifina_schema_gen::SchemaGenError> {
+    use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs};
     baseline_table_specs()
         .iter()
         .filter(|t| {

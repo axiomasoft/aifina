@@ -8,14 +8,14 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ed25519_dalek::VerifyingKey;
-use kernel::{ActorId, ActorKind, CommandReceiptId, PrefixedUlid, SessionId, TenantCtx, TenantId};
-use org::pii_vault::retention::utc_date_from_epoch_secs;
-use org::pii_vault::{
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, PrefixedUlid, SessionId, TenantCtx, TenantId};
+use aifina_org::pii_vault::retention::utc_date_from_epoch_secs;
+use aifina_org::pii_vault::{
     DestructionOutcome, PiiVaultError, PiiVaultService, PiiVaultStore, Rkn179Signer,
     ScheduledRetentionMandate,
 };
 use serde::{Deserialize, Serialize};
-use store_pg::with_pg_custody_context;
+use aifina_store_pg::with_pg_custody_context;
 use tokio_util::sync::CancellationToken;
 
 use crate::pii_vault_runtime::ResolvedPiiVaultStore;

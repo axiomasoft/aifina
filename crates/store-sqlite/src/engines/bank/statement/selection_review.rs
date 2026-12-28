@@ -6,11 +6,11 @@
 //! (`(booking_date, tx_id)`), so visual reordering alone never causes drift.
 use super::rows;
 use crate::engines::bank::storage::{encode, invalid, optional_row, scope};
-use kernel::{DateRange, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex};
+use aifina_core::{DateRange, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use tax::ports::TaxStorePort;
-use treasury::dedup::StatementRow;
+use aifina_tax::ports::TaxStorePort;
+use aifina_treasury::dedup::StatementRow;
 
 pub(super) const REVIEW_PREFIX: &str = "sel_review:";
 const REVIEW_INTENT_PREFIX: &str = "sel_review_intent:";

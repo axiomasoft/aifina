@@ -3,10 +3,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use kernel::{
+use aifina_core::{
     Money, OrgId, PrefixedUlid, ProblemDetails, canonicalize_jcs_bytes, scan_json_strict,
 };
-use ports::{
+use aifina_ports::{
     BoxFuture, CadesLevel, CmsSignature, CryptoProvider, CustodyBlobRef, EgressHttpMethod,
     EgressPort, EgressRequest, FileCustodyPort, MandateVerificationRequest,
     MandateVerificationVerdict, MandateVerifierPort, VerificationReport, XsdValidator,

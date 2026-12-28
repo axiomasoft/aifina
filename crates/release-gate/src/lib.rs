@@ -6,10 +6,10 @@ pub mod application;
 pub mod domain;
 pub mod ports;
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use thiserror::Error;
 
-pub use ci::{EXIT_CANARY_SILENT_FAILURE, EXIT_INVALID_CLI_OR_DAG, EXIT_ZERO_SKIP_VIOLATION};
+pub use aifina_ci::{EXIT_CANARY_SILENT_FAILURE, EXIT_INVALID_CLI_OR_DAG, EXIT_ZERO_SKIP_VIOLATION};
 
 /// Exit code when Git 13-phase ancestor lineage is broken.
 pub const EXIT_ANCESTOR_BROKEN: i32 = 62;

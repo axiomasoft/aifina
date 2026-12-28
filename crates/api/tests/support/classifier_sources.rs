@@ -1,9 +1,9 @@
 //! Input records deliberately overlap. Each earlier priority masks every later one.
 use super::classifier_cases::{Check, MODEL, tx};
-use kernel::{JournalEntryId, OrgId, canonicalize_jcs_string};
+use aifina_core::{JournalEntryId, OrgId, canonicalize_jcs_string};
 use serde_json::json;
 use std::fmt::Write;
-use testkit::{
+use aifina_testkit::{
     document_scenario::Call,
     journal_fixture::{
         CASH_VERSION, JournalFixture, RECEIVABLE_VERSION, cash_and_receivable_accounts,

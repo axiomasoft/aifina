@@ -1,6 +1,6 @@
 //! Independent-reader, 500-profile polygon, HITL queue, breaker, and TUF release policy tests.
 //!
-//! Policy note: live `axioma_content_watch::ReleaseBreaker` latches on `trip_after` consecutive
+//! Policy note: live `erp_sdk_content_watch::ReleaseBreaker` latches on `trip_after` consecutive
 //! rejections (resetting on approval prior to trip, staying latched once tripped). This differs
 //! from the earlier rolling 2/20 window requirement; both adjacent 2/20 and separated 2/20
 //! sequences are verified explicitly below against live SDK semantics.
@@ -8,11 +8,11 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 
-use axioma_content_watch::{
+use erp_sdk_content_watch::{
     ExclusionPair, Hold, NormChange, ProfileResult, ReleaseBreaker, ReviewPolicy, ReviewQueue,
     ReviewRule, ReviewVote, TargetsEvidence, TargetsRole, VerifierInput, verify_change,
 };
-use kernel::{ActorId, BusinessDate};
+use aifina_core::{ActorId, BusinessDate};
 use sha2::{Digest, Sha256};
 
 mod readers;
@@ -130,7 +130,7 @@ fn breaker_from(trip_after: NonZeroUsize, decisions: &[bool]) -> ReleaseBreaker 
 fn verify_default<'a>(
     source: &VerifierInput<'_>,
     edit: &NormChange<'a>,
-) -> Result<axioma_content_watch::Candidate<'a>, Hold> {
+) -> Result<erp_sdk_content_watch::Candidate<'a>, Hold> {
     verify_change(
         source,
         &[HOST_OFFICIAL.to_owned()],
@@ -260,7 +260,7 @@ fn queues_reviewer_quorum_breaker_sequences_and_tuf_release() -> TestResult {
 
     let cand_ok = mk_cand(false).map_err(|e| format!("{e:?}"))?;
     let cand_worse = mk_cand(true).map_err(|e| format!("{e:?}"))?;
-    let shadow = |c: &axioma_content_watch::Candidate<'_>, n| {
+    let shadow = |c: &erp_sdk_content_watch::Candidate<'_>, n| {
         let res = to_profile_results(&pop, c.digest(), n, Some("R01"));
         c.shadow_run(&res).map_err(|e| format!("{e:?}"))
     };

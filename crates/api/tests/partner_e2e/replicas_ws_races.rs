@@ -8,11 +8,11 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use api::ws::WsRaceBarriers;
-use api::{ApiConfig, ApiState};
+use aifina_api::ws::WsRaceBarriers;
+use aifina_api::{ApiConfig, ApiState};
 use futures_util::{SinkExt, StreamExt};
 use hyper::{Method, StatusCode};
-use kernel::OrgId;
+use aifina_core::OrgId;
 use serde_json::json;
 use tokio::sync::Notify;
 use tokio_tungstenite::tungstenite::Message as WsMessage;

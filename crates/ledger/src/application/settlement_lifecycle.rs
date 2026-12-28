@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{BusinessDate, PrefixedUlid, ProblemDetails};
+use aifina_core::{BusinessDate, PrefixedUlid, ProblemDetails};
 
 use crate::application::posting_pipeline::PostingPipeline;
 use crate::application::red_storno_service::{RedStornoService, ReverseCommand};

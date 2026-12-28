@@ -17,7 +17,7 @@ pub mod storage;
 pub mod transaction;
 pub mod workbench;
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 
 fn invalid(detail: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code("aifina.validation.invalid_payload", detail.to_string())
@@ -26,11 +26,11 @@ fn invalid(detail: impl ToString) -> ProblemDetails {
 #[cfg(test)]
 mod tests {
     use super::{model::*, posting::*, scaled_qty_price::*};
-    use kernel::{
+    use aifina_core::{
         BusinessDate, CurrencyCode, DocumentId, Money, PrefixedUlid, QtyScaled11, RationalRate,
         RoundingMode, WireMoney, canonicalize_jcs_bytes,
     };
-    use ledger::domain::settlement::TaxPeriodLockState;
+    use aifina_ledger::domain::settlement::TaxPeriodLockState;
 
     fn date(s: &str) -> BusinessDate {
         BusinessDate::parse(s).expect("fixture date")

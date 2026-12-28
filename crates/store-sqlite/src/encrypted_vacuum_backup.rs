@@ -194,9 +194,9 @@ fn write_file_atomic(dest: &Path, data: &[u8]) -> Result<(), BackupError> {
 }
 
 use ed25519_dalek::VerifyingKey;
-use kernel::canonicalize_jcs_bytes;
-use org::pii_vault::{ReplayReport, SignedWormActHistory};
-use ports::ExternalRetentionKeyringPort;
+use aifina_core::canonicalize_jcs_bytes;
+use aifina_org::pii_vault::{ReplayReport, SignedWormActHistory};
+use aifina_ports::ExternalRetentionKeyringPort;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

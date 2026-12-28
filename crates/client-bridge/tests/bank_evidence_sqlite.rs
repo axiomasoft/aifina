@@ -13,15 +13,15 @@ use transaction_inspection::inspect;
 mod journal_host;
 use bank_catalog::*;
 use bank_day::*;
-use client_bridge::{BANK_CONNECTOR, api::*};
+use aifina_client_bridge::{BANK_CONNECTOR, api::*};
 use journal_host::*;
-use kernel::{OrgId, TenantId, canonicalize_jcs_string};
+use aifina_core::{OrgId, TenantId, canonicalize_jcs_string};
 use serde_json::{Value, json};
-use store_sqlite::{
+use aifina_store_sqlite::{
     engines::bank::{payment_orders::VIEW, statement::TRANSACTIONS},
     rusqlite::{Connection, TransactionBehavior, ffi},
 };
-use testkit::document_scenario::Call;
+use aifina_testkit::document_scenario::Call;
 const PASSWORD: &str = "StoreTesting#2026!";
 
 #[path = "support/bank_database.rs"]
@@ -78,8 +78,8 @@ fn refused<T>(result: Result<T, ProblemDetailsDto>, status: u16, code: &str) -> 
 }
 
 fn peer_reads(db: &Connection, sibling: &OrgId, other: &OrgId, tenant: &str) -> Check {
-    use kernel::{ActorId, ActorKind, CommandReceiptId, SessionId, TenantCtx};
-    use store_sqlite::adapters::tax;
+    use aifina_core::{ActorId, ActorKind, CommandReceiptId, SessionId, TenantCtx};
+    use aifina_store_sqlite::adapters::tax;
     for (peer, owner) in [
         (sibling, TenantId::parse(tenant)?),
         (other, TenantId::generate()),

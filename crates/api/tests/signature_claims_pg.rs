@@ -3,16 +3,16 @@
 use pg_session::client as seat_client;
 #[path = "support/pg_session.rs"]
 mod pg_session;
-use kernel::TenantCtx;
+use aifina_core::TenantCtx;
 use sqlx::AssertSqlSafe;
 use std::sync::{Arc, OnceLock};
-use store_pg::{
+use aifina_store_pg::{
     self as pg, PerOrgTokenBucket, PgFileCustody, PgPool, TenantPrologueCtx,
     metadata_database as database,
     tenant_tx::{begin_read_tx, begin_write_tx},
     with_pg_custody_context,
 };
-use testkit::{
+use aifina_testkit::{
     TestPg19,
     signature_claims_scenario::{Res as TestRes, *},
 };
@@ -171,7 +171,7 @@ async fn transport(pg: &TestPg19, c: &TenantCtx) -> Res {
         |bus, _| Ok(bus),
         &[("chief", "chief_accountant")],
         |s| {
-            s.register_human_actor_proof(ports::HumanActorProof {
+            s.register_human_actor_proof(aifina_ports::HumanActorProof {
                 actor_user_id: c.actor_id.clone(),
                 session_id: c.session_id.clone(),
                 proof_token: "validate".into(),

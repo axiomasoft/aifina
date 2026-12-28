@@ -1,5 +1,5 @@
 //! Keep store upgrades and the initial bank schema aligned with the tenant key contract.
-use schema_gen::{DualDbDdlCompiler, bank_tables};
+use aifina_schema_gen::{DualDbDdlCompiler, bank_tables};
 
 #[test]
 fn bank_keys_and_installation_paths() -> Result<(), Box<dyn std::error::Error>> {

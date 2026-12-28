@@ -19,8 +19,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use ed25519_dalek::VerifyingKey;
-use kernel::TenantCtx;
-use ports::{BoxFuture, OutboxEvent};
+use aifina_core::TenantCtx;
+use aifina_ports::{BoxFuture, OutboxEvent};
 use sqlx::pool::PoolConnection;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{AssertSqlSafe, PgPool, Postgres};

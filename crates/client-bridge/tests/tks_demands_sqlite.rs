@@ -1,8 +1,8 @@
 //! Encrypted native restart, hardware-proof wire contract and durable item inventory.
-use client_bridge::api::*;
-use kernel::OrgId;
+use aifina_client_bridge::api::*;
+use aifina_core::OrgId;
 use serde_json::json;
-use testkit::{
+use aifina_testkit::{
     document_scenario::Call,
     tks_history::{ORG, TENANT},
     tks_receipts::{ID, filing, signature},

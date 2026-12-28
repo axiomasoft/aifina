@@ -4,9 +4,9 @@
 
 pub mod migration_ingest;
 
-use kernel::{PrefixedUlid, ProblemDetails};
-use migration::ingest::{DonorTopology, staging::Document};
-use parser_sandbox::worker::WorkerExtension;
+use aifina_core::{PrefixedUlid, ProblemDetails};
+use aifina_migration::ingest::{DonorTopology, staging::Document};
+use aifina_parser_sandbox::worker::WorkerExtension;
 use serde::{Deserialize, Serialize};
 
 /// `WorkerRequest::Extension` kind that normalizes one immutable migration document.
@@ -46,7 +46,7 @@ impl WorkerExtension for MigrationExtension {
         let result = NormalizeMigration::deserialize(params)
             .map_err(|_| invalid())
             .and_then(|request| {
-                migration::ingest::staging::project(
+                aifina_migration::ingest::staging::project(
                     request.document,
                     request.topology,
                     &request.org,

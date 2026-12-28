@@ -1,5 +1,5 @@
 use super::*;
-use kernel::{CurrencyCode, Money, MoneyAllocation};
+use aifina_core::{CurrencyCode, Money, MoneyAllocation};
 use proptest::{
     prelude::*,
     test_runner::{Config, RngSeed},

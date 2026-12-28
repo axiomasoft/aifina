@@ -1,6 +1,6 @@
 //! Atomic PostgreSQL 19 Data Plane settlement migration (clean install and P3.3 upgrade).
 
-use schema_gen::{DualDbDdlCompiler, fx_revaluation_tables, settlement_tables};
+use aifina_schema_gen::{DualDbDdlCompiler, fx_revaluation_tables, settlement_tables};
 use sqlx::{AssertSqlSafe, PgPool};
 
 use crate::PgStoreError;

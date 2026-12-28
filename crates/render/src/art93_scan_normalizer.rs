@@ -1,6 +1,6 @@
 //! Grayscale scan normalization and page-aligned PDF volumes.
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use lopdf::{Document, Object, Stream, dictionary};
 use sha2::{Digest, Sha256};
 

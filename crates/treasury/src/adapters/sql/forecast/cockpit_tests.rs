@@ -5,10 +5,10 @@ mod guards;
 use super::*;
 use crate::adapters::sql::forecast::read_day_composition;
 use crate::forecast::{query::WorkCalendar, tax_piggy_bank::ScheduledOutflow};
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, Money, SessionId, TenantId, canonicalize_jcs_string,
 };
-use ports::{SqlCell, SqlParam, SqlRow};
+use aifina_ports::{SqlCell, SqlParam, SqlRow};
 use serde_json::json;
 use std::collections::BTreeMap;
 

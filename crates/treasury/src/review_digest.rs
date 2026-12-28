@@ -1,6 +1,6 @@
 //! Produce a deterministic tenant/day review from committed command receipts.
-use kernel::{OrgId, ProblemDetails};
-use ports::scenario::{MorningPostHocReviewDigest, ReviewDigestQuery, ReviewedPosting};
+use aifina_core::{OrgId, ProblemDetails};
+use aifina_ports::scenario::{MorningPostHocReviewDigest, ReviewDigestQuery, ReviewedPosting};
 use std::collections::{BTreeMap, btree_map::Entry};
 
 /// Replays of the same receipt contribute once. Conflicting evidence fails the query.

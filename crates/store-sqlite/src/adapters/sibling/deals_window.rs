@@ -6,7 +6,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use bridges::sibling::{
+use aifina_bridges::sibling::{
     deal::{
         ALLOWED_GRID_FILTER_KEYS, ALLOWED_GRID_SORT_FIELDS, ALLOWED_INVOICE_FIELDS, CursorScopeV1,
         F1_CONTRACT_VERSION, InvoiceGridWindowV1, InvoiceRowV1, decode_grid_cursor_v1,
@@ -14,10 +14,10 @@ use bridges::sibling::{
     },
     uuid_v7,
 };
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use ports::QueryPage;
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_ports::QueryPage;
 use serde_json::Value;
-use tax::{adapters::storage::failure, ports::TaxStorePort};
+use aifina_tax::{adapters::storage::failure, ports::TaxStorePort};
 
 use super::deals_v1::{
     compute_snapshot, get_v1, load_snapshot_rows, parse_limit, require_binding_versions,

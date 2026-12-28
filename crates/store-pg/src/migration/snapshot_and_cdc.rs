@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 use sqlx::PgPool;
-use store_sqlite::migration_cdc::{
+use aifina_store_sqlite::migration_cdc::{
     read_sqlite_table_bucket_rows, read_sqlite_table_canonical_rows,
 };
 use zeroize::Zeroizing;

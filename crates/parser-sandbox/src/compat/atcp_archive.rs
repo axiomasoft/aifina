@@ -1,5 +1,5 @@
 //! Bounded ATCP data archive intake and manifest integrity checks.
-use kernel::{ProblemDetails, canonicalize_jcs_bytes, scan_json_strict};
+use aifina_core::{ProblemDetails, canonicalize_jcs_bytes, scan_json_strict};
 use quick_xml::{Reader, events::Event};
 use serde::Deserialize;
 use serde_json::Value;
@@ -8,7 +8,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::Cursor,
 };
-use xml_xsd::{XmlXsdError, ZipGuardPolicy, stream_zip_reader};
+use aifina_xml_xsd::{XmlXsdError, ZipGuardPolicy, stream_zip_reader};
 
 /// Digest-checked bytes awaiting external TUF authorization and detached signature verification.
 pub struct PackArchive {

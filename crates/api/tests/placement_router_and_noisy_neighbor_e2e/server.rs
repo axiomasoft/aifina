@@ -16,7 +16,7 @@ pub(super) async fn open(
     let worm_history_path = kr_base.join("external_worm/destruction_history.jcs");
     std::fs::create_dir_all(kr_base.join("external_worm")).map_err(|e| e.to_string())?;
     std::fs::write(&worm_key_path, "03".repeat(32)).map_err(|e| e.to_string())?;
-    org::pii_vault::SignedWormActHistory::build_signed(
+    aifina_org::pii_vault::SignedWormActHistory::build_signed(
         0,
         &[],
         &ed25519_dalek::SigningKey::from_bytes(&[3; 32]),
@@ -160,7 +160,7 @@ pub(super) async fn open(
         {
             let payload = serde_json::json!({
                 "schema": "axioma.entitlement.envelope.v1",
-                "productCode": licensing::PRODUCT_CODE,
+                "productCode": aifina_licensing::PRODUCT_CODE,
                 "envelopeId": format!("env_01J0000000000000000000001{idx}"),
                 "envelopeSeq": 1,
                 "accountId": ten.as_str(),
@@ -183,7 +183,7 @@ pub(super) async fn open(
                     "quotas": { "maxActiveOrgs": 10, "maxConcurrentSeats": 10, "maxStorageBytes": "10737418240", "monthlyAiCreditsMinor": "500000" }
                 }
             });
-            let p_bytes = kernel::canonicalize_jcs_bytes(&payload).map_err(|e| e.to_string())?;
+            let p_bytes = aifina_core::canonicalize_jcs_bytes(&payload).map_err(|e| e.to_string())?;
             let sig =
                 base64::engine::general_purpose::STANDARD.encode(lic_sk.sign(&p_bytes).to_bytes());
             let raw_axlic = serde_json::json!({
@@ -193,7 +193,7 @@ pub(super) async fn open(
                 "signatureEd25519": sig
             })
             .to_string();
-            let boot_ctx = kernel::TenantCtx {
+            let boot_ctx = aifina_core::TenantCtx {
                 tenant_id: ten.clone(),
                 org_id: org.clone(),
                 actor_id: ActorId::parse("usr_01J00000000000000000000099")

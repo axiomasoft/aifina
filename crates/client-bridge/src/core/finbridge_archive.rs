@@ -1,8 +1,8 @@
 //! Native archive import uses only the local encrypted command and read ports.
 use super::{LocalCoreEngine, ProblemDetailsDto, problem_from_core};
-use kernel::{ActorKind, CommandReceiptId, ProblemDetails};
+use aifina_core::{ActorKind, CommandReceiptId, ProblemDetails};
 use std::sync::Arc;
-use store_sqlite::adapters::finbridge::service::SignedCollection;
+use aifina_store_sqlite::adapters::finbridge::service::SignedCollection;
 
 impl LocalCoreEngine {
     pub(crate) async fn import_archive(

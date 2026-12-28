@@ -13,9 +13,9 @@ use crate::forecast::{
     owner_liquidity, owner_liquidity::liquidity,
 };
 pub use buffer::{LineageVerification, TreasuryBufferOutlook, load_reserve_buffer};
-use kernel::{BusinessDate, CurrencyCode, OrgId, ProblemDetails, TenantCtx, WireMoney};
+use aifina_core::{BusinessDate, CurrencyCode, OrgId, ProblemDetails, TenantCtx, WireMoney};
 use loaders::{load_live_unlinked, load_verified_snapshot};
-use ports::DualDbSqlTx;
+use aifina_ports::DualDbSqlTx;
 use serde_json::Value;
 use verify::{observations, org_currency, parse_verified_args, restricted_minor_in_currency};
 

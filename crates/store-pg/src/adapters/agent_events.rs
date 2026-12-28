@@ -1,9 +1,9 @@
 //! MCP journal on the caller's routed tenant transaction.
 use super::tax::transaction::Transaction;
 use crate::{PgStoreError, TenantTx};
-use kernel::TenantCtx;
-use ports::QueryPage;
-use store_sqlite::adapters::{
+use aifina_core::TenantCtx;
+use aifina_ports::QueryPage;
+use aifina_store_sqlite::adapters::{
     agent_events::{self, Evidence},
     assistant_metering,
 };
@@ -30,7 +30,7 @@ pub(crate) async fn append(
     let receipt = event.receipt().map_err(PgStoreError::Metadata)?;
     let org = ctx.org_id.as_str();
     let mut db_tx = Transaction(tx.conn());
-    tax::adapters::dispatch::verify_org(&mut db_tx, ctx)
+    aifina_tax::adapters::dispatch::verify_org(&mut db_tx, ctx)
         .await
         .map_err(PgStoreError::Metadata)?;
     assistant_metering::finish_report(&mut db_tx, ctx, &event)
@@ -52,7 +52,7 @@ pub(crate) async fn append(
 
 #[test]
 fn hitl_agent_schema_matches_installed_pg_and_snapshot_order() {
-    let tables = schema_gen::agent_tables::tables();
+    let tables = aifina_schema_gen::agent_tables::tables();
     let names: Vec<_> = tables.iter().map(|t| t.name).collect();
     assert!(
         crate::MIGRATION_TABLE_DAG
@@ -60,7 +60,7 @@ fn hitl_agent_schema_matches_installed_pg_and_snapshot_order() {
             .any(|window| window == names)
     );
     for table in tables {
-        let ddl = schema_gen::DualDbDdlCompiler::compile_pg19(&table).expect("agent schema");
+        let ddl = aifina_schema_gen::DualDbDdlCompiler::compile_pg19(&table).expect("agent schema");
         assert!(crate::PG19_SDK_BASELINE_TABLES_RLS_SQL.contains(&ddl));
     }
 }

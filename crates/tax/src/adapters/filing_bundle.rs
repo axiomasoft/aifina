@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::{CurrencyCode, PrefixedUlid, ProblemDetails, WireMoney, jcs_sha256_hex};
+use aifina_core::{CurrencyCode, PrefixedUlid, ProblemDetails, WireMoney, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
 
 use super::storage::{Row, amount, field, missing};

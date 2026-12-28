@@ -10,17 +10,17 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::Response,
 };
-use bridges::sibling::{deal::invalid, denied, unavailable};
+use aifina_bridges::sibling::{deal::invalid, denied, unavailable};
 use ed25519_dalek::VerifyingKey;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
     scan_json_strict,
 };
-use ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
 use serde::Deserialize;
 use std::{collections::HashMap, sync::Arc};
-use store_pg::adapters::sibling::attendance::AttendanceWriter;
-use store_sqlite::{
+use aifina_store_pg::adapters::sibling::attendance::AttendanceWriter;
+use aifina_store_sqlite::{
     adapters::sibling::attendance::{self, Admission},
     licensing::{SqliteEntitlementStore, state::SqliteLicenseReject},
     standalone_db_opener::SqliteLifecycleHost,
@@ -31,7 +31,7 @@ type Result<T> = std::result::Result<T, ProblemDetails>;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Binding {
-    #[serde(default = "bridges::sibling::default_external_system")]
+    #[serde(default = "aifina_bridges::sibling::default_external_system")]
     external_system: String,
     key: String,
     actor_id: ActorId,
@@ -52,7 +52,7 @@ impl Host {
         let bindings: HashMap<String, Binding> = serde_json::from_slice(raw).map_err(invalid)?;
         let mut keys = HashMap::new();
         for (kid, b) in &bindings {
-            let key = licensing::decode_ed25519_verifying_key_b64(&b.key).map_err(invalid)?;
+            let key = aifina_licensing::decode_ed25519_verifying_key_b64(&b.key).map_err(invalid)?;
             if kid.trim().is_empty() || keys.values().any(|k| k == &key) {
                 return Err(invalid("ambiguous attendance signing key"));
             }
@@ -121,7 +121,7 @@ pub(crate) async fn check(
         return Ok(());
     } // The wire verifier also admitted the slot and custody.
     let ability =
-        store_sqlite::adapters::sibling::command_ability(signed.key()).ok_or_else(denied)?;
+        aifina_store_sqlite::adapters::sibling::command_ability(signed.key()).ok_or_else(denied)?;
     if let Some(p) = s
         .authz
         .evaluate_and_record_trace(ctx, ability, &Default::default(), now)?
@@ -211,7 +211,7 @@ impl CommandBus for LocalWriter<'_> {
                 }
             }
             let write = if catering {
-                store_sqlite::adapters::catering::local_write
+                aifina_store_sqlite::adapters::catering::local_write
             } else {
                 attendance::local_write
             };

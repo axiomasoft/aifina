@@ -10,12 +10,12 @@ use super::intent::{is_review_intent, parse_review_intent, parse_staged_reply};
 use super::rows;
 use crate::engines::bank::storage::{encode, invalid, optional_row};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use kernel::{PaymentId, PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex};
-use ports::RawBankStatementEntry;
+use aifina_core::{PaymentId, PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex};
+use aifina_ports::RawBankStatementEntry;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use tax::ports::TaxStorePort;
-use treasury::{
+use aifina_tax::ports::TaxStorePort;
+use aifina_treasury::{
     statement_import::{
         AccountAttemptResult, AttemptLineSummary, ClientChannel, CoverageStatus, EntryDisposition,
         INTERACTIVE_IMPORT_VERSION, ImportContractPolicy,

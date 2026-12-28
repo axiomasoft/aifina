@@ -1,6 +1,6 @@
 //! Prior-year tax base correction under independently pinned tax-year policies.
 use super::{five_date_vector::anniversary, invalid};
-use kernel::{
+use aifina_core::{
     BusinessDate, Money, ProblemDetails, RationalRate, RoundingMode, apply_rational_rate,
 };
 

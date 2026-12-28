@@ -4,8 +4,8 @@ use crate::planner::{
     expand_bifurcate_rollup::{AccountKind as NormalSide, Balance, SettlementGrain, split},
     semantic_query_v2::AccountingLayer,
 };
-use kernel::{AccountId, DateRange, Money, PartyId, PrefixedUlid};
-use ledger::domain::coa::{AccountKind, LegSide};
+use aifina_core::{AccountId, DateRange, Money, PartyId, PrefixedUlid};
+use aifina_ledger::domain::coa::{AccountKind, LegSide};
 use std::collections::BTreeMap;
 
 /// A row in one unit. Negative normal-side saldos retain the planner's warning.
@@ -280,7 +280,7 @@ pub(super) fn scoped_osv(
 mod tests {
     use super::*;
     use crate::reports::tests::line;
-    use kernel::{BusinessDate, CurrencyCode, QtyMicro};
+    use aifina_core::{BusinessDate, CurrencyCode, QtyMicro};
 
     #[test]
     fn opening_and_storno_net_only_within_the_selected_grain()

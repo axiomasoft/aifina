@@ -1,9 +1,9 @@
 //! Evidence on an upgraded, encrypted native database with a persistent session vault.
 #![forbid(unsafe_code)]
-use client_bridge::api::*;
-use kernel::{OrgId, PrefixedUlid, canonicalize_jcs_string};
+use aifina_client_bridge::api::*;
+use aifina_core::{OrgId, PrefixedUlid, canonicalize_jcs_string};
 use serde_json::Value;
-use store_sqlite::rusqlite::Connection;
+use aifina_store_sqlite::rusqlite::Connection;
 
 #[path = "../../api/tests/support/agent_evidence.rs"]
 mod evidence;
@@ -65,7 +65,7 @@ async fn upgrade(core: &Core, org: &str) -> Check<Vec<String>> {
     }
     history(db, org)?;
     for _ in 0..2 {
-        store_sqlite::adapters::apply_data_plane_migrations(db)?;
+        aifina_store_sqlite::adapters::apply_data_plane_migrations(db)?;
         assert_eq!(schema(db)?, fresh);
         history(db, org)?;
         let n:i64=db.query_row("SELECT count(*) FROM agt_events WHERE org_id=?1 AND confirmation_id IS NULL AND hitl_decision IS NULL",[org],|r|r.get(0))?;

@@ -1,10 +1,10 @@
 //! SQLite 3.54+ `STRICT` adapter for 3-phase online `Promote to Code Module` (`cst_* -> plg_*`).
 
-use kernel::{ProblemDetails, canonicalize_jcs_string};
+use aifina_core::{ProblemDetails, canonicalize_jcs_string};
 use rusqlite::{Connection, params};
-use schema_gen::promote_ddl::{CompiledPromoteDdl, ZeroDowntimeSqlLint, validate_plg_table_name};
+use aifina_schema_gen::promote_ddl::{CompiledPromoteDdl, ZeroDowntimeSqlLint, validate_plg_table_name};
 use serde_json::Value;
-use studio::{
+use aifina_studio::{
     application::custom_report_compiler::{CustomReport, ReportStorageRoute},
     promote::{
         BACKFILL_MAX_BATCH_ROWS, CutoverSnapshot, PromoteStoragePort, PromotedRowPayload,

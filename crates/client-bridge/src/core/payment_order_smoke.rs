@@ -1,9 +1,9 @@
 use super::journal_host::{envelope, initialize};
 use crate::api::dispatch_command;
-use kernel::PaymentId;
+use aifina_core::PaymentId;
 use serde_json::json;
-use testkit::document_scenario::Call;
-use treasury::adapters::bank::DRAFT;
+use aifina_testkit::document_scenario::Call;
+use aifina_treasury::adapters::bank::DRAFT;
 
 #[tokio::test]
 async fn payment_order_smoke_native_push_requires_hardware_factor_before_queue()

@@ -1,15 +1,15 @@
 //! Bound stock register SQL on the caller's SQLite or PostgreSQL transaction.
 use super::metadata::invalid;
-use kernel::{
+use aifina_core::{
     AccountId, CurrencyCode, Money, OrgId, PrefixedUlid, ProblemDetails, QtyMicro, StockId,
     TenantCtx,
 };
 use std::{collections::BTreeMap, fmt::Display, str::FromStr};
-use stock::{
+use aifina_stock::{
     Balance, Custody, LockedItem, Lot, Method, Origin, Pool, Position, Posting, PostingPlan,
     Receipt,
 };
-use tax::ports::{Param, TaxStorePort};
+use aifina_tax::ports::{Param, TaxStorePort};
 
 type Row = BTreeMap<String, String>;
 
@@ -180,7 +180,7 @@ async fn insert_lot(tx: &mut impl TaxStorePort, lot: &Lot) -> Result<(), Problem
 }
 
 pub(super) fn new_id(prefix: &'static str) -> Result<PrefixedUlid, ProblemDetails> {
-    PrefixedUlid::generate(prefix).map_err(tax::adapters::storage::failure)
+    PrefixedUlid::generate(prefix).map_err(aifina_tax::adapters::storage::failure)
 }
 
 /// Persist the physical and valued records in FK order inside the locked transaction.

@@ -1,10 +1,10 @@
 //! Shared independent oracles for the two persisted command hosts.
 use super::{Test, seed::*};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use kernel::{OrgId, PaymentId};
+use aifina_core::{OrgId, PaymentId};
 use serde_json::{Value, json};
-use store_sqlite::engines::bank::acquiring::RECONCILE;
-use testkit::document_scenario::Call;
+use aifina_store_sqlite::engines::bank::acquiring::RECONCILE;
+use aifina_testkit::document_scenario::Call;
 #[path = "../../../xml-xsd/tests/support/register.rs"]
 mod register;
 use register::{HEADER, ROW};

@@ -23,13 +23,13 @@ pub mod tochka;
 pub mod vtb_cbr_fapi;
 pub mod webhook_verifier;
 
-use kernel::{BusinessDate, JcsError, Money, PaymentId, canonicalize_jcs_bytes};
-use ports::{
+use aifina_core::{BusinessDate, JcsError, Money, PaymentId, canonicalize_jcs_bytes};
+use aifina_ports::{
     BankStatementEntryStatus, RawBankStatementEntry, SbpDynamicQrTicket, ValidatedPaymentOrder58n,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use treasury::{BankConnectorRouter, payments::draft_only_enforcer::DraftStatus};
+use aifina_treasury::{BankConnectorRouter, payments::draft_only_enforcer::DraftStatus};
 
 /// Bank profile selected from an opaque connection code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

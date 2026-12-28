@@ -5,7 +5,7 @@ use super::dispatch_dto::RuVatDispatchPort;
 use super::settlement_pins::VatSettlementPort;
 use super::sql_repo::{Args, SqlRuVatRepo, VatSqlDriver};
 use crate::engines::ports::{RuVatAdvanceLedgerKind, RuVatBookLineRate, RuVatRepository};
-use kernel::{CurrencyCode, DocumentId, PartyId, PrefixedUlid, ProblemDetails, TaxId};
+use aifina_core::{CurrencyCode, DocumentId, PartyId, PrefixedUlid, ProblemDetails, TaxId};
 
 fn mismatch(detail: &str) -> ProblemDetails {
     err_pd(409, "aifina.tax.settlement_allocation_mismatch", detail)

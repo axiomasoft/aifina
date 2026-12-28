@@ -1,5 +1,5 @@
 use super::*;
-use api::{WireSignatureInput, build_router};
+use aifina_api::{WireSignatureInput, build_router};
 use axum::{
     body::{Body, to_bytes},
     http::Request,

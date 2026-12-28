@@ -13,8 +13,8 @@ pub use bundle::export_pii_vault_bundle;
 pub use bundle::import_pii_vault_bundle_and_reapply;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-use kernel::canonicalize_jcs_bytes;
-use ports::{ExternalRetentionKeyringPort, SubjectKeySlotRef};
+use aifina_core::canonicalize_jcs_bytes;
+use aifina_ports::{ExternalRetentionKeyringPort, SubjectKeySlotRef};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 

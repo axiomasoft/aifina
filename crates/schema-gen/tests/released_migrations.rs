@@ -29,10 +29,10 @@ fn reproduce_and_verify_every_published_migration() -> Result<(), Box<dyn std::e
             "crates/aifina-store-{dialect}/sql/treasury/bank.sql"
         ));
         for file in [
-            schema_gen::ru_usn_tables::MIGRATION,
-            schema_gen::ru_regimes_tables::MIGRATION,
-            schema_gen::regcloud_tables::MIGRATION,
-            schema_gen::ru_tks_tables::MIGRATION,
+            aifina_schema_gen::ru_usn_tables::MIGRATION,
+            aifina_schema_gen::ru_regimes_tables::MIGRATION,
+            aifina_schema_gen::regcloud_tables::MIGRATION,
+            aifina_schema_gen::ru_tks_tables::MIGRATION,
         ] {
             paths.push(format!("migrations/{dialect}/{file}"));
         }
@@ -62,7 +62,7 @@ fn drift_prevents_overwrite_and_partial_recovery() -> Result<(), Box<dyn std::er
     let sandbox = tempfile::tempdir()?;
     let root = sandbox.path();
     fs::write(root.join("Cargo.toml"), "[workspace]\n")?;
-    let release = schema_gen::emit_all_migrations(root)?;
+    let release = aifina_schema_gen::emit_all_migrations(root)?;
     assert_eq!(release.table_count, 388);
     let bank = root.join("crates/store-sqlite/sql/treasury/bank.sql");
     let original = fs::read(&bank)?;

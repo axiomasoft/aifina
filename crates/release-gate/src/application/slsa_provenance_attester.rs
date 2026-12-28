@@ -1,12 +1,12 @@
 //! `in-toto Statement v1` + `SLSA Provenance v1.0` RFC 8785 JCS attestation (`PureEdDSA Ed25519`)
-//! and 4-role TUF release index validation via `launcher::tuf_aup_bundle_verifier`.
+//! and 4-role TUF release index validation via `aifina_launcher::tuf_aup_bundle_verifier`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-use kernel::{canonicalize_jcs_bytes, canonicalize_jcs_string, scan_json_strict};
-use launcher::tuf_aup_bundle_verifier::{
+use aifina_core::{canonicalize_jcs_bytes, canonicalize_jcs_string, scan_json_strict};
+use aifina_launcher::tuf_aup_bundle_verifier::{
     MAX_ONLINE_TIMESTAMP_TTL_SECS, MIN_ROOT_SIGNATURE_THRESHOLD, audit_archive_paths_no_zip_slip,
     validate_tuf_root_policy,
 };
@@ -255,7 +255,7 @@ pub fn build_tuf_root_document(
     serde_json::from_value(doc).map_err(ev)
 }
 
-/// Validates a 4-role TUF release index using `launcher::tuf_aup_bundle_verifier`.
+/// Validates a 4-role TUF release index using `aifina_launcher::tuf_aup_bundle_verifier`.
 pub fn validate_release_tuf_index(
     root: &Root,
     index: &TufReleaseIndex,

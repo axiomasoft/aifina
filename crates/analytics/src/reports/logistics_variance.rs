@@ -1,5 +1,5 @@
 //! Exact rational, AI-free logistics expense variance evaluation and reconciliation.
-use kernel::{BusinessDate, CurrencyCode, OrgId, ProblemDetails, WireMoney};
+use aifina_core::{BusinessDate, CurrencyCode, OrgId, ProblemDetails, WireMoney};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 

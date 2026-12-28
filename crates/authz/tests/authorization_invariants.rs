@@ -10,15 +10,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use authz::{
+use aifina_authz::{
     AdaptiveSodEngine, AiForbiddenCommitGuard, ApprovalDecision, ApprovalStatus,
     BoundaryFreePayloadValidator, EXTERNAL_AUDITOR_MAX_GRANT_SECS, ExecutionPhase,
     InMemorySodAuditSink, JournalLineRow, MandatorySecurityRewriter, PayrollPostingBucket,
     PersonaId, PersonaRoleRegistry, SensitivityLevel, SodExecutionContext, SodGovernanceMode,
     TrustedMfaEvidence, UserRoleAssignment, ZeroTtlSnapshotCache,
 };
-use kernel::{ActorId, ActorKind, CurrencyCode, Money, OrgId, SessionId};
-use ports::HumanActorProof;
+use aifina_core::{ActorId, ActorKind, CurrencyCode, Money, OrgId, SessionId};
+use aifina_ports::HumanActorProof;
 use serde_json::Value;
 
 #[test]
@@ -87,7 +87,7 @@ fn dual_control_final_execution_verifies_decision_digest_epochs_and_one_time_use
         None,
     )?;
     assert_ne!(apr.approval_id, apr_rej.approval_id);
-    assert!(kernel::PrefixedUlid::parse_with_prefix("apr", &apr.approval_id).is_ok());
+    assert!(aifina_core::PrefixedUlid::parse_with_prefix("apr", &apr.approval_id).is_ok());
     engine
         .approvals
         .decide(

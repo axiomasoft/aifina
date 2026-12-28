@@ -1,6 +1,6 @@
 //! Contracts for exercising signed accounting against both storage engines.
-use kernel::{CommandReceiptId, TenantCtx, jcs_sha256_hex};
-use ports::{CommandBus, CommandEnvelope};
+use aifina_core::{CommandReceiptId, TenantCtx, jcs_sha256_hex};
+use aifina_ports::{CommandBus, CommandEnvelope};
 use serde_json::Value;
 
 pub mod facts;

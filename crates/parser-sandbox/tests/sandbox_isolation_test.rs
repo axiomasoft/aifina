@@ -20,7 +20,7 @@ use std::ffi::OsString;
 use std::io::{Cursor, Write};
 use std::path::PathBuf;
 
-use parser_sandbox::{
+use aifina_parser_sandbox::{
     IPC_MAGIC, IPC_VERSION, MACOS_SEATBELT_PROFILE, MAX_IPC_FRAME_BYTES, MAX_IPC_HEADER_BYTES,
     PROCESS_CREATION_CHILD_PROCESS_RESTRICTED,
     PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON,
@@ -30,7 +30,7 @@ use parser_sandbox::{
     build_windows_worker_cmdline_with_schema_dir, filter_seatbelt_stderr, read_frame,
     windows_contract_for_quota, write_frame,
 };
-use ports::{
+use aifina_ports::{
     SandboxQuota, TabularInputFormat, TabularParserPort, XsdValidationReport, XsdValidator,
 };
 use zip::write::{SimpleFileOptions, ZipWriter};
@@ -195,12 +195,12 @@ fn desktop_worker_uses_the_configured_schema_directory() -> Result<(), String> {
         "--rlimit-cpu-secs".to_owned(),
         "9".to_owned(),
     ];
-    let (limits, parsed_dir) = parser_sandbox::worker::parse_worker_cli_args(&parsed_args);
+    let (limits, parsed_dir) = aifina_parser_sandbox::worker::parse_worker_cli_args(&parsed_args);
     assert_eq!(limits.rlimit_cpu_secs, 9);
     assert_eq!(parsed_dir, PathBuf::from("/custom/xsd"));
-    assert!(parser_sandbox::worker::resolve_schema_file(custom_dir, "../etc/passwd").is_err());
-    assert!(parser_sandbox::worker::resolve_schema_file(custom_dir, "a/b").is_err());
-    assert!(parser_sandbox::worker::resolve_schema_file(custom_dir, r"a\b").is_err());
+    assert!(aifina_parser_sandbox::worker::resolve_schema_file(custom_dir, "../etc/passwd").is_err());
+    assert!(aifina_parser_sandbox::worker::resolve_schema_file(custom_dir, "a/b").is_err());
+    assert!(aifina_parser_sandbox::worker::resolve_schema_file(custom_dir, r"a\b").is_err());
 
     // 4. Live worker binary reads named XSD from `--schema-dir <temp_dir>` (non-`/schemas` path!).
     let xsd_dir = std::env::temp_dir().join(format!("aifina-r3-m4-xsd-{}", std::process::id()));
@@ -285,7 +285,7 @@ fn ordinary_filesystem_cgroup_directory_is_rejected_without_creating_files() -> 
         .map_err(|e| e.to_string())?;
 
     // 1. `resolve_cgroup_leaf_base` MUST reject non-cgroup2fs via `statfs(CGROUP2_SUPER_MAGIC)`.
-    let resolve_err = parser_sandbox::bwrap_runner::resolve_cgroup_leaf_base(Some(&spoof_dir))
+    let resolve_err = aifina_parser_sandbox::bwrap_runner::resolve_cgroup_leaf_base(Some(&spoof_dir))
         .err()
         .ok_or_else(|| "spoofed ordinary filesystem cgroup dir must be rejected".to_owned())?;
     assert!(
@@ -294,7 +294,7 @@ fn ordinary_filesystem_cgroup_directory_is_rejected_without_creating_files() -> 
     );
 
     // 2. `attach_leaf_cgroup_in_base` MUST also reject and MUST NOT create any leaf or control files.
-    let attach_err = parser_sandbox::bwrap_runner::attach_leaf_cgroup_in_base(
+    let attach_err = aifina_parser_sandbox::bwrap_runner::attach_leaf_cgroup_in_base(
         &spoof_dir,
         std::process::id(),
         64 * 1024 * 1024,

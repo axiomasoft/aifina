@@ -5,8 +5,8 @@
 //! across transaction execution and released automatically on completion, error, or cancel.
 
 use axum::http::HeaderMap;
-use kernel::ProblemDetails;
-use store_pg::{
+use aifina_core::ProblemDetails;
+use aifina_store_pg::{
     HARD_MAX_CONCURRENT_OLTP_PER_ORG, HARD_MAX_WAIT_MS_PER_ORG, PerOrgTokenBucket, PodTierKind,
 };
 use tokio::sync::OwnedSemaphorePermit;

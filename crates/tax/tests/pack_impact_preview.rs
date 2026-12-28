@@ -3,23 +3,23 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, ready};
 
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, OrgId, PrefixedUlid, ProblemDetails,
     RationalRate, RoundingMode, SessionId, TaxId, TenantCtx, TenantId, apply_rational_rate,
 };
-use ports::sql::{DualDbSqlTx, SqlParam, SqlRow};
+use aifina_ports::sql::{DualDbSqlTx, SqlParam, SqlRow};
 use semver::Version;
-use tax::adapters::dispatch::{authorize, authorize_preview, command_ability, query};
-use tax::adapters::pack_impact::preview_pack_impact;
-use tax::domain::pack_impact::{
+use aifina_tax::adapters::dispatch::{authorize, authorize_preview, command_ability, query};
+use aifina_tax::adapters::pack_impact::preview_pack_impact;
+use aifina_tax::domain::pack_impact::{
     ApplicabilityVerdict, PackImpactRequest, RuleIntervalSpec, UpdateEntitlement, split_interval,
 };
-use tax::domain::pack_pinning::{
+use aifina_tax::domain::pack_pinning::{
     PackPinRecord, PackPinResolver, PeriodPinStatus, PinResolutionError, PinResolutionRequest,
     ReplayPolicy, RetroactivePatchAudit,
 };
-use tax::domain::return_inputs::{AppliedRuleRef, select_effective_rule};
-use tax::ports::{Param, TaxStorePort};
+use aifina_tax::domain::return_inputs::{AppliedRuleRef, select_effective_rule};
+use aifina_tax::ports::{Param, TaxStorePort};
 
 type Row = BTreeMap<String, String>;
 

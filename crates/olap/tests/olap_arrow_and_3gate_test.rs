@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use arrow::array::{Array, Decimal128Array, Float64Array, Int64Array, RecordBatch, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
-use olap::{
+use aifina_olap::{
     AIFINA_RS_ERR_OLAP_QUERY_FAILED, ArrowRollupPlan, InputLimits, MAX_DECIMAL128_38,
     MONETARY_DECIMAL_PRECISION, MONETARY_DECIMAL_SCALE, OlapError, execute_olap_query,
     read_arrow_ipc_stream, read_parquet_bytes, read_parquet_bytes_with_limits, read_parquet_file,

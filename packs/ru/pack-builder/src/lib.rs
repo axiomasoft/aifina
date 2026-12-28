@@ -8,8 +8,8 @@
 /// Candidate generation for the external RU publisher.
 pub mod release_candidate;
 
-use kernel::ProblemDetails;
-use tax::domain::pack::Archive;
+use aifina_core::ProblemDetails;
+use aifina_tax::domain::pack::Archive;
 
 /// Trusted Ed25519 publisher verifying key hex for `packs/ru/atcp/manifest.jcs.sig`.
 pub const RU_PACK_PUBLISHER_PUBKEY_HEX: &str =

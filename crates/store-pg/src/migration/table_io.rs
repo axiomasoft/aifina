@@ -95,7 +95,7 @@ pub(super) fn portable_row(
     mut value: Value,
     sqlite_text: bool,
 ) -> Result<Value, PgStoreError> {
-    store_sqlite::migration_cdc::canonical_json_columns(table, &mut value, sqlite_text)
+    aifina_store_sqlite::migration_cdc::canonical_json_columns(table, &mut value, sqlite_text)
         .map_err(PgStoreError::Backend)?;
     Ok(stringify_row_numbers(value))
 }
@@ -320,7 +320,7 @@ pub async fn delete_pg_row(
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use schema_gen::{baseline_table_specs, compile_all_sqlite_migration};
+    use aifina_schema_gen::{baseline_table_specs, compile_all_sqlite_migration};
 
     use super::{MIGRATION_TABLE_DAG, PgStoreError, b_opt, b_req, table_meta};
     use serde_json::{Value, json};
@@ -359,7 +359,7 @@ mod tests {
             "duplicate migration table"
         );
         for spec in baseline_table_specs() {
-            if spec.dialect_scope == schema_gen::DialectScope::DualDb
+            if spec.dialect_scope == aifina_schema_gen::DialectScope::DualDb
                 && !spec.rls.tenant_account_scoped
                 && (spec.rls.tenant_scoped || spec.rls.shared_nullable_org)
             {

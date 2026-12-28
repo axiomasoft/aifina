@@ -1,6 +1,6 @@
 use super::*;
-use store_sqlite::adapters::finbridge::fixtures::{Case, Database, Result, matrix};
-use testkit::finbridge::{AccountingSetup, SettlementSetup};
+use aifina_store_sqlite::adapters::finbridge::fixtures::{Case, Database, Result, matrix};
+use aifina_testkit::finbridge::{AccountingSetup, SettlementSetup};
 #[tokio::test]
 async fn signed_bus_accounting_matrix_osno() -> Result<()> {
     for case in matrix::OSNO_CASES {

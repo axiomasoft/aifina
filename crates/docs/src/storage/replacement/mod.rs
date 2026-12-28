@@ -15,13 +15,13 @@ use super::{
     field, integer, visible,
 };
 use crate::invalid;
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, JournalEntryId, Money, OrgId, PrefixedUlid,
     ProblemDetails, TenantCtx,
 };
 use serde_json::Value;
 use std::collections::BTreeSet;
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 
 /// Command key for completing an interrupted receipt replacement with a separate idempotency key.
 pub const COMPLETE_REPLACEMENT: &str = "docs.complete_receipt_replacement";
@@ -395,7 +395,7 @@ pub(super) async fn is_register_open(
 }
 
 pub(super) fn is_human_write_authorized(ctx: &TenantCtx) -> bool {
-    ctx.actor_kind == kernel::ActorKind::Human
+    ctx.actor_kind == aifina_core::ActorKind::Human
         && (ctx.active_role_id == "standalone_owner"
-            || tax::adapters::dispatch::authorize(ctx, Some("doc.primary.post"), false).is_ok())
+            || aifina_tax::adapters::dispatch::authorize(ctx, Some("doc.primary.post"), false).is_ok())
 }

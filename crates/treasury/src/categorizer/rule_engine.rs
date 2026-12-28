@@ -1,6 +1,6 @@
 //! First-match categorization over trusted structured facts and pack-resolved account codes.
-use kernel::{BusinessDate, Money, ProblemDetails};
-use ledger::{
+use aifina_core::{BusinessDate, Money, ProblemDetails};
+use aifina_ledger::{
     application::{
         settlement_allocation_engine::SettlementAllocationEngine,
         settlement_commands::{PostSettlementPaymentCommand, SettlementReceipt},
@@ -8,7 +8,7 @@ use ledger::{
     domain::settlement::SettlementSide,
     ports::{fx::FxValuationRepository, settlement::AdvanceVatCoordinatorPort},
 };
-use ports::{BankStatementEntryStatus, RawBankStatementEntry};
+use aifina_ports::{BankStatementEntryStatus, RawBankStatementEntry};
 
 /// Facts resolved from account ownership, approved contracts and the active chart.
 #[derive(Default)]

@@ -7,25 +7,25 @@
 //! - Atomic persistence of `fin_late_doc_date_decision` + `cmd_receipt` in one transaction with
 //!   **zero** journal entries or posting groups emitted before separate confirmation.
 //! - Real `LateDocumentDecisionRepository` implementation over `SqlitePeriodRoutingRepo`,
-//!   delegating to `ledger::application::periods::late_posting_by_decision`.
+//!   delegating to `aifina_ledger::application::periods::late_posting_by_decision`.
 //! - Safe rollback gate (`LateDecisionIntakeGate::Closed`) keeping reads available while refusing
 //!   new `D1` decisions and new postings with `503`.
 
 use futures_util::FutureExt;
-use kernel::{BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex};
-use ledger::application::periods::late_posting_by_decision::{
+use aifina_core::{BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex};
+use aifina_ledger::application::periods::late_posting_by_decision::{
     LateDocumentPostingOutcome, PostLateDocumentByDecisionCommand,
     post_late_document_with_decision, read_late_posting_by_external_part,
 };
-use ledger::domain::coa::BookScope;
-use ledger::domain::periods::late_date_decision::{
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::periods::late_date_decision::{
     LateDateDecisionOutcome, LateDateDecisionPermissions, LateDateDecisionRefusal,
     LateDateResolution, LateDocumentDateDecisionCommand, LateDocumentDateDecisionReceipt,
     evaluate_date_decision,
 };
-use ledger::domain::periods::late_posting_receipt::LateDocumentPostingByDecisionReceipt;
-use ledger::domain::settlement::PeriodLockState;
-use ledger::ports::periods::{LateDocumentDecisionRepository, PinnedPolicyRepository};
+use aifina_ledger::domain::periods::late_posting_receipt::LateDocumentPostingByDecisionReceipt;
+use aifina_ledger::domain::settlement::PeriodLockState;
+use aifina_ledger::ports::periods::{LateDocumentDecisionRepository, PinnedPolicyRepository};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::db_err;
@@ -636,7 +636,7 @@ pub fn read_late_posting_by_intent_key(
 }
 
 /// Restores a posted late-document link by `(org_id, book_code, external_part_key)` within
-/// current rights via `ledger::application::periods::late_posting_by_decision`.
+/// current rights via `aifina_ledger::application::periods::late_posting_by_decision`.
 pub fn read_late_posting_link_by_external_part(
     conn: &Connection,
     ctx: &TenantCtx,

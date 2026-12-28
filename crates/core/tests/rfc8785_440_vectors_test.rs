@@ -9,7 +9,7 @@
 
 use std::path::PathBuf;
 
-use kernel::{
+use aifina_core::{
     BusinessDate, CANONICAL_PROBLEM_CODES, CurrencyCode, DateRange, IJSON_MAX_SAFE_INT,
     IJSON_MIN_SAFE_INT, MAX_GL_MINOR, Money, OrgId, PrefixedUlid, ProblemDetails, QtyMicro,
     QtyScaled11, RationalRate, RingBuffer, RingBufferResume, RoundingMode, apply_rational_rate,

@@ -131,8 +131,8 @@ fn passed(cmd: &mut Command, cases: &[&str]) -> Check {
 #[rustfmt::skip]
 const SUITES: &[(&str, &str, &[&str])] = &[
     // J1. Native encrypted journal, migration gates, suspense and N-1 recovery.
-    ("client-bridge", "journal_sqlite_restart", &["journal_survives_encrypted_native_restart"]),
-    ("client-bridge", "opening_native_restart", &["encrypted_cutover"]),
+    ("aifina-client-bridge", "journal_sqlite_restart", &["journal_survives_encrypted_native_restart"]),
+    ("aifina-client-bridge", "opening_native_restart", &["encrypted_cutover"]),
     ("migration", "mig_3gate_recon_test", &["mig_3gate_recon_catches_000_bal_000_unm_and_41_01_lot_and_emits_arrow_ipc"]),
     ("launcher", "slot_ab_autoupdate_and_rollback", &["release_migration::signed_trial_restores_vacuum_after_schema_upgrade"]),
     ("api", "opening_restart", &["postgres_cutover"]),
@@ -152,7 +152,7 @@ const SUITES: &[(&str, &str, &[&str])] = &[
     ("store-pg", "ai_budget_and_chat_rls", &["budget_and_chat_isolation"]),
     ("api","approval_restart",&["approval_history_and_signed_posting"]),
     // J5. Tourism, durable sender restart and revocation on both engines.
-    ("cli", "vibe_sdk_tourism_checkpoint_c", &["signed_release", "voucher_posting"]),
+    ("aifina-cli", "vibe_sdk_tourism_checkpoint_c", &["signed_release", "voucher_posting"]),
     ("api", "reghub_pubhub_install_and_revoke", &["sqlite_restart", "postgres_restart", "restored_revocation_keeps_the_epoch_fence"]),
 ];
 
@@ -171,7 +171,7 @@ fn production_suites() -> Check {
         let mut cmd = cargo();
         cmd.args(["test", "--locked", "-p"])
             .arg(format!("aifina-{package}"));
-        if package == "client-bridge" {
+        if package == "aifina-client-bridge" {
             cmd.args(["--features", "test-hooks"]);
         }
         cmd.args([
@@ -195,16 +195,16 @@ fn production_suites() -> Check {
 fn library_suites() -> Check {
     for (package, case) in [
         (
-            "client-bridge",
+            "aifina-client-bridge",
             "core::statement_smoke::statement_smoke_native_camt_and_draft_replay",
         ),
-        ("licensing", "product_vectors::signed_issuer_products"),
+        ("aifina-licensing", "product_vectors::signed_issuer_products"),
         (
-            "store-sqlite",
+            "aifina-store-sqlite",
             "licensing::credits::tests::credits_year_boundary_and_debt",
         ),
         (
-            "store-sqlite",
+            "aifina-store-sqlite",
             "licensing::draft_outbox_repo::tests::soft_eviction_drafts_survive_reopen_and_replay_once",
         ),
     ] {
@@ -225,11 +225,11 @@ fn rust_journeys_and_physical_recovery() -> Check {
         "build",
         "--locked",
         "-p",
-        "server",
+        "aifina-server",
         "-p",
-        "cli",
+        "aifina-cli",
         "-p",
-        "parser-worker",
+        "aifina-parser-worker",
     ]))?;
     production_suites()?;
     library_suites()
@@ -255,7 +255,7 @@ async fn tourism_delivery_and_revoke() -> Check {
     run(cargo()
         .current_dir(&pubhub)
         .args(["build", "--locked", "-p", "pubhub"]))?;
-    run(cargo().args(["build", "--locked", "-p", "cli"]))?;
+    run(cargo().args(["build", "--locked", "-p", "aifina-cli"]))?;
     let exe = std::env::current_exe()?;
     let bin = exe
         .parent()
@@ -275,7 +275,7 @@ async fn tourism_delivery_and_revoke() -> Check {
 
 #[test]
 fn native_onboarding_and_chat() -> Check {
-    run(cargo().args(["build", "--locked", "-p", "client-bridge"]))?;
+    run(cargo().args(["build", "--locked", "-p", "aifina-client-bridge"]))?;
     let exe = std::env::current_exe()?;
     let bin = exe
         .parent()

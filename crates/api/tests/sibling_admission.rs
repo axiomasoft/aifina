@@ -4,25 +4,25 @@ mod launch;
 #[path = "support/sibling_host.rs"]
 mod sibling_host;
 
-use api::{ApiState, DelegatedReadGrant, build_router};
-use authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_api::{ApiState, DelegatedReadGrant, build_router};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use axum::{
     Router,
     body::{Body, to_bytes},
     http::Request,
 };
-use bridges::sibling::{
+use aifina_bridges::sibling::{
     DELEGATED_READ_PROFILE_V1, Placement, SiblingAdmission, body_sha256_hex,
     saga::{Plan, Step},
     verify,
 };
 use ed25519_dalek::SigningKey;
-use kernel::{CommandReceiptId, OrgId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
+use aifina_core::{CommandReceiptId, OrgId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
 use launch::{claims, sign};
-use ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
+use aifina_ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
-use store_sqlite::standalone_db_opener::SqliteLifecycleHost;
+use aifina_store_sqlite::standalone_db_opener::SqliteLifecycleHost;
 use tower::ServiceExt;
 
 type Error = Box<dyn std::error::Error>;
@@ -311,7 +311,7 @@ async fn missing_duplicate_and_stale_principals_never_dispatch() -> Result<(), E
         })
         .await?;
         if case == "staff" {
-            assert_eq!(f.state.bump_staff_epoch(&kernel::ActorId::parse(USER)?), 2);
+            assert_eq!(f.state.bump_staff_epoch(&aifina_core::ActorId::parse(USER)?), 2);
         }
         for route in [Current, Invoices, Mcp, Write] {
             let c = claims(&format!("{case}-{route:?}"), NOW);
@@ -478,7 +478,7 @@ async fn f1_delegated_read_verifies_binding_grant_both_policies_and_rollback() -
 {
     let f = Fixture::new(|_| {}).await?;
     let org = OrgId::parse(ORG)?;
-    let actor = kernel::ActorId::parse(USER)?;
+    let actor = aifina_core::ActorId::parse(USER)?;
     f.state.set_policy_epoch(&org, 7);
     let account_id = "01963a80-7c10-7000-8000-112233445566";
     let company_id = "01963a80-7c10-7000-8000-aabbccddeeff";

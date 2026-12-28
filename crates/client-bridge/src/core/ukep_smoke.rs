@@ -1,19 +1,19 @@
 //! Exercise the real native command bus, custody, and semantic query using fixed SKZI receipts.
 use super::journal_host;
 use crate::adapters::NativeSemanticQuery;
-use authz::TrustedMfaEvidence;
-use crypto_gost::streebog_256;
+use aifina_authz::TrustedMfaEvidence;
+use aifina_crypto_gost::streebog_256;
 use ed25519_dalek::SigningKey;
-use kernel::{
+use aifina_core::{
     CommandReceiptId, DocumentId, OrgId, PrefixedUlid, ProblemDetails, canonicalize_jcs_bytes,
 };
-use ports::*;
+use aifina_ports::*;
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
     atomic::{AtomicU8, Ordering},
 };
-use store_sqlite::engines::ukep::*;
+use aifina_store_sqlite::engines::ukep::*;
 
 const PAYLOAD: &[u8] = b"\xcf\xee\xe4\xef\xe8\xf1\xfc\r\n";
 const MANDATE_XML:&[u8]=r#"<Доверенность ВерсФорм="003"><СвДов НомДовер="mandate" ДатаВыдДовер="2026-01-01" СрокДейст="2026-12-31"/><СвДоверит ИННЮЛ="7700000001"/><СвУпПред ИННФЛ="770000000012" СНИЛС="sample" ДатаРожд="1970-01-01" ФИО="sample"/><МашПолн КодПолн="DOC" НаимПолн="Document"/></Доверенность>"#.as_bytes();
@@ -163,7 +163,7 @@ async fn ukep_custody_challenge_staging_and_incoming_receipt()
     db.execute("INSERT INTO core_organization(id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES (?1,1,'Local','RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{}') ON CONFLICT(id) DO NOTHING",[org.as_str()])?;
     db.execute("INSERT INTO hr_pii_vault(org_id,id,subject_id,snils_hmac_sha256_hex,statutory_archive_ciphertext,updated_at) VALUES(?1,?2,?2,?3,X'01',1)",(org.as_str(),vault.as_str(),"aa".repeat(32)))?;
     db.execute("INSERT INTO doc_edo_envelope(org_id,id,operator_code,box_id,counterparty_participant_id,message_id,entity_id) VALUES(?1,?2,'DIADOC','box','party','message','entity')",(org.as_str(),env.as_str()))?;
-    db.execute("INSERT INTO doc_edo_artifact(org_id,id,edo_state,custody_refs_jcs) VALUES(?1,?2,'IN_RECEIVED_RAW',?3)",(org.as_str(),env.as_str(),kernel::canonicalize_jcs_string(&refs)?))?;
+    db.execute("INSERT INTO doc_edo_artifact(org_id,id,edo_state,custody_refs_jcs) VALUES(?1,?2,'IN_RECEIVED_RAW',?3)",(org.as_str(),env.as_str(),aifina_core::canonicalize_jcs_string(&refs)?))?;
     tx.commit()?;
     let query = NativeSemanticQuery(engine.host.clone());
     let now = jiff::Timestamp::now().as_second();

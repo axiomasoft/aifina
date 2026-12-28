@@ -1,9 +1,9 @@
 //! Tenant-scoped changelog validation, envelope preservation, and paged delta pull
-//! wrapping `axioma_store_pg::sync::pull_tenant_deltas`.
+//! wrapping `erp_sdk_store_pg::sync::pull_tenant_deltas`.
 
 use std::collections::BTreeMap;
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgConnection;

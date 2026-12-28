@@ -1,10 +1,10 @@
 //! Persist a verified import under the native writer reservation.
 use crate::standalone_db_opener::LocalImmediateTx;
 use futures_util::FutureExt;
-use kernel::{ProblemDetails, TenantCtx};
-use migration::ingest::staging::{self, Prepared};
-use ports::ExternalRetentionKeyringPort;
-use tax::adapters::storage::failure;
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_migration::ingest::staging::{self, Prepared};
+use aifina_ports::ExternalRetentionKeyringPort;
+use aifina_tax::adapters::storage::failure;
 
 /// Persist staging rows, encrypted subjects and source references in the caller's transaction.
 pub fn write(

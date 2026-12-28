@@ -9,11 +9,11 @@ mod fixture;
 )]
 #[path = "support/journal_host.rs"]
 mod journal_host;
-use client_bridge::api::*;
+use aifina_client_bridge::api::*;
 use fixture::*;
-use kernel::{OrgId, TenantCtx};
+use aifina_core::{OrgId, TenantCtx};
 use serde_json::json;
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::apply_data_plane_migrations,
     rusqlite::{Connection, ffi, params},
 };

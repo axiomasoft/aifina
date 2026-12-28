@@ -1,7 +1,7 @@
 //! Statement fragments, local dates and catalog precision.
 #![forbid(unsafe_code)]
-use kernel::{BusinessDate, CurrencyCode, DateRange};
-use xml_xsd::{
+use aifina_core::{BusinessDate, CurrencyCode, DateRange};
+use aifina_xml_xsd::{
     XmlXsdError,
     iso20022_camt_pain::{parse_camt, parse_camt_with_balances},
 };

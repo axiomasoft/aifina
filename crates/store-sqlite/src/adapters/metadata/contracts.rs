@@ -1,7 +1,7 @@
 use super::{Repository, db, invalid};
-use kernel::ProblemDetails;
-use parties::domain::contracts::{Contract, Identifier};
-use parties::ports::PartnerTermsRepository;
+use aifina_core::ProblemDetails;
+use aifina_parties::domain::contracts::{Contract, Identifier};
+use aifina_parties::ports::PartnerTermsRepository;
 impl PartnerTermsRepository for Repository<'_> {
     async fn persist_contract(&mut self, c: &Contract) -> Result<(), ProblemDetails> {
         self.conn

@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, OrgId, PrefixedUlid, ProblemDetails, RationalRate, RoundingMode,
     TaxId, WireMoney, jcs_sha256_hex,
 };

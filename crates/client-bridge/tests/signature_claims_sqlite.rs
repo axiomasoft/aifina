@@ -1,14 +1,14 @@
 //! Offline detached evidence across native writer failure, restart and migration.
 #![forbid(unsafe_code)]
-use client_bridge::api::*;
-use kernel::{OrgId, TenantCtx, TenantId};
+use aifina_client_bridge::api::*;
+use aifina_core::{OrgId, TenantCtx, TenantId};
 use std::sync::Arc;
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::apply_data_plane_migrations,
     rusqlite::{self, Connection},
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
 };
-use testkit::signature_claims_scenario::{Res as TestRes, *};
+use aifina_testkit::signature_claims_scenario::{Res as TestRes, *};
 #[path = "support/encrypted_connection.rs"]
 mod encrypted_connection;
 #[expect(unused_macros, reason = "Use typed ports to retain complete receipts")]

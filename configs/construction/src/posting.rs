@@ -8,9 +8,9 @@ use crate::domain::{
         apply_retention_outcome,
     },
 };
-use bridges::construction::M15OperationWire;
-use kernel::{CurrencyCode, Money, PrefixedUlid, ProblemDetails, RationalRate};
-use ledger::domain::{
+use aifina_bridges::construction::M15OperationWire;
+use aifina_core::{CurrencyCode, Money, PrefixedUlid, ProblemDetails, RationalRate};
+use aifina_ledger::domain::{
     coa::BookScope,
     month_close::{
         deferred_tax::{DeferredTaxPlan, Pbu18BalanceService, Pbu18ReconciliationInput},

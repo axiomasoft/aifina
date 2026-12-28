@@ -12,15 +12,15 @@ use axum::{
     response::Response,
     routing::post,
 };
-use bridges::sibling::{
+use aifina_bridges::sibling::{
     deal::invalid,
     saga::{Step, Subject},
 };
-use kernel::{ProblemDetails, TenantCtx};
-use ports::{CommandBus, CommandEnvelope, CommandReceipt};
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::{CommandBus, CommandEnvelope, CommandReceipt};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::scenario::sibling as saga, standalone_db_opener::SqliteLifecycleHost,
 };
 

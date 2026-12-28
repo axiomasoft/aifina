@@ -7,11 +7,11 @@
 //! totals are always partitioned by currency.
 
 use crate::statement_import::{AttemptLineSummary, CoverageStatus, EntryDisposition};
-use kernel::{
+use aifina_core::{
     ActorId, BusinessDate, CurrencyCode, Money, OrgId, PaymentId, PrefixedUlid, ProblemDetails,
     RationalRate, RoundingMode, apply_rational_rate,
 };
-use ports::RawBankStatementEntry;
+use aifina_ports::RawBankStatementEntry;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

@@ -1,10 +1,10 @@
 //! Economic replay and all report, stock, journal and receipt effects share the caller's transaction.
 use super::*;
 use crate::engines::catering::posting::{Allocation, Books, Inventory};
-use bridges::shift_close;
+use aifina_bridges::shift_close;
 use journal::CateringTransaction;
-use kernel::{CurrencyCode, Money, OrgTimeZone};
-use ports::DualDbSqlTx;
+use aifina_core::{CurrencyCode, Money, OrgTimeZone};
+use aifina_ports::DualDbSqlTx;
 use serde::{Deserialize, Serialize};
 
 // Cash and detailed receipt IDs need not occur in slips_jcs, and inventory
@@ -306,7 +306,7 @@ struct Valuation {
     shortage_group: (String, String, String),
 }
 pub(super) fn prepare_stock_valuation<'a>(
-    data: &'a tax::domain::pack::PackData,
+    data: &'a aifina_tax::domain::pack::PackData,
     date: BusinessDate,
     event_kind: &str,
     valuation: &Value,

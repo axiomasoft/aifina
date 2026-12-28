@@ -7,12 +7,12 @@ use crate::outbox::{
     enqueue_outbox_event_on_conn,
 };
 use crate::pool_factory::PgStoreError;
-use docs::adapters::legal_evidence;
-use kernel::{
+use aifina_docs::adapters::legal_evidence;
+use aifina_core::{
     CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
 };
-use ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, OutboxEvent};
-use store_sqlite::adapters::metadata::pre_enrich;
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, OutboxEvent};
+use aifina_store_sqlite::adapters::metadata::pre_enrich;
 mod admission;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -68,8 +68,8 @@ impl CommandBus for PgCommandBus {
             if let Some(receipt) = self.dispatch_special(ctx, &cmd).await? {
                 return Ok(receipt);
             }
-            let migration = if cmd.command_key == migration::ingest::staging::INGEST {
-                migration::ingest::staging::authorize(ctx, false)?;
+            let migration = if cmd.command_key == aifina_migration::ingest::staging::INGEST {
+                aifina_migration::ingest::staging::authorize(ctx, false)?;
                 if current_pg_sandbox_mode() {
                     return Err(ProblemDetails::from_code(
                         "aifina.authz.access_denied",
@@ -80,12 +80,12 @@ impl CommandBus for PgCommandBus {
                 let custody =
                     crate::PgFileCustody::new(self.router.clone(), self.admission.clone());
                 let original = canonicalize_jcs_string(&cmd.payload)
-                    .map_err(tax::adapters::storage::failure)?;
+                    .map_err(aifina_tax::adapters::storage::failure)?;
                 Some(
                     crate::with_pg_custody_context(
                         ctx.clone(),
                         self.pre_admitted_shared,
-                        parser_worker::migration_ingest::prepare(&custody, ctx, &original),
+                        aifina_parser_worker::migration_ingest::prepare(&custody, ctx, &original),
                     )
                     .await?,
                 )
@@ -162,8 +162,8 @@ impl CommandBus for PgCommandBus {
                     now_ms,
                 )
                 .await?;
-            let dispatch_payload = if cmd.command_key == store_sqlite::engines::ocr::INTAKE {
-                use store_sqlite::engines::ocr;
+            let dispatch_payload = if cmd.command_key == aifina_store_sqlite::engines::ocr::INTAKE {
+                use aifina_store_sqlite::engines::ocr;
                 let custody =
                     crate::PgFileCustody::new(self.router.clone(), self.admission.clone());
                 let root = ocr::receipt_root()?;
@@ -173,11 +173,11 @@ impl CommandBus for PgCommandBus {
                     ocr::prepare(&custody, &root, ctx, &payload_jcs),
                 )
                 .await?;
-                serde_json::to_value(facts).map_err(tax::adapters::storage::failure)?
+                serde_json::to_value(facts).map_err(aifina_tax::adapters::storage::failure)?
             } else {
                 dispatch_payload
             };
-            let bfo = if cmd.command_key == store_sqlite::engines::bfo::GENERATE {
+            let bfo = if cmd.command_key == aifina_store_sqlite::engines::bfo::GENERATE {
                 if current_pg_sandbox_mode() {
                     return Err(ProblemDetails::from_code(
                         "aifina.authz.access_denied",
@@ -192,7 +192,7 @@ impl CommandBus for PgCommandBus {
                     crate::with_pg_custody_context(
                         ctx.clone(),
                         self.pre_admitted_shared,
-                        store_sqlite::engines::bfo::prepare(&read, &custody, ctx, &payload_jcs),
+                        aifina_store_sqlite::engines::bfo::prepare(&read, &custody, ctx, &payload_jcs),
                     )
                     .await?,
                 ))
@@ -208,14 +208,14 @@ impl CommandBus for PgCommandBus {
             let event = OutboxEvent {
                 event_id: event_id.clone().into(),
                 org_id: ctx.org_id.clone(),
-                topic: studio::application::overlay_sandbox::effect_topic(
+                topic: aifina_studio::application::overlay_sandbox::effect_topic(
                     &cmd.command_key,
                     current_pg_sandbox_mode(),
                 )
                 .into_owned(),
                 payload_jcs: if legal_evidence::command_ability(&cmd.command_key).is_some() {
                     canonicalize_jcs_string(&json!({"requestDigest":payload_sha256}))
-                        .map_err(tax::adapters::storage::failure)?
+                        .map_err(aifina_tax::adapters::storage::failure)?
                 } else {
                     safe_event_jcs
                 },
@@ -258,7 +258,7 @@ impl CommandBus for PgCommandBus {
                 )) = bridge.match_claim(&org_id, &cmd.idempotency_key)
             {
                 let envelope = cached_response_jcs.clone();
-                let keep_http_envelope = cmd.command_key == treasury::adapters::bank::DRAFT;
+                let keep_http_envelope = cmd.command_key == aifina_treasury::adapters::bank::DRAFT;
                 let tx2_res = self
                     .router
                     .execute_atomic_idempotent_write_with_result(
@@ -303,7 +303,7 @@ impl CommandBus for PgCommandBus {
                 let (receipt_id_str, post_lsn, cached_response_jcs) =
                     self.command_outcome(tx2_res, &org_id, now_secs).await?;
                 if let Some(head) = studio_head.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                    studio::application::overlay_sandbox::committed(ctx, head);
+                    aifina_studio::application::overlay_sandbox::committed(ctx, head);
                 }
                 bridge.record_committed(cached_response_jcs.clone(), post_lsn.clone());
                 crate::adapters::tax::check_response(&cmd.command_key, &cached_response_jcs)?;
@@ -421,7 +421,7 @@ impl CommandBus for PgCommandBus {
             crate::adapters::tax::check_response(&cmd.command_key, &stored_jcs)?;
             if !replayed {
                 if let Some(head) = studio_head.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                    studio::application::overlay_sandbox::committed(ctx, head);
+                    aifina_studio::application::overlay_sandbox::committed(ctx, head);
                 }
                 self.router
                     .persist_cmd_receipt_wal_lsn_best_effort(ctx, &cmd.idempotency_key, &post_lsn)

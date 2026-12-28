@@ -5,7 +5,7 @@ use std::fs::{self, File, OpenOptions};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
 use serde_json::Value;
 
 use super::bundle::{

@@ -3,16 +3,16 @@
 use pg_session::client as seat_client;
 #[path = "support/pg_session.rs"]
 mod pg_session;
-use kernel::{OrgId, TenantCtx, canonicalize_jcs_bytes};
-use ports::{CommandBus, CommandEnvelope};
+use aifina_core::{OrgId, TenantCtx, canonicalize_jcs_bytes};
+use aifina_ports::{CommandBus, CommandEnvelope};
 use sqlx::AssertSqlSafe;
 use std::{sync::OnceLock, time::Duration};
-use store_pg::{
+use aifina_store_pg::{
     PgPool, TenantPrologueCtx, TenantTx,
     adapters::journal::{self, analytics},
     begin_read_tx, begin_write_tx, metadata_database as database,
 };
-use testkit::{
+use aifina_testkit::{
     TestPg19, document_scenario::Call, journal_compaction_scenario::*,
     journal_fixture::cash_and_receivable_accounts,
 };
@@ -104,7 +104,7 @@ async fn staged<'a>(pool: &'a PgPool, c: &TenantCtx) -> Check<TenantTx<'a>> {
 
 async fn isolation(
     pool: &PgPool,
-    reads: &dyn ports::SemanticQuery,
+    reads: &dyn aifina_ports::SemanticQuery,
     c: &TenantCtx,
     peers: &[TenantCtx],
     covered: usize,
@@ -198,7 +198,7 @@ async fn race(
     pool: &PgPool,
     c: &TenantCtx,
     bus: &dyn CommandBus,
-    q: &dyn ports::SemanticQuery,
+    q: &dyn aifina_ports::SemanticQuery,
     cursor: &str,
 ) -> Check {
     current(q, c, 99).await?;

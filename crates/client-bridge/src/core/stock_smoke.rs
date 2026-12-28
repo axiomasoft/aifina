@@ -1,9 +1,9 @@
 //! Native warehouse posting, replay and balance reads on the commissioned local database.
 use super::journal_host::{envelope, initialize, license_envelope};
 use crate::api::{dispatch_command, query_metadata};
-use kernel::{AccountId, PrefixedUlid, canonicalize_jcs_string};
+use aifina_core::{AccountId, PrefixedUlid, canonicalize_jcs_string};
 use serde_json::{Value, json};
-use testkit::document_scenario::Call;
+use aifina_testkit::document_scenario::Call;
 
 #[tokio::test]
 async fn post_and_read_stock() -> Result<(), Box<dyn std::error::Error>> {

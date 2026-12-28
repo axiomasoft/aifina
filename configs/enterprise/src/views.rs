@@ -1,6 +1,6 @@
 //! C0 reference resolution and the monthly reserve report.
 use super::*;
-use ports::{QueryPage, QueryRequest};
+use aifina_ports::{QueryPage, QueryRequest};
 use serde_json::json;
 
 /// Abilities for live and archived reads.
@@ -19,7 +19,7 @@ pub async fn query(
     q: QueryRequest,
     pg: bool,
 ) -> Result<QueryPage> {
-    tax::adapters::dispatch::authorize(ctx, query_ability(&q.view_key), !pg)?;
+    aifina_tax::adapters::dispatch::authorize(ctx, query_ability(&q.view_key), !pg)?;
     db.verify_org(ctx).await?;
     let live = enabled(db, ctx).await?;
     if !live

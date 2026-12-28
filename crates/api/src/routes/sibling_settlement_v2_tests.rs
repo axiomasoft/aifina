@@ -12,12 +12,12 @@ use crate::{
     middleware::{PipelineRequestContext, authentication::wire::VerifiedF1Read},
     wire::jcs_problem_response,
 };
-use authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use axum::{
     body::Body,
     http::{Request, StatusCode},
 };
-use bridges::sibling::{
+use aifina_bridges::sibling::{
     DELEGATED_READ_PROFILE_V1, DelegatedReadBinding, body_sha256_hex, delegated_read_operation,
     saga::Subject,
     settlement_v2::{
@@ -26,10 +26,10 @@ use bridges::sibling::{
     },
 };
 use http_body_util::BodyExt;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
 };
-use ports::{
+use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery,
 };
 use serde_json::{Value, json};
@@ -47,7 +47,7 @@ impl CommandBus for NoopCommandBus {
         _ctx: &'a TenantCtx,
         _cmd: CommandEnvelope,
     ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
-        Box::pin(async { Err(bridges::sibling::denied()) })
+        Box::pin(async { Err(aifina_bridges::sibling::denied()) })
     }
 }
 
@@ -444,7 +444,7 @@ async fn snapshot_and_history_v2_routes_dispatch_semantic_query_and_enforce_guar
     );
     let stub_409 = Arc::new(StubSettlementQuery {
         captured: Mutex::new(Vec::new()),
-        next: Mutex::new(Err(bridges::sibling::settlement_v2::repeated_cursor(
+        next: Mutex::new(Err(aifina_bridges::sibling::settlement_v2::repeated_cursor(
             "repeated",
         ))),
     });
@@ -657,7 +657,7 @@ async fn admit_v2_enforces_doc_primary_read_revocation_path_ids_and_fresh_retry(
     // 7. After 409 conflict on policyEpoch=7, fresh admission on policyEpoch=9 succeeds on retry.
     let stub_retry = Arc::new(StubSettlementQuery {
         captured: Mutex::new(Vec::new()),
-        next: Mutex::new(Err(bridges::sibling::deal::snapshot_stale("epoch changed"))),
+        next: Mutex::new(Err(aifina_bridges::sibling::deal::snapshot_stale("epoch changed"))),
     });
     let resp_409 = router_with_state_and_subject(
         stub_retry.clone(),
@@ -716,7 +716,7 @@ async fn admit_v2_enforces_doc_primary_read_revocation_path_ids_and_fresh_retry(
 
 #[tokio::test]
 async fn history_v2_requires_separate_ledger_entry_read_ability_and_recovers_after_regrant() {
-    use bridges::sibling::settlement_v2::KIND_HISTORY_V2;
+    use aifina_bridges::sibling::settlement_v2::KIND_HISTORY_V2;
     const DOC_B: &str = "doc_01J9Z8K4M2N6P8Q0R2S4T6V184";
     const FOREIGN_DOC: &str = "doc_01J9Z8K4M2N6P8Q0R2S4T6V999";
 
@@ -1049,7 +1049,7 @@ async fn history_v2_requires_separate_ledger_entry_read_ability_and_recovers_aft
 
 #[tokio::test]
 async fn batch_snapshot_v2_enforces_bounds_authz_and_dispatches_semantic_query() {
-    use bridges::sibling::settlement_v2::{
+    use aifina_bridges::sibling::settlement_v2::{
         KIND_BATCH_SNAPSHOT_V2, SETTLEMENT_BATCH_SNAPSHOT_V2_VIEW,
     };
     const DEAL_2: &str = "01940000-0000-7000-8000-000000000013";
@@ -1327,7 +1327,7 @@ async fn batch_snapshot_v2_enforces_bounds_authz_and_dispatches_semantic_query()
     // 5. Propagates 409 conflict verbatim.
     let stub_409 = Arc::new(StubSettlementQuery {
         captured: Mutex::new(Vec::new()),
-        next: Mutex::new(Err(bridges::sibling::settlement_v2::repeated_cursor(
+        next: Mutex::new(Err(aifina_bridges::sibling::settlement_v2::repeated_cursor(
             "repeated",
         ))),
     });
@@ -1353,7 +1353,7 @@ async fn batch_snapshot_v2_enforces_bounds_authz_and_dispatches_semantic_query()
 
 #[tokio::test]
 async fn subscription_v1_routes_enforce_active_scope_legacy_exclusion_and_fallback() {
-    use bridges::sibling::settlement_v2::{
+    use aifina_bridges::sibling::settlement_v2::{
         SETTLEMENT_SUBSCRIPTION_CHANGES_V1_VIEW, SETTLEMENT_SUBSCRIPTION_SNAPSHOT_V1_VIEW,
     };
     let snap_path = super::SUBSCRIPTION_SNAPSHOT_V1_PATH;

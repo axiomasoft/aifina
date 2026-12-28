@@ -5,19 +5,19 @@
 //! full provenance/link metadata, negative access checks, and baseline-copy rollback with audit archive.
 #![forbid(unsafe_code)]
 
-use docs::{
+use aifina_docs::{
     storage::{
         APPROVED_COMPENSATION_METHOD, COMPENSATE_STOCK, COMPLETE_REPLACEMENT, REPLACEMENT_RESUME,
         ReceiptReplacementReceipt, ReplacementResumeState, StockCompensationReceipt,
     },
     workbench::verify_post_replay,
 };
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, DocumentId, JournalEntryId,
     Money, OrgId, ProblemDetails, QtyMicro, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,
 };
-use ledger::{
+use aifina_ledger::{
     adapters::{
         journal::{FullStornoDispatchPayload, RED_STORNO_ONCE},
         queries::query as parse_query,
@@ -28,9 +28,9 @@ use ledger::{
     },
     domain::journal::storno::StornoMode,
 };
-use ports::CommandReceipt;
+use aifina_ports::CommandReceipt;
 use serde_json::{Value, json};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{apply_data_plane_migrations, journal, metadata::query_metadata, tax},
     rusqlite::{Connection, params},
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},

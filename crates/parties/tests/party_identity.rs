@@ -1,10 +1,10 @@
 //! Ledger-safe identities and half-open temporal reads.
-use kernel::{
+use aifina_core::{
     BusinessDate, OrgId, PartyId, PrefixedUlid,
     domain::temporal::{TemporalSlice, ValidInterval},
 };
-use parties::adapters::catalog_name;
-use parties::domain::{
+use aifina_parties::adapters::catalog_name;
+use aifina_parties::domain::{
     Party,
     contracts::{Identifier, IdentifierSchemeConfig},
 };

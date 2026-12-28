@@ -6,23 +6,23 @@ use aifina_config_payroll::{
     payroll_adjustment::{self, AdjustmentTransaction, require_slot},
     payroll_settlement::{retention::resolve_retention, summary::plan_summary_legs},
 };
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid, ProblemDetails, TenantCtx,
     canonicalize_jcs_string, jcs_sha256_hex,
 };
-use org::pii_vault::{
+use aifina_org::pii_vault::{
     BlindIndexFieldKind, CipherSlot, CreateSubjectInput, PiiEnvelopeCrypto, PiiVaultError,
     PreparedSubjectBundle, RetentionBasis, SubjectCategory, compute_release_retain_until,
     retention::utc_date_from_epoch_secs,
 };
-use ports::ExternalRetentionKeyringPort;
-use ports::ports::payroll::{
+use aifina_ports::ExternalRetentionKeyringPort;
+use aifina_ports::ports::payroll::{
     FiscalYearPayrollRow, PayrollCommandHandler, PayrollRepo, PayrollRepoAnswer,
     PayrollRepoMutation, PayrollRepoQuery, PayrollRepoReceipt, SensitivePayrollPosting,
 };
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use tax::{
+use aifina_tax::{
     adapters::dispatch::{authorize, verify_org},
     domain::pack::PackData,
     ports::{DualDbSqlTx, TaxStorePort},
@@ -49,7 +49,7 @@ pub(crate) const GARNISH_REVOKE: &str = "payroll.garnishment.revoke";
 pub fn command_ability(key: &str) -> Option<&'static str> {
     match key {
         GARNISH_REGISTER | GARNISH_REVOKE => Some("payroll.run.post"),
-        _ => ports::ports::payroll::command_ability(key),
+        _ => aifina_ports::ports::payroll::command_ability(key),
     }
 }
 

@@ -1,11 +1,11 @@
 //! Wake the post-commit relay for this tenant using the configured controlled egress gateway.
 use crate::{adapters::payroll_egress::PayrollGateway, router::ApiState};
-use kernel::{OrgId, ProblemDetails, TaxId, TenantCtx};
-use ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse, QueryRequest};
+use aifina_core::{OrgId, ProblemDetails, TaxId, TenantCtx};
+use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse, QueryRequest};
 use serde::Deserialize;
 use std::{path::PathBuf, sync::Arc};
-use store_pg::adapters::ru_tks::PgDeliveryStore;
-use store_sqlite::engines::tks::delivery::{Operators, deliver};
+use aifina_store_pg::adapters::ru_tks::PgDeliveryStore;
+use aifina_store_sqlite::engines::tks::delivery::{Operators, deliver};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -117,7 +117,7 @@ fn classify_config_path(
 }
 
 async fn drain_outbox_pages<F, Fut>(
-    reads: &dyn ports::SemanticQuery,
+    reads: &dyn aifina_ports::SemanticQuery,
     ctx: &TenantCtx,
     page_size: u32,
     outbound: bool,
@@ -200,10 +200,10 @@ pub(super) fn wake(state: Arc<ApiState>, ctx: TenantCtx, outbound: bool) {
         return;
     };
     tokio::spawn(async move {
-        let outcome = store_pg::with_pg_custody_context(
+        let outcome = aifina_store_pg::with_pg_custody_context(
             ctx.clone(),
             false,
-            store_sqlite::engines::tks::authority::with_signers(
+            aifina_store_sqlite::engines::tks::authority::with_signers(
                 state.ukep.clone(),
                 drain(&state, &ctx, PathBuf::from(path), outbound, now_ms),
             ),
@@ -323,8 +323,8 @@ async fn drain(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel::{ActorId, ActorKind, CommandReceiptId, SessionId, TenantId};
-    use ports::{QueryPage, SemanticQuery};
+    use aifina_core::{ActorId, ActorKind, CommandReceiptId, SessionId, TenantId};
+    use aifina_ports::{QueryPage, SemanticQuery};
     use std::sync::Mutex;
 
     struct PagedQuery {
@@ -396,7 +396,7 @@ mod tests {
     async fn drains_101_items_across_pages_and_rejects_incomplete_cursor()
     -> Result<(), Box<dyn std::error::Error>> {
         let ids: Vec<String> = (1..=101u64)
-            .map(|i| Ok(kernel::PrefixedUlid::from_parts("tax", 26, 1, i)?.to_string()))
+            .map(|i| Ok(aifina_core::PrefixedUlid::from_parts("tax", 26, 1, i)?.to_string()))
             .collect::<Result<_, Box<dyn std::error::Error>>>()?;
         let p1_items: Vec<_> = ids[..100]
             .iter()

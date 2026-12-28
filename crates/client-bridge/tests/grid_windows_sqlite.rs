@@ -8,17 +8,17 @@
 )]
 #[path = "support/journal_host.rs"]
 mod journal_host;
-use client_bridge::api::*;
+use aifina_client_bridge::api::*;
 use journal_host::{envelope, initialize_for};
-use kernel::{OrgId, TenantCtx, TenantId, canonicalize_jcs_string};
-use ports::SemanticQuery;
+use aifina_core::{OrgId, TenantCtx, TenantId, canonicalize_jcs_string};
+use aifina_ports::SemanticQuery;
 use serde_json::{Value, json};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{self, journal, reports::LINES},
     rusqlite::Connection,
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
 };
-use testkit::{
+use aifina_testkit::{
     document_scenario::Call,
     grid_windows_scenario::{self as grid, Boundary, request},
     journal_compaction_scenario::{
@@ -229,7 +229,7 @@ async fn seed(core: &Core) -> Check<([TenantCtx; 2], TenantCtx)> {
 
 fn stage(db: &Connection, c: &TenantCtx, call: Call) -> Check {
     let writer = TenantCtx {
-        correlation_id: kernel::CommandReceiptId::generate(),
+        correlation_id: aifina_core::CommandReceiptId::generate(),
         ..c.clone()
     };
     journal::dispatch(
@@ -334,7 +334,7 @@ async fn pinned_native_grid_across_interruption_race_and_replay() -> Check {
         let plan = db
             .prepare(&format!("EXPLAIN QUERY PLAN {LINES}"))?
             .query_map(
-                store_sqlite::rusqlite::params![
+                aifina_store_sqlite::rusqlite::params![
                     OWNER,
                     "MGMT",
                     "USD",

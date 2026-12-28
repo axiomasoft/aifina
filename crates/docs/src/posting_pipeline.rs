@@ -2,15 +2,15 @@
 //! `ext_quarantine_backlog` degradation for non-critical extensions.
 #![forbid(unsafe_code)]
 use crate::posting_sandbox::{PostingEvent, PostingSandbox};
-use kernel::*;
-use ledger::domain::{coa::BookScope, dimensions::SubkontoSchema};
+use aifina_core::*;
+use aifina_ledger::domain::{coa::BookScope, dimensions::SubkontoSchema};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, atomic::AtomicU8};
-use studio::hooks::lifecycle_runner::{
+use aifina_studio::hooks::lifecycle_runner::{
     Hook, HookFailure, PostingDelta, PostingLine, ordered_hooks,
 };
-use tax::ports::{Param, TaxStorePort};
+use aifina_tax::ports::{Param, TaxStorePort};
 type Res<T> = Result<T, ProblemDetails>;
 const Q_PG: &str = "INSERT INTO ext_quarantine_backlog (tenant_id,id,org_id,extension_id,document_id,hook_phase,savepoint_name,error_code,error_detail,payload_jcs,failure_count,status,created_at_ms,updated_at_ms) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,CAST($10 AS jsonb),$11,$12,$13,$13)";
 const Q_SQ: &str = "INSERT INTO ext_quarantine_backlog (tenant_id,id,org_id,extension_id,document_id,hook_phase,savepoint_name,error_code,error_detail,payload_jcs,failure_count,status,created_at_ms,updated_at_ms) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13)";

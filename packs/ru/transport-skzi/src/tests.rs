@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use kernel::{ActorId, OrgId, PrefixedUlid, ProblemDetails, SessionId, canonicalize_jcs_bytes};
-use parser_sandbox::{
+use aifina_core::{ActorId, OrgId, PrefixedUlid, ProblemDetails, SessionId, canonicalize_jcs_bytes};
+use aifina_parser_sandbox::{
     OsSandboxBackend, OsSandboxPolicy, OsSandboxRunner, SandboxRunOutcome, WorkerRequest,
     WorkerResponse, verify_os_sandbox_policy,
 };
-use ports::{
+use aifina_ports::{
     BoxFuture, CadesLevel, CmsMetadata, CmsSignature, CryptoProvider, DocumentSigningPort,
     EgressPort, EgressRequest, EgressResponse, HumanActorProof, MandateVerificationRequest,
     MandateVerifierPort, SIGNING_INTENT_MAX_TTL_SECONDS, SignRequest, SignatureUpgradePort,
@@ -47,7 +47,7 @@ impl CryptoProvider for StubCrypto {
     ) -> Result<VerificationReport, ProblemDetails> {
         Ok(VerificationReport {
             // This fixture signs the Streebog digest. Require the exact input on verification.
-            valid: sig.detached && sig.der_bytes == crypto_gost::streebog_256(payload),
+            valid: sig.detached && sig.der_bytes == aifina_crypto_gost::streebog_256(payload),
             cades_level: sig.level,
             status_code: 0,
             trusted_tsp_gen_time_ms: Some(1_750_000_000_000),

@@ -1,16 +1,16 @@
 //! Signed attendance imports across populated upgrades, committed response loss and reopen.
 #[path = "support/pg_session.rs"]
 mod pg_session;
-use api::{ApiConfig, ApiState, build_router, wire::WireSignatureInput};
-use authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_api::{ApiConfig, ApiState, build_router, wire::WireSignatureInput};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use axum::{
     Router,
     body::{Body, to_bytes},
     http::Request,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use kernel::{ActorKind, TenantCtx, canonicalize_jcs_bytes, canonicalize_jcs_string};
-use ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
+use aifina_core::{ActorKind, TenantCtx, canonicalize_jcs_bytes, canonicalize_jcs_string};
+use aifina_ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::{
@@ -20,13 +20,13 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
-use store_pg::{self as pg, PgPool, metadata_database as database};
-use store_sqlite::{
+use aifina_store_pg::{self as pg, PgPool, metadata_database as database};
+use aifina_store_sqlite::{
     adapters::{self, sibling::attendance_fixtures::*},
     licensing::{self, SqliteEntitlementStore, SqliteLicensingConfig},
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
 };
-use testkit::{
+use aifina_testkit::{
     TestPg19,
     license::{signed_license_for_account, test_signing_key},
 };
@@ -99,7 +99,7 @@ impl Host {
                 .file
                 .with_reader(move |db| {
                     count(db, &sql).map_err(|e| {
-                        store_sqlite::standalone_db_opener::SqliteOpenError::Backend(e.to_string())
+                        aifina_store_sqlite::standalone_db_opener::SqliteOpenError::Backend(e.to_string())
                     })
                 })
                 .await?)
@@ -147,7 +147,7 @@ impl Host {
             Ok(())
         })?;
         let key = test_signing_key();
-        let mut keys = licensing::TrustedKeyRing::empty();
+        let mut keys = aifina_licensing::TrustedKeyRing::empty();
         keys.insert("axioma-lic-ed25519-2026-q4", key.verifying_key());
         let config = json!({"payroll":{"key":STANDARD.encode(key.verifying_key().as_bytes()),"persona":"hr_payroll","actor_id":ACTOR,"tenant_id":c.tenant_id,"org_id":ORG}});
         let store = SqliteEntitlementStore::try_new(SqliteLicensingConfig {
@@ -200,7 +200,7 @@ impl Host {
         let mut c = context()?;
         c.actor_kind = ActorKind::Human;
         c.active_role_id = "owner".into();
-        let mut call = testkit::period_scenario::close();
+        let mut call = aifina_testkit::period_scenario::close();
         call.body["periodDate"] = json!(month);
         call.body["bookCode"] = json!(book);
         let id = format!("close-{month}-{book}");
@@ -331,7 +331,7 @@ async fn scenario(server: Option<&TestPg19>) -> Check {
     let expected = canonicalize_jcs_string(&json!({
         "inboxId":inbox,"status":"QUEUED_RETRO","periodMonth":"2026-04","halfMonthScope":"FULL_MONTH"
     }))?;
-    let digest = kernel::jcs_sha256_hex(&lost)?;
+    let digest = aifina_core::jcs_sha256_hex(&lost)?;
     host.expect(&format!("SELECT count(*) FROM cmd_receipt r JOIN seam_attendance_inbox i ON i.org_id=r.org_id AND i.digest_sha256_hex=r.payload_sha256
         JOIN pay_retro_recalc_queue q ON q.org_id=i.org_id AND q.inbox_id=i.id
         JOIN sys_outbox o ON o.org_id=r.org_id AND o.event_id=r.id

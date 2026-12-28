@@ -1,13 +1,13 @@
 //! Read scoped identity on the primary and claim launch credentials on the shared control plane.
 pub mod attendance;
 use crate::{PlacementRouter, TenantPrologueCtx, begin_read_tx};
-use bridges::sibling::{
+use aifina_bridges::sibling::{
     Claim, Identity, Placement, RETENTION_MS, VerifiedLaunch, denied, replayed, unavailable,
 };
-use kernel::{ActorId, ProblemDetails};
-use org::tenancy_hierarchy::ExternalSystemCode;
+use aifina_core::{ActorId, ProblemDetails};
+use aifina_org::tenancy_hierarchy::ExternalSystemCode;
 use sqlx::PgPool;
-use store_sqlite::adapters::sibling::identity;
+use aifina_store_sqlite::adapters::sibling::identity;
 
 /// Verify that the runtime can operate the migrated cluster registry before enabling the seam.
 pub async fn check_registry(cp: &PgPool) -> Result<(), ProblemDetails> {

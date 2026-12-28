@@ -27,10 +27,10 @@ pub use resumable_snapshot::staged_block_indices;
 
 use std::collections::{BTreeSet, HashSet};
 
-use kernel::ProblemDetails;
-pub use ports::OfflineSyncOperation;
+use aifina_core::ProblemDetails;
+pub use aifina_ports::OfflineSyncOperation;
 use rusqlite::{Connection, OptionalExtension, params};
-use schema_gen::{LogicalType, baseline_table_specs};
+use aifina_schema_gen::{LogicalType, baseline_table_specs};
 use serde_json::{Map, Value};
 
 /// Maximum CDC / export batch size (`T07 <= 500` rows).
@@ -261,7 +261,7 @@ pub fn archive_sync_conflict(
 mod tests {
     use super::*;
     use crate::SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL;
-    use schema_gen::{baseline_table_specs, compile_all_sqlite_migration};
+    use aifina_schema_gen::{baseline_table_specs, compile_all_sqlite_migration};
 
     #[test]
     fn sqlite_fence_blocks_effect_deletion_and_cdc_tracks_org_updates() -> Result<(), String> {

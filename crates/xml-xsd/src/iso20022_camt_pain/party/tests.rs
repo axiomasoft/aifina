@@ -1,7 +1,7 @@
 use super::*;
 use crate::iso20022_camt_pain::parse_camt;
-use kernel::{BusinessDate, CurrencyCode, DateRange, Money};
-use ports::BankStatementEntryStatus;
+use aifina_core::{BusinessDate, CurrencyCode, DateRange, Money};
+use aifina_ports::BankStatementEntryStatus;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 

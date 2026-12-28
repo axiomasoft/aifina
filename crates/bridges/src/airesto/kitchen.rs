@@ -1,6 +1,6 @@
 //! Natural quantities from the source document, before stock valuation.
 use super::{decode, envelope, invalid};
-use kernel::{CustomRecordId, ProblemDetails, QtyMicro};
+use aifina_core::{CustomRecordId, ProblemDetails, QtyMicro};
 use serde::Deserialize;
 
 /// Ingredients or purchased goods issued by one warehouse.

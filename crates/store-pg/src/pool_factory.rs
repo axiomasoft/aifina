@@ -1,11 +1,11 @@
-//! Product pool factory facade over [`axioma_store_pg::pool_factory`], binding AiFina's
+//! Product pool factory facade over [`erp_sdk_store_pg::pool_factory`], binding AiFina's
 //! legacy PostgreSQL role names (`aifina_runtime`, `aifina_worker`, `aifina_cp_runtime`,
 //! `aifina_migrator`) while sharing identical [`PgStoreError`], [`PoolProfile`],
 //! [`PoolFactoryConfig`], and [`WorkerPool`] types with `axioma-store-pg`.
 
 use sqlx::postgres::{PgConnectOptions, PgPool};
 
-pub use axioma_store_pg::pool_factory::{
+pub use erp_sdk_store_pg::pool_factory::{
     PgRoleBranding, PgStoreError, PoolFactoryConfig, PoolProfile, WorkerPool,
 };
 
@@ -26,12 +26,12 @@ pub struct DataPlanePoolFactory;
 impl DataPlanePoolFactory {
     /// Validates pool configuration against AiFina's mandatory per-profile login role.
     pub fn validate_config(cfg: &PoolFactoryConfig) -> Result<PgConnectOptions, PgStoreError> {
-        axioma_store_pg::DataPlanePoolFactory::validate_config_with_roles(cfg, &aifina_pg_roles())
+        erp_sdk_store_pg::DataPlanePoolFactory::validate_config_with_roles(cfg, &aifina_pg_roles())
     }
 
     /// Creates a hardened `PgPool` enforcing AiFina's mandatory per-profile login role.
     pub async fn connect(cfg: &PoolFactoryConfig) -> Result<PgPool, PgStoreError> {
-        axioma_store_pg::DataPlanePoolFactory::connect_with_roles(cfg, &aifina_pg_roles()).await
+        erp_sdk_store_pg::DataPlanePoolFactory::connect_with_roles(cfg, &aifina_pg_roles()).await
     }
 
     /// Connects an isolated [`WorkerPool`] (`PoolProfile::BackgroundWorker`, `aifina_worker`).
@@ -48,7 +48,7 @@ impl DataPlanePoolFactory {
             enable_migrations: false,
         })
         .await?;
-        Ok(axioma_store_pg::pool_factory::WorkerPool::from_pool(pool))
+        Ok(erp_sdk_store_pg::pool_factory::WorkerPool::from_pool(pool))
     }
 
     /// Connects a dedicated Control Plane `cp_entitlement_applier` pool (zero migrations).
@@ -66,6 +66,6 @@ impl DataPlanePoolFactory {
             acquire_timeout_ms,
             enable_migrations: false,
         };
-        axioma_store_pg::DataPlanePoolFactory::connect_with_roles(&cfg, &r).await
+        erp_sdk_store_pg::DataPlanePoolFactory::connect_with_roles(&cfg, &r).await
     }
 }

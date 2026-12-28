@@ -10,7 +10,7 @@ use wasm_encoder::{
     ExportSection, Function, FunctionSection, Instruction, MemorySection, MemoryType, Module,
     PrimitiveValType, TypeSection, ValType,
 };
-use wasm_host::{
+use aifina_wasm_host::{
     DeploymentProfile, HOOK_FUEL_BUDGET, PluginRuntimeState, WasmHostRuntime, WorkloadClass,
     create_sandboxed_store, run_preinstantiated_blocking, validate_wasm_policy,
 };

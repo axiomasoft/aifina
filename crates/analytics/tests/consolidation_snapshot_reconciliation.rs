@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use analytics::{
+use aifina_analytics::{
     consolidation::PerimeterMember,
     consolidation_snapshot::{
         ConsolidationEntry, DetailLevel, EliminationPairRef, EliminationPairStatus, EmptyKind,
@@ -13,11 +13,11 @@ use analytics::{
     planner::query_cost_guard::QueryCostGuard,
     reports::ReportLine,
 };
-use kernel::{
+use aifina_core::{
     AccountId, ActorId, BusinessDate, CurrencyCode, DateRange, Money, OrgId, PrefixedUlid, TaxId,
 };
-use ledger::domain::coa::{AccountKind, BookScope, LegSide};
-use ports::cqrs::QueryRequest;
+use aifina_ledger::domain::coa::{AccountKind, BookScope, LegSide};
+use aifina_ports::cqrs::QueryRequest;
 use serde_json::json;
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;

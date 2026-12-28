@@ -2,9 +2,9 @@
 use super::PgEntitlementStore;
 use crate::{PgStoreError, TenantTx};
 use hmac::{Hmac, Mac};
-use kernel::{PrefixedUlid, ProblemDetails, TenantCtx};
-use licensing::PRODUCT_CODE;
-use ports::licensing::seat_lease::*;
+use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_licensing::PRODUCT_CODE;
+use aifina_ports::licensing::seat_lease::*;
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 
@@ -93,7 +93,7 @@ impl Seats<'_, '_> {
             || diag.max_concurrent_seats == 0
             || !matches!(
                 diag.mode,
-                ports::EntitlementMode::Active | ports::EntitlementMode::GraceFull
+                aifina_ports::EntitlementMode::Active | aifina_ports::EntitlementMode::GraceFull
             )
         {
             return Err(invalid());
@@ -192,7 +192,7 @@ impl Seats<'_, '_> {
         if !matches!(
             self.ctx.active_role_id.as_str(),
             "instance_admin" | "builtin.instance_admin"
-        ) || self.ctx.actor_kind != kernel::ActorKind::Human
+        ) || self.ctx.actor_kind != aifina_core::ActorKind::Human
         {
             return Err(invalid());
         }

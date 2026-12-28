@@ -1,15 +1,15 @@
 //! Exercise the published PG19 buyer endpoint with an actual restarted SQLite sender.
 use super::{Check, root};
-use api::{routes::reghub::CapabilityTokenStore, sign_ed25519_jws};
+use aifina_api::{routes::reghub::CapabilityTokenStore, sign_ed25519_jws};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signature, Signer, SigningKey};
-use kernel::{canonicalize_jcs_bytes as bytes, canonicalize_jcs_string as jcs};
+use aifina_core::{canonicalize_jcs_bytes as bytes, canonicalize_jcs_string as jcs};
 use reqwest::{Client, RequestBuilder, header};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::{path::Path, process::Command, sync::OnceLock, time::Duration};
-use testkit::{TestPg19, human_ctx};
+use aifina_testkit::{TestPg19, human_ctx};
 
 #[path = "reghub.rs"]
 mod local;

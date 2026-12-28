@@ -12,21 +12,21 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use ed25519_dalek::SigningKey;
-use partners::PartnerError;
-use partners::assertion::{
+use aifina_partners::PartnerError;
+use aifina_partners::assertion::{
     MAX_ASSERTION_TTL_SECS, PartnerAssertionSigner, PartnerAssertionVerifier,
     PartnerContextAssertion,
 };
-use partners::conveyor::{ConveyorAction, ConveyorRole};
-use partners::radar_projector::{
+use aifina_partners::conveyor::{ConveyorAction, ConveyorRole};
+use aifina_partners::radar_projector::{
     OrgRadarSignalV1, PartnerRadarRepository, PartnerRadarRow, PrecloseLight, RADAR_MAX_LIMIT,
     RadarProjector, RadarUpsertOutcome, normalize_radar_limit,
 };
-use partners::staff_epoch_revoker::{
+use aifina_partners::staff_epoch_revoker::{
     LivePartnerEpochs, MAX_CACHE_STALENESS_MS, PartnerEpochRepository, PartnerStaffEpochCache,
     StaffEpochRevoker, StaffRevocationRecord, TrustedStaffRevision,
 };
-use ports::BoxFuture;
+use aifina_ports::BoxFuture;
 
 struct Simulated500OrgCpStore {
     firm_id: String,

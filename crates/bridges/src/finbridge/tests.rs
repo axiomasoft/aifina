@@ -1,6 +1,6 @@
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::SigningKey;
-use kernel::{LexicalJsonError, canonicalize_jcs_bytes, jcs_sha256_hex};
+use aifina_core::{LexicalJsonError, canonicalize_jcs_bytes, jcs_sha256_hex};
 use serde_json::{Value, json};
 
 use super::*;

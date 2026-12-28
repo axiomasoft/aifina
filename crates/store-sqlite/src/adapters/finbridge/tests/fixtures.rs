@@ -1,10 +1,10 @@
 use super::{BTreeMap, FinBridgeStore, StreamBinding, TaxStorePort, TestResult};
 use crate::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
-use bridges::finbridge::{FactValidator, TrustedSource, ValidatedFact};
-use kernel::*;
-use ledger::domain::periods::statutory_policy::PinnedTaxRate;
+use aifina_bridges::finbridge::{FactValidator, TrustedSource, ValidatedFact};
+use aifina_core::*;
+use aifina_ledger::domain::periods::statutory_policy::PinnedTaxRate;
 use rusqlite::{Connection, params};
-use testkit::journal_fixture::{CASH_VERSION, JournalFixture, RECEIVABLE_VERSION};
+use aifina_testkit::journal_fixture::{CASH_VERSION, JournalFixture, RECEIVABLE_VERSION};
 use zeroize::Zeroizing;
 pub(super) fn ctx() -> TenantCtx {
     TenantCtx {
@@ -31,7 +31,7 @@ pub(super) fn signed_fact(
     c: &TenantCtx,
     index: usize,
 ) -> TestResult<(ValidatedFact, &'static str, &'static str)> {
-    let mut lines = bridges::finbridge::fixtures::facts::SUBLEDGER_FACTS
+    let mut lines = aifina_bridges::finbridge::fixtures::facts::SUBLEDGER_FACTS
         .lines()
         .skip(2 * index);
     let sig = lines.next().unwrap();
@@ -164,7 +164,7 @@ pub(super) fn posting_result(
     db: &Connection,
     owner: &TenantCtx,
     group: &str,
-) -> TestResult<ledger::domain::journal::sealed::SealedGroup> {
+) -> TestResult<aifina_ledger::domain::journal::sealed::SealedGroup> {
     let payload: String = db.query_row(
         "SELECT payload FROM fin_posting_group WHERE org_id=?1 AND id=?2",
         params![owner.org_id.as_str(), group],

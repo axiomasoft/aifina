@@ -1,12 +1,12 @@
 //! Shared typed port driver compiled in both hosts so testkit needs no store dependency.
-use authz::TrustedMfaEvidence;
+use aifina_authz::TrustedMfaEvidence;
 use ed25519_dalek::SigningKey;
-use kernel::{CommandReceiptId, ProblemDetails, TenantCtx};
-use ports::*;
+use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx};
+use aifina_ports::*;
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc};
-use store_sqlite::engines::ukep::*;
-use testkit::{document_scenario::Call, signature_claims_scenario::*};
+use aifina_store_sqlite::engines::ukep::*;
+use aifina_testkit::{document_scenario::Call, signature_claims_scenario::*};
 
 pub(super) struct Host<'a> {
     pub(super) ctx: TenantCtx,
@@ -164,8 +164,8 @@ impl Host<'_> {
         for field in ["actor", "session", "purpose", "stale"] {
             let mut f = self.factors(SUBMIT);
             match field {
-                "actor" => f.1.actor_user_id = kernel::ActorId::generate(),
-                "session" => f.1.session_id = kernel::SessionId::generate(),
+                "actor" => f.1.actor_user_id = aifina_core::ActorId::generate(),
+                "session" => f.1.session_id = aifina_core::SessionId::generate(),
                 "purpose" => f.1.bound_operation = Some("edo.mchd.manage".into()),
                 _ => {
                     f.0.issued_at_epoch_seconds -= 301;
@@ -235,7 +235,7 @@ impl Host<'_> {
         let (submit, receipt) = self.compete(call, race).await?;
         let rows = self.signatures(&self.ctx).await?;
         let id = rows[0]["id"].as_str().ok_or("missing signature")?;
-        kernel::DocumentId::parse(id)?;
+        aifina_core::DocumentId::parse(id)?;
         assert_eq!(
             rows,
             json!([{"id":id,"envelope_id":ENV,"signer_vault_id":VAULT,"cades_level":"CADES_BES","queue_state":"PENDING"}])
@@ -365,7 +365,7 @@ impl Host<'_> {
         let mut changed: Value = serde_json::from_str(refs)?;
         changed[0] = json!(alternate.blob_ref);
         let prepared = self.prepare(call.clone()).await?;
-        write(update(&kernel::canonicalize_jcs_string(&changed)?)).await?;
+        write(update(&aifina_core::canonicalize_jcs_string(&changed)?)).await?;
         problem(prepared.run(self.bus).await, 409, CONFLICT)?;
         problem(
             self.prepare(call.clone()).await,
@@ -381,7 +381,7 @@ impl Host<'_> {
         let original = std::fs::read(&path)?;
         let mut different: Value = serde_json::from_slice(&original)?;
         different["documentAmount"]["minor"] = json!("1");
-        std::fs::write(&path, kernel::canonicalize_jcs_bytes(&different)?)?;
+        std::fs::write(&path, aifina_core::canonicalize_jcs_bytes(&different)?)?;
         problem(self.dispatch(call.clone()).await, 409, CONFLICT)?;
         std::fs::write(path, original)?;
         Ok(())

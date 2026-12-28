@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Deserializer, de};
 
-pub use kernel::money::decimal_i64::{deserialize, serialize};
+pub use aifina_core::money::decimal_i64::{deserialize, serialize};
 
 /// Omit an optional schedule amount when it was not supplied.
 pub(crate) fn amount_omitted<T: Default + PartialEq>(value: &T) -> bool {

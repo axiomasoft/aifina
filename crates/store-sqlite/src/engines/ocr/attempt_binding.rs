@@ -11,17 +11,17 @@ use crate::adapters::tax::transaction::Transaction;
 use crate::engines::archive::jcs;
 use crate::engines::upd_503_ukd_502::invalid;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use docs::ocr::scan_edo_dedup::{DealIdentity, DedupAction, OriginalSource, ScanEdoDedupEngine};
-use kernel::{
+use aifina_docs::ocr::scan_edo_dedup::{DealIdentity, DedupAction, OriginalSource, ScanEdoDedupEngine};
+use aifina_core::{
     DocumentId, Money, PartyId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string,
     jcs_sha256_hex,
 };
-use ports::{CustodyBlobRef, OcrExtractionResult, QueryPage};
+use aifina_ports::{CustodyBlobRef, OcrExtractionResult, QueryPage};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tax::{
+use aifina_tax::{
     adapters::dispatch::{authorize, verify_org},
     ports::TaxStorePort,
 };

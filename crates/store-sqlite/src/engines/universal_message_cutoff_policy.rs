@@ -1,7 +1,7 @@
 //! Receipt selection and transport-envelope planning before any signing or dispatch.
 use jiff::civil::Date;
-use kernel::{BusinessDate, DocumentId, PrefixedUlid, UlidError};
-use ports::edo::CounterpartyRoutingInfo;
+use aifina_core::{BusinessDate, DocumentId, PrefixedUlid, UlidError};
+use aifina_ports::edo::CounterpartyRoutingInfo;
 
 /// Technological receipts applicable on the supplied business date.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

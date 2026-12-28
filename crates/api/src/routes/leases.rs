@@ -25,7 +25,7 @@ pub(super) fn router() -> Router<Arc<ApiState>> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Filter {
-    contract_id: Option<kernel::PrefixedUlid>,
+    contract_id: Option<aifina_core::PrefixedUlid>,
 }
 
 #[utoipa::path(get,path="/leases",tag="assets",params(("contractId"=Option<String>,Query,description="Include the schedule of one contract")),responses((status=200,description="Lease balances and service periods")))]

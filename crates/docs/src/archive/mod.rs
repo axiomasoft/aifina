@@ -7,7 +7,7 @@ pub mod worm_custody_service;
 #[cfg(test)]
 mod tests {
     use super::{retention_policy::*, worm_custody_service::*};
-    use kernel::BusinessDate;
+    use aifina_core::BusinessDate;
 
     #[test]
     fn archive_core_smoke_retention_and_worm_guard() -> Result<(), Box<dyn std::error::Error>> {

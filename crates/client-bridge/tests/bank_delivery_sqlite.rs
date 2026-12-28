@@ -20,10 +20,10 @@ mod journal_host;
 mod installation;
 
 use bank_lease::{CONN, Check, qr};
-use client_bridge::api::*;
+use aifina_client_bridge::api::*;
 use ed25519_dalek::SigningKey;
 use journal_host::*;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,
 };
@@ -32,15 +32,15 @@ use std::{
     path::Path,
     sync::{Arc, RwLock},
 };
-use store_sqlite::three_slot_keystore::ThreeSlotKeystoreFile;
-use store_sqlite::{
+use aifina_store_sqlite::three_slot_keystore::ThreeSlotKeystoreFile;
+use aifina_store_sqlite::{
     adapters::tax,
     engines::bank::storage::CONNECTIONS,
     local_authority_anchor::{LocalAuthorityAnchor, LocalDbAuthorityState},
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
     treasury::SqliteBankStore,
 };
-use treasury::sync_worker::*;
+use aifina_treasury::sync_worker::*;
 use zeroize::Zeroizing;
 
 #[path = "support/bank_writer.rs"]
@@ -49,7 +49,7 @@ use bank_writer::*;
 
 #[path = "../../api/tests/support/refresh_contenders.rs"]
 mod contenders;
-use store_sqlite::rusqlite::ffi;
+use aifina_store_sqlite::rusqlite::ffi;
 const FILE: &str = "standalone.aifina";
 
 struct Host<'a> {
@@ -68,7 +68,7 @@ impl Host<'_> {
         assert_eq!(
             tx.conn()?.execute(
                 schedule::PROFILE,
-                store_sqlite::rusqlite::named_params! {"$1":c.org_id.as_str(),"$2":provider}
+                aifina_store_sqlite::rusqlite::named_params! {"$1":c.org_id.as_str(),"$2":provider}
             )?,
             1
         );
@@ -214,7 +214,7 @@ async fn sealed_ticket_restart_and_refresh_matrix() -> Check {
         )
         .await
     };
-    let core = client_bridge::BANK_CONNECTOR
+    let core = aifina_client_bridge::BANK_CONNECTOR
         .scope(Arc::new(g.proxy()), reopen())
         .await?;
     let read: Result<Value, String> = (callbacks!(query, core))(CONNECTIONS, json!({})).await;

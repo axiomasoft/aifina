@@ -1,7 +1,7 @@
 //! Inclusive calendar-month allocation for deferred revenue.
 use std::collections::BTreeMap;
 
-use kernel::{BusinessDate, Money, MoneyAllocation};
+use aifina_core::{BusinessDate, Money, MoneyAllocation};
 
 use super::{
     ServicePeriod,

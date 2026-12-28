@@ -1,8 +1,8 @@
 //! Pure scenario projections and verified narrative assembly.
 
-pub use analytics::cfo_whatif::ephemeral_ledger_overlay;
-pub use analytics::cfo_whatif::verified_narrative_assembler;
-pub use analytics::cfo_whatif::whatif_shocks_and_tax_matrix;
+pub use aifina_analytics::cfo_whatif::ephemeral_ledger_overlay;
+pub use aifina_analytics::cfo_whatif::verified_narrative_assembler;
+pub use aifina_analytics::cfo_whatif::whatif_shocks_and_tax_matrix;
 
 #[cfg(test)]
 mod tests {
@@ -15,7 +15,7 @@ mod tests {
         TaxRegimeShock,
     };
     use crate::copilots::month_close::osv_before_after_simulator::{TrialBalance, TrialBalanceRow};
-    use kernel::{CurrencyCode, RationalRate, RoundingMode, WireMoney};
+    use aifina_core::{CurrencyCode, RationalRate, RoundingMode, WireMoney};
     use std::collections::BTreeMap;
 
     #[test]
@@ -123,18 +123,18 @@ mod tests {
         .apply(&mut overlay)?;
         assert_eq!(overlay.balance("tax_due").closing_minor()?, -101);
         let amount = money(overlay.balance("payable").credit_turnover_minor);
-        let day = kernel::BusinessDate::parse("2026-03-31")?;
-        let scope = analytics::drilldown::uri_codec::DrilldownScope {
-            org: kernel::OrgId::generate(),
-            actor: kernel::ActorId::generate(),
-            book: ledger::domain::coa::BookScope::Mgmt,
-            account: kernel::AccountId::generate(),
+        let day = aifina_core::BusinessDate::parse("2026-03-31")?;
+        let scope = aifina_analytics::drilldown::uri_codec::DrilldownScope {
+            org: aifina_core::OrgId::generate(),
+            actor: aifina_core::ActorId::generate(),
+            book: aifina_ledger::domain::coa::BookScope::Mgmt,
+            account: aifina_core::AccountId::generate(),
             currency: amount.currency,
-            period: kernel::DateRange::new(day, day)?,
+            period: aifina_core::DateRange::new(day, day)?,
         };
         let key = [73; 32];
         let uri =
-            analytics::drilldown::uri_codec::DrilldownToken::issue(scope.clone(), 1, &[], &key)?;
+            aifina_analytics::drilldown::uri_codec::DrilldownToken::issue(scope.clone(), 1, &[], &key)?;
         let slot = NumberSlot::from_trace(amount, uri.clone(), &scope, &key)?;
         let slots = BTreeMap::from([("wages".to_owned(), slot)]);
         let verified = VerifiedNarrative::assemble(

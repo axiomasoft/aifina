@@ -2,9 +2,9 @@
 //! Keep license commands outside the receipt observer and business transaction.
 #[path = "seat.rs"]
 mod seat;
-use kernel::{CommandReceiptId, ProblemDetails, TenantCtx};
-use ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
-use store_pg::{PgCommandBus, licensing::seat_lease_repo::with_seat_grant};
+use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx};
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
+use aifina_store_pg::{PgCommandBus, licensing::seat_lease_repo::with_seat_grant};
 
 pub(crate) struct ActorSeats(pub(crate) PgCommandBus);
 

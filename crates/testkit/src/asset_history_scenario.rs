@@ -4,7 +4,7 @@ use crate::{
     document_scenario::Call, month_close_fixtures::rub_json,
     month_close_scenario::exercise_month_close_and_payroll,
 };
-use kernel::{PrefixedUlid, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_core::{PrefixedUlid, canonicalize_jcs_string, jcs_sha256_hex};
 use register::{ASSET, FIRST, checkpoint};
 use serde_json::{Value, json};
 

@@ -26,20 +26,20 @@ mod schedule;
 
 use bank_lease::{CONN, Check, qr};
 use journal_host::*;
-use kernel::{TenantCtx, TenantId};
+use aifina_core::{TenantCtx, TenantId};
 use licensed_bus::*;
-use ports::{CommandBus, CommandEnvelope};
+use aifina_ports::{CommandBus, CommandEnvelope};
 use role_tx::role_tx;
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::{Arc, OnceLock};
-use store_pg::{
+use aifina_store_pg::{
     PerOrgTokenBucket, PgPool, PgStoreError, metadata_database as database, treasury::PgBankStore,
     with_pg_pre_commit_guard,
 };
-use store_sqlite::engines::bank::storage::CONNECTIONS;
-use testkit::TestPg19;
-use treasury::sync_worker::*;
+use aifina_store_sqlite::engines::bank::storage::CONNECTIONS;
+use aifina_testkit::TestPg19;
+use aifina_treasury::sync_worker::*;
 
 static PG: OnceLock<Result<TestPg19, String>> = OnceLock::new();
 const DB: &str = "refresh_live";

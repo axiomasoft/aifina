@@ -5,13 +5,13 @@ use super::{
     problem_from_core, resolve_os_vault, validate_master_password,
 };
 use crate::api::{KeystoreUnlockCredential, KeystoreUnlockKind, ProblemDetailsDto};
-use kernel::OrgId;
+use aifina_core::OrgId;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
-use store_sqlite::local_authority_anchor::{InstanceWriteMode, LocalAuthorityAnchor};
-use store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter;
-use store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
-use store_sqlite::three_slot_keystore::ThreeSlotKeystoreFile;
+use aifina_store_sqlite::local_authority_anchor::{InstanceWriteMode, LocalAuthorityAnchor};
+use aifina_store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter;
+use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
+use aifina_store_sqlite::three_slot_keystore::ThreeSlotKeystoreFile;
 use zeroize::Zeroizing;
 
 impl LocalCoreEngine {
@@ -325,12 +325,12 @@ impl LocalCoreEngine {
                     )
                 })?;
             let conn = tx_lic.conn().map_err(|e| {
-                problem_from_core(kernel::ProblemDetails::from_code(
+                problem_from_core(aifina_core::ProblemDetails::from_code(
                     "aifina.infra.sqlite_tx_failed",
                     e.to_string(),
                 ))
             })?;
-            let restore = store_sqlite::adapters::archive::restore_files(conn, &cas, &base_dir)
+            let restore = aifina_store_sqlite::adapters::archive::restore_files(conn, &cas, &base_dir)
                 .map_err(problem_from_core)?;
             tx_lic.commit().map_err(|e| {
                 ProblemDetailsDto::from_parts(
@@ -380,7 +380,7 @@ impl LocalCoreEngine {
             && let Ok(proxy) = crate::BANK_CONNECTOR.try_with(Arc::clone)
         {
             engine.activate_bank(
-                engine.local_tenant_context(kernel::CommandReceiptId::generate())?,
+                engine.local_tenant_context(aifina_core::CommandReceiptId::generate())?,
                 proxy,
             );
         }

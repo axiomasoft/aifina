@@ -9,7 +9,7 @@
 //!
 //! Refusals never silently move the posting month and return a structured methodologist handoff.
 
-use kernel::{
+use aifina_core::{
     BusinessDate, DocumentId, JournalEntryId, PrefixedUlid, ProblemDetails, WireMoney,
     canonicalize_jcs_string, jcs_sha256_hex,
 };

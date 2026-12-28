@@ -5,7 +5,7 @@ pub mod tax_pack_seed;
 mod vat_and_cost_flows;
 
 use super::document_scenario::Call;
-use kernel::{DocumentId, PartyId, PrefixedUlid};
+use aifina_core::{DocumentId, PartyId, PrefixedUlid};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 

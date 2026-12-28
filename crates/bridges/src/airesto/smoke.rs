@@ -1,5 +1,5 @@
 use super::shift::{SaleKind, Tender, project};
-use kernel::{CurrencyCode, OrgTimeZone};
+use aifina_core::{CurrencyCode, OrgTimeZone};
 #[test]
 fn shift_parts_balance_by_tender() -> Result<(), Box<dyn std::error::Error>> {
     let raw = include_str!("shift_close.json");
@@ -37,7 +37,7 @@ fn card_rrn_is_scoped_to_terminal_across_receipt_dates() -> Result<(), Box<dyn s
         let slip = json!({"kind":"CARD","terminalId":terminal,"rrn":"RRN1","grossMinor":"75"});
         v["slips"][1] = slip.clone();
         v["receipts"][1]["slips"][0] = slip;
-        let bytes = kernel::canonicalize_jcs_bytes(&v)?;
+        let bytes = aifina_core::canonicalize_jcs_bytes(&v)?;
         let result = project(&bytes, opened, &zone, CurrencyCode::RUB);
         if terminal == "T2" {
             assert_eq!(result?.parts.len(), 2);

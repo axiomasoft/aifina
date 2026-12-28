@@ -1,9 +1,9 @@
 //! Signed release, ledger rounding, PDF417 and hardware-bound native refusal after restart.
 use base64::{Engine, engine::general_purpose::STANDARD};
-use client_bridge::api::*;
-use kernel::canonicalize_jcs_string;
+use aifina_client_bridge::api::*;
+use aifina_core::canonicalize_jcs_string;
 use serde_json::{Value, json};
-use testkit::{
+use aifina_testkit::{
     document_scenario::Call,
     vat_scenario::{fixtures, stage_6v},
 };
@@ -79,7 +79,7 @@ async fn sealed_export_and_factor_binding() -> TestResult {
     let release = fixtures::build_ru_vat_release(jiff::Timestamp::now().as_second())?;
     with_encrypted_conn(&path, |db| {
         db.execute("INSERT INTO core_organization(id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES (?1,1000,'Test','RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{}') ON CONFLICT(id) DO NOTHING",[org.as_str()]).map_err(|e|e.to_string())?;
-        db.execute_batch(&testkit::month_close_fixtures::seed_month_close_tax_pack_sql())
+        db.execute_batch(&aifina_testkit::month_close_fixtures::seed_month_close_tax_pack_sql())
             .map_err(|e| e.to_string())?;
         db.execute_batch(&fixtures::seed_ru_vat_sql(&org, &release, false)?)
             .map_err(|e| e.to_string())
@@ -166,7 +166,7 @@ async fn sealed_export_and_factor_binding() -> TestResult {
         assert_eq!(data["xmlB64"], STANDARD.encode(xml));
         assert_eq!(
             data["digestToSign"],
-            hex::encode(crypto_gost::streebog_256(xml))
+            hex::encode(aifina_crypto_gost::streebog_256(xml))
         );
         if key == "ru.tks.export" {
             exported_pdf(

@@ -1,9 +1,9 @@
 //! Historical catalog and immutable primary sources for both engines.
 use super::cases::*;
-use kernel::*;
+use aifina_core::*;
 use serde_json::json;
 use std::fmt::Write;
-use testkit::{journal_fixture::JournalFixture, period_scenario::tax_pack_seed::*};
+use aifina_testkit::{journal_fixture::JournalFixture, period_scenario::tax_pack_seed::*};
 
 pub(super) const TABLES: [&str; 11] = [
     "inv_short_position",
@@ -51,7 +51,7 @@ pub(super) fn seed(c: &TenantCtx, peer: bool, sha: &str) -> Check<String> {
     let item = id("itm", 1);
     let account = id("acc", 1);
     let task_key = hex::encode(
-        testkit::license::test_signing_key()
+        aifina_testkit::license::test_signing_key()
             .verifying_key()
             .as_bytes(),
     );

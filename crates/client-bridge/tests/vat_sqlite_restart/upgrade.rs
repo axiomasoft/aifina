@@ -1,13 +1,13 @@
 //! Restore the frozen data-plane catalog under a real encrypted native host identity.
 use super::{TestRes, fixtures, with_encrypted_conn};
-use kernel::{OrgId, TaxId};
-use store_sqlite::rusqlite::Connection;
+use aifina_core::{OrgId, TaxId};
+use aifina_store_sqlite::rusqlite::Connection;
 #[path = "../support/native_bootstrap.rs"]
 mod native_bootstrap;
 use std::path::Path;
-use store_sqlite::three_slot_keystore::ThreeSlotKeystoreFile;
+use aifina_store_sqlite::three_slot_keystore::ThreeSlotKeystoreFile;
 
-fn check_purchase_lookup_plan(db: &Connection) -> store_sqlite::rusqlite::Result<()> {
+fn check_purchase_lookup_plan(db: &Connection) -> aifina_store_sqlite::rusqlite::Result<()> {
     let mut query = db.prepare(&format!(
         "EXPLAIN QUERY PLAN {}",
         fixtures::PURCHASE_LOOKUPS_SQL
@@ -27,7 +27,7 @@ fn check_purchase_lookup_plan(db: &Connection) -> store_sqlite::rusqlite::Result
 
 /// Only these three tables belong to the native host outside the frozen data-plane archive.
 fn copy_native_bootstrap(src: &Connection, dst: &Connection, org: &OrgId) -> Result<(), String> {
-    let copy = || -> store_sqlite::rusqlite::Result<()> {
+    let copy = || -> aifina_store_sqlite::rusqlite::Result<()> {
         check_purchase_lookup_plan(src)?;
         assert!(src.query_row(
             "SELECT instr(sql,'CONSTRAINT vat_170_elected_barrier')>0 FROM sqlite_schema
@@ -36,7 +36,7 @@ fn copy_native_bootstrap(src: &Connection, dst: &Connection, org: &OrgId) -> Res
             |r| r.get::<_, bool>(0),
         )?);
         let fresh_write = src.unchecked_transaction()?;
-        fresh_write.execute_batch(&testkit::vat_scenario::snapshots::fresh_snapshot_sql(org))?;
+        fresh_write.execute_batch(&aifina_testkit::vat_scenario::snapshots::fresh_snapshot_sql(org))?;
         fresh_write.rollback()?;
         native_bootstrap::copy(src, dst)?;
         Ok(())
@@ -49,12 +49,12 @@ pub(super) async fn reopen_previous_store(
     org: &OrgId,
     reopen_native: impl AsyncFnOnce() -> TestRes,
 ) -> TestRes {
-    use store_sqlite::adapters::ru_vat;
-    use store_sqlite::rusqlite::TransactionBehavior;
-    use store_sqlite::standalone_db_opener::{
+    use aifina_store_sqlite::adapters::ru_vat;
+    use aifina_store_sqlite::rusqlite::TransactionBehavior;
+    use aifina_store_sqlite::standalone_db_opener::{
         DeviceProfile, SyncProfile, open_hardened_connection,
     };
-    use testkit::tax_history;
+    use aifina_testkit::tax_history;
 
     let db_path = dir.join("predecessor.aifina");
     let ks = ThreeSlotKeystoreFile::read_from_file(&dir.join("standalone.aifina.keystore"))?;
@@ -70,7 +70,7 @@ pub(super) async fn reopen_previous_store(
             DeviceProfile::Desktop,
         )
     };
-    let q_ev = |db: &store_sqlite::rusqlite::Connection, sql: &str| {
+    let q_ev = |db: &aifina_store_sqlite::rusqlite::Connection, sql: &str| {
         db.prepare(sql)?
             .query_map([], |r| r.get::<_, String>("evidence"))?
             .collect::<Result<Vec<_>, _>>()

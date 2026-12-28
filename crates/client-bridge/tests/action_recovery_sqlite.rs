@@ -40,17 +40,17 @@ mod scenario;
 mod transaction_inspection;
 
 use catalog::*;
-use client_bridge::{api::*, with_client_version};
+use aifina_client_bridge::{api::*, with_client_version};
 use journal_host::*;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,
 };
 use scenario::*;
 use serde_json::{Value, json};
 use std::time::Instant;
-use store_sqlite::engines::bank::treasury_requests::*;
-use testkit::document_scenario::Call;
+use aifina_store_sqlite::engines::bank::treasury_requests::*;
+use aifina_testkit::document_scenario::Call;
 use transaction_inspection::inspect;
 
 type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -133,7 +133,7 @@ async fn b46a_z130_z137_z147_z155_action_recovery_and_compatibility_on_sqlite3mc
     // Z130 setup: limit 10_000_000, reserved 9_000_000 via prior approved request, new request 2_000_000 (Signal).
     let signal_lim = "lim_01J00000000000000000000090";
     let art_rent = "art_01J00000000000000000000001";
-    let payee = testkit::vat_scenario::fixtures::BUYER_PARTY;
+    let payee = aifina_testkit::vat_scenario::fixtures::BUYER_PARTY;
     let acct = bank_day::BANK;
     let dest = delivery::DEST;
 

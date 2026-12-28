@@ -1,7 +1,7 @@
 //! Inspect one closed encrypted standalone database using its original keystore.
 use super::PASSWORD;
 use std::path::Path;
-use store_sqlite::{
+use aifina_store_sqlite::{
     rusqlite::Connection,
     standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection},
     three_slot_keystore::ThreeSlotKeystoreFile,

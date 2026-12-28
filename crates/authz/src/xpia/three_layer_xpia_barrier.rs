@@ -5,11 +5,11 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use hmac::{Hmac, Mac};
-use kernel::{
+use aifina_core::{
     ActorKind, OrgId, PrefixedUlid, ProblemDetails, SessionId, TenantCtx, canonicalize_jcs_bytes,
     jcs_sha256_hex,
 };
-use ports::{HitlDecision, HumanActorProof, Proposal};
+use aifina_ports::{HitlDecision, HumanActorProof, Proposal};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
@@ -153,7 +153,7 @@ impl FrozenPlanBounds {
             return Err(denied("Unknown or AI-forbidden plan ability"));
         }
         for amount in [proposal.preview.before, proposal.preview.after] {
-            kernel::Money::new(amount.minor, amount.currency).map_err(invalid)?;
+            aifina_core::Money::new(amount.minor, amount.currency).map_err(invalid)?;
         }
         if proposal.revision == 0
             || proposal.preview.before.currency != proposal.preview.after.currency

@@ -1,12 +1,12 @@
 //! Independent primary-document arithmetic and receipt boundary oracles.
 #![forbid(unsafe_code)]
-use docs::{
+use aifina_docs::{
     model::{Amounts, BuyerAcceptCode, PrimaryDocument},
     posting::{CreditMode, PrimaryDocRecorder, ReceiptPolicy, ReceiptVat},
     scaled_qty_price::{calc_net_minor, validate_document},
 };
-use kernel::{BusinessDate, CurrencyCode, Money, QtyScaled11, RationalRate, RoundingMode};
-use ledger::domain::settlement::TaxPeriodLockState;
+use aifina_core::{BusinessDate, CurrencyCode, Money, QtyScaled11, RationalRate, RoundingMode};
+use aifina_ledger::domain::settlement::TaxPeriodLockState;
 use proptest::{prelude::*, test_runner::TestRunner};
 use serde_json::Value;
 

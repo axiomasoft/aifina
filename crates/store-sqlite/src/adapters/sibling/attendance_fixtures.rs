@@ -1,5 +1,5 @@
 //! Shared signed-route and native-writer fixtures.
-use kernel::{CommandReceiptId, SessionId, TenantCtx};
+use aifina_core::{CommandReceiptId, SessionId, TenantCtx};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 /// Organization used by the attendance scenario.

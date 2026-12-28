@@ -25,8 +25,8 @@ pub mod worker;
 
 use std::path::{Path, PathBuf};
 
-use kernel::ProblemDetails;
-use ports::{
+use aifina_core::ProblemDetails;
+use aifina_ports::{
     ParsedTabularSheet, SandboxQuota, TabularInputFormat, TabularParserPort, XsdValidationReport,
     XsdValidator,
 };
@@ -320,7 +320,7 @@ impl TabularParserPort for SandboxedParserHost {
         })
     }
 }
-/// Transitional re-export of `atcp_archive` (canonical owner is now `tax_host::atcp_archive`).
+/// Transitional re-export of `atcp_archive` (canonical owner is now `aifina_tax_host::atcp_archive`).
 pub use compat::atcp_archive;
 
 pub mod ocr_raster;

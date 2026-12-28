@@ -7,7 +7,7 @@ pub(super) async fn assert_token_bounds(
     keys: &BTreeMap<String, ed25519_dalek::VerifyingKey>,
 ) -> Result<(), String> {
     let bad_ttl = RuntimeAuthorityTokenPayloadV1 {
-        version: store_pg::authority::RUNTIME_AUTHORITY_VERSION.to_owned(),
+        version: aifina_store_pg::authority::RUNTIME_AUTHORITY_VERSION.to_owned(),
         kid: "kid_main".to_owned(),
         org_id: org.as_str().to_owned(),
         pod_id: "pod_1".to_owned(),

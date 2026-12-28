@@ -1,5 +1,5 @@
 //! Storage-independent reports over tenant-authorized journal projections.
-//! Storage implementations of [`ports::cqrs::SemanticQuery`] supply the
+//! Storage implementations of [`aifina_ports::cqrs::SemanticQuery`] supply the
 //! historical account dimensions, visibility scope and committed horizon.
 
 pub mod account_analysis_and_chess;
@@ -12,10 +12,10 @@ pub mod plan_fact_and_unit_economics;
 pub mod trial_balance_osv;
 
 use crate::planner::semantic_query_v2::AccountingLayer;
-use kernel::{
+use aifina_core::{
     AccountId, BusinessDate, CurrencyCode, Money, OrgId, PartyId, PrefixedUlid, QtyMicro,
 };
-use ledger::domain::coa::{AccountKind, BookScope, LegSide};
+use aifina_ledger::domain::coa::{AccountKind, BookScope, LegSide};
 
 const OVERFLOW: &str = "ERR_QUERY_OVERFLOW";
 
@@ -135,8 +135,8 @@ pub(crate) mod tests {
         trial_balance_osv::trial_balance_osv,
     };
     use crate::planner::{expand_bifurcate_rollup::SettlementGrain, pivot_2d_compiler::PivotPlan};
-    use kernel::{DateRange, canonicalize_jcs_bytes};
-    use ledger::domain::journal::ReconBridgeCode;
+    use aifina_core::{DateRange, canonicalize_jcs_bytes};
+    use aifina_ledger::domain::journal::ReconBridgeCode;
     use std::collections::BTreeMap;
 
     pub(crate) fn line(

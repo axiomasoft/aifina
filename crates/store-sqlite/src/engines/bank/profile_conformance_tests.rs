@@ -3,19 +3,19 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use authz::TrustedMfaEvidence;
-use kernel::{
+use aifina_authz::TrustedMfaEvidence;
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, DateRange, Money, OrgId,
     PaymentId, PrefixedUlid, ProblemDetails, SessionId, TenantCtx, TenantId,
 };
-use ports::{
+use aifina_ports::{
     BankConnectionId, BankConnectorPort, BankStatementEntryStatus, BoxFuture, EgressPort,
     EgressRequest, EgressResponse, HumanActorProof, RawBankStatementBatch, RawBankStatementEntry,
     ValidatedPaymentOrder58n, bank::SettledRail,
 };
 use serde_json::{Value, json};
-use treasury::RefreshLease;
-use treasury::sync_worker::{
+use aifina_treasury::RefreshLease;
+use aifina_treasury::sync_worker::{
     BankTransport, Operation, QrRequest, Reply, Reservation, SecretRef, StatementPoll,
 };
 

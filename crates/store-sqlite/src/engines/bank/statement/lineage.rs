@@ -8,11 +8,11 @@
 use super::rows;
 use crate::engines::bank::storage::{encode, invalid, optional_row};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use kernel::{DateRange, PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex};
-use ports::RawBankStatementEntry;
+use aifina_core::{DateRange, PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex};
+use aifina_ports::RawBankStatementEntry;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 
 /// CQRS query key for scoped movement history with source provenance.
 pub(crate) const MOVEMENT_HISTORY_QUERY: &str = "bank.statements.movements";

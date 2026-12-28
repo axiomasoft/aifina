@@ -1,14 +1,14 @@
 //! Independent monthly amounts, prospective valuation and physical production boundaries.
 #![forbid(unsafe_code)]
 use DepreciationMethod::{Diminishing, Linear, UnitsOfProd};
-use assets::{
+use aifina_assets::{
     capex_and_commissioning::{CipCostItem, CommissionPolicy, commission_asset},
     commands::{EffectiveChange, ReviseAsset, TaxDestination, Valuation},
     depreciation_engine::{Production, allocate_nonlinear_pool, depreciate, nonlinear_pool_charge},
     model::*,
     temporal_revision::{dispose_asset, supersede},
 };
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, MoneyError, OrgId, PrefixedUlid, QtyScaled11, RationalRate,
     domain::temporal::ValidInterval,
 };

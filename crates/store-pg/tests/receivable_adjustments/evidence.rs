@@ -1,7 +1,7 @@
 use super::*;
-use kernel::{JournalEntryId, OrgId, TenantId};
+use aifina_core::{JournalEntryId, OrgId, TenantId};
 use std::collections::BTreeMap;
-use store_pg::{TenantPrologueCtx, begin_write_tx};
+use aifina_store_pg::{TenantPrologueCtx, begin_write_tx};
 
 impl Scenario {
     pub(super) async fn state(&self) -> TestResult<BTreeMap<&'static str, Vec<String>>> {
@@ -197,7 +197,7 @@ impl Scenario {
             ..actor.clone()
         };
         let prologue = TenantPrologueCtx::from_verified_tenant_ctx(&unbound, 1, false)?;
-        let mut read = store_pg::begin_read_tx(&self.host.runtime, &prologue).await?;
+        let mut read = aifina_store_pg::begin_read_tx(&self.host.runtime, &prologue).await?;
         let leaked: i64 = sqlx::query_scalar("SELECT count(*) FROM finbridge_posting_provenance")
             .fetch_one(read.conn())
             .await?;

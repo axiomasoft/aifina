@@ -5,7 +5,7 @@
 //! command. Unknown or unannounced write versions are rejected before mutation
 //! and never fall back implicitly to the legacy command.
 
-use kernel::{ActorId, DateRange, OrgId, PaymentId, ProblemDetails, WireMoney, jcs_sha256_hex};
+use aifina_core::{ActorId, DateRange, OrgId, PaymentId, ProblemDetails, WireMoney, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

@@ -8,14 +8,14 @@ mod registers;
 use crate::ingest::staging::authorize;
 pub use certificate::Certificate;
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::{
+use aifina_core::{
     ActorKind, BusinessDate, CurrencyCode, JournalEntryId, Money, PrefixedUlid, ProblemDetails,
     TenantCtx, canonicalize_jcs_string,
 };
-use ports::{ExternalRetentionKeyringPort, QueryPage};
+use aifina_ports::{ExternalRetentionKeyringPort, QueryPage};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use tax::{
+use aifina_tax::{
     adapters::{dispatch::verify_org, storage::failure},
     ports::{Param, TaxStorePort},
 };
@@ -93,8 +93,8 @@ struct Mapping {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct HistoricFx {
     closing: [Money; 2],
-    quote: ledger::domain::fx::ExchangeQuote,
-    rounding: kernel::RoundingMode,
+    quote: aifina_ledger::domain::fx::ExchangeQuote,
+    rounding: aifina_core::RoundingMode,
 }
 impl HistoricFx {
     fn verify(
@@ -103,7 +103,7 @@ impl HistoricFx {
         currency: CurrencyCode,
         date: BusinessDate,
     ) -> Result<(), ProblemDetails> {
-        use ledger::domain::fx::FxRateResolver;
+        use aifina_ledger::domain::fx::FxRateResolver;
         let q = &self.quote;
         if q.currency_to != currency
             || q.currency_from == currency
@@ -176,7 +176,7 @@ fn approval(
             ctx.tenant_id, ctx.org_id
         ))
         .map_err(failure)?;
-    let bytes = kernel::canonicalize_jcs_bytes(&(&ctx.tenant_id, &ctx.org_id, reviewer, p))
+    let bytes = aifina_core::canonicalize_jcs_bytes(&(&ctx.tenant_id, &ctx.org_id, reviewer, p))
         .map_err(failure)?;
     Ok(hex::encode(
         SigningKey::from_bytes(&key).sign(&bytes).to_bytes(),

@@ -1,7 +1,7 @@
 use super::*;
 use crate::engines::vat::codec::mk_money;
-use kernel::{BusinessDate, Money};
-use tax::{
+use aifina_core::{BusinessDate, Money};
+use aifina_tax::{
     domain::{cel::Predicate, pack::Coverage, quote::rule_hash},
     ports::contracts::ProvisionRequest,
 };

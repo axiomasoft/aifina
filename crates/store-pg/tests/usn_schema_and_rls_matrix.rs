@@ -1,12 +1,12 @@
 //! PG19 USN predecessor upgrade, Paired FORCE RLS/WORM negative matrix, and concurrency tests.
 #![forbid(unsafe_code)]
-use kernel::*;
-use ports::{CommandBus, CommandEnvelope};
+use aifina_core::*;
+use aifina_ports::{CommandBus, CommandEnvelope};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::{error::Error, sync::Arc};
-use store_pg::{adapters::tax, *};
-use testkit::{tax_history, usn_scenario as sc, vat_scenario::fixtures};
+use aifina_store_pg::{adapters::tax, *};
+use aifina_testkit::{tax_history, usn_scenario as sc, vat_scenario::fixtures};
 
 #[path = "support/pg_databases.rs"]
 mod pg_databases;

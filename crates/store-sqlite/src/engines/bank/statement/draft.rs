@@ -5,11 +5,11 @@ use crate::engines::bank::{
     storage::{encode_value, optional_row},
     treasury_shield,
 };
-use authz::PiiScrubber;
-use kernel::DocumentId;
-use parties::domain::BankAccountRef;
+use aifina_authz::PiiScrubber;
+use aifina_core::DocumentId;
+use aifina_parties::domain::BankAccountRef;
 use serde_json::{Value, json};
-use treasury::{
+use aifina_treasury::{
     categorizer::{
         rule_engine::{Category, RuleFacts},
         tainted_ai::TaintedAiCategorizer,
@@ -233,7 +233,7 @@ impl Source {
             && (account.contains_key("igk_contract_id") || account.contains_key("restricted"))
         {
             let o = order.ok_or_else(|| {
-                kernel::problem_from_code(
+                aifina_core::problem_from_code(
                     "aifina.treasury.earmarked_igk_violation",
                     "IGK_EXTERNAL_VIOLATION",
                 )

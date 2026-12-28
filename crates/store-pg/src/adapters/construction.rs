@@ -3,14 +3,14 @@
 use super::tax::transaction::Transaction;
 use crate::{PlacementRouter, TenantPrologueCtx, begin_write_tx, with_pg_custody_context};
 use aifina_config_construction::RuConstructionPolicy;
-use bridges::sibling::{deal::invalid, denied, unavailable};
-use kernel::{BusinessDate, ProblemDetails, TenantCtx};
-use ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
-use store_sqlite::{
+use aifina_bridges::sibling::{deal::invalid, denied, unavailable};
+use aifina_core::{BusinessDate, ProblemDetails, TenantCtx};
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
+use aifina_store_sqlite::{
     adapters::construction::{Admission, apply_command, local_tx},
     standalone_db_opener::SqliteLifecycleHost,
 };
-use tax::{domain::pack::PackData, ports::TaxStorePort};
+use aifina_tax::{domain::pack::PackData, ports::TaxStorePort};
 
 async fn load_active_pack(
     store: &mut impl TaxStorePort,
@@ -120,10 +120,10 @@ impl CommandBus for LocalWriter<'_> {
 #[cfg(test)]
 mod tests {
     use crate::control_plane::migrations::data_plane_registers;
-    use licensing::op_registry::{
+    use aifina_licensing::op_registry::{
         OperationLicenseClass, classify_command_operation, classify_http_operation,
     };
-    use schema_gen::{DualDbDdlCompiler, construction_tables::TABLE_NAMES};
+    use aifina_schema_gen::{DualDbDdlCompiler, construction_tables::TABLE_NAMES};
 
     #[test]
     fn pg_register_rls_and_slot_entitlement() -> Result<(), Box<dyn std::error::Error>> {

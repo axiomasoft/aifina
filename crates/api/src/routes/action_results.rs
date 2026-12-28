@@ -11,7 +11,7 @@ use axum::{
     response::Response,
     routing::get,
 };
-use kernel::{ActorKind, ProblemDetails, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_core::{ActorKind, ProblemDetails, canonicalize_jcs_string, jcs_sha256_hex};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -199,7 +199,7 @@ impl ActionAttemptRegistry {
     }
 }
 
-/// Computes canonical `sha256:<64-hex>` digest from a JSON payload via `kernel::jcs_sha256_hex`.
+/// Computes canonical `sha256:<64-hex>` digest from a JSON payload via `aifina_core::jcs_sha256_hex`.
 #[must_use]
 pub(crate) fn payload_intent_digest(body: &Value) -> String {
     let hex = jcs_sha256_hex(body).unwrap_or_else(|_| "0".repeat(64));
@@ -506,9 +506,9 @@ pub(crate) async fn handle_get_action_result(
             env.insert("receiptId".into(), json!(record.receipt_id));
             env.insert("effects".into(), json!(1));
             env.insert("idempotencyReplayed".into(), json!(true));
-            if record.command_key == treasury::adapters::sql::treasury_requests::APPROVE
+            if record.command_key == aifina_treasury::adapters::sql::treasury_requests::APPROVE
                 || record.command_key
-                    == treasury::adapters::sql::treasury_requests::ESCALATION_REREVIEW
+                    == aifina_treasury::adapters::sql::treasury_requests::ESCALATION_REREVIEW
             {
                 let status = cached_data
                     .as_ref()
@@ -548,12 +548,12 @@ pub(crate) async fn handle_get_action_result(
                 }
             } else if matches!(
                 record.command_key.as_str(),
-                treasury::adapters::sql::treasury_requests::ESCALATION_REJECT
-                    | treasury::adapters::sql::treasury_requests::ESCALATION_CANCEL_REPLACE
-                    | treasury::adapters::sql::treasury_requests::REPLACE
+                aifina_treasury::adapters::sql::treasury_requests::ESCALATION_REJECT
+                    | aifina_treasury::adapters::sql::treasury_requests::ESCALATION_CANCEL_REPLACE
+                    | aifina_treasury::adapters::sql::treasury_requests::REPLACE
             ) {
                 let result = if record.command_key
-                    == treasury::adapters::sql::treasury_requests::ESCALATION_REJECT
+                    == aifina_treasury::adapters::sql::treasury_requests::ESCALATION_REJECT
                 {
                     "rejected_no_effect"
                 } else {
@@ -589,7 +589,7 @@ pub(crate) async fn handle_get_action_result(
                         }
                     }
                 }
-            } else if record.command_key == store_sqlite::engines::ukep::SUBMIT {
+            } else if record.command_key == aifina_store_sqlite::engines::ukep::SUBMIT {
                 env.insert("result".into(), json!("accepted"));
                 env.insert("retryAllowed".into(), json!(false));
                 if let Some(res) = cached_data.as_ref() {
@@ -609,8 +609,8 @@ pub(crate) async fn handle_get_action_result(
                         }
                     }
                 }
-            } else if record.command_key == store_sqlite::engines::edo_commands::REPLY
-                || record.command_key == store_sqlite::engines::edo_commands::SYNC
+            } else if record.command_key == aifina_store_sqlite::engines::edo_commands::REPLY
+                || record.command_key == aifina_store_sqlite::engines::edo_commands::SYNC
             {
                 // Queue admission never implies delivery confirmation.
                 env.insert("result".into(), json!("queued"));
@@ -689,7 +689,7 @@ pub(crate) async fn handle_get_action_result(
                 env.insert("retryAllowed".into(), json!(false));
                 env.insert("cancelAllowed".into(), json!(false));
             } else if record.command_key
-                == store_pg::adapters::ru_tks::submission_orchestrator::SUBMIT
+                == aifina_store_pg::adapters::ru_tks::submission_orchestrator::SUBMIT
             {
                 // Enqueue acceptance never implies operator receipt or final filing confirmation (J20/J21c).
                 env.insert("result".into(), json!("queued"));

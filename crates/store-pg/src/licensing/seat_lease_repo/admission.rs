@@ -1,5 +1,5 @@
 use super::*;
-use ports::{CommandEnvelope, CommandReceipt, QueryPage};
+use aifina_ports::{CommandEnvelope, CommandReceipt, QueryPage};
 use serde_json::Value;
 
 tokio::task_local! { static GRANT:Option<SeatLeaseGrant>; }
@@ -143,7 +143,7 @@ pub(crate) async fn dispatch(
         _ => return Err(invalid()),
     };
     Ok(CommandReceipt {
-        cmd_receipt_id: kernel::CommandReceiptId::generate(),
+        cmd_receipt_id: aifina_core::CommandReceiptId::generate(),
         status_code: 200,
         data,
         idempotency_replayed: false,

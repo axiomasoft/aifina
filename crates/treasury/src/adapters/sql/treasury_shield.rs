@@ -4,13 +4,13 @@ use crate::{
     categorizer::rule_engine::{Category, L2RuleEngine, RuleFacts},
     payment_request::PaymentRequestDraft,
 };
-use kernel::{CurrencyCode, Money, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx};
-use ports::{DualDbSqlTx, RawBankStatementEntry, ValidatedPaymentOrder58n};
+use aifina_core::{CurrencyCode, Money, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ports::{DualDbSqlTx, RawBankStatementEntry, ValidatedPaymentOrder58n};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 fn denied(reason: &str) -> ProblemDetails {
-    kernel::problem_from_code("aifina.treasury.earmarked_igk_violation", reason)
+    aifina_core::problem_from_code("aifina.treasury.earmarked_igk_violation", reason)
         .with_status(422)
         .with_hint("Сверьте договор, статью, реквизиты и назначение с согласованной заявкой.")
 }
@@ -360,7 +360,7 @@ pub async fn check_debit(
                 || form["orderId"] != id.as_str()
                 || e.provider_tx_id_mutable
                 || e.external_entry_id.is_empty()
-                || e.status != ports::BankStatementEntryStatus::PostedSettled)
+                || e.status != aifina_ports::BankStatementEntryStatus::PostedSettled)
         {
             return Err(denied(UNMATCHED));
         }

@@ -6,26 +6,26 @@ use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::sync::{Arc, Mutex};
 
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, OrgId, PrefixedUlid,
     ProblemDetails, RoundingMode, SessionId, TaxId, TenantCtx, TenantId, WireMoney,
     canonicalize_jcs_string,
 };
-use ports::sql::{DualDbSqlTx, SqlParam, SqlRow};
+use aifina_ports::sql::{DualDbSqlTx, SqlParam, SqlRow};
 use sha2::{Digest, Sha256};
-use tax::adapters::dispatch::{
+use aifina_tax::adapters::dispatch::{
     InstallRequest, PackHost, check_receipt, command as dispatch_command, command_with_return_gate,
 };
-use tax::adapters::filing_bundle::{BundleDiscrepancyKind, verify_bundle_against_batch};
-use tax::adapters::returns::{compile, compile_bound, read_stored_snapshot};
-use tax::domain::pack::Archive;
-use tax::domain::pack_pinning::ReplayPolicy;
-use tax::ports::contracts::{
+use aifina_tax::adapters::filing_bundle::{BundleDiscrepancyKind, verify_bundle_against_batch};
+use aifina_tax::adapters::returns::{compile, compile_bound, read_stored_snapshot};
+use aifina_tax::domain::pack::Archive;
+use aifina_tax::domain::pack_pinning::ReplayPolicy;
+use aifina_tax::ports::contracts::{
     AppliedRuleRef, ConstituentMonthInput, LEGACY_CLOSE_ORIGIN_UNKNOWN, PackInputPin,
     RETURN_INPUTS_SCHEMA_V2, ReturnInputBundleV2, ReturnInputOrigin, ReturnInputReceiptV2,
     ReturnOperationKind, ReturnOutcomeKind, ReturnRequest, ShiftHandoffBoundary, SourcePositionRef,
 };
-use tax::ports::{CountryTaxPackRunner, Param, TaxStorePort};
+use aifina_tax::ports::{CountryTaxPackRunner, Param, TaxStorePort};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 type Row = BTreeMap<String, String>;

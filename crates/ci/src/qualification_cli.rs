@@ -3,8 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
-use chaos::{ChaosRunMode, ChaosScenarioId};
-use vopr::{CampaignConfig, VoprSeed};
+use aifina_chaos::{ChaosRunMode, ChaosScenarioId};
+use aifina_vopr::{CampaignConfig, VoprSeed};
 
 use crate::CiError;
 use crate::h10_coverage_gate::{parse_min_coverage_bps, run_h10_coverage_gate};
@@ -59,7 +59,7 @@ pub fn dispatch(repo_root: &Path, subcmd: &str, args: &[String]) -> Result<(), C
                 master_seed,
                 emit_seed_banner: true,
             };
-            let rep = vopr::run_campaign(cfg).map_err(|e| CiError::Gate(e.to_string()))?;
+            let rep = aifina_vopr::run_campaign(cfg).map_err(|e| CiError::Gate(e.to_string()))?;
             println!(
                 "aifina-ci vopr: PASS (traces={}, steps={}, faults={})",
                 rep.traces, rep.steps, rep.total_faults_injected
@@ -81,7 +81,7 @@ pub fn dispatch(repo_root: &Path, subcmd: &str, args: &[String]) -> Result<(), C
                 Some("full" | "full_qualification") => ChaosRunMode::FullQualification,
                 Some(other) => return Err(CiError::InvalidArgs(format!("bad --mode `{other}`"))),
             };
-            let jcs = chaos::run_suite(&scenarios, mode)
+            let jcs = aifina_chaos::run_suite(&scenarios, mode)
                 .map_err(|e| CiError::Gate(e.to_string()))?
                 .to_jcs_string()
                 .map_err(|e| CiError::Jcs(e.to_string()))?;

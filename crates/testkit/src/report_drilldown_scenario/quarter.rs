@@ -271,7 +271,7 @@ pub async fn reconcile(q: &dyn SemanticQuery, c: &TenantCtx, pin: i64) -> Check<
     chess(q, c, pin, late).await?;
     let stable = canonicalize_jcs_bytes(&all)?;
     // Independent canonical encoding of the literal quarter above, excluding signatures.
-    let digest = kernel::jcs_sha256_hex(&all)?;
+    let digest = aifina_core::jcs_sha256_hex(&all)?;
     assert_eq!(
         digest,
         if late == 0 {

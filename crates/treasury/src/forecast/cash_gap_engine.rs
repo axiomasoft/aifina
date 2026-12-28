@@ -7,7 +7,7 @@ use super::{
     free_cash_b0::FreeCashB0Calculator, query::*, tax_piggy_bank::TaxPiggyBankService,
 };
 use crate::bdds_guard::invalid;
-use kernel::{BusinessDate, CurrencyCode, Money, OrgId, ProblemDetails, WireMoney};
+use aifina_core::{BusinessDate, CurrencyCode, Money, OrgId, ProblemDetails, WireMoney};
 pub use key_dates::{DatedAmount, PeriodWindow, ScenarioKeyDates, WindowStatus};
 use std::collections::BTreeSet;
 

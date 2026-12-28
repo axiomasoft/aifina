@@ -5,10 +5,10 @@ use std::sync::Arc;
 use aifina_pack_ru_transport_bank::{ProxymaConfig, register_ru_bank_plugins};
 use aifina_pack_ru_transport_edo::{RuEdoPolicy, register_ru_edo_plugins};
 use aifina_pack_ru_transport_gov::register_ru_gov_gateways;
-use axioma_banking::BankProviderRegistry;
-use axioma_edo::EdoOperatorRegistry;
-use axioma_submission::SubmissionGatewayRegistry;
-use kernel::ProblemDetails;
+use erp_sdk_banking::BankProviderRegistry;
+use erp_sdk_edo::EdoOperatorRegistry;
+use erp_sdk_submission::SubmissionGatewayRegistry;
+use aifina_core::ProblemDetails;
 
 pub use aifina_pack_ru_pack_builder::release_candidate;
 pub use aifina_pack_ru_transport_skzi as skzi;

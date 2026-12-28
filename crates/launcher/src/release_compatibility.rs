@@ -3,9 +3,9 @@ use std::fs::File;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
-use kernel::{canonicalize_jcs_bytes, scan_json_strict};
-use launcher::slot_ab_coordinator::LauncherError;
-use launcher::tuf_aup_bundle_verifier::VerifiedAupBundle;
+use aifina_core::{canonicalize_jcs_bytes, scan_json_strict};
+use aifina_launcher::slot_ab_coordinator::LauncherError;
+use aifina_launcher::tuf_aup_bundle_verifier::VerifiedAupBundle;
 use semver::{Version, VersionReq};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -107,7 +107,7 @@ impl StartupPreflight {
         {
             return Err(incompatible("target"));
         }
-        launcher::tuf_aup_bundle_verifier::audit_archive_reader_no_zip_slip(Cursor::new(&bytes))?;
+        aifina_launcher::tuf_aup_bundle_verifier::audit_archive_reader_no_zip_slip(Cursor::new(&bytes))?;
         let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(incompatible)?;
         let mut min_schema = None;
         let mut files = Vec::new();

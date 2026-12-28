@@ -2,17 +2,17 @@
 
 use std::collections::BTreeSet;
 
-use api::ApiState;
+use aifina_api::ApiState;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use ed25519_dalek::{Signer as _, SigningKey};
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,
 };
-use licensing::{AxlicIssuerService, FundingMode, PlaneCQuotasV1, TarifflerSnapshotPayloadV1};
+use aifina_licensing::{AxlicIssuerService, FundingMode, PlaneCQuotasV1, TarifflerSnapshotPayloadV1};
 use serde_json::json;
-use store_pg::PgHandoverTarifflerSnapshotProvider;
+use aifina_store_pg::PgHandoverTarifflerSnapshotProvider;
 
 use super::cluster::PgPartnerCluster;
 use super::{
@@ -203,7 +203,7 @@ impl PgPartnerCluster {
         let sk = SigningKey::from_bytes(&TEST_AXLIC_ISSUER_SEED);
         let payload = json!({
             "schema": "axioma.entitlement.envelope.v1",
-            "productCode": licensing::PRODUCT_CODE,
+            "productCode": aifina_licensing::PRODUCT_CODE,
             "envelopeId": format!("env_{}", &acc_id[4..]),
             "envelopeSeq": 1,
             "accountId": acc_id,

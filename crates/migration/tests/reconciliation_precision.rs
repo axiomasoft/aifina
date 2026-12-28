@@ -1,6 +1,6 @@
 //! Gross-side controls are deliberately asymmetric, including the turnover columns.
 use arrow::array::{ArrayRef, Int64Array, RecordBatch, StringArray};
-use migration::{
+use aifina_migration::{
     OlapError, OpenItemRow, OsvBalanceRow, ReconDiscrepancy, verify_gate1_arrow_batches,
     verify_gate2_osv_parity, verify_gate3_open_items_60_62,
 };

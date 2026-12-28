@@ -6,13 +6,13 @@
 
 use std::time::Instant;
 
-use bridges::sibling::settlement_v2::{KIND_BATCH_SNAPSHOT_V2, MAX_BATCH_DEAL_LIMIT};
-use kernel::{
+use aifina_bridges::sibling::settlement_v2::{KIND_BATCH_SNAPSHOT_V2, MAX_BATCH_DEAL_LIMIT};
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, CurrencyCode, OrgId, SessionId, TenantCtx, TenantId,
 };
 use serde_json::json;
 use sqlx::{PgConnection, postgres::PgPoolOptions};
-use store_pg::adapters::settlement::deal_reads::{
+use aifina_store_pg::adapters::settlement::deal_reads::{
     DealBatchReadParams, DealReadParams, read_deal_batch_snapshot_v2, read_deal_snapshot_v2,
 };
 

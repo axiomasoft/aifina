@@ -2,10 +2,10 @@
 
 use std::sync::atomic::Ordering;
 
-use api::EntitlementsOpenApi;
+use aifina_api::EntitlementsOpenApi;
 use hyper::{Method, StatusCode};
-use kernel::{ActorId, ActorKind, CommandReceiptId, SessionId, TenantCtx};
-use ports::CommandEnvelope;
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, SessionId, TenantCtx};
+use aifina_ports::CommandEnvelope;
 use serde_json::json;
 use utoipa::OpenApi as _;
 
@@ -196,7 +196,7 @@ async fn http_9barrier_grace_readonly_inv_bill_2_slots_and_idempotency_order() -
         scope_attrs: Default::default(),
     };
     let grant = serde_json::from_str(&seat).map_err(|e| e.to_string())?;
-    let slot_err = store_pg::licensing::seat_lease_repo::with_seat_grant(
+    let slot_err = aifina_store_pg::licensing::seat_lease_repo::with_seat_grant(
         Some(grant),
         state.command_bus.dispatch(
             &slot_ctx,

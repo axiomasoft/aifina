@@ -1,7 +1,7 @@
 //! SQLite 3.54+ `STRICT` row parsers and read queries for [`super::SqlitePiiVaultStore`].
 
-use org::pii_vault::store_port::LoadedSubjectState;
-use org::pii_vault::{
+use aifina_org::pii_vault::store_port::LoadedSubjectState;
+use aifina_org::pii_vault::{
     BlindIndexFieldKind, BlindIndexRecord, CipherSlot, DestructionActRecord, DestructionReasonCode,
     DestructionSlot, HoldBasis, KeySlot, PiiVaultError, RetentionBasis, RetentionHoldRecord,
     SubjectCategory, SubjectRecord, VaultCipherRecord, VaultKeyRecord, VaultStatus,

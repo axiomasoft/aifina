@@ -3,9 +3,9 @@ use super::{
     service::{self, CACHE_MISS, SignedDelivery, admission_error, outcome},
     *,
 };
-use bridges::finbridge::*;
+use aifina_bridges::finbridge::*;
 use futures_util::FutureExt;
-use kernel::canonicalize_jcs_string;
+use aifina_core::canonicalize_jcs_string;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -13,7 +13,7 @@ use serde::Deserialize;
 struct Replay {
     opening: String,
     #[serde(rename = "attempt")]
-    _attempt: kernel::CommandReceiptId,
+    _attempt: aifina_core::CommandReceiptId,
 }
 
 /// Native bus dispatch on the original reserved writer.
@@ -408,7 +408,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
             .iter()
             .map(|m| i128::from(m.amount.minor))
             .sum::<i128>()
-            > i128::from(kernel::MAX_GL_MINOR);
+            > i128::from(aifina_core::MAX_GL_MINOR);
         let (ordinary, extra) = if split {
             plan.movements.split_at(1)
         } else {
@@ -434,7 +434,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
         };
         let key = &plan.source_fact_ref;
         let primary = if let Some(entry) = settlement.original_entry() {
-            let cmd = ledger::application::red_storno_service::ReverseCommand {
+            let cmd = aifina_ledger::application::red_storno_service::ReverseCommand {
                 entry_id: entry.clone(),
                 occurred_on: plan.posting_date,
                 reason: key.clone(),

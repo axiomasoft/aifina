@@ -3,23 +3,23 @@ use crate::{
     ApiConfig, ApiState, build_router,
     wire::{WireSignatureInput, sibling_host},
 };
-use authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use axum::{
     Router,
     body::{Body, to_bytes},
     http::Request,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use kernel::{ActorKind, PrefixedUlid, canonicalize_jcs_bytes};
+use aifina_core::{ActorKind, PrefixedUlid, canonicalize_jcs_bytes};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use store_sqlite::adapters::sibling::attendance_fixtures::*;
-use store_sqlite::{
+use aifina_store_sqlite::adapters::sibling::attendance_fixtures::*;
+use aifina_store_sqlite::{
     adapters::{coa, journal, settlement},
     licensing::{self, SqliteEntitlementStore, SqliteLicensingConfig},
     standalone_db_opener::SqliteLifecycleHost,
 };
-use testkit::license::{signed_license, test_signing_key};
+use aifina_testkit::license::{signed_license, test_signing_key};
 use tower::ServiceExt;
 const NOW: i64 = 1_800_000_000;
 type Fixture = (
@@ -52,7 +52,7 @@ async fn setup() -> Result<Fixture, Error> {
     })?;
     s.set_clock_override_epoch_secs(Some(NOW));
     let pubkey = test_signing_key().verifying_key();
-    let mut keys = licensing::TrustedKeyRing::empty();
+    let mut keys = aifina_licensing::TrustedKeyRing::empty();
     keys.insert("axioma-lic-ed25519-2026-q4", pubkey);
     let license = SqliteEntitlementStore::try_new(SqliteLicensingConfig {
         verifying_keys: keys,
@@ -97,7 +97,7 @@ async fn post(
 async fn attendance_raw_slot_and_open_month() -> Result<(), Error> {
     let (_dir, host, app, license) = setup().await?;
     let tx = host.begin_immediate_write().await?;
-    licensing::apply_sqlite_licensing_migrations(tx.conn()?)?;
+    aifina_licensing::apply_sqlite_licensing_migrations(tx.conn()?)?;
     employment(tx.conn()?)?;
     tx.commit()?;
     let body = batch(1);

@@ -11,7 +11,7 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use ports::{
+use aifina_ports::{
     CommandEnvelope, QueryRequest,
     licensing::seat_lease::{AcquireSeatRequest, SeatLeaseGrant},
 };

@@ -10,20 +10,20 @@ pub use aifina_config_trade::procurement::Coordinates;
 use aifina_config_trade::procurement::{
     Receipt, Security, advance_rate, milestone_conflict as conflict,
 };
-use docs::model::{BuyerAcceptCode, PrimaryDocument};
-use kernel::{
+use aifina_docs::model::{BuyerAcceptCode, PrimaryDocument};
+use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, JournalEntryId, Money, PrefixedUlid, ProblemDetails,
     RationalRate, RoundingMode, canonicalize_jcs_string,
 };
-use ledger::application::settlement_allocation_engine::SettlementAllocationEngine;
-use ledger::application::settlement_commands::SettlementConfig;
-use ledger::ports::settlement::SettlementRepository;
-use ports::{CustodyBlobRef, DualDbSqlTx, FileCustodyPort, XsdValidator};
+use aifina_ledger::application::settlement_allocation_engine::SettlementAllocationEngine;
+use aifina_ledger::application::settlement_commands::SettlementConfig;
+use aifina_ledger::ports::settlement::SettlementRepository;
+use aifina_ports::{CustodyBlobRef, DualDbSqlTx, FileCustodyPort, XsdValidator};
 pub use posting::receive_advance;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeMap;
-use tax::{domain::pack::PackData, ports::TaxStorePort};
+use aifina_tax::{domain::pack::PackData, ports::TaxStorePort};
 
 type ResultOf<T> = Result<T, ProblemDetails>;
 
@@ -38,7 +38,7 @@ pub trait ProcurementTransaction: SettlementRepository {
     fn vat_books(&mut self) -> impl RuVatDispatchPort;
 }
 
-use ledger::domain::dimensions::ExtraDimTypeCode;
+use aifina_ledger::domain::dimensions::ExtraDimTypeCode;
 #[derive(Deserialize)]
 struct Acceptance {
     original: CustodyBlobRef,
@@ -122,7 +122,7 @@ pub async fn apply(
     xsd: &dyn XsdValidator,
     now: i64,
 ) -> ResultOf<String> {
-    bridges::sibling::uuid_v7(&c.external_uuid)?;
+    aifina_bridges::sibling::uuid_v7(&c.external_uuid)?;
     let digest = hex::encode(digest);
     let org = tx.org_id();
     c.lock_contract(tx, org.clone()).await?;

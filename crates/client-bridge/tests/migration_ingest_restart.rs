@@ -1,12 +1,12 @@
 //! Encrypted migration intake and durable custody.
 #![forbid(unsafe_code)]
-use client_bridge::api::*;
-use kernel::{CommandReceiptId, OrgId, TenantId};
-use migration::ingest::staging::INGEST;
+use aifina_client_bridge::api::*;
+use aifina_core::{CommandReceiptId, OrgId, TenantId};
+use aifina_migration::ingest::staging::INGEST;
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
-use store_sqlite::{rusqlite::Connection, three_slot_keystore::FileExternalRetentionKeyring};
-use testkit::document_scenario::Call;
+use aifina_store_sqlite::{rusqlite::Connection, three_slot_keystore::FileExternalRetentionKeyring};
+use aifina_testkit::document_scenario::Call;
 
 #[expect(
     unused_macros,
@@ -222,7 +222,7 @@ async fn foreign_and_upgrade(owner: &Core, body: &Value, first: &Case, subject: 
     let e = bus
         .dispatch(
             &wrong,
-            ports::CommandEnvelope {
+            aifina_ports::CommandEnvelope {
                 command_key: INGEST.into(),
                 idempotency_key: "foreign-migration-attempt".into(),
                 payload: body.to_owned(),
@@ -257,7 +257,7 @@ async fn foreign_and_upgrade(owner: &Core, body: &Value, first: &Case, subject: 
         db.execute(PRIOR_RUN, binding)?;
         check(db, tenant.as_str())?;
         for _ in 0..2 {
-            store_sqlite::adapters::apply_data_plane_migrations(db)?;
+            aifina_store_sqlite::adapters::apply_data_plane_migrations(db)?;
             assert_eq!(fks(db)?, fresh);
             check(db, tenant.as_str())?;
         }

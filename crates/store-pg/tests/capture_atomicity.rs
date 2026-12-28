@@ -26,13 +26,13 @@ mod isolation;
 
 use ed25519_dalek::SigningKey;
 use finbridge_host::{FixtureDb, Host};
-use kernel::{ActorKind, CommandReceiptId, ProblemDetails, TenantCtx};
-use ports::CommandReceipt;
+use aifina_core::{ActorKind, CommandReceiptId, ProblemDetails, TenantCtx};
+use aifina_ports::CommandReceipt;
 use serde_json::{Value, json};
 use signed_setup::SetupBus;
 use std::{collections::BTreeMap, sync::Arc};
-use store_pg::{TenantPrologueCtx, TenantTx, begin_write_tx};
-use store_sqlite::adapters::finbridge::{
+use aifina_store_pg::{TenantPrologueCtx, TenantTx, begin_write_tx};
+use aifina_store_sqlite::adapters::finbridge::{
     fixtures::{
         Case, Database,
         facts::{change_identity, delivery, source},
@@ -40,7 +40,7 @@ use store_sqlite::adapters::finbridge::{
     },
     service::{INGEST, Service},
 };
-use testkit::finbridge::{AccountingSetup, SettlementSetup};
+use aifina_testkit::finbridge::{AccountingSetup, SettlementSetup};
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 struct Expected {

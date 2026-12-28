@@ -1,14 +1,14 @@
 //! Prefixed Crockford Base32 ULID identifiers: re-exports universal platform IDs from
-//! [`axioma_core::ulid`] and adds AiFina-only accounting domain identifiers.
+//! [`erp_sdk_core::ulid`] and adds AiFina-only accounting domain identifiers.
 
-pub use axioma_core::ulid::{
+pub use erp_sdk_core::ulid::{
     ActorId, CommandReceiptId, CustomRecordId, DecisionRefId, DeviceId, DocumentId, ExtensionId,
     OrgId, PartyId, PaymentId, PrefixedUlid, SECRET_TOKEN_BYTES, SecretToken, SecretTokenError,
     SessionId, StockId, TenantId, UlidError, is_valid_prefix, platform,
 };
 
 #[doc(hidden)]
-pub use axioma_core::ulid::__serde;
+pub use erp_sdk_core::ulid::__serde;
 
 /// Generate a text key for persistence or return a retryable error before writing anything.
 pub fn generate_id(prefix: &'static str) -> Result<String, crate::ProblemDetails> {
@@ -25,22 +25,22 @@ pub fn generate_id(prefix: &'static str) -> Result<String, crate::ProblemDetails
 
 /// Accounting, tax, treasury, and fixed-asset domain identifiers (AiFina-only).
 pub mod accounting {
-    axioma_core::define_typed_id!(
+    erp_sdk_core::define_typed_id!(
         /// Chart-of-accounts account identifier (`acc_...`).
         AccountId,
         "acc"
     );
-    axioma_core::define_typed_id!(
+    erp_sdk_core::define_typed_id!(
         /// Fixed asset / intangible / lease identifier (`ast_...`).
         AssetId,
         "ast"
     );
-    axioma_core::define_typed_id!(
+    erp_sdk_core::define_typed_id!(
         /// General Ledger journal entry identifier (`jrn_...`).
         JournalEntryId,
         "jrn"
     );
-    axioma_core::define_typed_id!(
+    erp_sdk_core::define_typed_id!(
         /// Tax event / rule / filing unit identifier (`tax_...`).
         TaxId,
         "tax"

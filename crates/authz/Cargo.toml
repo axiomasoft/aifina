@@ -1,5 +1,5 @@
 [package]
-name = "authz"
+name = "aifina-authz"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,9 +9,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-kernel = { workspace = true }
-ports = { workspace = true }
-axioma-authz = { workspace = true }
+aifina-core = { workspace = true }
+aifina-ports = { workspace = true }
+erp-sdk-authz = { workspace = true }
 aho-corasick = { workspace = true }
 hex = { workspace = true }
 hmac.workspace = true

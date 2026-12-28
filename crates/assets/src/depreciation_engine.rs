@@ -1,7 +1,7 @@
 //! Period expense is the difference of two rounded cumulative targets.
 use crate::model::AssetKey;
 use crate::model::{AssetDepreciationEntry, AssetError, AssetRevision, DepreciationMethod};
-use kernel::{BusinessDate, Money, MoneyError, QtyScaled11, RoundingMode, div_rounded};
+use aifina_core::{BusinessDate, Money, MoneyError, QtyScaled11, RoundingMode, div_rounded};
 use std::collections::BTreeMap;
 
 /// Cumulative physical production from this version's start through two consecutive closes.
@@ -153,6 +153,6 @@ pub fn allocate_nonlinear_pool(
             .map(|key| (key.asset_id.as_str().to_owned(), charge))
             .collect());
     }
-    kernel::MoneyAllocation::allocate_keyed(charge, &weights)
+    aifina_core::MoneyAllocation::allocate_keyed(charge, &weights)
         .map_err(|_| AssetError::Invalid("invalid tax pool allocation"))
 }

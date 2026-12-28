@@ -1,2 +1,2 @@
 //! Bank categorization admission shared with transaction-bound handlers.
-pub use treasury::autopilot::*;
+pub use aifina_treasury::autopilot::*;

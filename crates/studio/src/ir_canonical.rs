@@ -1,14 +1,14 @@
-//! Canonical Wave-1 WIT (`aifina:docs/doc-posting-hook@1.0.0`) facade over [`axioma_studio`].
+//! Canonical Wave-1 WIT (`aifina:docs/doc-posting-hook@1.0.0`) facade over [`erp_sdk_studio`].
 #![forbid(unsafe_code)]
-use axioma_studio::application::bundle_service::AxiomaIrBundle as SdkBundle;
-use axioma_studio::application::overlay_sandbox::{ActiveRevision, RevisionCommand as SdkRevCmd};
-use axioma_studio::application::publish_gatekeeper::{self as sdk_gate, ReferenceLock};
-use axioma_studio::domain::invalid;
-use axioma_studio::promote::{EmittedPhysicalPackage, PluginPhysicalPackageEmitter as SdkEmitter};
-use axioma_studio::sync::ast_patcher::{self as sdk_patch, PatchedSources};
+use erp_sdk_studio::application::bundle_service::AxiomaIrBundle as SdkBundle;
+use erp_sdk_studio::application::overlay_sandbox::{ActiveRevision, RevisionCommand as SdkRevCmd};
+use erp_sdk_studio::application::publish_gatekeeper::{self as sdk_gate, ReferenceLock};
+use erp_sdk_studio::domain::invalid;
+use erp_sdk_studio::promote::{EmittedPhysicalPackage, PluginPhysicalPackageEmitter as SdkEmitter};
+use erp_sdk_studio::sync::ast_patcher::{self as sdk_patch, PatchedSources};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-use kernel::*;
+use aifina_core::*;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, ops::Deref};
 /// Single canonical Wave-1 WIT world for synchronous document posting hooks.
@@ -133,7 +133,7 @@ pub trait PublishGateValidator {
     fn validate(&self, bundle: &AxiomaIrBundle) -> Res<()>;
 }
 struct Bridge<'a>(&'a dyn PublishGateValidator, &'a AxiomaIrBundle);
-impl axioma_studio::ports::PublishGateValidator for Bridge<'_> {
+impl erp_sdk_studio::ports::PublishGateValidator for Bridge<'_> {
     fn validate(&self, _: &SdkBundle) -> Res<()> {
         self.0.validate(self.1)
     }
@@ -161,7 +161,7 @@ pub fn admit(
     let raw = prepare_revision(b, prev, lock, v, &verifiers()?)?;
     String::from_utf8(raw).map_err(invalid)
 }
-/// Scope-validated Studio revision command delegating core validation to [`axioma_studio`].
+/// Scope-validated Studio revision command delegating core validation to [`erp_sdk_studio`].
 pub struct RevisionCommand(SdkRevCmd, Option<Value>, Option<(String, String, Value)>);
 impl Deref for RevisionCommand {
     type Target = SdkRevCmd;

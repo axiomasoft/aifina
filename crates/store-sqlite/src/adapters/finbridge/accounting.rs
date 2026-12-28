@@ -1,6 +1,6 @@
 use super::*;
-use bridges::finbridge::{InvoiceBalance, LotBalance, ScheduleReduction};
-use kernel::{BusinessDate, CurrencyCode, DateRange, Money, PartyId, PrefixedUlid};
+use aifina_bridges::finbridge::{InvoiceBalance, LotBalance, ScheduleReduction};
+use aifina_core::{BusinessDate, CurrencyCode, DateRange, Money, PartyId, PrefixedUlid};
 
 /// Which remaining amounts belong to a posted receipt.
 #[derive(Clone, Copy)]

@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use kernel::canonicalize_jcs_string;
+use aifina_core::canonicalize_jcs_string;
 use serde::{Deserialize, Serialize};
 use syn::visit::{self, Visit};
 use syn::{

@@ -1,7 +1,7 @@
 //! Full and partial reversals preserve the original accounting dimensions.
 use super::{JournalEntry, JournalLine, invalid};
 use crate::domain::coa::LegSide;
-use kernel::{JournalEntryId, ProblemDetails};
+use aifina_core::{JournalEntryId, ProblemDetails};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 

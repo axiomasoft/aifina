@@ -1,9 +1,9 @@
 //! Enlist the scoped metadata repository in the current fenced tenant transaction
 //! for catering shift, stock ingestion, and `PENDING_VALUATION -> POSTED` valuation writes.
 use super::metadata::Repository;
-use kernel::{ProblemDetails, TenantCtx};
-use ports::{CommandEnvelope, CommandReceipt};
-use store_sqlite::adapters::catering::{Admission, write};
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::{CommandEnvelope, CommandReceipt};
+use aifina_store_sqlite::adapters::catering::{Admission, write};
 pub(super) async fn apply(
     conn: &mut sqlx::PgConnection,
     ctx: &TenantCtx,
@@ -19,8 +19,8 @@ pub(super) async fn apply(
     };
     write(&mut repo, ctx, cmd, a, now).await
 }
-impl store_sqlite::adapters::catering::CateringTransaction for Repository<'_> {
-    fn coa(&mut self) -> impl ledger::ports::coa::CoaRepository {
+impl aifina_store_sqlite::adapters::catering::CateringTransaction for Repository<'_> {
+    fn coa(&mut self) -> impl aifina_ledger::ports::coa::CoaRepository {
         super::coa::PgCoaRepository::new(self.conn)
     }
 }

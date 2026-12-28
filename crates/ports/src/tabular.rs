@@ -1,10 +1,10 @@
-//! Port 7: Tabular parser facade re-exporting [`axioma_ports::tabular`] plus AiFina bank
+//! Port 7: Tabular parser facade re-exporting [`erp_sdk_ports::tabular`] plus AiFina bank
 //! statement & acquiring slip parser extensions.
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use serde::{Deserialize, Serialize};
 
-pub use axioma_ports::tabular::{
+pub use erp_sdk_ports::tabular::{
     ParsedTabularSheet, SandboxQuota, TabularInputFormat, TabularParseLimits, TabularParserPort,
 };
 
@@ -14,9 +14,9 @@ pub struct BankFileCatalog {
     /// Input grammar.
     pub format: BankFileFormat,
     /// Expected booking interval.
-    pub period: kernel::DateRange,
+    pub period: aifina_core::DateRange,
     /// Account number to currency and ISO minor-unit exponent.
-    pub accounts: std::collections::BTreeMap<String, (kernel::CurrencyCode, u8)>,
+    pub accounts: std::collections::BTreeMap<String, (aifina_core::CurrencyCode, u8)>,
     /// When `true`, isolate per-document validation errors (e.g. invalid booking date)
     /// instead of failing the entire container during interactive preview staging.
     #[serde(default)]
@@ -45,18 +45,18 @@ pub struct ParsedStatementSection {
     pub unknown_account: bool,
     /// Section interval start date when recognized.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub period_start: Option<kernel::BusinessDate>,
+    pub period_start: Option<aifina_core::BusinessDate>,
     /// Section interval end date when recognized.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub period_end: Option<kernel::BusinessDate>,
+    pub period_end: Option<aifina_core::BusinessDate>,
     /// Number of normalized entries contained in this section.
     pub entry_count: u32,
     /// Opening balance declared on this section, if present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub opening_balance: Option<kernel::WireMoney>,
+    pub opening_balance: Option<aifina_core::WireMoney>,
     /// Closing balance declared on this section, if present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub closing_balance: Option<kernel::WireMoney>,
+    pub closing_balance: Option<aifina_core::WireMoney>,
 }
 
 /// Localized document-level validation failure isolated from valid rows in preview mode.
@@ -83,7 +83,7 @@ pub struct ParsedBankFile {
     /// Batches for accounts present in the caller's catalog.
     pub batches: Vec<crate::RawBankStatementBatch>,
     /// Opening and closing bank balances for complete daily account sections.
-    pub daily_balances: std::collections::BTreeMap<String, [kernel::WireMoney; 2]>,
+    pub daily_balances: std::collections::BTreeMap<String, [aifina_core::WireMoney; 2]>,
     /// Unregistered accounts for operator review.
     pub unknown_accounts: Vec<String>,
     /// Original unmerged section metadata in file order.
@@ -192,7 +192,7 @@ pub struct SlipEvidence {
     /// Direction of the provider event.
     pub operation: SlipOperation,
     /// Local business date for accrual.
-    pub operation_date: kernel::BusinessDate,
+    pub operation_date: aifina_core::BusinessDate,
     /// POS terminal.
     pub terminal: Option<String>,
     /// Textual authorization, including leading zeroes.

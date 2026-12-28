@@ -9,13 +9,13 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::{CommandReceiptId, OrgId, PartyId, canonicalize_jcs_bytes, canonicalize_jcs_string};
-use ports::{CustodyBlobRef, FileCustodyPort, QueryRequest, SemanticQuery};
+use aifina_core::{CommandReceiptId, OrgId, PartyId, canonicalize_jcs_bytes, canonicalize_jcs_string};
+use aifina_ports::{CustodyBlobRef, FileCustodyPort, QueryRequest, SemanticQuery};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, atomic::Ordering};
-use store_sqlite::{adapters::legal_evidence::*, rusqlite::params};
-use testkit::document_scenario::Call;
+use aifina_store_sqlite::{adapters::legal_evidence::*, rusqlite::params};
+use aifina_testkit::document_scenario::Call;
 use tower::ServiceExt;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -109,7 +109,7 @@ async fn legal_evidence_native_command_custody_and_tools() -> Result<()> {
     assert_eq!(full["score"], 100);
     assert_eq!(crm["disposition"], full["disposition"]);
     assert_eq!(crm.as_object().map(|o| o.len()), Some(3));
-    let mut state = api::ApiState::new(Default::default(), Default::default());
+    let mut state = aifina_api::ApiState::new(Default::default(), Default::default());
     let now = 1_800_000_000;
     state.set_clock_override_epoch_secs(Some(now));
     state.command_bus = engine.command_bus.clone();
@@ -128,24 +128,24 @@ async fn legal_evidence_native_command_custody_and_tools() -> Result<()> {
         .sibling_verifying_keys
         .insert("crm".into(), signer.verifying_key());
     state.authz.grant_role(
-        authz::UserRoleAssignment {
+        aifina_authz::UserRoleAssignment {
             id: ctx.session_id.to_string(),
             org_id: org.clone(),
             user_id: ctx.actor_id.to_string(),
-            role_id: authz::PersonaId::ChiefAccountant.builtin_role_key().into(),
+            role_id: aifina_authz::PersonaId::ChiefAccountant.builtin_role_key().into(),
             valid_from_secs: 0,
             valid_to_secs: None,
             granted_by: "test-host".into(),
             grant_reason: "Legal evidence transport".into(),
         },
-        authz::SodGovernanceMode::SoloFasttrack,
+        aifina_authz::SodGovernanceMode::SoloFasttrack,
     )?;
     let vk = signer.verifying_key();
     state.oidc_jwks.register_verifying_key("legal-k1", vk);
     let cl = json!({"sub":ctx.actor_id.as_str(),"ten":ctx.tenant_id.as_str(),"org":org.as_str(),"sid":ctx.session_id.as_str(),"role":"chief_accountant","actor_kind":"human","exp":4_102_444_800i64});
     let bearer =
-        api::sign_ed25519_jws("legal-k1", Some("at+jwt"), &cl, &signer).map_err(|e| e.detail)?;
-    let app = api::build_router(Arc::new(state));
+        aifina_api::sign_ed25519_jws("legal-k1", Some("at+jwt"), &cl, &signer).map_err(|e| e.detail)?;
+    let app = aifina_api::build_router(Arc::new(state));
     let report =
         json!({"name":"aifina_skd_close_export_osv_xlsx","arguments":{"period":"2026-03"}});
     let direct = async || -> Result<Value> {

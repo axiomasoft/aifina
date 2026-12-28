@@ -173,7 +173,7 @@ pub struct ChaosSuiteReport {
 impl ChaosSuiteReport {
     /// Serializes this report as canonical RFC 8785 JCS JSON.
     pub fn to_jcs_string(&self) -> Result<String, ChaosError> {
-        kernel::canonicalize_jcs_string(self).map_err(|e| ChaosError::Serialization(e.to_string()))
+        aifina_core::canonicalize_jcs_string(self).map_err(|e| ChaosError::Serialization(e.to_string()))
     }
 }
 

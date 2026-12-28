@@ -20,10 +20,10 @@ mod journal_host;
 mod installation;
 
 use bank_lease::{CONN, Check, qr};
-use client_bridge::api::*;
+use aifina_client_bridge::api::*;
 use ed25519_dalek::SigningKey;
 use journal_host::*;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,
 };
@@ -32,15 +32,15 @@ use std::{
     path::Path,
     sync::{Arc, RwLock},
 };
-use store_sqlite::three_slot_keystore::ThreeSlotKeystoreFile;
-use store_sqlite::{
+use aifina_store_sqlite::three_slot_keystore::ThreeSlotKeystoreFile;
+use aifina_store_sqlite::{
     adapters::tax,
     engines::bank::storage::CONNECTIONS,
     local_authority_anchor::{LocalAuthorityAnchor, LocalDbAuthorityState},
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
     treasury::SqliteBankStore,
 };
-use treasury::sync_worker::*;
+use aifina_treasury::sync_worker::*;
 use zeroize::Zeroizing;
 
 #[path = "support/bank_writer.rs"]

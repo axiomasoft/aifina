@@ -1,7 +1,7 @@
 //! Assemble a port attachment from the representative's previously signed power of attorney.
 
-use kernel::ProblemDetails;
-use ports::{MchdAttachment, TaxAgency};
+use aifina_core::ProblemDetails;
+use aifina_ports::{MchdAttachment, TaxAgency};
 
 use super::invalid;
 

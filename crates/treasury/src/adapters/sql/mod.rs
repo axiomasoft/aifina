@@ -1,4 +1,4 @@
-//! Driver-agnostic Dual-DB SQL adapters over [`ports::DualDbSqlTx`].
+//! Driver-agnostic Dual-DB SQL adapters over [`aifina_ports::DualDbSqlTx`].
 
 pub mod acquiring_journal;
 pub mod forecast;

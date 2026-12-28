@@ -7,7 +7,7 @@
 #[path = "support/journal_host.rs"]
 mod journal_host;
 include!("support/primary_sqlite.rs");
-use store_sqlite::adapters::tax;
+use aifina_store_sqlite::adapters::tax;
 
 async fn run(serial: Option<usize>) -> Res<(usize, String)> {
     let (_root, dir, seal, org, init) = initialize().await?;

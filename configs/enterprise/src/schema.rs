@@ -1,6 +1,6 @@
 //! One physical projection per declared catalog, document and register.
 use crate::{Result, invalid, package::source};
-use schema_gen::{
+use aifina_schema_gen::{
     dual_db_ddl_generator::{DualDbDdlCompiler, LogicalType::*, TableSpec, ix, req, uq},
     entity_envelope::AxiomaEntityEnvelope,
 };

@@ -8,17 +8,17 @@ mod mem_repo;
 
 use std::collections::BTreeMap;
 
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, Money, PartyId, PrefixedUlid, RationalRate,
     RoundingMode,
 };
-use ledger::application::settlement_allocation_engine::SettlementAllocationEngine;
-use ledger::application::settlement_commands::{
+use aifina_ledger::application::settlement_allocation_engine::SettlementAllocationEngine;
+use aifina_ledger::application::settlement_commands::{
     PostSettlementInvoiceCommand, PostSettlementPaymentCommand, SettlementConfig,
     UnallocateBatchCommand,
 };
-use ledger::domain::coa::BookScope;
-use ledger::domain::settlement::{
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::settlement::{
     AdvanceVatBasis, FxSettlementMode, PeriodLockState, PinnedAdvanceVatCoordinator, ReclassPolicy,
     SettlementAccountMap, SettlementSide, TaxPeriodLockState, TelescopicVatAllocator, VatSheetKind,
 };

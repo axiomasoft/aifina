@@ -3,12 +3,12 @@
 
 use aifina_config_payroll::application::egress_verify::issue_efs1_step_up_proof;
 use aifina_config_payroll::application::hr::HrVaultKeys;
-use kernel::{PrefixedUlid, TenantCtx};
+use aifina_core::{PrefixedUlid, TenantCtx};
 use serde_json::{Value, json};
-use store_pg::PgSemanticQuery;
-use testkit::document_scenario::Call;
-use testkit::month_close_fixtures::{rub_json, valid_snils};
-use testkit::month_close_scenario::MonthCloseScenario;
+use aifina_store_pg::PgSemanticQuery;
+use aifina_testkit::document_scenario::Call;
+use aifina_testkit::month_close_fixtures::{rub_json, valid_snils};
+use aifina_testkit::month_close_scenario::MonthCloseScenario;
 
 pub(super) async fn exercise_pg_egress_and_direction_summary(
     hosts: (&crate::pg_session::SessionBus, &PgSemanticQuery),
@@ -40,7 +40,7 @@ pub(super) async fn exercise_pg_egress_and_direction_summary(
         "efs1Id":scenario.first_efs1_id,"xmlVaulterRef":"sfr-vault-001","humanActorProof":proof
     }))).await.err().ok_or("owner without HR ability submitted EFS-1")?;
     assert!(denied.contains("access_denied"), "{denied}");
-    let confirmed = testkit::payroll_egress::exercise(
+    let confirmed = aifina_testkit::payroll_egress::exercise(
         scenario,
         serde_json::to_value(proof).map_err(|e| e.to_string())?,
         async |call| run_cmd(bus, &payroll_user, call).await,
@@ -169,14 +169,14 @@ pub(super) async fn exercise_pg_egress_and_direction_summary(
 /// Exercise the HTTP lease on the same command accepted by the standalone PG bus.
 pub(super) async fn exercise_http_payroll(
     app: &axum::Router,
-    pool: &store_pg::PgPool,
+    pool: &aifina_store_pg::PgPool,
     bus: &crate::pg_session::SessionBus,
     owner: &TenantCtx,
     mut confirmation: Call,
-    journal: &testkit::payroll_egress::ReceiptJournal,
+    journal: &aifina_testkit::payroll_egress::ReceiptJournal,
 ) -> Result<(), String> {
     use axum::http::StatusCode;
-    use store_pg::{TenantPrologueCtx, begin_write_tx, claim_idempotency_lease_pg19};
+    use aifina_store_pg::{TenantPrologueCtx, begin_write_tx, claim_idempotency_lease_pg19};
     let mut hr = owner.clone();
     hr.active_role_id = "hr_payroll".into();
     let prologue =

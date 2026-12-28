@@ -11,7 +11,7 @@ use crate::{
     },
     ports::TaxStorePort,
 };
-use kernel::{BusinessDate, CurrencyCode, Money, PrefixedUlid, ProblemDetails, TaxId};
+use aifina_core::{BusinessDate, CurrencyCode, Money, PrefixedUlid, ProblemDetails, TaxId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

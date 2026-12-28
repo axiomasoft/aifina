@@ -1,7 +1,7 @@
 //! Tests for snapshot-pinned day composition pagination, export drift abort, and profile parity.
 use super::*;
-use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantId};
-use ports::{SqlCell, SqlParam, SqlRow};
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantId};
+use aifina_ports::{SqlCell, SqlParam, SqlRow};
 use std::collections::BTreeMap;
 
 struct FakeSnapTx {

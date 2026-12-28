@@ -13,19 +13,19 @@ use std::sync::Arc;
 
 #[path = "workers/studio_index_worker.rs"]
 mod studio_index_worker;
-use api::workers::credit_lease_recovery::{
+use aifina_api::workers::credit_lease_recovery::{
     DEFAULT_CREDIT_LEASE_SWEEP_INTERVAL, spawn_credit_lease_recovery_worker,
 };
-use api::workers::crypto_shredding_scheduler::{
+use aifina_api::workers::crypto_shredding_scheduler::{
     DEFAULT_SCHEDULER_SWEEP_INTERVAL, spawn_crypto_shredding_scheduler,
 };
-use api::workers::finbridge::{FinBridgeAdmissionReport, start_finbridge_with_report};
-use api::{ApiConfig, ApiState, PgServerConfig, build_canonical_openapi_jcs, build_router};
-use server::composition::{ComposedPlatform, CompositionConfig};
-use server::shutdown::{GracefulShutdown, wait_for_os_shutdown_signal};
+use aifina_api::workers::finbridge::{FinBridgeAdmissionReport, start_finbridge_with_report};
+use aifina_api::{ApiConfig, ApiState, PgServerConfig, build_canonical_openapi_jcs, build_router};
+use aifina_server::composition::{ComposedPlatform, CompositionConfig};
+use aifina_server::shutdown::{GracefulShutdown, wait_for_os_shutdown_signal};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
-use wasm_host::{DeploymentProfile, OS_WORKER_STACK_BYTES, WasmHostRuntime};
+use aifina_wasm_host::{DeploymentProfile, OS_WORKER_STACK_BYTES, WasmHostRuntime};
 
 #[cfg(test)]
 mod healthcheck_tests;
@@ -79,7 +79,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .block_on(healthcheck(bind_addr()?.port()));
     }
 
-    kernel::ensure_product_catalog_registered();
+    aifina_core::ensure_product_catalog_registered();
     if std::env::args().any(|arg| arg == "--dump-openapi") {
         let jcs = build_canonical_openapi_jcs();
         println!("{jcs}");
@@ -202,7 +202,7 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     if let Some(router) = state.placement_router.as_deref() {
-        let hydrated_roles = api::authz_runtime::hydrate_authz_from_pg(
+        let hydrated_roles = aifina_api::authz_runtime::hydrate_authz_from_pg(
             &state.authz,
             router,
             default_pod_id.as_deref(),
@@ -229,7 +229,7 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
             (default_pod_id.as_deref(), state.placement_router.as_ref())
             && let Some(rw_pool) = router.rw_pool_for_pod(pod_id)
         {
-            let synced = store_pg::licensing::state_cp::sync_cp_outbox_to_pod(
+            let synced = aifina_store_pg::licensing::state_cp::sync_cp_outbox_to_pod(
                 lic_store,
                 pod_id,
                 &rw_pool,
@@ -263,7 +263,7 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if let Ok(org_raw) = std::env::var("AIFINA_BOOT_AUTHORITY_ORG_ID") {
-        let org_id = kernel::OrgId::parse(org_raw.trim())
+        let org_id = aifina_core::OrgId::parse(org_raw.trim())
             .map_err(|e| format!("invalid AIFINA_BOOT_AUTHORITY_ORG_ID `{org_raw}`: {e}"))?;
         let router = state
             .placement_router
@@ -273,16 +273,16 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
             .resolve(org_id.as_str())
             .await
             .map_err(|e| format!("boot route resolution failed for `{org_id}`: {e}"))?;
-        let boot_ctx = kernel::TenantCtx {
+        let boot_ctx = aifina_core::TenantCtx {
             tenant_id: state.default_tenant_id.clone(),
             org_id,
-            actor_id: kernel::ActorId::from_parts(1_700_000_000_000, 0, 1),
-            actor_kind: kernel::ActorKind::Service,
-            session_id: kernel::SessionId::from_parts(1_700_000_000_000, 0, 1),
+            actor_id: aifina_core::ActorId::from_parts(1_700_000_000_000, 0, 1),
+            actor_kind: aifina_core::ActorKind::Service,
+            session_id: aifina_core::SessionId::from_parts(1_700_000_000_000, 0, 1),
             active_role_id: "sys.worker".to_owned(),
             policy_epoch: 1,
             staff_epoch: 1,
-            correlation_id: kernel::CommandReceiptId::generate(),
+            correlation_id: aifina_core::CommandReceiptId::generate(),
             visible_direction_ids: "*".to_owned(),
             read_sensitive: false,
             operational_unit_id: None,
@@ -463,7 +463,7 @@ async fn serve_admitted_with_finbridge(
         default_pod_id.clone(),
         shutdown.http_shutdown_token(),
     );
-    let rollup_handle = api::workers::rollup_worker::spawn(
+    let rollup_handle = aifina_api::workers::rollup_worker::spawn(
         Arc::clone(&state),
         default_pod_id,
         shutdown.http_shutdown_token(),
@@ -515,16 +515,16 @@ async fn serve_admitted_with_finbridge(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use api::workers::finbridge::{FinBridgeTransport, Subscription};
+    use aifina_api::workers::finbridge::{FinBridgeTransport, Subscription};
     use ed25519_dalek::SigningKey;
-    use kernel::{CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
-    use ports::{
+    use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
+    use aifina_ports::{
         BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, EgressPort, EgressRequest,
         EgressResponse, QueryPage, QueryRequest, SemanticQuery,
     };
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use store_sqlite::adapters::finbridge::fixtures::{facts::signed_payload, service};
+    use aifina_store_sqlite::adapters::finbridge::fixtures::{facts::signed_payload, service};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::Notify;
 
@@ -617,12 +617,12 @@ mod tests {
         donor_key: &SigningKey,
         egress: Arc<dyn EgressPort>,
     ) -> (TenantCtx, Arc<Subscription>) {
-        let mut ctx = kernel::TenantCtx {
-            tenant_id: kernel::TenantId::parse("ten_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
-            org_id: kernel::OrgId::parse("org_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
-            actor_id: kernel::ActorId::from_parts(1_700_000_000_000, 0, 1),
-            actor_kind: kernel::ActorKind::Service,
-            session_id: kernel::SessionId::from_parts(1_700_000_000_000, 0, 1),
+        let mut ctx = aifina_core::TenantCtx {
+            tenant_id: aifina_core::TenantId::parse("ten_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
+            org_id: aifina_core::OrgId::parse("org_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
+            actor_id: aifina_core::ActorId::from_parts(1_700_000_000_000, 0, 1),
+            actor_kind: aifina_core::ActorKind::Service,
+            session_id: aifina_core::SessionId::from_parts(1_700_000_000_000, 0, 1),
             active_role_id: "chief_accountant".to_owned(),
             policy_epoch: 1,
             staff_epoch: 1,

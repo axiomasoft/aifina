@@ -2,10 +2,10 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::canonicalize_jcs_bytes;
+use aifina_core::canonicalize_jcs_bytes;
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read, Write};
-use testkit::tax_bundle::{Release, envelope, release};
+use aifina_testkit::tax_bundle::{Release, envelope, release};
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 const PATH: &str = "rules/month_close_mc16_mc26_cel.json";
@@ -123,7 +123,7 @@ fn controls(digest: &str, next: bool) -> Res<Value> {
 
 pub(crate) fn inputs(tag: &str, digest: &str, fx: bool, next: bool) -> Res<Call> {
     let mut stage =
-        testkit::month_close_fixtures::december_stage_data(DIR, ART, &Default::default());
+        aifina_testkit::month_close_fixtures::december_stage_data(DIR, ART, &Default::default());
     stage["deferredTaxObjects"] = json!([]);
     stage["vat170"]["taxableRevenueMinor"] = rub_json(1_000_000);
     stage["copilot"] = controls(digest, next)?;

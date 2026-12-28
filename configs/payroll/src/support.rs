@@ -2,10 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use tax::{
+use aifina_tax::{
     adapters::dispatch::PackHost,
     domain::pack::{Manifest, PackData},
     ports::{CountryTaxPackRunner, Param, TaxStorePort},

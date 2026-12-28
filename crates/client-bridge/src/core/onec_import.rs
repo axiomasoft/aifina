@@ -1,17 +1,17 @@
 //! Exercise the real native receipt and query paths on a temporary encrypted database.
 use super::journal_host::{envelope, initialize};
-use kernel::{PrefixedUlid, canonicalize_jcs_string};
-use migration::{opening::*, posting::seven_subledgers_seeder::Subledger};
-use ports::{CustodyBlobRef, FileCustodyPort};
+use aifina_core::{PrefixedUlid, canonicalize_jcs_string};
+use aifina_migration::{opening::*, posting::seven_subledgers_seeder::Subledger};
+use aifina_ports::{CustodyBlobRef, FileCustodyPort};
 use serde_json::{Value, json};
-use testkit::{document_scenario::Call, journal_fixture::cash_and_receivable_accounts};
+use aifina_testkit::{document_scenario::Call, journal_fixture::cash_and_receivable_accounts};
 #[tokio::test]
 async fn migration_wiring_smoke_opening_and_revision() -> Result<(), Box<dyn std::error::Error>> {
     let (_root, _dir, _seal, org, init) = initialize().await?;
     let engine = &init.core.engine;
     let tx = engine.host.begin_immediate_write().await?;
     let conn = tx.conn()?;
-    let ctx = engine.local_tenant_context(kernel::CommandReceiptId::generate())?;
+    let ctx = engine.local_tenant_context(aifina_core::CommandReceiptId::generate())?;
     conn.execute("INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,?2,1,'Company','RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{}')",(org.as_str(),ctx.tenant_id.as_str()))?;
     let currency = "RUB".to_owned();
     let batch = PrefixedUlid::generate("imp")?;
@@ -25,11 +25,11 @@ async fn migration_wiring_smoke_opening_and_revision() -> Result<(), Box<dyn std
     let money = |n: i64| json!({"currency":currency,"minor":n.to_string()});
     for (code, dr, cr) in [("51", 10000, 0), ("84", 0, 10000)] {
         let raw = json!({"role":"CONTROL_OSV","account":code,"analytical":false,"balances":{"closing":[money(dr),money(cr)]}});
-        conn.execute("INSERT INTO imp_row(id,org_id,created_at,batch_id,raw,dedup_hash,is_sensitive) VALUES(?1,?2,0,?3,?4,?5,FALSE)",(PrefixedUlid::generate("imr")?.as_str(),org.as_str(),batch.as_str(),canonicalize_jcs_string(&raw)?,kernel::jcs_sha256_hex(&raw)?))?;
+        conn.execute("INSERT INTO imp_row(id,org_id,created_at,batch_id,raw,dedup_hash,is_sensitive) VALUES(?1,?2,0,?3,?4,?5,FALSE)",(PrefixedUlid::generate("imr")?.as_str(),org.as_str(),batch.as_str(),canonicalize_jcs_string(&raw)?,aifina_core::jcs_sha256_hex(&raw)?))?;
     }
     let seed = PrefixedUlid::generate("imr")?;
     let tax = Subledger::TaxEquity.role();
-    conn.execute("INSERT INTO imp_row(id,org_id,created_at,batch_id,raw,dedup_hash,is_sensitive) VALUES(?1,?2,0,?3,?4,?5,FALSE)",(seed.as_str(),org.as_str(),batch.as_str(),canonicalize_jcs_string(&json!({"role":tax}))?,kernel::jcs_sha256_hex(&seed)?))?;
+    conn.execute("INSERT INTO imp_row(id,org_id,created_at,batch_id,raw,dedup_hash,is_sensitive) VALUES(?1,?2,0,?3,?4,?5,FALSE)",(seed.as_str(),org.as_str(),batch.as_str(),canonicalize_jcs_string(&json!({"role":tax}))?,aifina_core::jcs_sha256_hex(&seed)?))?;
     let sql = cash_and_receivable_accounts(org.as_str(), &currency).replace("'62'", "'84'");
     conn.execute_batch(&sql)?;
     let bridge_id = PrefixedUlid::generate("acc")?;
@@ -101,7 +101,7 @@ async fn migration_wiring_smoke_opening_and_revision() -> Result<(), Box<dyn std
         tx.conn()?
             .query_row(sql, [org.as_str()], |r| r.get::<_, i64>(0))
             .map_err(|e| {
-                store_sqlite::standalone_db_opener::SqliteOpenError::Backend(e.to_string())
+                aifina_store_sqlite::standalone_db_opener::SqliteOpenError::Backend(e.to_string())
             })
     };
     assert_eq!(

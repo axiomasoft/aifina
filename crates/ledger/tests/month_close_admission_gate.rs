@@ -16,31 +16,31 @@ mod close_policy;
 #[path = "month_close_admission/mem_repo.rs"]
 mod mem_repo;
 
-use kernel::{CurrencyCode, JournalEntryId, WireMoney};
-use ledger::application::month_close_admission::{
+use aifina_core::{CurrencyCode, JournalEntryId, WireMoney};
+use aifina_ledger::application::month_close_admission::{
     CloseAdmissionOutcome, CloseAdmissionRejection, CloseIntakeGate, ConfirmedMonthCloseInput,
 };
-use ledger::application::month_close_dag::MonthCloseDagOrchestrator;
-use ledger::domain::coa::BookScope;
-use ledger::domain::month_close::CloseRunStatus;
-use ledger::domain::month_close::consent::{
+use aifina_ledger::application::month_close_dag::MonthCloseDagOrchestrator;
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::month_close::CloseRunStatus;
+use aifina_ledger::domain::month_close::consent::{
     BudgetSliceRef, CLOSE_CONSENT_SCHEMA_V2, CloseConfirmationV2, CloseReceiptV2,
     LEGACY_CLOSE_SCHEMA_V1, LEGACY_ORIGIN_UNKNOWN, legacy_run_to_receipt_v2, read_stored_receipt,
     verify_supersede_entry_sets,
 };
-use ledger::domain::month_close::precheck::{PrecheckReport, PrecheckSeverity};
-use ledger::domain::month_close::readiness::imports::{
+use aifina_ledger::domain::month_close::precheck::{PrecheckReport, PrecheckSeverity};
+use aifina_ledger::domain::month_close::readiness::imports::{
     ImportReconciliationPage, ImportReconciliationPort, ImportStreamRecord, ImportTransition,
     TotalPair,
 };
-use ledger::domain::month_close::readiness::{
+use aifina_ledger::domain::month_close::readiness::{
     ExceptionStatus, MandatorySourcePorts, ReadBoundary, ReadinessAction,
     ReadinessAggregationInput, ReadinessException, ReadinessPermissions, ReadinessProviderKind,
     WarningAcknowledgement,
 };
-use ledger::domain::periods::period_lock_state_machine::PeriodLockStateMachine;
-use ledger::domain::settlement::PeriodLockState;
-use ledger::ports::month_close::{CloseRunOutcomeKind, RunMonthCloseCommand};
+use aifina_ledger::domain::periods::period_lock_state_machine::PeriodLockStateMachine;
+use aifina_ledger::domain::settlement::PeriodLockState;
+use aifina_ledger::ports::month_close::{CloseRunOutcomeKind, RunMonthCloseCommand};
 use mem_repo::{MemCloseRepo, block_ready};
 
 const ORG_A: &str = "org_01J0000000000000000000000A";
@@ -96,7 +96,7 @@ impl ImportReconciliationPort for StubImportPort {
         _posting_period: &str,
         _policy_version: &str,
         _cursor: Option<&str>,
-    ) -> Result<ImportReconciliationPage, kernel::ProblemDetails> {
+    ) -> Result<ImportReconciliationPage, aifina_core::ProblemDetails> {
         Ok(self.page.clone())
     }
 }

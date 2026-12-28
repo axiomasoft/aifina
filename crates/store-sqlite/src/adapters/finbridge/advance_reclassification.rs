@@ -3,9 +3,9 @@ use super::{
     settlement::{Advance, unique},
     *,
 };
-use bridges::finbridge::PostingPlan;
-use kernel::{JournalEntryId, Money};
-use ledger::{
+use aifina_bridges::finbridge::PostingPlan;
+use aifina_core::{JournalEntryId, Money};
+use aifina_ledger::{
     application::red_storno_service::{PartialEmission, ReverseCommand},
     domain::{
         coa::BookScope,

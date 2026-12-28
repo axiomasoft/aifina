@@ -1,7 +1,7 @@
 //! Match the proposed destination against tenant-scoped payee and bank records.
-use kernel::{OrgId, PartyId};
-use ports::ValidatedPaymentOrder58n;
-use treasury::payments::payee_preflight::{AccountChange, PayeePreflight, PayeePreflightFacts};
+use aifina_core::{OrgId, PartyId};
+use aifina_ports::ValidatedPaymentOrder58n;
+use aifina_treasury::payments::payee_preflight::{AccountChange, PayeePreflight, PayeePreflightFacts};
 
 use crate::engines::bank::bic_key_515::valid_inn;
 

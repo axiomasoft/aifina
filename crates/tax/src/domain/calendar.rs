@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::civil::{Date, Weekday};
-use kernel::{BusinessDate, ProblemDetails};
+use aifina_core::{BusinessDate, ProblemDetails};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 

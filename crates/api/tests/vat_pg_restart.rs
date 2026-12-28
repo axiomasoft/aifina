@@ -7,17 +7,17 @@ mod seat;
 mod seat_client;
 use std::sync::OnceLock;
 
-use api::openapi::RuVatOpenApi;
+use aifina_api::openapi::RuVatOpenApi;
 use axum::http::StatusCode;
-use kernel::{ActorId, OrgId, TaxId, TenantCtx, TenantId};
+use aifina_core::{ActorId, OrgId, TaxId, TenantCtx, TenantId};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
-use store_pg::{PgPool, TenantPrologueCtx, TenantTx, TenantTxPrologue};
-use testkit::document_scenario::Call;
-use testkit::vat_scenario::{self, books, fixtures};
+use aifina_store_pg::{PgPool, TenantPrologueCtx, TenantTx, TenantTxPrologue};
+use aifina_testkit::document_scenario::Call;
+use aifina_testkit::vat_scenario::{self, books, fixtures};
 use utoipa::OpenApi;
 
-use store_pg::metadata_database as database;
+use aifina_store_pg::metadata_database as database;
 #[expect(dead_code, reason = "shared journal_host test fixtures")]
 #[path = "support/journal_host.rs"]
 mod journal_host;
@@ -66,9 +66,9 @@ fn ru_vat_pg_restart_http_rbac_rls_concurrency_and_upgrade() -> TestRes {
 }
 
 async fn restart_rbac_rls_concurrency_and_upgrade() -> TestRes {
-    static INSTANCE: OnceLock<Result<testkit::TestPg19, String>> = OnceLock::new();
+    static INSTANCE: OnceLock<Result<aifina_testkit::TestPg19, String>> = OnceLock::new();
     let pg = INSTANCE
-        .get_or_init(|| testkit::TestPg19::start("vat", DB, "metadata_admin"))
+        .get_or_init(|| aifina_testkit::TestPg19::start("vat", DB, "metadata_admin"))
         .as_ref()
         .map_err(Clone::clone)?;
 

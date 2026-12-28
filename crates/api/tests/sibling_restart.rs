@@ -10,8 +10,8 @@ mod launch;
 #[path = "support/pg_database.rs"]
 mod pg_database;
 
-use api::{ApiState, PgServerConfig, build_router};
-use authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_api::{ApiState, PgServerConfig, build_router};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -19,13 +19,13 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::SigningKey;
-use kernel::{CommandReceiptId, SessionId, TenantCtx, canonicalize_jcs_bytes};
+use aifina_core::{CommandReceiptId, SessionId, TenantCtx, canonicalize_jcs_bytes};
 use pg_database::TestDatabase;
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgPool};
 use std::{path::Path, process::Command, sync::Arc};
-use store_pg::{self as pg, TenantPrologueCtx};
-use store_sqlite::{
+use aifina_store_pg::{self as pg, TenantPrologueCtx};
+use aifina_store_sqlite::{
     adapters as local,
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
 };
@@ -108,7 +108,7 @@ impl Replica {
         s.set_clock_override_epoch_secs(Some(NOW));
         for org in [ORG, OTHER] {
             s.mark_org_boot_verified(org, "sibling", 1);
-            let org_id = kernel::OrgId::parse(org)?;
+            let org_id = aifina_core::OrgId::parse(org)?;
             s.authz
                 .set_governance_mode(&org_id, SodGovernanceMode::SoloFasttrack);
             for role in ["builtin.chief_accountant", "builtin.org_admin"] {
@@ -290,38 +290,38 @@ impl Cluster {
 }
 async fn exercise(path: Option<&Path>) -> Result {
     let f = Cluster::start(path).await?;
-    let license = testkit::license::signed_license_for_account(
-        &testkit::license::test_signing_key(),
+    let license = aifina_testkit::license::signed_license_for_account(
+        &aifina_testkit::license::test_signing_key(),
         TEN,
         1,
         "2029-12-31T23:59:59Z",
     )?;
     let signed: Value = serde_json::from_str(&license)?;
-    let raw = kernel::canonicalize_jcs_string(&signed["envelope"])?;
+    let raw = aifina_core::canonicalize_jcs_string(&signed["envelope"])?;
     if let Some(store) = &f.a.state.entitlement_store {
         let mut boot = ctx()?;
         boot.active_role_id = "builtin.instance_admin".into();
         for org in [ORG, OTHER] {
-            boot.org_id = kernel::OrgId::parse(org)?;
+            boot.org_id = aifina_core::OrgId::parse(org)?;
             store
                 .activate_axlic_for_ctx(&boot, &raw, jiff::Timestamp::now().as_second())
                 .await?;
         }
     } else {
-        use store_sqlite::licensing;
+        use aifina_store_sqlite::licensing;
         let tx = f
             .host
             .as_ref()
             .ok_or("host")?
             .begin_immediate_write()
             .await?;
-        licensing::apply_sqlite_licensing_migrations(tx.conn()?)?;
-        let mut keys = licensing::TrustedKeyRing::empty();
+        aifina_licensing::apply_sqlite_licensing_migrations(tx.conn()?)?;
+        let mut keys = aifina_licensing::TrustedKeyRing::empty();
         keys.insert(
             "axioma-lic-ed25519-2026-q4",
-            testkit::license::test_signing_key().verifying_key(),
+            aifina_testkit::license::test_signing_key().verifying_key(),
         );
-        let store = licensing::SqliteEntitlementStore::try_new(licensing::SqliteLicensingConfig {
+        let store = aifina_licensing::SqliteEntitlementStore::try_new(aifina_licensing::SqliteLicensingConfig {
             verifying_keys: keys,
             custom_schema_json: None,
             local_instance_id: None,
@@ -339,7 +339,7 @@ async fn exercise(path: Option<&Path>) -> Result {
     };
     let header = grant
         .as_ref()
-        .map(kernel::canonicalize_jcs_string)
+        .map(aifina_core::canonicalize_jcs_string)
         .transpose()?
         .map(|s| s.parse::<axum::http::HeaderValue>())
         .transpose()?;
@@ -483,7 +483,7 @@ async fn postgres_restart() -> Result {
         )
         .env(
             "AIFINA_AXLIC_VERIFYING_KEYS_JSON",
-            json!({"keys":{"axioma-lic-ed25519-2026-q4":STANDARD.encode(testkit::license::test_signing_key().verifying_key().to_bytes())}}).to_string(),
+            json!({"keys":{"axioma-lic-ed25519-2026-q4":STANDARD.encode(aifina_testkit::license::test_signing_key().verifying_key().to_bytes())}}).to_string(),
         )
         .status()?;
     assert!(child.success(), "{child}");

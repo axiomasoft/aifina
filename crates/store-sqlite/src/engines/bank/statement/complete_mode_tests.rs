@@ -3,15 +3,15 @@ use super::{Account, import_file, merge};
 use crate::adapters::tax::{self, transaction::Transaction as SqlTx};
 use crate::engines::bank::storage::{FULL_MODE_ENABLED, enqueue};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use kernel::{
+use aifina_core::{
     ActorId, BusinessDate, CommandReceiptId, CurrencyCode, DateRange, Money, OrgId, PaymentId,
     PrefixedUlid, SessionId, TenantCtx,
 };
-use ports::{BankStatementEntryStatus, RawBankStatementBatch, RawBankStatementEntry};
+use aifina_ports::{BankStatementEntryStatus, RawBankStatementBatch, RawBankStatementEntry};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde_json::json;
 use std::collections::BTreeMap;
-use treasury::adapters::bank::statement::IMPORT;
+use aifina_treasury::adapters::bank::statement::IMPORT;
 
 type Err = Box<dyn std::error::Error>;
 type TestResult = Result<(), Err>;
@@ -39,8 +39,8 @@ fn setup() -> Result<(Connection, TenantCtx, PaymentId, PrefixedUlid), Err> {
         "readSensitive": true
     }))?;
     let tx = conn.transaction()?;
-    for spec in schema_gen::baseline_table_specs() {
-        tx.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+    for spec in aifina_schema_gen::baseline_table_specs() {
+        tx.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
             &spec,
         )?)?;
     }

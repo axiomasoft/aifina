@@ -1,6 +1,6 @@
 //! Safe document actions. Only the server chooses the command and posting payload.
 use super::*;
-use ports::HumanActorProof;
+use aifina_ports::HumanActorProof;
 impl Call<'_> {
     async fn write(&self, key: &str, payload: Value) -> Result<Value> {
         let ctx = self.ctx;
@@ -98,7 +98,7 @@ impl Call<'_> {
             return Err(denied());
         }
         if let Some(nonce) = nonce {
-            let claim = bridges::sibling::Claim {
+            let claim = aifina_bridges::sibling::Claim {
                 jti: &nonce,
                 correlation_id: &ctx.correlation_id,
                 sibling_policy_epoch: ctx.policy_epoch,
@@ -108,14 +108,14 @@ impl Call<'_> {
                 .state
                 .and_then(|s| s.placement_router.as_ref()?.cp_pool())
             {
-                store_pg::adapters::sibling::claim(cp, &claim, now).await
+                aifina_store_pg::adapters::sibling::claim(cp, &claim, now).await
             } else {
                 let local = self
                     .state
                     .and_then(|s| s.sibling.sqlite.as_ref())
                     .or_else(|| app.sqlite.get())
                     .ok_or_else(denied)?;
-                store_sqlite::adapters::sibling::claim(local, &claim, now).await
+                aifina_store_sqlite::adapters::sibling::claim(local, &claim, now).await
             }
             .map_err(|_| denied())?;
             return self

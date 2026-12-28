@@ -1,5 +1,5 @@
 use super::{Repository, db, invalid};
-use kernel::{BusinessDate, ProblemDetails};
+use aifina_core::{BusinessDate, ProblemDetails};
 impl Repository<'_> {
     /// Initialize a register period once. Existing closed epochs cannot be reopened here.
     pub(super) async fn open_register_period(

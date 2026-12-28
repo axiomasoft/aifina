@@ -6,19 +6,19 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
-use kernel::{
+use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
 };
-use ledger::domain::month_close::{
+use aifina_ledger::domain::month_close::{
     finding_ref::{FindingScope, build_ledger_finding_ref},
     precheck::PrecheckSeverity,
 };
-use ports::{
+use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery,
 };
 use serde_json::{Value, json};
-use store_sqlite::adapters::agent_events::{Evidence, LOOKUP, RECORD};
+use aifina_store_sqlite::adapters::agent_events::{Evidence, LOOKUP, RECORD};
 
 use super::{
     McpServices,

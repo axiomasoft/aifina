@@ -4,8 +4,8 @@ use crate::engines::{
     edo_sync_worker::{EdoSyncWorker, array, field, upstream},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use kernel::{DocumentId, PrefixedUlid, ProblemDetails};
-use ports::edo::*;
+use aifina_core::{DocumentId, PrefixedUlid, ProblemDetails};
+use aifina_ports::edo::*;
 use serde_json::Value;
 
 pub(crate) async fn pull(

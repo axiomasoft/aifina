@@ -65,7 +65,7 @@ async fn primary_doc_http_post_read_and_render() -> Result<(), Error> {
 
 struct CustodyBus {
     local: Arc<Local>,
-    cas: Arc<store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter>,
+    cas: Arc<aifina_store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter>,
     receipts: std::path::PathBuf,
 }
 impl CommandBus for CustodyBus {
@@ -73,11 +73,11 @@ impl CommandBus for CustodyBus {
         &'a self,
         ctx: &'a TenantCtx,
         mut cmd: CommandEnvelope,
-    ) -> BoxFuture<'a, Result<CommandReceipt, kernel::ProblemDetails>> {
+    ) -> BoxFuture<'a, Result<CommandReceipt, aifina_core::ProblemDetails>> {
         Box::pin(async move {
-            use store_sqlite::engines::ocr;
+            use aifina_store_sqlite::engines::ocr;
             assert_eq!(cmd.command_key, ocr::INTAKE);
-            let input = kernel::canonicalize_jcs_string(&cmd.payload).expect("canonical request");
+            let input = aifina_core::canonicalize_jcs_string(&cmd.payload).expect("canonical request");
             let facts = ocr::prepare(self.cas.as_ref(), &self.receipts, ctx, &input).await?;
             cmd.payload = serde_json::to_value(facts).expect("typed OCR facts");
             self.local.dispatch(ctx, cmd).await
@@ -87,8 +87,8 @@ impl CommandBus for CustodyBus {
 
 #[tokio::test]
 async fn ocr_clean_qr_http_draft_replay_and_org_isolation() -> Result<(), Error> {
-    use store_sqlite::engines::ocr;
-    use store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter;
+    use aifina_store_sqlite::engines::ocr;
+    use aifina_store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter;
     let f = setup_schema(false, true).await?;
     let session = treasury::persona_session(&f, PersonaId::ChiefAccountant)?;
     let dir = f._dir.path();
@@ -156,7 +156,7 @@ async fn ocr_clean_qr_http_draft_replay_and_org_isolation() -> Result<(), Error>
         .ok_or("draft")?
         .remove("factsHash")
         .ok_or("hash")?;
-    assert_eq!(hash, kernel::jcs_sha256_hex(&draft)?);
+    assert_eq!(hash, aifina_core::jcs_sha256_hex(&draft)?);
     let mut other = f.local.1.get().ok_or("query context")?.clone();
     other.org_id = OrgId::generate();
     let tx = f.host.begin_immediate_write().await?;
@@ -266,8 +266,8 @@ async fn archive_wiring_smoke() -> Result<(), Error> {
         &include_str!("../../../testkit/fixtures/primary_document/seed.sql")
             .replace("{org}", f.org.as_str()),
     )?;
-    let demand = kernel::TaxId::generate();
-    let flow = kernel::TaxId::generate();
+    let demand = aifina_core::TaxId::generate();
+    let flow = aifina_core::TaxId::generate();
     db.execute("INSERT INTO ru_tks_docflow(org_id,id,operator_name,operator_docflow_id,state,updated_at_ms) VALUES(?1,?2,'KONTUR_EXTERN','received','ACCEPTED',0)",[f.org.as_str(),flow.as_str()])?;
     db.execute("INSERT INTO ru_tks_demand(org_id,id,docflow_id,demand_number,form_knd,article,delivered_on,received_on,receipt_due_on,answer_due_on,fns_authority_code) VALUES(?1,?2,?3,'1165013_1','1165050','93','2026-03-01','2026-03-02','2026-03-09','2026-03-16','7701')",[f.org.as_str(),demand.as_str(),flow.as_str()])?;
     tx.commit()?;

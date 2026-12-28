@@ -9,7 +9,7 @@ pub use facade::{
     UnitOfWorkHandle,
 };
 
-use kernel::{
+use aifina_core::{
     CurrencyCode as CoreCurrency, PrefixedUlid as CoreUlid, RationalRate, RoundingMode, WireMoney,
     money::validate_canonical_int_string,
 };
@@ -95,12 +95,12 @@ pub(crate) fn err422(code: &str, detail: impl Into<String>) -> AifinaFfiError {
     )
 }
 
-/// UniFFI custom type backed directly by `kernel::PrefixedUlid`.
+/// UniFFI custom type backed directly by `aifina_core::PrefixedUlid`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PrefixedUlid(CoreUlid);
 
 impl PrefixedUlid {
-    /// Parses a canonical prefixed ULID via `kernel::PrefixedUlid::parse`.
+    /// Parses a canonical prefixed ULID via `aifina_core::PrefixedUlid::parse`.
     pub fn parse(raw: &str) -> Result<Self, AifinaFfiError> {
         let ep = "3-4 lowercase prefix + 26-char ULID".into();
         CoreUlid::parse(raw)
@@ -125,12 +125,12 @@ uniffi::custom_type!(PrefixedUlid, String, {
     try_lift: |s| PrefixedUlid::parse(&s).map_err(Into::into),
 });
 
-/// UniFFI custom type backed directly by `kernel::CurrencyCode`.
+/// UniFFI custom type backed directly by `aifina_core::CurrencyCode`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CurrencyCode(CoreCurrency);
 
 impl CurrencyCode {
-    /// Parses a 3-letter uppercase ISO 4217 code via `kernel::CurrencyCode::parse`.
+    /// Parses a 3-letter uppercase ISO 4217 code via `aifina_core::CurrencyCode::parse`.
     pub fn parse(raw: &str) -> Result<Self, AifinaFfiError> {
         CoreCurrency::parse(raw)
             .map(Self)
@@ -165,7 +165,7 @@ pub struct MoneyWire {
 }
 
 impl MoneyWire {
-    /// Builds from `kernel::WireMoney`.
+    /// Builds from `aifina_core::WireMoney`.
     pub fn from_wire_money(m: WireMoney) -> Self {
         Self {
             minor: m.minor.to_string(),
@@ -197,7 +197,7 @@ pub struct RationalRateWire {
 }
 
 impl RationalRateWire {
-    /// Converts to `kernel::RationalRate`.
+    /// Converts to `aifina_core::RationalRate`.
     pub fn to_core(self) -> Result<RationalRate, AifinaFfiError> {
         RationalRate::new(self.num, self.den)
             .map_err(|e| err422("aifina.tax.invalid_rate", e.to_string()))
@@ -220,7 +220,7 @@ pub enum RoundingModeWire {
 }
 
 impl RoundingModeWire {
-    /// Converts to `kernel::RoundingMode`.
+    /// Converts to `aifina_core::RoundingMode`.
     pub const fn into_core(self) -> RoundingMode {
         match self {
             Self::HalfUp => RoundingMode::HalfUp,

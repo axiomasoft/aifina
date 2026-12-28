@@ -17,7 +17,7 @@ mod pg_databases;
 mod predecessor;
 pub mod support;
 
-use store_pg::apply_data_plane_p23_migrations;
+use aifina_store_pg::apply_data_plane_p23_migrations;
 include!("finbridge_upgrade/host.rs");
 
 impl Host {

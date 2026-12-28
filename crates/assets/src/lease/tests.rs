@@ -9,8 +9,8 @@ use crate::{
     commands::{EffectiveChange, JournalEffect},
     model::AssetId,
 };
-use kernel::{CurrencyCode, MoneyError, OrgId};
-use ledger::domain::month_close::inputs::BalanceNature;
+use aifina_core::{CurrencyCode, MoneyError, OrgId};
+use aifina_ledger::domain::month_close::inputs::BalanceNature;
 
 fn rub(minor: i64) -> Money {
     Money {

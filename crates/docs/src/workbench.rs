@@ -11,15 +11,15 @@ pub use self::target_search::{
     TargetSearchResponse, TargetSearchScope, TargetStatus, search_targets,
 };
 use crate::invalid;
-use kernel::{
+use aifina_core::{
     CommandReceiptId, DocumentId, OrgId, PrefixedUlid, ProblemDetails, ProblemViolation, TenantCtx,
     canonicalize_jcs_string, jcs_sha256_hex, scan_json_strict,
 };
-use ports::{CommandEnvelope, CommandReceipt, QueryPage};
+use aifina_ports::{CommandEnvelope, CommandReceipt, QueryPage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
+use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
 
 pub(crate) const DRAFTS: &str = "docs.workbench.drafts";
 pub(crate) const SEARCH: &str = "docs.workbench.search";
@@ -453,7 +453,7 @@ pub(crate) async fn posted_preview(
     let mut items = Vec::new();
     for row in rows {
         let field = |k: &str| row.get(k).ok_or_else(|| invalid(k));
-        let amount = kernel::WireMoney::new(
+        let amount = aifina_core::WireMoney::new(
             field("amount")?.parse().map_err(invalid)?,
             field("currency")?.parse().map_err(invalid)?,
         );

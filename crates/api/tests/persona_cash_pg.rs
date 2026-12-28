@@ -14,16 +14,16 @@ mod pg_session;
 use axum::{body::Body, http::Request};
 use http_body_util::BodyExt;
 use journal_host::*;
-use kernel::{BusinessDate, TenantCtx, canonicalize_jcs_bytes};
+use aifina_core::{BusinessDate, TenantCtx, canonicalize_jcs_bytes};
 use persona_cash::*;
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::OnceLock;
-use store_pg::{
+use aifina_store_pg::{
     TenantPrologueCtx, metadata_database as database,
     tenant_tx::{begin_read_tx, begin_write_tx},
 };
-use testkit::TestPg19;
+use aifina_testkit::TestPg19;
 use tower::ServiceExt;
 const DB: &str = "persona_cash";
 static PG: OnceLock<Result<TestPg19, String>> = OnceLock::new();

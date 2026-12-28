@@ -5,8 +5,8 @@ use crate::forecast::{
     CashGapForecastEngine, CashGapForecastQuery, OwnerLiquidity, commitment_lineage,
     free_cash_b0::FreeCashB0Calculator, owner_liquidity, owner_liquidity::liquidity,
 };
-use kernel::{BusinessDate, Money, ProblemDetails, TenantCtx};
-use ports::DualDbSqlTx;
+use aifina_core::{BusinessDate, Money, ProblemDetails, TenantCtx};
+use aifina_ports::DualDbSqlTx;
 
 /// Optional commitment-lineage verification request paired with an independent opening balance.
 pub struct LineageVerification<'a> {

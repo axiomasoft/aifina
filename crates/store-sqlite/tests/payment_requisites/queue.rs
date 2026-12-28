@@ -3,7 +3,7 @@ use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::SigningKey;
 use rusqlite::Connection;
-use store_sqlite::engines::bank::{
+use aifina_store_sqlite::engines::bank::{
     proxyma::{Approval, DRAFT_APPROVAL},
     storage::DRAFT,
 };
@@ -37,14 +37,14 @@ fn approval(dir: &std::path::Path, c: &TenantCtx, party: &PartyId) -> Test<Appro
     )?;
     Ok(Approval {
         registry_dir: dir.into(),
-        proof: ports::HumanActorProof {
+        proof: aifina_ports::HumanActorProof {
             actor_user_id: c.actor_id.clone(),
             session_id: c.session_id.clone(),
             proof_token: "mfa-step-up-token".into(),
             issued_at_epoch_seconds: 1,
             max_age_seconds: 300,
         },
-        evidence: authz::TrustedMfaEvidence {
+        evidence: aifina_authz::TrustedMfaEvidence {
             actor_user_id: c.actor_id.clone(),
             session_id: c.session_id.clone(),
             factor_kind: "webauthn_passkey".into(),
@@ -103,8 +103,8 @@ async fn sealed_claim_rechecks_active_directory_and_saved_form() -> Test {
     let party = PartyId::from_parts(1, 0, 5);
     let tx = host.begin_immediate_write().await?;
     let db = tx.conn()?;
-    for spec in schema_gen::baseline_table_specs() {
-        db.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+    for spec in aifina_schema_gen::baseline_table_specs() {
+        db.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
             &spec,
         )?)?;
     }

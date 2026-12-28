@@ -2,10 +2,10 @@
 #![forbid(unsafe_code)]
 #[tokio::main]
 async fn main() {
-    kernel::ensure_product_catalog_registered();
+    aifina_core::ensure_product_catalog_registered();
     let args: Vec<_> = std::env::args().skip(1).collect();
     let check = args.starts_with(&["check".into(), "--json".into()]);
-    if let Err(e) = cli::run(args).await {
+    if let Err(e) = aifina_cli::run(args).await {
         let mut wire = serde_json::json!(e);
         if check {
             let patch = match e.code.as_str() {
@@ -28,7 +28,7 @@ async fn main() {
             };
             wire["suggested_patch"] = patch.into();
         }
-        let problem = kernel::canonicalize_jcs_string(&wire).unwrap_or_else(|_| e.to_string());
+        let problem = aifina_core::canonicalize_jcs_string(&wire).unwrap_or_else(|_| e.to_string());
         eprintln!("{problem}");
         std::process::exit(1);
     }

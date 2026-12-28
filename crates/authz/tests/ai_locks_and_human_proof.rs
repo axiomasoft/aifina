@@ -5,13 +5,13 @@
 
 use std::collections::BTreeSet;
 
-use authz::{
+use aifina_authz::{
     AI_FORBIDDEN_KEYS, AiForbiddenCommitGuard, ExecutionPhase, HumanActorProofVerifier,
     McpToolDescriptor, McpToolRegistry, OperationProofBinding, PersonaId, PersonaRoleRegistry,
     SubjectSnapshot, TrustedMfaEvidence, UserRoleAssignment,
 };
-use kernel::{ActorId, ActorKind, OrgId, SessionId};
-use ports::HumanActorProof;
+use aifina_core::{ActorId, ActorKind, OrgId, SessionId};
+use aifina_ports::HumanActorProof;
 use serde_json::json;
 
 fn org1() -> OrgId {
@@ -67,7 +67,7 @@ fn nine_ai_locks_mcp_registration_and_human_proof_edges() -> Result<(), String> 
         factor_kind: "webauthn_passkey".to_owned(),
         verified: true,
         issued_at_epoch_seconds: now - 10,
-        payment_scope: Some((org.clone(), kernel::PaymentId::generate())),
+        payment_scope: Some((org.clone(), aifina_core::PaymentId::generate())),
         bound_operation: Some("bank.draft.push_unsigned".to_owned()),
         bound_amount_minor: Some(250_000),
         bound_account: Some("40702810900000001234".to_owned()),

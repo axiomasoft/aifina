@@ -31,7 +31,7 @@ use crate::{
     },
     ports::periods::LateDocumentDecisionRepository,
 };
-use kernel::{BusinessDate, Money, ProblemDetails, TenantCtx, WireMoney, jcs_sha256_hex};
+use aifina_core::{BusinessDate, Money, ProblemDetails, TenantCtx, WireMoney, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 

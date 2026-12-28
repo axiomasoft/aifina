@@ -1,6 +1,6 @@
 use super::*;
-use kernel::ProblemDetails;
-use ports::CommandReceipt;
+use aifina_core::ProblemDetails;
+use aifina_ports::CommandReceipt;
 
 pub(super) fn refusal(problem: ProblemDetails, reason: &str) -> Result {
     let hint = match reason {
@@ -73,7 +73,7 @@ impl<D: Database, F: AccountingSetup> Matrix<'_, D, F> {
             .read
             .execute(
                 &self.owner,
-                ports::QueryRequest {
+                aifina_ports::QueryRequest {
                     view_key: "fin.month_close_preflight".into(),
                     filters: json!({"bookCode":"RSBU","postingPeriod":"2026-03"}),
                     cursor: None,
@@ -245,7 +245,7 @@ impl<D: Database, F: AccountingSetup> Matrix<'_, D, F> {
     }
 
     async fn custom_aliases(&self) -> Result {
-        let baseline: Value = serde_json::from_str(ledger::domain::coa::MGMT_BASELINE_PROFILE_JCS)?;
+        let baseline: Value = serde_json::from_str(aifina_ledger::domain::coa::MGMT_BASELINE_PROFILE_JCS)?;
         let mut aliases = Vec::new();
         for code in ["57.03", "98.01"] {
             let mut alias = baseline["accounts"]

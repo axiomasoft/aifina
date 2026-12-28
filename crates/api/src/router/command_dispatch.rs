@@ -8,12 +8,12 @@ use crate::wire::{
 use axum::body::Body;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{Response, StatusCode};
-use kernel::{CommandReceiptId, ProblemDetails, canonicalize_jcs_string};
-use ports::{CommandEnvelope, OutboxEvent};
+use aifina_core::{CommandReceiptId, ProblemDetails, canonicalize_jcs_string};
+use aifina_ports::{CommandEnvelope, OutboxEvent};
 use serde_json::Value;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use store_pg::{HttpTx2Bridge, PgStoreError, PgTx2Hook, with_http_tx2_bridge};
+use aifina_store_pg::{HttpTx2Bridge, PgStoreError, PgTx2Hook, with_http_tx2_bridge};
 
 /// RAII guard ensuring `active_tx_count` is decremented and that any claim which entered
 /// side-effect dispatch (`Committing`) transitions to non-stealable `Ambiguous` on drop/cancel
@@ -204,7 +204,7 @@ where
         let bus_receipt = match bus_res {
             Ok(receipt) => receipt,
             Err(prob) => {
-                let is_fenced = kernel::is_problem_code(&prob.code, "aifina.sys.placement_fenced");
+                let is_fenced = aifina_core::is_problem_code(&prob.code, "aifina.sys.placement_fenced");
                 if !is_fenced && bridge.take_committed().is_none() {
                     let _ = router
                         .release_idempotency_lease_tx1(
@@ -217,9 +217,9 @@ where
                         .await;
                 }
                 let retry_after =
-                    if kernel::is_problem_code(&prob.code, "aifina.infra.rate_limited") {
+                    if aifina_core::is_problem_code(&prob.code, "aifina.infra.rate_limited") {
                         Some(1)
-                    } else if kernel::is_problem_code(
+                    } else if aifina_core::is_problem_code(
                         &prob.code,
                         "aifina.idempotency.command_in_progress",
                     ) {
@@ -240,20 +240,20 @@ where
             }
         };
 
-        let is_journal = ledger::adapters::journal::ability(logical_cmd).is_some()
-            || ledger::adapters::settlement::ability(logical_cmd).is_some()
-            || ledger::adapters::periods::routing_ability(logical_cmd).is_some()
-            || ledger::adapters::month_close::ability(logical_cmd).is_some()
-            || store_pg::adapters::tax::command_ability(logical_cmd).is_some()
-            || store_pg::adapters::ru_vat::command_ability(logical_cmd).is_some();
+        let is_journal = aifina_ledger::adapters::journal::ability(logical_cmd).is_some()
+            || aifina_ledger::adapters::settlement::ability(logical_cmd).is_some()
+            || aifina_ledger::adapters::periods::routing_ability(logical_cmd).is_some()
+            || aifina_ledger::adapters::month_close::ability(logical_cmd).is_some()
+            || aifina_store_pg::adapters::tax::command_ability(logical_cmd).is_some()
+            || aifina_store_pg::adapters::ru_vat::command_ability(logical_cmd).is_some();
         let mut frozen_jcs = frozen_jcs;
         let mut object_id = object_id;
         let post_commit_lsn = if let Some(committed) = bridge.take_committed() {
             if logical_cmd == "ledger.month_close.run"
                 || matches!(
                     logical_cmd,
-                    store_sqlite::engines::edo_commands::SYNC
-                        | store_sqlite::engines::edo_commands::REPLY
+                    aifina_store_sqlite::engines::edo_commands::SYNC
+                        | aifina_store_sqlite::engines::edo_commands::REPLY
                         | crate::routes::inventory::STK_OPEN
                         | crate::routes::inventory::STK_RECORD
                         | crate::routes::inventory::STK_RETURN
@@ -270,7 +270,7 @@ where
                     })
                     .or(object_id);
             }
-            if logical_cmd == bridges::sibling::deal::CREATE {
+            if logical_cmd == aifina_bridges::sibling::deal::CREATE {
                 frozen_jcs =
                     match crate::routes::sibling_deals::v2::normalize_http_receipt_jcs_if_v2(
                         &pctx.tenant_ctx,
@@ -290,7 +290,7 @@ where
             }
             committed.wal_lsn
         } else {
-            if logical_cmd == store_sqlite::adapters::finbridge::service::WAKEUP {
+            if logical_cmd == aifina_store_sqlite::adapters::finbridge::service::WAKEUP {
                 return jcs_problem_response(
                     &ProblemDetails::from_code(
                         "aifina.finbridge.storage",
@@ -308,7 +308,7 @@ where
                     .with_status(503),
                 );
             }
-            if logical_cmd == bridges::sibling::deal::CREATE {
+            if logical_cmd == aifina_bridges::sibling::deal::CREATE {
                 frozen_jcs =
                     match crate::routes::sibling_deals::v2::prepare_command_receipt_envelope_jcs(
                         &pctx.tenant_ctx,
@@ -408,9 +408,9 @@ where
     }
 
     if state.production_fail_closed.load(Ordering::Acquire)
-        && (ledger::adapters::journal::ability(logical_cmd).is_some()
-            || ledger::adapters::settlement::ability(logical_cmd).is_some()
-            || ledger::adapters::periods::routing_ability(logical_cmd).is_some())
+        && (aifina_ledger::adapters::journal::ability(logical_cmd).is_some()
+            || aifina_ledger::adapters::settlement::ability(logical_cmd).is_some()
+            || aifina_ledger::adapters::periods::routing_ability(logical_cmd).is_some())
     {
         return jcs_problem_response(
             &ProblemDetails::from_code(
@@ -442,7 +442,7 @@ where
         Ok(receipt) => receipt,
         Err(prob) => return jcs_problem_response(&prob),
     };
-    if logical_cmd == store_sqlite::adapters::finbridge::service::WAKEUP
+    if logical_cmd == aifina_store_sqlite::adapters::finbridge::service::WAKEUP
         && receipt.data["status"] != "QUEUED"
     {
         return jcs_problem_response(
@@ -453,7 +453,7 @@ where
             .with_status(503),
         );
     }
-    let (effective_status, frozen_jcs, object_id) = if logical_cmd == bridges::sibling::deal::CREATE
+    let (effective_status, frozen_jcs, object_id) = if logical_cmd == aifina_bridges::sibling::deal::CREATE
     {
         let updated_object_id = receipt
             .data
@@ -470,53 +470,53 @@ where
             Ok(raw) => raw,
             Err(prob) => return jcs_problem_response(&prob),
         };
-        (status, raw, updated_object_id)
-    } else if logical_cmd == docs::storage::POST
+        (StatusCode::OK, raw, updated_object_id)
+    } else if logical_cmd == aifina_docs::storage::POST
         || logical_cmd == "ledger.month_close.run"
         || logical_cmd == crate::routes::tax_returns::COMPILE_COMMAND
-        || logical_cmd == store_pg::adapters::ru_tks::submission_orchestrator::SUBMIT
-        || migration::opening::command(logical_cmd)
-        || assets::adapters::sql::command_ability(logical_cmd).is_some()
+        || logical_cmd == aifina_store_pg::adapters::ru_tks::submission_orchestrator::SUBMIT
+        || aifina_migration::opening::command(logical_cmd)
+        || aifina_assets::adapters::sql::command_ability(logical_cmd).is_some()
         || matches!(
             logical_cmd,
-            migration::ingest::staging::INGEST
-                | store_sqlite::engines::ocr::INTAKE
-                | store_sqlite::engines::archive::PACKAGE
-                | store_sqlite::engines::archive::SEAL
-                | docs::handoff::SUBMIT
-                | docs::handoff::RETURN
+            aifina_migration::ingest::staging::INGEST
+                | aifina_store_sqlite::engines::ocr::INTAKE
+                | aifina_store_sqlite::engines::archive::PACKAGE
+                | aifina_store_sqlite::engines::archive::SEAL
+                | aifina_docs::handoff::SUBMIT
+                | aifina_docs::handoff::RETURN
                 | crate::routes::inventory::STK_OPEN
                 | crate::routes::inventory::STK_RECORD
                 | crate::routes::inventory::STK_RETURN
                 | crate::routes::inventory::STK_APPROVE
-                | store_sqlite::engines::edo_commands::SYNC
-                | store_sqlite::engines::edo_commands::REPLY
-                | treasury::adapters::sql::treasury_requests::CREATE
-                | treasury::adapters::sql::treasury_requests::APPROVE
-                | treasury::adapters::sql::treasury_requests::CANCEL
-                | treasury::adapters::sql::treasury_requests::REPLACE
-                | treasury::adapters::sql::treasury_requests::ESCALATION_REJECT
-                | treasury::adapters::sql::treasury_requests::ESCALATION_REREVIEW
-                | treasury::adapters::sql::treasury_requests::ESCALATION_CANCEL_REPLACE
-                | treasury::adapters::sql::treasury_requests::SETTLE
-                | treasury::adapters::sql::treasury_requests::BATCH
-                | treasury::adapters::sql::treasury_requests::MANAGE
-                | treasury::adapters::sql::treasury_requests::PUBLISH
-                | treasury::adapters::sql::treasury_requests::DEFERRAL_REQUEST
-                | treasury::adapters::sql::treasury_requests::DEFERRAL_DECIDE
-                | treasury::adapters::sql::forecast::GENERATE
-                | treasury::adapters::bank::acquiring::RECONCILE
-                | treasury::adapters::bank::statement::IMPORT
-                | treasury::adapters::bank::statement::CATEGORIZE
-                | treasury::adapters::bank::statement::ARTICLE_REVISE
-                | treasury::adapters::bank::statement::DISPUTE_OPEN
-                | treasury::adapters::bank::statement::DISPUTE_DECIDE
-                | treasury::adapters::bank::statement::SELECTION_REVIEW_CREATE
-                | treasury::adapters::bank::statement::SELECTION_ACCEPT
-                | treasury::adapters::bank::statement::POSTING_QUEUE_ENQUEUE
-                | treasury::adapters::bank::statement::POSTING_BATCH_POST
-                | treasury::statement_import::STAGE_FILE_COMMAND
-                | treasury::statement_import::ACCEPT_COMMAND
+                | aifina_store_sqlite::engines::edo_commands::SYNC
+                | aifina_store_sqlite::engines::edo_commands::REPLY
+                | aifina_treasury::adapters::sql::treasury_requests::CREATE
+                | aifina_treasury::adapters::sql::treasury_requests::APPROVE
+                | aifina_treasury::adapters::sql::treasury_requests::CANCEL
+                | aifina_treasury::adapters::sql::treasury_requests::REPLACE
+                | aifina_treasury::adapters::sql::treasury_requests::ESCALATION_REJECT
+                | aifina_treasury::adapters::sql::treasury_requests::ESCALATION_REREVIEW
+                | aifina_treasury::adapters::sql::treasury_requests::ESCALATION_CANCEL_REPLACE
+                | aifina_treasury::adapters::sql::treasury_requests::SETTLE
+                | aifina_treasury::adapters::sql::treasury_requests::BATCH
+                | aifina_treasury::adapters::sql::treasury_requests::MANAGE
+                | aifina_treasury::adapters::sql::treasury_requests::PUBLISH
+                | aifina_treasury::adapters::sql::treasury_requests::DEFERRAL_REQUEST
+                | aifina_treasury::adapters::sql::treasury_requests::DEFERRAL_DECIDE
+                | aifina_treasury::adapters::sql::forecast::GENERATE
+                | aifina_treasury::adapters::bank::acquiring::RECONCILE
+                | aifina_treasury::adapters::bank::statement::IMPORT
+                | aifina_treasury::adapters::bank::statement::CATEGORIZE
+                | aifina_treasury::adapters::bank::statement::ARTICLE_REVISE
+                | aifina_treasury::adapters::bank::statement::DISPUTE_OPEN
+                | aifina_treasury::adapters::bank::statement::DISPUTE_DECIDE
+                | aifina_treasury::adapters::bank::statement::SELECTION_REVIEW_CREATE
+                | aifina_treasury::adapters::bank::statement::SELECTION_ACCEPT
+                | aifina_treasury::adapters::bank::statement::POSTING_QUEUE_ENQUEUE
+                | aifina_treasury::adapters::bank::statement::POSTING_BATCH_POST
+                | aifina_treasury::statement_import::STAGE_FILE_COMMAND
+                | aifina_treasury::statement_import::ACCEPT_COMMAND
         )
     {
         let updated_object_id = receipt
@@ -528,7 +528,7 @@ where
             .map(ToOwned::to_owned)
             .or(object_id);
         if logical_cmd == crate::routes::tax_returns::COMPILE_COMMAND
-            && let Err(problem) = store_sqlite::engines::bank::storage::check_receipt_value(
+            && let Err(problem) = aifina_store_sqlite::engines::bank::storage::check_receipt_value(
                 logical_cmd,
                 &receipt.data,
             )

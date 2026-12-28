@@ -1,10 +1,10 @@
 //! Daily bank-to-GL reconciliation scenario tests (empty day, holds, gaps, rollback).
-use kernel::{BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid, ProblemDetails, WireMoney};
-use ports::{
+use aifina_core::{BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid, ProblemDetails, WireMoney};
+use aifina_ports::{
     BankStatementEntryStatus, DualDbSqlTx, RawBankStatementEntry, SqlCell, SqlParam, SqlRow,
 };
 use std::collections::BTreeMap;
-use treasury::{
+use aifina_treasury::{
     adapters::sql::statement_balance::{
         BalanceStore, DayReconcileOptions, reconcile, reconcile_assessed, withdraw_completeness,
     },
@@ -74,7 +74,7 @@ impl DualDbSqlTx for RecordingBalanceStore {
 
     fn verify_org(
         &mut self,
-        _ctx: &kernel::TenantCtx,
+        _ctx: &aifina_core::TenantCtx,
     ) -> impl Future<Output = Result<(), ProblemDetails>> + Send {
         std::future::ready(Ok(()))
     }

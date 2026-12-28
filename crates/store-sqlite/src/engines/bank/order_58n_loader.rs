@@ -1,12 +1,12 @@
 //! Typed payment rules from the canonical catalog supplied by the content pack.
 use super::statement::StatementStore;
 use aifina_pack_ru_wasm::bank::order_58n_loader::PaymentRules as PackRules;
-use kernel::{ProblemDetails, TenantCtx, scan_json_strict};
+use aifina_core::{ProblemDetails, TenantCtx, scan_json_strict};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub(crate) fn invalid(field: &str) -> ProblemDetails {
-    kernel::problem_from_code("aifina.bank.payment_58n_invalid", field)
+    aifina_core::problem_from_code("aifina.bank.payment_58n_invalid", field)
 }
 
 /// Payment form boxes retain leading zeroes on the wire.
@@ -61,7 +61,7 @@ impl PaymentRules {
 
     /// Select the payment entry from a pack whose manifest signature the caller verified.
     pub fn from_pack(
-        archive: &parser_sandbox::atcp_archive::PackArchive,
+        archive: &aifina_parser_sandbox::atcp_archive::PackArchive,
     ) -> Result<Self, ProblemDetails> {
         let bytes = archive
             .files
@@ -109,7 +109,7 @@ impl PaymentRules {
         {
             return Err(invalid("payment pack digest mismatch"));
         }
-        let archive = parser_sandbox::atcp_archive::read_pack(&bytes)
+        let archive = aifina_parser_sandbox::atcp_archive::read_pack(&bytes)
             .map_err(|_| invalid("invalid payment pack"))?;
         Self::from_pack(&archive)
     }

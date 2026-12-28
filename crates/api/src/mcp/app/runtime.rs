@@ -1,12 +1,12 @@
 //! Shared by the verified HTTP and native MCP hosts.
 use super::*;
-use app_mcp::{catalog::UiManifestIndex, policy::Taint};
+use aifina_app_mcp::{catalog::UiManifestIndex, policy::Taint};
 use rmcp::model::RequestStateCodec;
 use std::{
     collections::HashMap,
     sync::{Mutex, OnceLock},
 };
-use store_sqlite::standalone_db_opener::SqliteLifecycleHost;
+use aifina_store_sqlite::standalone_db_opener::SqliteLifecycleHost;
 use tokio_util::sync::CancellationToken;
 
 type Categories = std::collections::BTreeMap<String, Vec<String>>;

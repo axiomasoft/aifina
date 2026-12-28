@@ -1,7 +1,7 @@
 //! Expand journal movements to settlement leaves, split the leaf balances, then sum each side.
 use std::collections::BTreeMap;
 
-use kernel::{AccountId, CurrencyCode, Money, OrgId, PartyId, PrefixedUlid};
+use aifina_core::{AccountId, CurrencyCode, Money, OrgId, PartyId, PrefixedUlid};
 
 /// Normal side of the account being reported.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -179,7 +179,7 @@ mod tests {
         );
         // Valid GL movements can exceed i64 in aggregate. Opposite movements at
         // the same leaf must cancel before narrowing the final amount.
-        let maximum = row(1, kernel::MAX_GL_MINOR, CurrencyCode::EUR)?;
+        let maximum = row(1, aifina_core::MAX_GL_MINOR, CurrencyCode::EUR)?;
         let many = || std::iter::repeat_n(maximum.clone(), 9_224);
         assert_eq!(
             expand_bifurcate_rollup(

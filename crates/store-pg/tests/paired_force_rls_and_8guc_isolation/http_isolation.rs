@@ -100,7 +100,7 @@ async fn concurrent_64_http_flows_with_rollbacks_timeouts_and_initplan() -> Resu
 
     // Sandbox receipt claims require the placement admission function as well
     // as licensing. Upgrade the seeded rows and initialize each writer epoch.
-    store_pg::apply_data_plane_p23_migrations(&su)
+    aifina_store_pg::apply_data_plane_p23_migrations(&su)
         .await
         .map_err(|e| e.to_string())?;
     for org in [&org_alpha, &org_beta] {
@@ -202,7 +202,7 @@ async fn concurrent_64_http_flows_with_rollbacks_timeouts_and_initplan() -> Resu
         api_state
             .authz
             .grant_role(
-                authz::UserRoleAssignment {
+                aifina_authz::UserRoleAssignment {
                     id: format!("asn_prls_{uid}_{role_id}"),
                     org_id: org.clone(),
                     user_id: uid.to_string(),
@@ -212,7 +212,7 @@ async fn concurrent_64_http_flows_with_rollbacks_timeouts_and_initplan() -> Resu
                     granted_by: "usr_root".to_owned(),
                     grant_reason: "paired_rls_e2e".to_owned(),
                 },
-                authz::SodGovernanceMode::SoloFasttrack,
+                aifina_authz::SodGovernanceMode::SoloFasttrack,
             )
             .map_err(|e| e.to_string())?;
     }

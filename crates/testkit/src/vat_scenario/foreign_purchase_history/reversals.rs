@@ -1,6 +1,6 @@
 //! Check original-line and tax-event reversals through the same command paths as an accountant.
 
-use ledger::{
+use aifina_ledger::{
     application::red_storno_service::PartialEmission,
     domain::journal::{
         PostingGroup,

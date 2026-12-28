@@ -1,12 +1,12 @@
 //! 1,000-case property tests (`PROP-P3.6-01` & `PROP-P3.6-02`) across 5 currencies, 4 unit scales,
 //! varying month-end counts, 2..=7 partial payments, carried VAT, and BU/NU convergence.
 
-use kernel::{BusinessDate, CurrencyCode, Money, RoundingMode};
-use ledger::domain::coa::{BookScope, FxRevalMode};
-use ledger::domain::fx::{
+use aifina_core::{BusinessDate, CurrencyCode, Money, RoundingMode};
+use aifina_ledger::domain::coa::{BookScope, FxRevalMode};
+use aifina_ledger::domain::fx::{
     ExchangeQuote, FxPolicySnapshot, FxRateResolver, MultimodeFxValuation, TaxSystemKind,
 };
-use ledger::domain::settlement::TelescopicVatAllocator;
+use aifina_ledger::domain::settlement::TelescopicVatAllocator;
 use proptest::prelude::*;
 
 fn test_policy() -> Result<FxPolicySnapshot, String> {

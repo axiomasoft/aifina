@@ -3,14 +3,14 @@
 
 use std::sync::Arc;
 
-use api::{ApiConfig, ApiState};
+use aifina_api::{ApiConfig, ApiState};
 use hyper::{Method, StatusCode};
-use kernel::{ActorId, ActorKind, CommandReceiptId, SessionId, TenantCtx};
-use licensing::compile_axlic_schema_validator;
-use ports::CommandEnvelope;
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, SessionId, TenantCtx};
+use aifina_licensing::compile_axlic_schema_validator;
+use aifina_ports::CommandEnvelope;
 use serde_json::json;
-use store_pg::licensing::state_cp::{apply_envelope_to_cp, sync_cp_outbox_to_pod};
-use store_pg::{
+use aifina_store_pg::licensing::state_cp::{apply_envelope_to_cp, sync_cp_outbox_to_pod};
+use aifina_store_pg::{
     PerOrgTokenBucket, PgCommandBus, PgEntitlementStore, PgLicensingConfig, PlacementRouter,
 };
 use tokio_util::sync::CancellationToken;
@@ -49,7 +49,7 @@ async fn persistence_restart_clock_rollback_pair_tamper_cp_outbox_and_bypass() -
     .execute(&h.su)
     .await
     .map_err(|e| e.to_string())?;
-    store_pg::apply_data_plane_p26_licensing_migrations(&h.su)
+    aifina_store_pg::apply_data_plane_p26_licensing_migrations(&h.su)
         .await
         .map_err(|e| e.to_string())?;
     let ver_state: String = sqlx::query_scalar(
@@ -102,12 +102,12 @@ async fn persistence_restart_clock_rollback_pair_tamper_cp_outbox_and_bypass() -
         .pg_config()
         .axlic_verifying_keys_json
         .ok_or("missing keys")?;
-    let ring = licensing::TrustedKeyRing::from_json_str(&keys).map_err(|e| e.to_string())?;
+    let ring = aifina_licensing::TrustedKeyRing::from_json_str(&keys).map_err(|e| e.to_string())?;
     let val =
-        compile_axlic_schema_validator(licensing::AXLIC_SCHEMA_JSON).map_err(|e| e.to_string())?;
-    let ver2 = licensing::parse_and_verify_axlic(&env2.to_string(), &ring, Some(&val))
+        compile_axlic_schema_validator(aifina_licensing::AXLIC_SCHEMA_JSON).map_err(|e| e.to_string())?;
+    let ver2 = aifina_licensing::parse_and_verify_axlic(&env2.to_string(), &ring, Some(&val))
         .map_err(|e| e.to_string())?;
-    apply_envelope_to_cp(&h.su, &ver2, licensing::PlaneAState::Valid, now_s, now_s)
+    apply_envelope_to_cp(&h.su, &ver2, aifina_licensing::PlaneAState::Valid, now_s, now_s)
         .await
         .map_err(|e| e.to_string())?;
     let synced = sync_cp_outbox_to_pod(store1, &h.pod_id, &h.su, now_s)
@@ -194,9 +194,9 @@ async fn persistence_restart_clock_rollback_pair_tamper_cp_outbox_and_bypass() -
         scope_attrs: Default::default(),
     };
     let grant = serde_json::from_str(&seat).map_err(|e| e.to_string())?;
-    let direct_err = store_pg::licensing::seat_lease_repo::with_seat_grant(
+    let direct_err = aifina_store_pg::licensing::seat_lease_repo::with_seat_grant(
         Some(grant),
-        ports::CommandBus::dispatch(
+        aifina_ports::CommandBus::dispatch(
             &direct_bus,
             &bypass_ctx,
             CommandEnvelope {

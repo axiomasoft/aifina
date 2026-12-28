@@ -1,6 +1,6 @@
 //! Account-scoped reciprocal rank fusion over confirmed bank history.
-use kernel::{OrgId, PartyId, PrefixedUlid};
-use ports::scenario::CategorizationMemory;
+use aifina_core::{OrgId, PartyId, PrefixedUlid};
+use aifina_ports::scenario::CategorizationMemory;
 use serde::{Deserialize, Serialize};
 use std::{cmp::Reverse, collections::BTreeMap};
 

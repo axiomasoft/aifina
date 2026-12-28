@@ -8,15 +8,15 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use hyper::{Method, StatusCode};
-use kernel::{ActorId, OrgId, TenantId};
+use aifina_core::{ActorId, OrgId, TenantId};
 use serde_json::json;
-use store_pg::migration::table_io::{MIGRATION_TABLE_DAG, read_pg_table_canonical_rows};
-use store_pg::{
+use aifina_store_pg::migration::table_io::{MIGRATION_TABLE_DAG, read_pg_table_canonical_rows};
+use aifina_store_pg::{
     CutoverOutcome, FaultInjectionHooks, MigrationDirection, MigrationEndpoint,
     OnlineModeMigrationOrchestrator, PlacementRouter, PoolProfile, hash_canonical_row_blake3,
     precompute_table_buckets, verify_ledger_balance_and_seals_pg,
 };
-use store_sqlite::standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection};
+use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection};
 use tokio::sync::Notify;
 use zeroize::Zeroizing;
 

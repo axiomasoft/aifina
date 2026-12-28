@@ -1,13 +1,13 @@
 //! Production P3.3 encrypted SQLite upgrade (`apply_settlement_migration`), `PRAGMA foreign_key_list`,
 //! and direct SQLite trigger / authorizer / WORM / 4-component CHECK parity verification.
 
-use kernel::{DocumentId, PartyId, PrefixedUlid};
-use store_sqlite::{
+use aifina_core::{DocumentId, PartyId, PrefixedUlid};
+use aifina_store_sqlite::{
     apply_journal_migration, apply_settlement_migration,
     rusqlite::params,
     standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection},
 };
-use testkit::journal_history::{RECOVERED, history, predecessor_schema};
+use aifina_testkit::journal_history::{RECOVERED, history, predecessor_schema};
 
 pub(super) fn verify_p33_upgrade_and_direct_guards() -> Result<(), String> {
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -42,7 +42,7 @@ pub(super) fn verify_p33_upgrade_and_direct_guards() -> Result<(), String> {
     if pre_has_open_item {
         return Err("P3.3 predecessor SQLite DB must not yet contain fin_open_item".to_owned());
     }
-    let snapshot_lines = |c: &store_sqlite::rusqlite::Connection| -> Result<Vec<String>, String> {
+    let snapshot_lines = |c: &aifina_store_sqlite::rusqlite::Connection| -> Result<Vec<String>, String> {
         let mut s = c
             .prepare(
                 "SELECT id || '|' || org_id || '|' || entry_id || '|' || book_code || '|' || line_no || '|' || amount_minor || '|' || base_amount_minor || '|' || COALESCE(open_item_id, '<NULL>')
@@ -54,7 +54,7 @@ pub(super) fn verify_p33_upgrade_and_direct_guards() -> Result<(), String> {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())
     };
-    let snapshot_seals = |c: &store_sqlite::rusqlite::Connection| -> Result<Vec<String>, String> {
+    let snapshot_seals = |c: &aifina_store_sqlite::rusqlite::Connection| -> Result<Vec<String>, String> {
         let mut s = c
             .prepare(
                 "SELECT org_id || '|' || entry_id || '|' || sealed_at || '|' || sealed_by
@@ -296,7 +296,7 @@ pub(super) fn verify_sqlite_rollback_receipt_and_outbox(
     org_id: &str,
     password: &str,
 ) -> Result<(), String> {
-    let ks = store_sqlite::three_slot_keystore::ThreeSlotKeystoreFile::read_from_file(
+    let ks = aifina_store_sqlite::three_slot_keystore::ThreeSlotKeystoreFile::read_from_file(
         &store_dir.join("standalone.aifina.keystore"),
     )
     .map_err(|e| e.to_string())?;

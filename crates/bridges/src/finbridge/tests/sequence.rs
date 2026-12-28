@@ -1,6 +1,6 @@
 use std::cell::Cell;
 
-use kernel::{CurrencyCode, WireMoney, canonicalize_jcs_bytes, jcs_sha256_hex};
+use aifina_core::{CurrencyCode, WireMoney, canonicalize_jcs_bytes, jcs_sha256_hex};
 use serde_json::{Value, json};
 
 use super::{snapshot, *};

@@ -1,10 +1,10 @@
 //! Server-side 152-FZ PII Vault runtime hosted on [`crate::router::ApiState`].
 //!
-//! Backed by real [`store_pg::PgPiiVaultStore`] (PG 19 `FORCE RLS`, dynamically routed via
-//! [`store_pg::PlacementRouter`]) in PostgreSQL servers, or real
-//! [`store_sqlite::pii_vault_sqlite::SqlitePiiVaultStore`] (SQLite 3.54 `STRICT`) in
-//! standalone mode, plus real `Typst 0.15.1` [`render::TypstDocumentRenderAdapter`],
-//! [`ports::FileCustodyPort`], persistent external [`FileExternalRetentionKeyring`],
+//! Backed by real [`aifina_store_pg::PgPiiVaultStore`] (PG 19 `FORCE RLS`, dynamically routed via
+//! [`aifina_store_pg::PlacementRouter`]) in PostgreSQL servers, or real
+//! [`aifina_store_sqlite::pii_vault_sqlite::SqlitePiiVaultStore`] (SQLite 3.54 `STRICT`) in
+//! standalone mode, plus real `Typst 0.15.1` [`aifina_render::TypstDocumentRenderAdapter`],
+//! [`aifina_ports::FileCustodyPort`], persistent external [`FileExternalRetentionKeyring`],
 //! persistent external Ed25519-signed [`SignedWormActHistory`], and a registered responsible-person
 //! RKN Order 179 signer registry (0 hardcoded signing keys, 0 hardcoded operator details, 0
 //! fabricated certificate references).
@@ -26,9 +26,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use kernel::{ActorId, OrgId, TenantCtx};
-use org::adapters::evidence_files::persist_mandates_atomic_jcs;
-use org::pii_vault::{
+use aifina_core::{ActorId, OrgId, TenantCtx};
+use aifina_org::adapters::evidence_files::persist_mandates_atomic_jcs;
+use aifina_org::pii_vault::{
     BlindIndexFieldKind, CreateSubjectInput, DestructionActRecord,
     InMemoryExternalRetentionKeyring, PiiEnvelopeCrypto, PiiVaultError, PiiVaultService,
     PiiVaultStore, PreparedSubjectBundle, ReplayReport, RetentionBasis, Rkn179EntityDetails,
@@ -36,13 +36,13 @@ use org::pii_vault::{
     SubjectCategory, SubjectRecord, WormDestructionHistorySink,
     reapply_post_cutoff_destruction_acts,
 };
-use org::{SQLITE_STRICT_HIERARCHY_DDL, SQLITE_STRICT_PII_VAULT_DDL};
-use ports::{DocumentRenderPort, ExternalRetentionKeyringPort, FileCustodyPort};
-use render::TypstDocumentRenderAdapter;
+use aifina_org::{SQLITE_STRICT_HIERARCHY_DDL, SQLITE_STRICT_PII_VAULT_DDL};
+use aifina_ports::{DocumentRenderPort, ExternalRetentionKeyringPort, FileCustodyPort};
+use aifina_render::TypstDocumentRenderAdapter;
 use serde::{Deserialize, Serialize};
-use store_pg::{PgPiiVaultStore, PlacementRouter};
-use store_sqlite::pii_vault_sqlite::{SqlitePiiVaultStore, mutations as sqlite_mutations};
-use store_sqlite::three_slot_keystore::FileExternalRetentionKeyring;
+use aifina_store_pg::{PgPiiVaultStore, PlacementRouter};
+use aifina_store_sqlite::pii_vault_sqlite::{SqlitePiiVaultStore, mutations as sqlite_mutations};
+use aifina_store_sqlite::three_slot_keystore::FileExternalRetentionKeyring;
 use zeroize::Zeroizing;
 
 /// Backend store configuration dispatching between real PG 19 and real SQLite 3 STRICT stores.

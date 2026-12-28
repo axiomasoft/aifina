@@ -29,10 +29,10 @@ pub use run_snapshot::{
 };
 
 use futures_util::FutureExt;
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
-use ledger::adapters::month_close;
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_ledger::adapters::month_close;
 use rusqlite::Connection;
-use schema_gen::{DualDbDdlCompiler, month_close_tables, payroll_tables};
+use aifina_schema_gen::{DualDbDdlCompiler, month_close_tables, payroll_tables};
 use serde_json::Value;
 
 use crate::adapters::settlement::SqliteSettlementRepository;
@@ -91,7 +91,7 @@ pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
     } else {
         ("aifina.ledger.storage_error", 500)
     };
-    kernel::problem_from_code(code, detail).with_status(status)
+    aifina_core::problem_from_code(code, detail).with_status(status)
 }
 
 /// Dispatches a registered month-close write command inside the caller's active `BEGIN IMMEDIATE` TX.
@@ -147,7 +147,7 @@ pub fn dispatch(
     reason = "TX dispatcher carries connection, tenant context, command envelope, and admitted license epoch"
 )]
 pub fn dispatch_or_payroll(
-    handler: Option<&dyn ports::ports::payroll::PayrollCommandHandler>,
+    handler: Option<&dyn aifina_ports::ports::payroll::PayrollCommandHandler>,
     conn: &Connection,
     ctx: &TenantCtx,
     key: &str,
@@ -176,7 +176,7 @@ pub fn apply_month_close_migration(conn: &Connection) -> Result<(), SqliteOpenEr
     let tables: Vec<_> = month_close_tables::new_tables()
         .into_iter()
         .chain(payroll_tables::new_tables())
-        .chain(schema_gen::asset_tables::tables())
+        .chain(aifina_schema_gen::asset_tables::tables())
         .collect();
     for table in &tables {
         let sql =

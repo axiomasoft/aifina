@@ -60,7 +60,7 @@ pub(super) async fn assert_staff_epoch(ctx: AssertStaffEpochContext<'_>) -> Resu
             partner_firm_id: live_firm_id.to_owned(),
             assignment_epoch: epochs.assignment_epoch,
             engagement_epoch: epochs.engagement_epoch,
-            lane_role: Some(partners::conveyor::ConveyorRole::LeadAccountant),
+            lane_role: Some(aifina_partners::conveyor::ConveyorRole::LeadAccountant),
         },
     );
     let (st_partner_ok, _, body_partner_ok) = http_call(

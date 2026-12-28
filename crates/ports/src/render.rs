@@ -1,12 +1,12 @@
 //! Port 6: Statutory PDF/A and tabular `.xlsx` rendering port (`DocumentRenderPort`),
-//! delegating generic DTOs to [`axioma_ports::render`].
+//! delegating generic DTOs to [`erp_sdk_ports::render`].
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use serde::{Deserialize, Serialize};
 
 use crate::BoxFuture;
 
-pub use axioma_ports::render::TabularExportSpec;
+pub use erp_sdk_ports::render::TabularExportSpec;
 
 /// Statutory form or report template identifier (AiFina-specific).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -31,13 +31,13 @@ pub enum StatutoryFormTemplate {
 }
 
 /// High-level request to render a statutory PDF/A form or document.
-pub type PdfRenderRequest = axioma_ports::render::PdfRenderRequest<StatutoryFormTemplate>;
+pub type PdfRenderRequest = erp_sdk_ports::render::PdfRenderRequest<StatutoryFormTemplate>;
 
 /// Backwards-compatible alias for [`PdfRenderRequest`].
 pub type StatutoryPdfRenderRequest = PdfRenderRequest;
 
 /// Rendered statutory PDF/A artifact.
-pub type StatutoryPdfArtifact = axioma_ports::render::PdfArtifact;
+pub type StatutoryPdfArtifact = erp_sdk_ports::render::PdfArtifact;
 
 /// Port 6: Statutory PDF/A (`Typst 0.15.1`) and `.xlsx` (`rust_xlsxwriter`) rendering port.
 pub trait DocumentRenderPort: Send + Sync {

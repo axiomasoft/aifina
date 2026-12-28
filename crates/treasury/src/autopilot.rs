@@ -1,11 +1,11 @@
 //! Side-effect-free admission of one bank statement categorization.
 use crate::dedup::StatementRow;
-use authz::{
+use aifina_authz::{
     HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence, xpia::FrozenPlanBounds,
 };
-use kernel::{ActorKind, ProblemDetails, TenantCtx, jcs_sha256_hex};
-use ledger::domain::settlement::PeriodLockState;
-use ports::{HumanActorProof, scenario::StandingAuthorization};
+use aifina_core::{ActorKind, ProblemDetails, TenantCtx, jcs_sha256_hex};
+use aifina_ledger::domain::settlement::PeriodLockState;
+use aifina_ports::{HumanActorProof, scenario::StandingAuthorization};
 
 const POST: &str = "aifina_bank_post_tx_categorization";
 

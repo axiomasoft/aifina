@@ -1,8 +1,8 @@
 //! B41 integration tests: escalation decision, re-review, and replacement (Z131, Z132, Z136).
 #![forbid(unsafe_code)]
 
-use kernel::{ActorId, CurrencyCode, Money, OrgId, PaymentId, PrefixedUlid};
-use treasury::{
+use aifina_core::{ActorId, CurrencyCode, Money, OrgId, PaymentId, PrefixedUlid};
+use aifina_treasury::{
     bdds_guard::{BddsBudgetGuard, LimitPolicy},
     escalation_decision::{EscalationOutcome, EscalationService, HoldReason, ReReviewRequest},
 };
@@ -395,7 +395,7 @@ fn b41_role_terminal_validation_and_z136_after_z130_signal() -> Check {
 
     // Z130 Signal approval: reserves 2000000 (9M -> 11M) with overrun 1M and one draft order.
     let res = budget.reserve(rub(2_000_000)?)?;
-    assert_eq!(res, treasury::bdds_guard::Reservation::Signalled);
+    assert_eq!(res, aifina_treasury::bdds_guard::Reservation::Signalled);
     let signal_entry = svc.record_signal_approval(
         req_id.clone(),
         init.clone(),

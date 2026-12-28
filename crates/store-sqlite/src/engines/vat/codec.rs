@@ -4,16 +4,16 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, PartyId, PrefixedUlid, ProblemDetails, QtyMicro, TenantCtx,
     domain::temporal::TemporalSlice, jcs_sha256_hex,
 };
-use ledger::domain::coa::{AccountVersion, BookScope, LegInput, LegSide};
-use ledger::domain::dimensions::HotDimensionSlots;
-use ledger::domain::journal::{
+use aifina_ledger::domain::coa::{AccountVersion, BookScope, LegInput, LegSide};
+use aifina_ledger::domain::dimensions::HotDimensionSlots;
+use aifina_ledger::domain::journal::{
     JournalEntry, JournalLine, JournalPair, PostingGroup, ReconBridgeCode,
 };
-use ledger::ports::coa::CoaRepository;
+use aifina_ledger::ports::coa::CoaRepository;
 
 use crate::engines::ports::{
     RuVatAdvanceLedgerKind, RuVatAdvanceLedgerRow, RuVatDeductionCap, RuVatInvoiceDirection,

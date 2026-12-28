@@ -13,7 +13,7 @@ use crate::{
     },
     ports::journal::JournalRepository,
 };
-use kernel::{BusinessDate, JournalEntryId, PrefixedUlid, ProblemDetails};
+use aifina_core::{BusinessDate, JournalEntryId, PrefixedUlid, ProblemDetails};
 use serde::{Deserialize, Serialize};
 /// Explicit partial reversal and original line correspondence.
 #[derive(Deserialize, Serialize)]
@@ -73,7 +73,7 @@ impl RedStornoService {
     /// Recover a committed full reversal by idempotency key and evaluate replacement admission.
     pub async fn recover_full_storno_by_key<R: FullStornoRepository>(
         repo: &mut R,
-        org_id: &kernel::OrgId,
+        org_id: &aifina_core::OrgId,
         idempotency_key: &str,
         admission: &StornoAdmissionContext,
     ) -> Result<FullStornoRecoveryStatus, ProblemDetails> {

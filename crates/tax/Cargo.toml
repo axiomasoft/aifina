@@ -1,5 +1,5 @@
 [package]
-name = "tax"
+name = "aifina-tax"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,10 +9,10 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-ports.workspace = true
-authz.workspace = true
-parser-sandbox.workspace = true
-axioma-content-watch.workspace = true
+aifina-ports.workspace = true
+aifina-authz.workspace = true
+aifina-parser-sandbox.workspace = true
+erp-sdk-content-watch.workspace = true
 sha2.workspace = true
 hex.workspace = true
 base64.workspace = true
@@ -20,7 +20,7 @@ ed25519-dalek.workspace = true
 serde_json.workspace = true
 jiff.workspace = true
 semver = { workspace = true, features = ["serde"] }
-kernel.workspace = true
+aifina-core.workspace = true
 cel.workspace = true
 serde.workspace = true
 thiserror.workspace = true

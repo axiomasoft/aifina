@@ -6,11 +6,11 @@
 //! (`pg_current_snapshot()`). Revoked member orgs are never switched into or queried.
 //! Aggregation, subtotal exclusion, pair deduplication, `ROLLUP`/`CUBE` (`grp_mask`)
 //! cross-checking, HMAC continuation cursors, and anti-leakage suppression are delegated to
-//! [`analytics::consolidation_snapshot::evaluate_snapshot_page`].
+//! [`aifina_analytics::consolidation_snapshot::evaluate_snapshot_page`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use analytics::{
+use aifina_analytics::{
     consolidation::PerimeterMember,
     consolidation_snapshot::{
         ConsolidationEntry, DetailLevel, EliminationPairRef, EliminationPairStatus, EmptyKind,
@@ -20,13 +20,13 @@ use analytics::{
     planner::query_cost_guard::QueryCostGuard,
     reports::ReportLine,
 };
-use kernel::{
+use aifina_core::{
     AccountId, ActorId, BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid, ProblemDetails,
     TaxId,
 };
-use ledger::domain::coa::{AccountKind, BookScope, LegSide};
-use org::tenancy_hierarchy::OrgKind;
-use ports::cqrs::QueryRequest;
+use aifina_ledger::domain::coa::{AccountKind, BookScope, LegSide};
+use aifina_org::tenancy_hierarchy::OrgKind;
+use aifina_ports::cqrs::QueryRequest;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 

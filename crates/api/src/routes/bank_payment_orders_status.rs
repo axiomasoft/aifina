@@ -3,9 +3,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::{Money, OrgId, PaymentId};
+use aifina_core::{Money, OrgId, PaymentId};
 use serde::{Deserialize, Serialize};
-use treasury::execution_limit_guard::HandoffOutcome;
+use aifina_treasury::execution_limit_guard::HandoffOutcome;
 
 /// Canonical bank status classification for an unsigned draft handoff.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -106,7 +106,7 @@ pub(crate) fn decode_source_draft_status(
     active_job_id: &str,
     active_attempt_key: &str,
     active_order_version: i64,
-    egress: Result<ports::EgressResponse, kernel::ProblemDetails>,
+    egress: Result<aifina_ports::EgressResponse, aifina_core::ProblemDetails>,
 ) -> SourceDraftStatusEnvelope {
     let unavailable = |reason: String| SourceDraftStatusEnvelope {
         job_id: active_job_id.to_owned(),
@@ -121,7 +121,7 @@ pub(crate) fn decode_source_draft_status(
     if !(200..300).contains(&resp.status_code) {
         return unavailable(format!("bank_status_http_{}", resp.status_code));
     }
-    if kernel::scan_json_strict(&resp.body_bytes).is_err() {
+    if aifina_core::scan_json_strict(&resp.body_bytes).is_err() {
         return unavailable("bank_status_invalid_json".to_owned());
     }
     let val: serde_json::Value = match serde_json::from_slice(&resp.body_bytes) {
@@ -146,7 +146,7 @@ pub(crate) fn decode_source_draft_status(
         #[serde(tag = "status", rename_all = "camelCase", deny_unknown_fields)]
         enum EvidenceOutcome {
             Draft {
-                receipt: ports::BankDraftUploadReceipt,
+                receipt: aifina_ports::BankDraftUploadReceipt,
             },
             Unknown,
             Unused {

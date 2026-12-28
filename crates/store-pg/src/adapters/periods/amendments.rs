@@ -1,7 +1,7 @@
 //! Persistence of amendment deltas, snapshot links, buyer consent, VAT register and lot lineage.
 use super::{db_err, sql_error};
-use kernel::{BusinessDate, DocumentId, PrefixedUlid, ProblemDetails, QtyMicro, TenantCtx};
-use ledger::domain::periods::{
+use aifina_core::{BusinessDate, DocumentId, PrefixedUlid, ProblemDetails, QtyMicro, TenantCtx};
+use aifina_ledger::domain::periods::{
     statutory_policy::AmendedTaxDeltaRecord,
     vat_lineage_types::{
         BuyerConsentRecord, LotLineageGraph, LotLineageRecord, LotRetainedSink, OwnedLotTransfer,

@@ -9,21 +9,21 @@ pub mod support;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use analytics::{
+use aifina_analytics::{
     consolidation_snapshot::{EmptyKind, ExcludedEntity, ExclusionReason, IncompleteReason},
     drilldown::uri_codec::{DrilldownScope, DrilldownToken},
     planner::query_cost_guard::QueryCostGuard,
 };
-use kernel::{
+use aifina_core::{
     AccountId, ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, DateRange, OrgId,
     PrefixedUlid, SessionId, TenantCtx, TenantId,
 };
-use ledger::domain::coa::BookScope;
+use aifina_ledger::domain::coa::BookScope;
 use pg_databases::TestDatabases;
-use ports::cqrs::{QueryRequest, SemanticQuery};
+use aifina_ports::cqrs::{QueryRequest, SemanticQuery};
 use serde_json::json;
 use sqlx::PgPool;
-use store_pg::{
+use aifina_store_pg::{
     PgSemanticQuery, PlacementFreezeState, PlacementRouter, PodRoute, PodTierKind,
     TenantPrologueCtx,
     adapters::{

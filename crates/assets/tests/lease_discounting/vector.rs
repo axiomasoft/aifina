@@ -1,5 +1,5 @@
 use super::*;
-use kernel::scan_json_strict;
+use aifina_core::scan_json_strict;
 use serde::Deserialize;
 
 #[derive(Deserialize)]

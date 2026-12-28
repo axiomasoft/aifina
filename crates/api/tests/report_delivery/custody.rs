@@ -1,6 +1,6 @@
 //! Count calls before content-address deduplication.
-use kernel::{OrgId, ProblemDetails};
-use ports::*;
+use aifina_core::{OrgId, ProblemDetails};
+use aifina_ports::*;
 use std::sync::{Arc, atomic::Ordering};
 
 pub(super) struct Counted(pub Arc<dyn FileCustodyPort>, pub Arc<super::Pages>);

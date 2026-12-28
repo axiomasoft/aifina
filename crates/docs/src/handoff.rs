@@ -5,7 +5,7 @@
 //! by the draft author, rejects posting receipts as handoff acknowledgements, and never posts
 //! the underlying `DRAFT` document.
 
-use kernel::{DocumentId, OrgId, ProblemDetails, WireMoney};
+use aifina_core::{DocumentId, OrgId, ProblemDetails, WireMoney};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -371,7 +371,7 @@ impl DraftHandoffState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel::CurrencyCode;
+    use aifina_core::CurrencyCode;
 
     fn req(rev: i64, wh2: &str, date: &str, key: &str, receipt: &str) -> SubmitRequest {
         let mut wh = BTreeMap::new();

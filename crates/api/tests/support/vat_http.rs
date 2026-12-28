@@ -4,17 +4,17 @@ use super::jwt_harness;
 use crate::seat_client as client;
 use std::sync::Arc;
 
-use api::{ApiConfig, ApiState, BearerSession};
-use authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_api::{ApiConfig, ApiState, BearerSession};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
-use kernel::{TenantCtx, canonicalize_jcs_string};
-use ports::HumanActorProof;
+use aifina_core::{TenantCtx, canonicalize_jcs_string};
+use aifina_ports::HumanActorProof;
 use serde_json::Value;
-use store_pg::{PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, PlacementRouter};
-use testkit::{TestPg19, document_scenario::Call};
+use aifina_store_pg::{PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, PlacementRouter};
+use aifina_testkit::{TestPg19, document_scenario::Call};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 

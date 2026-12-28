@@ -82,7 +82,7 @@ pub(super) async fn acquire_seat(
             ctx,
             CommandEnvelope {
                 command_key: "lic.seat.acquire".into(),
-                idempotency_key: kernel::CommandReceiptId::generate().to_string(),
+                idempotency_key: aifina_core::CommandReceiptId::generate().to_string(),
                 payload: json!({"productCode":licensing::PRODUCT_CODE,"executionContextId":"catering-stock","clientKind":"kiosk_pos"}),
             },
         )
@@ -213,7 +213,7 @@ pub(super) async fn exercise(h: &Host, app: &Router, shift: &Value) -> Test {
     covers(h).await
 }
 async fn adjust(h: &Host) -> Test {
-    use testkit::period_scenario::tax_pack_seed::*;
+    use aifina_testkit::period_scenario::tax_pack_seed::*;
     let policy = json!({"materiality":seed::money(100000),"simplified":true,"vatReceiptCutoffDay":25,
         "vatDeductionYears":3,"art54ClaimYears":3,"packSha256":TEST_PACK_SHA256,"ruleSnapshotHash":TEST_POLICY_SNAPSHOT_HASH,
         "roles":{"operatingExpenseCode":"90.02.1","operatingIncomeCode":"90.01.1","pnlExpenseCode":"91.02",
@@ -237,7 +237,7 @@ async fn adjust(h: &Host) -> Test {
     h.send(key, "freight-620", payload.clone()).await?;
     if h.server.is_none() {
         let mut stranger = context()?;
-        stranger.tenant_id = kernel::TenantId::generate();
+        stranger.tenant_id = aifina_core::TenantId::generate();
         let mut other = context()?;
         other.org_id = OTHER.parse()?;
         for (c, status, code) in [

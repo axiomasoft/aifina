@@ -1,13 +1,13 @@
 use super::*;
-use authz::human_actor_proof::TrustedMfaEvidence;
-use axioma_edo::{MailboxId, OperatorCode, OutboundDocumentPackage};
+use aifina_authz::human_actor_proof::TrustedMfaEvidence;
+use erp_sdk_edo::{MailboxId, OperatorCode, OutboundDocumentPackage};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use kernel::{PrefixedUlid, ProblemDetails, canonicalize_jcs_bytes};
-use ports::{
+use aifina_core::{PrefixedUlid, ProblemDetails, canonicalize_jcs_bytes};
+use aifina_ports::{
     BoxFuture, EgressHttpMethod, EgressPort, EgressRequest, EgressResponse, HumanActorProof, edo::*,
 };
 use std::sync::Mutex;
-use store_sqlite::engines::edo_sync_worker::{EdoSyncWorker, MailboxConfig};
+use aifina_store_sqlite::engines::edo_sync_worker::{EdoSyncWorker, MailboxConfig};
 
 #[derive(Default)]
 struct Capture(Mutex<Vec<EgressRequest>>);
@@ -92,10 +92,10 @@ async fn signed_titles_match_registry_with_pinned_shelf_retry() -> Res {
         "endpoint":"https://operator.test","pin":"1".repeat(64),"initialCursor":"{}"});
     let mut config: MailboxConfig = serde_json::from_value(mailbox.clone())?;
     let unconfigured: MailboxConfig = serde_json::from_value(mailbox)?;
-    client_bridge::registries::configure_edo_upload(&mut config);
-    let sdk = axioma_edo::MailboxConfig {
+    aifina_client_bridge::registries::configure_edo_upload(&mut config);
+    let sdk = erp_sdk_edo::MailboxConfig {
         org_id: org.clone(),
-        mailbox: axioma_edo::Mailbox {
+        mailbox: erp_sdk_edo::Mailbox {
             operator_code: OperatorCode::parse("diadoc")?,
             box_id: MailboxId::parse("box")?,
         },
@@ -104,7 +104,7 @@ async fn signed_titles_match_registry_with_pinned_shelf_retry() -> Res {
         initial_cursor: "{}".into(),
         spool_dir: None,
     };
-    let plugin = testkit::ru_harness::build_ru_test_registries()?
+    let plugin = aifina_testkit::ru_harness::build_ru_test_registries()?
         .edo
         .resolve(&sdk.mailbox.operator_code)?;
     let proof = HumanActorProof {
@@ -209,7 +209,7 @@ async fn signed_titles_match_registry_with_pinned_shelf_retry() -> Res {
         let operator = Capture::default();
         let mut approval = evidence.to_axioma();
         approval.bound_operation = Some("edo.document.sign_dispatch".into());
-        let registry_worker = axioma_edo::EdoSyncWorker {
+        let registry_worker = erp_sdk_edo::EdoSyncWorker {
             plugin: plugin.as_ref(),
             mfa_evidence: Some(&approval),
             ctx: &ctx,
@@ -218,7 +218,7 @@ async fn signed_titles_match_registry_with_pinned_shelf_retry() -> Res {
             now,
             custody,
             validator: &delivery::ReceiptSchema,
-            cutoff_policy: &axioma_edo::DefaultStandardReceiptCutoff,
+            cutoff_policy: &erp_sdk_edo::DefaultStandardReceiptCutoff,
         };
         let signed = OutboundDocumentPackage {
             sender_box_id: MailboxId::parse("box")?,

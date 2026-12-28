@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) async fn assert_protected_writer_state(
     rw_pool: &sqlx::PgPool,
-    worker_pool: &store_pg::WorkerPool,
+    worker_pool: &aifina_store_pg::WorkerPool,
     ctx: &TenantCtx,
     org: &OrgId,
     origin_lin: &str,
@@ -14,10 +14,10 @@ pub(super) async fn assert_protected_writer_state(
         ("aifina_runtime", rw_pool),
         ("aifina_worker", worker_pool.pool()),
     ] {
-        let mut rtx = store_pg::TenantTx::begin(
+        let mut rtx = aifina_store_pg::TenantTx::begin(
             pool_ref,
-            store_pg::TenantTxPrologue::write(
-                store_pg::TenantPrologueCtx::from_verified_tenant_ctx(ctx, 1, false)
+            aifina_store_pg::TenantTxPrologue::write(
+                aifina_store_pg::TenantPrologueCtx::from_verified_tenant_ctx(ctx, 1, false)
                     .map_err(|e| e.to_string())?,
             ),
         )
@@ -35,10 +35,10 @@ pub(super) async fn assert_protected_writer_state(
         );
         let _ = rtx.rollback().await;
 
-        let mut rtx2 = store_pg::TenantTx::begin(
+        let mut rtx2 = aifina_store_pg::TenantTx::begin(
             pool_ref,
-            store_pg::TenantTxPrologue::write(
-                store_pg::TenantPrologueCtx::from_verified_tenant_ctx(ctx, 1, false)
+            aifina_store_pg::TenantTxPrologue::write(
+                aifina_store_pg::TenantPrologueCtx::from_verified_tenant_ctx(ctx, 1, false)
                     .map_err(|e| e.to_string())?,
             ),
         )
@@ -58,10 +58,10 @@ pub(super) async fn assert_protected_writer_state(
         );
         let _ = rtx2.rollback().await;
 
-        let mut rtx3 = store_pg::TenantTx::begin(
+        let mut rtx3 = aifina_store_pg::TenantTx::begin(
             pool_ref,
-            store_pg::TenantTxPrologue::write(
-                store_pg::TenantPrologueCtx::from_verified_tenant_ctx(ctx, 1, false)
+            aifina_store_pg::TenantTxPrologue::write(
+                aifina_store_pg::TenantPrologueCtx::from_verified_tenant_ctx(ctx, 1, false)
                     .map_err(|e| e.to_string())?,
             ),
         )

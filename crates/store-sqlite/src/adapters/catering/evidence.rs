@@ -1,9 +1,9 @@
 //! Dated accounting facts and activated regional pack used by the posting transaction.
 use super::*;
 use crate::engines::catering::eligibility::{AnnualEvidence, Policy, Turnover, decide};
-use kernel::{CurrencyCode, WireMoney};
+use aifina_core::{CurrencyCode, WireMoney};
 use std::collections::BTreeMap;
-use tax::domain::pack::PackData;
+use aifina_tax::domain::pack::PackData;
 type Row = BTreeMap<String, String>;
 pub(super) fn one(mut rows: Vec<Row>) -> Result<Row> {
     if rows.len() != 1 {

@@ -4,13 +4,13 @@
 
 use super::*;
 use crate::routes::bank_payment_orders::handoff::ApprovedOrderVersion;
-use kernel::{BusinessDate, CurrencyCode, Money, PartyId, PrefixedUlid};
+use aifina_core::{BusinessDate, CurrencyCode, Money, PartyId, PrefixedUlid};
 use std::sync::atomic::Ordering;
 use std::time::Instant;
-use store_sqlite::engines::bank::{
+use aifina_store_sqlite::engines::bank::{
     order_58n_builder::PaymentHeader, order_58n_loader::PaymentRules,
 };
-use treasury::{
+use aifina_treasury::{
     bdds_guard::LimitPolicy,
     budget_limits::{BudgetKind, BudgetLimitPool},
     execution_limit_guard::{ExecutionLimitGuard, HandoffOutcome},
@@ -22,7 +22,7 @@ fn rub(minor: i64) -> Money {
 
 fn sign_mfa(
     f: &BankFixture,
-    ctx: &kernel::TenantCtx,
+    ctx: &aifina_core::TenantCtx,
     order_id: &PaymentId,
     amount: Money,
     payee_account20: &str,
@@ -53,7 +53,7 @@ async fn save_order_and_preflight(
     amount_minor: i64,
     write_preflight: bool,
     now: i64,
-) -> Result<(PaymentId, PartyId, ports::ValidatedPaymentOrder58n), Error> {
+) -> Result<(PaymentId, PartyId, aifina_ports::ValidatedPaymentOrder58n), Error> {
     let id = PaymentId::generate();
     let payee = PartyId::generate();
     let form = PaymentRules::bundled()?.build_enp(PaymentHeader {
@@ -152,10 +152,10 @@ async fn save_commercial_order_alt_payee(
     number: &str,
     amount_minor: i64,
     now: i64,
-) -> Result<(PaymentId, PartyId, ports::ValidatedPaymentOrder58n), Error> {
+) -> Result<(PaymentId, PartyId, aifina_ports::ValidatedPaymentOrder58n), Error> {
     let id = PaymentId::generate();
     let payee = PartyId::generate();
-    let order = ports::ValidatedPaymentOrder58n {
+    let order = aifina_ports::ValidatedPaymentOrder58n {
         order_id: id.clone().into(),
         document_number: number.into(),
         document_date: BusinessDate::parse("2026-12-08")?,
@@ -216,9 +216,9 @@ async fn save_commercial_order_alt_payee(
 /// with empty in-memory `DraftHandoffCoordinator` and `IdempotencyCoordinator`.
 fn rebuild_app_over_same_host(f: &BankFixture, session: BearerSession) -> Result<Router, Error> {
     let mut state = ApiState::new(ApiConfig::default(), Default::default());
-    let mut keys = licensing::TrustedKeyRing::empty();
+    let mut keys = aifina_licensing::TrustedKeyRing::empty();
     keys.insert("tochka", f.sk.verifying_key());
-    let mut mfa_keys = licensing::TrustedKeyRing::empty();
+    let mut mfa_keys = aifina_licensing::TrustedKeyRing::empty();
     mfa_keys.insert("operator-mfa", f.sk.verifying_key());
     state.bank = Some(Arc::new(BankRuntime {
         payment_mfa_keys: mfa_keys,

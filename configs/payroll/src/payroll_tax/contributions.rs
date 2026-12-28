@@ -5,7 +5,7 @@ use super::*;
 #[serde(rename_all = "camelCase")]
 pub struct ContributionPolicy {
     employer_profile: EmployerProfile,
-    injury: kernel::RationalRate,
+    injury: aifina_core::RationalRate,
 }
 #[derive(Deserialize, serde::Serialize)]
 #[serde(rename_all(deserialize = "camelCase", serialize = "snake_case"))]

@@ -1,12 +1,12 @@
-//! Account-scoped 5-level statement deduplication delegating to [`axioma_banking::dedup`].
+//! Account-scoped 5-level statement deduplication delegating to [`erp_sdk_banking::dedup`].
 mod occurrences;
 pub mod poll;
 
-use axioma_banking::{dedup::NormalizedStatementRow, domain::NormalizedStatementEntry};
-use kernel::{BusinessDate, JcsError, JournalEntryId, PrefixedUlid};
-use ports::{BankStatementEntryStatus as Status, RawBankStatementEntry, bank::SettledRail};
+use erp_sdk_banking::{dedup::NormalizedStatementRow, domain::NormalizedStatementEntry};
+use aifina_core::{BusinessDate, JcsError, JournalEntryId, PrefixedUlid};
+use aifina_ports::{BankStatementEntryStatus as Status, RawBankStatementEntry, bank::SettledRail};
 
-pub use axioma_banking::dedup::{DedupError, StatementScope};
+pub use erp_sdk_banking::dedup::{DedupError, StatementScope};
 
 /// Position trust policy for an incremental bank statement poll.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,14 +134,14 @@ pub fn econ_fp_sha256(
     scope: &StatementScope,
     entry: &RawBankStatementEntry,
 ) -> Result<String, JcsError> {
-    axioma_banking::dedup::econ_fp_sha256(scope, &raw_to_normalized(entry))
+    erp_sdk_banking::dedup::econ_fp_sha256(scope, &raw_to_normalized(entry))
 }
 
-/// Stateless five-level import policy delegating to [`axioma_banking::dedup::StatementDedup`].
+/// Stateless five-level import policy delegating to [`erp_sdk_banking::dedup::StatementDedup`].
 pub struct StatementDedupEngine;
 
 impl StatementDedupEngine {
-    /// Merge a complete ordered list for one account via [`axioma_banking::dedup::StatementDedup::merge`].
+    /// Merge a complete ordered list for one account via [`erp_sdk_banking::dedup::StatementDedup::merge`].
     pub fn merge(
         scope: &StatementScope,
         prior: &[StatementRow],

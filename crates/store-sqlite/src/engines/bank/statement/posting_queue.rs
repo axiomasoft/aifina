@@ -13,21 +13,21 @@ use super::{
     },
 };
 use crate::engines::bank::storage::{encode, invalid, optional_row, scope};
-use authz::{PersonaId, ability_catalog::lookup_ability};
-use kernel::{DocumentId, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex};
+use aifina_authz::{PersonaId, ability_catalog::lookup_ability};
+use aifina_core::{DocumentId, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 
 const QUEUE_PREFIX: &str = "post_queue:";
 const QUEUE_LINK_PREFIX: &str = "post_queue_link:";
 const QUEUE_RECORD_KIND: &str = "STATEMENT_POSTING_QUEUE";
 const QUEUE_LINK_KIND: &str = "STATEMENT_POSTING_QUEUE_LINK";
 /// Command key for handing off accepted statement decisions into the draft posting queue.
-pub(crate) use treasury::adapters::bank::statement::POSTING_QUEUE_ENQUEUE as POSTING_QUEUE_COMMAND;
+pub(crate) use aifina_treasury::adapters::bank::statement::POSTING_QUEUE_ENQUEUE as POSTING_QUEUE_COMMAND;
 /// Query key for reading durable draft-link queue status within caller scope.
-pub(crate) use treasury::adapters::bank::statement::POSTING_QUEUE_STATUS as READ_POSTING_QUEUE_QUERY;
+pub(crate) use aifina_treasury::adapters::bank::statement::POSTING_QUEUE_STATUS as READ_POSTING_QUEUE_QUERY;
 /// Contract version emitted by posting queue records.
 pub(crate) const POSTING_QUEUE_VERSION: u32 = 1;
 

@@ -2,16 +2,16 @@
 use super::{invalid, submission_orchestrator::require_content_binding};
 use crate::engines::ukep::{self, RegistryCheck, Runtime};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use crypto_gost::{SkziCryptoProvider, SkziIdentity};
-use kernel::{BusinessDate, ProblemDetails, TenantCtx};
-use ports::{CadesLevel, CmsSignature, CryptoProvider, FileCustodyPort, MchdAttachment};
+use aifina_crypto_gost::{SkziCryptoProvider, SkziIdentity};
+use aifina_core::{BusinessDate, ProblemDetails, TenantCtx};
+use aifina_ports::{CadesLevel, CmsSignature, CryptoProvider, FileCustodyPort, MchdAttachment};
 use quick_xml::{Reader, events::Event};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
-use tax::ports::TaxStorePort;
-use xml_xsd::encoding_1c::{DetectedEncoding, decode_fns_xml};
+use aifina_tax::ports::TaxStorePort;
+use aifina_xml_xsd::encoding_1c::{DetectedEncoding, decode_fns_xml};
 
 pub(super) fn denied() -> ProblemDetails {
     ProblemDetails::from_code(
@@ -186,7 +186,7 @@ pub(super) fn signers() -> Option<Arc<Runtime>> {
 
 pub(super) async fn verify_send(
     ctx: &TenantCtx,
-    id: &kernel::TaxId,
+    id: &aifina_core::TaxId,
     cas: &dyn FileCustodyPort,
     raw: &str,
     now: i64,
@@ -194,7 +194,7 @@ pub(super) async fn verify_send(
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Payload {
-        submission_id: kernel::TaxId,
+        submission_id: aifina_core::TaxId,
         form_knd: String,
         authority_code: String,
         xml_b64: String,
@@ -256,7 +256,7 @@ pub(super) async fn verify_send(
 impl Verified {
     pub(super) async fn consume(
         &self,
-        db: &mut impl tax::ports::TaxStorePort,
+        db: &mut impl aifina_tax::ports::TaxStorePort,
         ctx: &TenantCtx,
         digest: &[u8; 32],
         now: i64,
@@ -280,7 +280,7 @@ impl super::approval::Approval {
         mut self,
         ctx: &TenantCtx,
         body: &serde_json::Value,
-        reads: &dyn ports::SemanticQuery,
+        reads: &dyn aifina_ports::SemanticQuery,
         cas: &dyn FileCustodyPort,
         runtime: Option<&Runtime>,
     ) -> Result<Self, ProblemDetails> {
@@ -289,7 +289,7 @@ impl super::approval::Approval {
         let page = reads
             .execute(
                 ctx,
-                ports::QueryRequest {
+                aifina_ports::QueryRequest {
                     view_key: "ru.tks.prepare".into(),
                     filters: serde_json::json!({"returnId":req.return_id}),
                     limit: 1,
@@ -344,10 +344,10 @@ pub(super) async fn require_authority(
     ctx: &TenantCtx,
     digest: &[u8; 32],
     signature: &[u8],
-    mandate: Option<&ports::MchdAttachment>,
+    mandate: Option<&aifina_ports::MchdAttachment>,
     now: i64,
 ) -> Result<(), ProblemDetails> {
-    use tax::ports::Param;
+    use aifina_tax::ports::Param;
     let rows = db
         .rows(
             "SELECT s.inspection_jcs,s.actor_id,s.mchd_id,m.mchd_guid,m.principal_inn,c.status,c.request_id

@@ -1,11 +1,11 @@
 //! Exercise the real native CommandBus, including its durable receipt and query path.
 use super::journal_host::{envelope, initialize};
 use crate::api::{dispatch_command, query_metadata};
-use kernel::{PrefixedUlid, canonicalize_jcs_string};
+use aifina_core::{PrefixedUlid, canonicalize_jcs_string};
 use serde_json::{Value, json};
-use testkit::document_scenario::Call;
-use testkit::posting_guest;
-use treasury::adapters::sql::treasury_requests::{LIMITS, MANAGE};
+use aifina_testkit::document_scenario::Call;
+use aifina_testkit::posting_guest;
+use aifina_treasury::adapters::sql::treasury_requests::{LIMITS, MANAGE};
 
 #[tokio::test]
 async fn treasury_request_smoke_native_limit_receipt_and_view()
@@ -44,7 +44,7 @@ async fn treasury_request_smoke_native_limit_receipt_and_view()
 #[tokio::test]
 async fn forecast_native_command_receipt_and_ninety_day_projection()
 -> Result<(), Box<dyn std::error::Error>> {
-    use treasury::adapters::sql::forecast::{GENERATE, VIEW};
+    use aifina_treasury::adapters::sql::forecast::{GENERATE, VIEW};
     let (_root, _dir, _seal, org, init) = initialize().await?;
     let tx = init.core.engine.host.begin_immediate_write().await?;
     tx.conn()?.execute("INSERT INTO core_organization(id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings)
@@ -78,14 +78,14 @@ async fn primary_doc_native_receipt_and_rollback() -> Result<(), Box<dyn std::er
         &include_str!("../../../testkit/fixtures/primary_document/seed.sql")
             .replace("{org}", org.as_str()),
     )?;
-    let ext = kernel::ExtensionId::generate();
+    let ext = aifina_core::ExtensionId::generate();
     let manifest = |required| -> Result<String, Box<dyn std::error::Error>> {
         Ok(canonicalize_jcs_string(
             &json!({"postingHook":{"priority":1,"componentHex":hex::encode(posting_guest::guest(required,"RUB")?)}}),
         )?)
     };
     tx.conn()?
-        .execute_batch(&testkit::journal_fixture::cash_and_receivable_accounts(
+        .execute_batch(&aifina_testkit::journal_fixture::cash_and_receivable_accounts(
             org.as_str(),
             "RUB",
         ))?;
@@ -140,7 +140,7 @@ async fn primary_doc_native_receipt_and_rollback() -> Result<(), Box<dyn std::er
     assert_eq!(observed, create["document"]);
     let tx = init.core.engine.host.begin_immediate_write().await?;
     let facts:(i64,i64,i64)=tx.conn()?.query_row("SELECT (SELECT count(*) FROM local_cmd_receipt WHERE command_type='docs.post_primary'),count(*),sum(amount_minor) FROM accum_generic_movement WHERE org_id=?1",[org.as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
-    let added:(i64,i64)=tx.conn()?.query_row("SELECT count(*),sum(amount_minor) FROM fin_journal_line WHERE book_code='MGMT' AND side='debit' AND currency='RUB' AND account_version_id=?1",[testkit::journal_fixture::CASH_VERSION],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    let added:(i64,i64)=tx.conn()?.query_row("SELECT count(*),sum(amount_minor) FROM fin_journal_line WHERE book_code='MGMT' AND side='debit' AND currency='RUB' AND account_version_id=?1",[aifina_testkit::journal_fixture::CASH_VERSION],|r|Ok((r.get(0)?,r.get(1)?)))?;
     assert_eq!(added, (1, 17));
     assert_eq!(facts, (1, 1, 12200));
     Ok(())

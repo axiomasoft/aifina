@@ -1,13 +1,13 @@
 //! Pre-step-zero validation and deterministic recovery for a committed prefix.
 use std::collections::BTreeSet;
 
-use kernel::{BusinessDate, JcsError, OrgId, PrefixedUlid, ProblemDetails};
-use ledger::domain::settlement::PeriodLockState;
-use ports::scenario::{ScenarioSpec, ScenarioStep, StepSemantics};
+use aifina_core::{BusinessDate, JcsError, OrgId, PrefixedUlid, ProblemDetails};
+use aifina_ledger::domain::settlement::PeriodLockState;
+use aifina_ports::scenario::{ScenarioSpec, ScenarioStep, StepSemantics};
 
 use crate::mcp::catalog::ToolCatalog;
 
-pub use ports::scenario::Direction;
+pub use aifina_ports::scenario::Direction;
 
 /// Pure recovery decision following a confirmed failure of the next step.
 #[derive(Debug, PartialEq, Eq)]
@@ -96,7 +96,7 @@ impl<'a> AccountingSagaOrchestrator<'a> {
         step_id: &str,
         direction: Direction,
     ) -> Result<String, JcsError> {
-        ports::scenario::receipt_key(org, run, step_id, direction)
+        aifina_ports::scenario::receipt_key(org, run, step_id, direction)
     }
 
     /// Decide from durable receipts. An ambiguous pivot must first be reconciled by its key.

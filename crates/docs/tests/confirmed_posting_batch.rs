@@ -1,7 +1,7 @@
 //! Real SQLite verification for confirmed posting batch contracts and sealed-group guard.
 #![forbid(unsafe_code)]
 
-use docs::storage::{
+use aifina_docs::storage::{
     SealedPostTarget, post_requiring_sealed_group,
     posting_batch::{
         ConfirmedDocEntry, ConfirmedPostingBatch, compute_batch_digest, is_period_lock_error,
@@ -9,11 +9,11 @@ use docs::storage::{
     },
     require_sealed_group,
 };
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, DocumentId, Money, OrgId,
     PrefixedUlid, ProblemDetails, SessionId, TenantCtx, TenantId,
 };
-use ledger::{
+use aifina_ledger::{
     domain::{
         balance::{Movement, Resource},
         documents::{Correction, Draft, Line, revision_conflict},
@@ -22,7 +22,7 @@ use ledger::{
     },
     ports::DocumentRepository,
 };
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::apply_data_plane_migrations,
     rusqlite::{Connection, OptionalExtension, params},
 };

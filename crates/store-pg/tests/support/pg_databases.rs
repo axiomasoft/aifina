@@ -2,7 +2,7 @@
 
 use sqlx::{AssertSqlSafe, PgPool};
 use std::sync::OnceLock;
-use testkit::TestPg19;
+use aifina_testkit::TestPg19;
 use tokio::sync::OnceCell;
 
 const TEMPLATE: &str = "aifina_test_template";

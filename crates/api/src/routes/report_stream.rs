@@ -13,10 +13,10 @@ mod tests_negative;
 
 use super::{invalid, request};
 use crate::{middleware::PipelineRequestContext, router::ApiState};
-use kernel::{ProblemDetails, TenantCtx};
+use aifina_core::{ProblemDetails, TenantCtx};
 use osv_guard::OsvExportGuard;
-use ports::QueryRequest;
-use render::skd_pivot_xlsx::{render_report, write_report_pages};
+use aifina_ports::QueryRequest;
+use aifina_render::skd_pivot_xlsx::{render_report, write_report_pages};
 use serde_json::Value;
 use std::{fs::File, io::Write};
 use tokio::sync::mpsc;
@@ -46,7 +46,7 @@ fn render(
     first: Vec<Value>,
     mut rx: mpsc::Receiver<Vec<Value>>,
 ) -> Result<Artifact, ProblemDetails> {
-    render::xlsx_writer::assert_disk_backed_tmpdir(&std::env::temp_dir()).map_err(invalid)?;
+    aifina_render::xlsx_writer::assert_disk_backed_tmpdir(&std::env::temp_dir()).map_err(invalid)?;
     let mut file = tempfile::tempfile().map_err(invalid)?;
     let pages = std::iter::from_fn(|| rx.blocking_recv());
     if !pdf {
@@ -192,7 +192,7 @@ pub(super) async fn produce(
     let initial = scope(s, &c.tenant_ctx)?;
     let check = || {
         if scope(s, &c.tenant_ctx)? != initial {
-            return Err(analytics::adapters::reports::partial_error());
+            return Err(aifina_analytics::adapters::reports::partial_error());
         }
         Ok(())
     };

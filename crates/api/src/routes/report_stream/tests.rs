@@ -2,9 +2,9 @@
 use super::parsers::{ParsedOsvRow, parse_pdf_osv_rows, parse_xlsx_osv_rows, read_all};
 use super::*;
 use crate::ApiConfig;
-use analytics::adapters::reports::{Report, evaluate};
-use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantId};
-use ports::{BoxFuture, SemanticQuery};
+use aifina_analytics::adapters::reports::{Report, evaluate};
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantId};
+use aifina_ports::{BoxFuture, SemanticQuery};
 use serde_json::json;
 use std::sync::{
     Arc, Mutex, OnceLock,
@@ -128,7 +128,7 @@ fn flip_first_hex(s: &str) -> String {
     std::iter::once(first).chain(chars).collect()
 }
 
-fn apply_fault(fault: Fault, n: usize, page: &mut ports::QueryPage) {
+fn apply_fault(fault: Fault, n: usize, page: &mut aifina_ports::QueryPage) {
     if n == 0 && matches!(fault, Fault::TamperNextCursor) {
         if let Some(tok) = page.next_cursor.as_deref() {
             page.next_cursor = Some(format!("{tok}x"));
@@ -202,7 +202,7 @@ impl SemanticQuery for OsvHost {
         &'a self,
         ctx: &'a TenantCtx,
         q: QueryRequest,
-    ) -> BoxFuture<'a, Result<ports::QueryPage, ProblemDetails>> {
+    ) -> BoxFuture<'a, Result<aifina_ports::QueryPage, ProblemDetails>> {
         Box::pin(async move {
             let n = self.calls.fetch_add(1, Ordering::SeqCst);
             let fault = self.fault.lock().map(|g| *g).unwrap_or(Fault::None);
@@ -210,7 +210,7 @@ impl SemanticQuery for OsvHost {
                 if let Some(s) = self.state.get() {
                     s.set_policy_epoch(&ctx.org_id, ctx.policy_epoch + 1);
                 }
-                return Err(analytics::adapters::reports::partial_error());
+                return Err(aifina_analytics::adapters::reports::partial_error());
             }
             let report = Report::compile(ctx, q)?;
             let mut page = evaluate(ctx, &report, 200, self.raw.clone(), Vec::new())?;
@@ -253,7 +253,7 @@ pub(super) fn setup_with_lines(
     final_state
         .authz
         .grant_role(
-            authz::UserRoleAssignment {
+            aifina_authz::UserRoleAssignment {
                 id: "asn_osv_export".into(),
                 org_id: ctx.org_id.clone(),
                 user_id: actor.to_string(),
@@ -263,7 +263,7 @@ pub(super) fn setup_with_lines(
                 granted_by: "owner".into(),
                 grant_reason: "osv export test".into(),
             },
-            authz::SodGovernanceMode::SoloFasttrack,
+            aifina_authz::SodGovernanceMode::SoloFasttrack,
         )
         .map_err(|e| invalid(e.to_string()))?;
     final_state.semantic_query = host.clone();

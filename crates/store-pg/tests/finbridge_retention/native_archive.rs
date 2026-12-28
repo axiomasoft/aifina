@@ -1,6 +1,6 @@
 //! The native importer must produce the same ordered OPEN rows with no remote ACK.
 use super::*;
-use client_bridge::{
+use aifina_client_bridge::{
     FINBRIDGE_ARCHIVE,
     api::{KeystoreUnlockCredential, import_finbridge_archive, open_local_core, shutdown_graceful},
 };
@@ -24,9 +24,9 @@ async fn native_import_reopens_original_retained_archive_before_accepting_replac
     shutdown_graceful(&init.core, 5000).await?;
     drop(init);
     let ctx = TenantCtx {
-        tenant_id: kernel::TenantId::parse(&format!(
+        tenant_id: aifina_core::TenantId::parse(&format!(
             "{}_{}",
-            kernel::TenantId::PREFIX,
+            aifina_core::TenantId::PREFIX,
             &org.as_str()[4..]
         ))?,
         org_id: org.clone(),
@@ -57,7 +57,7 @@ async fn native_import_reopens_original_retained_archive_before_accepting_replac
             seal.clone(),
         )
         .await?;
-        let import = async |c: &store_sqlite::adapters::finbridge::service::SignedCollection| {
+        let import = async |c: &aifina_store_sqlite::adapters::finbridge::service::SignedCollection| {
             import_finbridge_archive(
                 &core,
                 "0".into(),

@@ -1,2 +1,2 @@
 //! Repository operations within the caller's tenant transaction.
-pub use axioma_ports::temporal::TemporalRepository;
+pub use erp_sdk_ports::temporal::TemporalRepository;

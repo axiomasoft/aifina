@@ -1,5 +1,5 @@
 [package]
-name = "store-sqlite"
+name = "aifina-store-sqlite"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,49 +9,49 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-ci-shadow-uppsala = ["xml-xsd/ci-shadow-uppsala"]
+ci-shadow-uppsala = ["aifina-xml-xsd/ci-shadow-uppsala"]
 default = ["storage-safety-gate"]
 storage-safety-gate = []
-finbridge-test-fixtures = ["bridges/finbridge-test-fixtures"]
+finbridge-test-fixtures = ["aifina-bridges/finbridge-test-fixtures"]
 sibling-test-fixtures = []
 posting-test-fixtures = []
 
 [dependencies]
 aifina-pack-ru-wasm.workspace = true
-assets.workspace = true
+aifina-assets.workspace = true
 aifina-config-construction.workspace = true
 aifina-config-marketplaces.workspace = true
 aifina-config-payroll.workspace = true
 aifina-config-trade.workspace = true
-render.workspace = true
-axioma-store-sqlite.workspace = true
+aifina-render.workspace = true
+erp-sdk-store-sqlite.workspace = true
 base64.workspace = true
-bridges.workspace = true
-crypto-gost.workspace = true
+aifina-bridges.workspace = true
+aifina-crypto-gost.workspace = true
 tempfile.workspace = true
-parser-sandbox.workspace = true
-migration = { workspace = true, features = ["opening"] }
+aifina-parser-sandbox.workspace = true
+aifina-migration = { workspace = true, features = ["opening"] }
 reqwest = {workspace=true, features=["rustls-tls-webpki-roots"]}
-analytics.workspace = true
-docs.workspace = true
-treasury.workspace = true
-tax.workspace = true
-wasm-host.workspace = true
-tax-host.workspace = true
-ledger.workspace = true
-stock.workspace = true
-parties.workspace = true
-studio.workspace = true
+aifina-analytics.workspace = true
+aifina-docs.workspace = true
+aifina-treasury.workspace = true
+aifina-tax.workspace = true
+aifina-wasm-host.workspace = true
+aifina-tax-host.workspace = true
+aifina-ledger.workspace = true
+aifina-stock.workspace = true
+aifina-parties.workspace = true
+aifina-studio.workspace = true
 futures-util.workspace = true
-authz = { workspace = true }
-kernel = { workspace = true }
-licensing = { workspace = true }
-org = { workspace = true }
-partners = { workspace = true }
-reghub = { workspace = true }
-ports = { workspace = true }
-schema-gen = { workspace = true }
-xml-xsd = { workspace = true }
+aifina-authz = { workspace = true }
+aifina-core = { workspace = true }
+aifina-licensing = { workspace = true }
+aifina-org = { workspace = true }
+aifina-partners = { workspace = true }
+aifina-reghub = { workspace = true }
+aifina-ports = { workspace = true }
+aifina-schema-gen = { workspace = true }
+aifina-xml-xsd = { workspace = true }
 rusqlite = { workspace = true, features = ["hooks", "serialize"] }
 libsqlite3-sys = { workspace = true, features = ["sqlite3mc"] }
 serde = { workspace = true }
@@ -101,15 +101,15 @@ ndk-context = { workspace = true }
 jni = { workspace = true }
 
 [dev-dependencies]
-schema-gen = { workspace = true, features = ["test-hooks"] }
+aifina-schema-gen = { workspace = true, features = ["test-hooks"] }
 proptest.workspace = true
-bridges = { workspace = true, features = ["finbridge-test-fixtures"] }
-client-bridge.workspace = true
+aifina-bridges = { workspace = true, features = ["finbridge-test-fixtures"] }
+aifina-client-bridge.workspace = true
 aifina-pack-ru-pack-builder.workspace = true
-testkit = { workspace = true, features = ["finbridge", "wasm-guest", "ru-harness"] }
-xml-xsd = { workspace = true, features = ["ci-shadow-uppsala"] }
+aifina-testkit = { workspace = true, features = ["finbridge", "wasm-guest", "ru-harness"] }
+aifina-xml-xsd = { workspace = true, features = ["ci-shadow-uppsala"] }
 [build-dependencies]
-schema-gen = { workspace = true }
+aifina-schema-gen = { workspace = true }
 
 # Copy of `[workspace.lints]`: `unsafe_code` is relaxed from `forbid` to `deny` for the
 # audited FFI/OS modules, and Cargo cannot override a single inherited lint. Keep in sync.

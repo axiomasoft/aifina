@@ -1,7 +1,7 @@
 //! Streaming projections of EnterpriseData catalogs and documents.
 use std::io::Read;
 
-use kernel::{CurrencyCode, Money};
+use aifina_core::{CurrencyCode, Money};
 use quick_xml::events::Event;
 use serde::Serialize;
 

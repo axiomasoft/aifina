@@ -1,11 +1,11 @@
 //! PG 19 `TenantTx` (8-GUC) holding elimination writer and `ROLLUP`/`CUBE` consolidation reads.
 
-use kernel::{CurrencyCode, OrgId, PrefixedUlid, ProblemDetails, jcs_sha256_hex};
-use ledger::adapters::holding::{
+use aifina_core::{CurrencyCode, OrgId, PrefixedUlid, ProblemDetails, jcs_sha256_hex};
+use aifina_ledger::adapters::holding::{
     EliminationLedgerLeg, EliminationPostInput, EliminationPostReceipt, require_reconciled,
 };
-use ledger::domain::coa::LegSide;
-use org::tenancy_hierarchy::OrgKind;
+use aifina_ledger::domain::coa::LegSide;
+use aifina_org::tenancy_hierarchy::OrgKind;
 use sqlx::{AssertSqlSafe, Row};
 
 use crate::{PgStoreError, TenantTx};
@@ -174,10 +174,10 @@ pub async fn post_elimination_snapshot(
 #[cfg(test)]
 mod tests {
     use super::{CONSOLIDATED_CUBE_SQL, CONSOLIDATED_ROLLUP_SQL};
-    use licensing::op_registry::{
+    use aifina_licensing::op_registry::{
         OperationLicenseClass, classify_command_operation, classify_http_operation,
     };
-    use schema_gen::{DualDbDdlCompiler, holding_tables::HOLDING_TABLES};
+    use aifina_schema_gen::{DualDbDdlCompiler, holding_tables::HOLDING_TABLES};
 
     #[test]
     fn pg_register_rls_rollup_and_slot_entitlement() -> Result<(), Box<dyn std::error::Error>> {

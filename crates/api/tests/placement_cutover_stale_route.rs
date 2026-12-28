@@ -22,18 +22,18 @@
 
 #![forbid(unsafe_code)]
 
-use api::{PlacementGuardCommandBus, with_expected_placement_epoch};
-use kernel::{
+use aifina_api::{PlacementGuardCommandBus, with_expected_placement_epoch};
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
 };
-use ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
 use serde_json::json;
 use sqlx::postgres::PgPoolOptions;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
-use store_pg::{
+use aifina_store_pg::{
     PgStoreError, PlacementRouter, TenantPodRepo, apply_control_plane_migrations,
     cp_cas_org_placement,
 };

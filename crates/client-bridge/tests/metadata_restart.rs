@@ -1,8 +1,8 @@
 //! The same posting contract through the native encrypted host before and after restart.
-use client_bridge::api::*;
-use kernel::{CommandReceiptId, OrgId, canonicalize_jcs_string};
+use aifina_client_bridge::api::*;
+use aifina_core::{CommandReceiptId, OrgId, canonicalize_jcs_string};
 use serde_json::Value;
-use testkit::{
+use aifina_testkit::{
     document_scenario::{Call, exercise},
     license::{signed_license, write_test_axlic_keys},
 };

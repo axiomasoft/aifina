@@ -1,11 +1,11 @@
 //! Exercise the production placement adapter with a disk pod and no container.
 use super::*;
-use kernel::{CommandReceiptId, OrgId, TenantId};
-use store_pg::{
+use aifina_core::{CommandReceiptId, OrgId, TenantId};
+use aifina_store_pg::{
     PgPool, PgSemanticQuery, PlacementFreezeState, PlacementRouter, PodRoute, PodTierKind,
 };
-use store_sqlite::adapters::{apply_data_plane_migrations, journal};
-use testkit::{
+use aifina_store_sqlite::adapters::{apply_data_plane_migrations, journal};
+use aifina_testkit::{
     journal_compaction_scenario::{OWNER, post as posting},
     journal_fixture::cash_and_receivable_accounts,
     report_delivery_scenario::{card, verify},

@@ -5,10 +5,10 @@ use crate::{
     standalone_db_opener::SqliteLifecycleHost,
 };
 use futures_util::FutureExt;
-use kernel::{ProblemDetails, TenantCtx};
-use ports::BoxFuture;
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::BoxFuture;
 use std::sync::{Arc, RwLock};
-use tax::adapters::storage::failure;
+use aifina_tax::adapters::storage::failure;
 /// Local worker store. The external seal must still match the active writer.
 pub struct SqliteEdoStore(
     pub Arc<SqliteLifecycleHost>,
@@ -44,7 +44,7 @@ pub(crate) fn upgrade(
         conn.execute_batch("CREATE TABLE doc_edo_linked_envelope AS SELECT id,org_id,operator_code,box_id,document_id,counterparty_participant_id,message_id,entity_id FROM doc_edo_envelope; DROP TABLE doc_edo_envelope;").map_err(err)?;
     }
     conn.execute_batch(
-        &schema_gen::edo_tables::upgrade_sql(false)
+        &aifina_schema_gen::edo_tables::upgrade_sql(false)
             .map_err(|e| SqliteOpenError::Backend(e.to_string()))?,
     )
     .map_err(err)?;

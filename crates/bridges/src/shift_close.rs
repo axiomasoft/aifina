@@ -5,7 +5,7 @@ pub use crate::airesto::{
 };
 /// Wire discriminator for a fiscal closure.
 pub const SHIFT_SCHEMA: &str = "airesto.shift_close.v1";
-use kernel::{BusinessDate, CurrencyCode, ExtensionId, money::decimal_i64};
+use aifina_core::{BusinessDate, CurrencyCode, ExtensionId, money::decimal_i64};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

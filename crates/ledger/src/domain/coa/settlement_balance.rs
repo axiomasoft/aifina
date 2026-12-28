@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{
+use aifina_core::{
     CurrencyCode, MAX_GL_MINOR, Money, PartyId, PrefixedUlid, ProblemDetails, RationalRate,
     RoundingMode, apply_rational_rate,
 };

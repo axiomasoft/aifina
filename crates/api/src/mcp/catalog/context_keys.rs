@@ -1,6 +1,6 @@
 //! MCP reserves complete authority tokens even inside compound argument names.
-use authz::BoundaryFreePayloadValidator;
-use kernel::ProblemDetails;
+use aifina_authz::BoundaryFreePayloadValidator;
+use aifina_core::ProblemDetails;
 use serde_json::Value;
 
 pub(super) fn reserved(key: &str) -> bool {

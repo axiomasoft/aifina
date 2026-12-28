@@ -3,17 +3,17 @@
 use std::collections::BTreeSet;
 
 use crate::adapters::ru_vat::PgVatDriver;
-use kernel::{
+use aifina_core::{
     BusinessDate, JournalEntryId, OrgId, PartyId, PrefixedUlid, ProblemDetails, TenantCtx,
 };
-use ledger::domain::coa::BookScope;
-use ledger::domain::settlement::{
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::settlement::{
     OpenItem, PeriodLockState, SettlementBatch, SettlementBatchWithLegs, SettlementLeg,
     TaxPeriodLockState, VatSheetKind,
 };
-use ledger::ports::settlement::{SettlementRepository, SettlementScopeFilter};
+use aifina_ledger::ports::settlement::{SettlementRepository, SettlementScopeFilter};
 use sqlx::PgConnection;
-use store_sqlite::engines::vat::sql_repo::SqlRuVatRepo;
+use aifina_store_sqlite::engines::vat::sql_repo::SqlRuVatRepo;
 
 use super::codec::{batch_from_row, open_item_from_row, rounding_mode_as_str};
 use super::locks::acquire_contract_advisory_locks;
@@ -31,7 +31,7 @@ pub(crate) struct PgSettlementRepository<'a> {
     pub(crate) active_close_run_id: Option<PrefixedUlid>,
     pub(crate) license_admission_epoch: Option<i64>,
     pub(crate) pending_ru_vat_prop:
-        Option<store_sqlite::engines::vat::stage_6v_bridge::PendingSeparateProp>,
+        Option<aifina_store_sqlite::engines::vat::stage_6v_bridge::PendingSeparateProp>,
 }
 
 impl<'a> PgSettlementRepository<'a> {
@@ -344,7 +344,7 @@ impl SettlementRepository for PgSettlementRepository<'_> {
 
     async fn load_settlement_account_map(
         &mut self,
-    ) -> Result<Option<ledger::domain::settlement::SettlementAccountMap>, ProblemDetails> {
+    ) -> Result<Option<aifina_ledger::domain::settlement::SettlementAccountMap>, ProblemDetails> {
         let mut accounts =
             super::repo_helpers::load_settlement_account_map(self.conn, self.ctx.org_id.as_str())
                 .await?;
@@ -356,7 +356,7 @@ impl SettlementRepository for PgSettlementRepository<'_> {
 
     async fn save_settlement_account_map(
         &mut self,
-        accounts: &ledger::domain::settlement::SettlementAccountMap,
+        accounts: &aifina_ledger::domain::settlement::SettlementAccountMap,
         updated_at_ms: i64,
     ) -> Result<(), ProblemDetails> {
         super::repo_helpers::save_settlement_account_map(

@@ -7,7 +7,7 @@ async fn statement_smoke_sandbox_merge_query_draft_and_close() -> Result<(), Err
     let tx = f.host.begin_immediate_write().await?;
     let db = tx.conn()?;
     install_journal_tables(db)?;
-    let gl = kernel::AccountId::generate();
+    let gl = aifina_core::AccountId::generate();
     db.execute(
         "UPDATE core_organization SET settings=?1 WHERE id=?2",
         [
@@ -143,7 +143,7 @@ async fn statement_smoke_sandbox_merge_query_draft_and_close() -> Result<(), Err
     );
     let mut owner = f.local.1.get().expect("query context").clone();
     owner.active_role_id = "standalone_owner".into();
-    let err = store_sqlite::adapters::metadata::dispatch(
+    let err = aifina_store_sqlite::adapters::metadata::dispatch(
         db,
         &owner,
         "ledger.period.hard_close",
@@ -167,7 +167,7 @@ async fn bank_history_movements_draft_link_and_dispute_routes() -> Result<(), Er
     let tx = f.host.begin_immediate_write().await?;
     let db = tx.conn()?;
     install_journal_tables(db)?;
-    let gl = kernel::AccountId::generate();
+    let gl = aifina_core::AccountId::generate();
     db.execute(
         "UPDATE core_organization SET settings=?1 WHERE id=?2",
         [

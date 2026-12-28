@@ -10,21 +10,21 @@ mod metadata_database;
 #[path = "support/pg_databases.rs"]
 mod pg_databases;
 
-use kernel::{ActorId, ActorKind, CommandReceiptId, PrefixedUlid, TenantCtx};
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, PrefixedUlid, TenantCtx};
 use pg_databases::TestDatabases;
-use ports::{
+use aifina_ports::{
     CommandBus, CommandEnvelope, QueryRequest, SemanticQuery, licensing::seat_lease::SeatLeaseGrant,
 };
 use serde_json::{Value, json};
 use sqlx::postgres::PgPoolOptions;
 use std::sync::Arc;
-use store_pg::{
+use aifina_store_pg::{
     PerOrgTokenBucket, PgCommandBus, PgEntitlementStore, PgLicensingConfig, PgPool,
     PgSemanticQuery, PlacementFreezeState, PlacementRouter, PodRoute, PodTierKind,
     TenantPrologueCtx, TenantTx, TenantTxPrologue,
     licensing::seat_lease_repo::{evict_seat_in_tx, with_seat_grant},
 };
-use testkit::license;
+use aifina_testkit::license;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -41,7 +41,7 @@ struct SeatPgFixture {
 
 async fn init_seat_schema(pool: &PgPool) -> Result<(), String> {
     metadata_database::apply_dp_ddl(pool).await?;
-    store_pg::apply_data_plane_p26_licensing_migrations(pool)
+    aifina_store_pg::apply_data_plane_p26_licensing_migrations(pool)
         .await
         .map_err(|e| e.to_string())?;
     Ok(())
@@ -53,7 +53,7 @@ impl SeatPgFixture {
         let db = dbs.src_db;
 
         let admin_pool = dbs.superuser(db).await?;
-        let base_ctx = testkit::human_ctx("chief_accountant");
+        let base_ctx = aifina_testkit::human_ctx("chief_accountant");
         metadata_database::seed_pg_org_and_accounts(
             &admin_pool,
             base_ctx.tenant_id.as_str(),
@@ -83,7 +83,7 @@ impl SeatPgFixture {
         });
 
         let limiter = Arc::new(PerOrgTokenBucket::new());
-        let mut keys = licensing::TrustedKeyRing::empty();
+        let mut keys = aifina_licensing::TrustedKeyRing::empty();
         keys.insert(KID, license::test_signing_key().verifying_key());
         let store = Arc::new(PgEntitlementStore::try_new(
             router.clone(),
@@ -122,9 +122,9 @@ impl SeatPgFixture {
         )?)?;
         let mut payload = base["envelope"]["payload"].clone();
         payload["planeCTariffler"]["quotas"]["maxConcurrentSeats"] = json!(max_seats);
-        let mut ring = licensing::versioned::TrustedKeyRing::empty();
+        let mut ring = aifina_licensing::versioned::TrustedKeyRing::empty();
         ring.insert(KID, key.verifying_key());
-        let signed = licensing::versioned::axlic_issuer::sign_payload_value_as_axlic(
+        let signed = aifina_licensing::versioned::axlic_issuer::sign_payload_value_as_axlic(
             KID, &key, &payload, &ring,
         )?;
         self.bus
@@ -151,7 +151,7 @@ impl SeatPgFixture {
         &self,
         ctx: &TenantCtx,
         slot: &str,
-    ) -> Result<SeatLeaseGrant, kernel::ProblemDetails> {
+    ) -> Result<SeatLeaseGrant, aifina_core::ProblemDetails> {
         let receipt = self
             .bus
             .dispatch(
@@ -167,7 +167,7 @@ impl SeatPgFixture {
             )
             .await?;
         serde_json::from_value(receipt.data).map_err(|e| {
-            kernel::ProblemDetails::from_code(
+            aifina_core::ProblemDetails::from_code(
                 "aifina.test.invalid_grant",
                 format!("invalid SeatLeaseGrant JSON: {e}"),
             )
@@ -197,7 +197,7 @@ impl SeatPgFixture {
         grant: &SeatLeaseGrant,
         dir_id: &str,
         name: &str,
-    ) -> Result<ports::CommandReceipt, kernel::ProblemDetails> {
+    ) -> Result<aifina_ports::CommandReceipt, aifina_core::ProblemDetails> {
         with_seat_grant(
             Some(grant.clone()),
             self.bus.dispatch(
@@ -274,7 +274,7 @@ async fn seat_evict_confirmation_fencing_and_tx_recovery() -> TestResult {
         assert_eq!((err.status, err.code.as_str()), (403, "SEAT_LEASE_INVALID"));
     }
     // Foreign tenant cannot see or evict g1 (RLS + tenant_id fence).
-    let mut foreign_admin = testkit::human_ctx("instance_admin");
+    let mut foreign_admin = aifina_testkit::human_ctx("instance_admin");
     foreign_admin.org_id = fx.base_ctx.org_id.clone();
     let foreign_err = fx
         .bus

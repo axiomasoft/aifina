@@ -1,7 +1,7 @@
 //! Populated inventory upgrades and signed fiscal effects through both transaction hosts.
 #![forbid(unsafe_code)]
-use api::{ApiConfig, ApiState, build_router, wire::WireSignatureInput};
-use authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_api::{ApiConfig, ApiState, build_router, wire::WireSignatureInput};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -9,10 +9,10 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::Signer;
-use kernel::{
+use aifina_core::{
     ProblemDetails, TenantCtx, canonicalize_jcs_bytes, canonicalize_jcs_string, jcs_sha256_hex,
 };
-use ports::{CommandBus, CommandEnvelope, licensing::seat_lease::SeatLeaseGrant};
+use aifina_ports::{CommandBus, CommandEnvelope, licensing::seat_lease::SeatLeaseGrant};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::{
@@ -22,17 +22,17 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
-use store_pg::{self as pg, PgPool, metadata_database as database};
-use store_sqlite::{
+use aifina_store_pg::{self as pg, PgPool, metadata_database as database};
+use aifina_store_sqlite::{
     adapters,
     local_vault_cas_adapter::LocalVaultCasAdapter,
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
 };
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::catering::fixtures::*,
     licensing::{self, SqliteEntitlementStore, SqliteLicensingConfig},
 };
-use testkit::{license::test_signing_key, vat_scenario::fixtures};
+use aifina_testkit::{license::test_signing_key, vat_scenario::fixtures};
 use tower::ServiceExt;
 
 #[path = "catering_stock_restart/catalog.rs"]
@@ -196,7 +196,7 @@ impl Host {
         state.set_clock_override_epoch_secs(Some(self.now));
         let sk = test_signing_key();
         let vk = sk.verifying_key();
-        let mut keys = licensing::TrustedKeyRing::empty();
+        let mut keys = aifina_licensing::TrustedKeyRing::empty();
         keys.insert("axioma-lic-ed25519-2026-q4", vk);
         let store = SqliteEntitlementStore::try_new(SqliteLicensingConfig {
             verifying_keys: keys.clone(),
@@ -207,7 +207,7 @@ impl Host {
         let mut c = context()?;
         c.active_role_id = "org_admin".into();
         let mut grant: Value = serde_json::from_str(
-            &testkit::license::signed_license_for_account(&sk, TEN, 1, "2029-12-31T23:59:59Z")?,
+            &aifina_testkit::license::signed_license_for_account(&sk, TEN, 1, "2029-12-31T23:59:59Z")?,
         )?;
         let payload = &mut grant["envelope"]["payload"];
         payload["planeCTariffler"]["activeSlots"] =
@@ -217,7 +217,7 @@ impl Host {
         let raw = canonicalize_jcs_string(&grant["envelope"])?;
         if first && self.server.is_none() {
             let tx = self.file.begin_immediate_write().await?;
-            licensing::apply_sqlite_licensing_migrations(tx.conn()?)?;
+            aifina_licensing::apply_sqlite_licensing_migrations(tx.conn()?)?;
             store
                 .activate_axlic_on_conn(tx.conn()?, &c, &raw, self.now)
                 .map_err(|e| format!("{e:?}"))?;
@@ -304,7 +304,7 @@ impl Host {
             return Ok(r.data);
         }
         c.active_role_id = "standalone_owner".into();
-        let err = |e: store_sqlite::standalone_db_opener::SqliteOpenError| {
+        let err = |e: aifina_store_sqlite::standalone_db_opener::SqliteOpenError| {
             ProblemDetails::from_code("aifina.store.unavailable", e.to_string())
         };
         let tx = self.file.begin_immediate_write().await.map_err(err)?;
@@ -374,7 +374,7 @@ impl Host {
                 return Ok(result);
             }
             let meta = &result["meta"];
-            let _: kernel::CommandReceiptId =
+            let _: aifina_core::CommandReceiptId =
                 meta["cmdReceiptId"].as_str().ok_or("command id")?.parse()?;
             assert_eq!(meta["requestId"], meta["cmdReceiptId"]);
             let flag = replay.ok_or("replay header")?.to_str()?.parse::<bool>()?;

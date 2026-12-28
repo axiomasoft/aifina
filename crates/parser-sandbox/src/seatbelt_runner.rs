@@ -58,7 +58,7 @@ pub fn filter_seatbelt_stderr(raw: &str) -> String {
 pub fn run_macos_seatbelt_worker(
     worker_bin: &Path,
     schema_dir: Option<&Path>,
-    quota: &ports::SandboxQuota,
+    quota: &aifina_ports::SandboxQuota,
     request: &crate::ipc::WorkerRequest,
     body: &[u8],
 ) -> Result<crate::bwrap_runner::SandboxRunOutcome, String> {

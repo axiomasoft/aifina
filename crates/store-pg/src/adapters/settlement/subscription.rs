@@ -6,11 +6,11 @@
 //! and restore generation mismatches without arithmetic on IDs or `r11`/`r12`/`r13` labels.
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use bridges::sibling::settlement_v2::{
+use aifina_bridges::sibling::settlement_v2::{
     CurrencyTotalV2, DocumentStatusV2, InvoiceRowV2, SettlementStateV2, compute_totals_by_currency,
     format_utc_rfc3339,
 };
-use kernel::{
+use aifina_core::{
     CurrencyCode, DocumentId, OrgId, ProblemDetails, TenantCtx, TenantId, WireMoney, jcs_sha256_hex,
 };
 use serde::{Deserialize, Serialize};
@@ -1363,10 +1363,10 @@ pub async fn execute_subscription_query(
     view_key: &str,
     filters: &serde_json::Value,
     default_now_ms: i64,
-) -> Result<ports::QueryPage, ProblemDetails> {
+) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     let stream_code = filters["streamCode"].as_str().unwrap_or("");
     let reader_version = filters["readerVersion"].as_str().unwrap_or("");
-    if view_key == bridges::sibling::settlement_v2::SETTLEMENT_SUBSCRIPTION_SNAPSHOT_V1_VIEW {
+    if view_key == aifina_bridges::sibling::settlement_v2::SETTLEMENT_SUBSCRIPTION_SNAPSHOT_V1_VIEW {
         let sub_id = filters["subscriptionId"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -1399,12 +1399,12 @@ pub async fn execute_subscription_query(
         )
         .await?;
         let next_cursor = snap.next_page_cursor.clone();
-        return Ok(ports::QueryPage {
+        return Ok(aifina_ports::QueryPage {
             data: serde_json::to_value(snap).map_err(db_err)?,
             next_cursor,
         });
     }
-    if view_key == bridges::sibling::settlement_v2::SETTLEMENT_SUBSCRIPTION_CHANGES_V1_VIEW {
+    if view_key == aifina_bridges::sibling::settlement_v2::SETTLEMENT_SUBSCRIPTION_CHANGES_V1_VIEW {
         let cursor_tok = filters["cursor"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -1491,7 +1491,7 @@ pub async fn execute_subscription_query(
             ));
         }
         let next_cursor = page.next_cursor.clone();
-        return Ok(ports::QueryPage {
+        return Ok(aifina_ports::QueryPage {
             data: serde_json::to_value(page).map_err(db_err)?,
             next_cursor,
         });
@@ -1585,7 +1585,7 @@ pub fn apply_tail_to_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel::{ActorId, ActorKind, CommandReceiptId, SessionId};
+    use aifina_core::{ActorId, ActorKind, CommandReceiptId, SessionId};
 
     const TEST_ORG: &str = "org_01J00000000000000000000001";
     const TEST_TENANT: &str = "ten_01J00000000000000000000001";

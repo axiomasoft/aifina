@@ -4,9 +4,9 @@ use super::{
     settlement_books::BookOperation,
     *,
 };
-use bridges::finbridge::{PostingPlan, ValidatedFact};
-use kernel::{JournalEntryId, Money};
-use ledger::domain::settlement::SettlementLegRole;
+use aifina_bridges::finbridge::{PostingPlan, ValidatedFact};
+use aifina_core::{JournalEntryId, Money};
+use aifina_ledger::domain::settlement::SettlementLegRole;
 use serde_json::json;
 impl<D: JournalTx> FinBridgeStore<D> {
     pub(super) async fn write_settlement_leg(
@@ -44,7 +44,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
         batch: &PrefixedUlid,
         debt: &str,
         advance: &Advance,
-        delta: &bridges::finbridge::LotChange,
+        delta: &aifina_bridges::finbridge::LotChange,
         now: i64,
     ) -> Result<PrefixedUlid> {
         self.write_settlement_leg(
@@ -141,13 +141,13 @@ impl<D: JournalTx> FinBridgeStore<D> {
             } => {
                 self.open_position(p, "AR_INVOICE", entry, gross, now)
                     .await?;
-                let body = kernel::canonicalize_jcs_string(
+                let body = aifina_core::canonicalize_jcs_string(
                     &json!({"sourceDocId":document(p)?,"filingUnitId":unit}),
                 )
                 .map_err(invalid)?;
                 let raw = crate::engines::usn::command(
                     &mut self.db,
-                    &tax_host::CountryPackHost,
+                    &aifina_tax_host::CountryPackHost,
                     ctx,
                     "tax.commit",
                     &body,
@@ -156,7 +156,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
                 )
                 .await?;
                 shipment_event = Some(
-                    serde_json::from_str::<tax::ports::contracts::EventReceipt>(&raw)
+                    serde_json::from_str::<aifina_tax::ports::contracts::EventReceipt>(&raw)
                         .map_err(invalid)?
                         .aggregate_id,
                 );

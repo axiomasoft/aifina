@@ -3,10 +3,10 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{CurrencyCode, Money, PartyId, PrefixedUlid, TenantCtx};
-use ledger::domain::coa::{AccountPolicyValidator, AccountVersion, ContractAccountBalance};
+use aifina_core::{CurrencyCode, Money, PartyId, PrefixedUlid, TenantCtx};
+use aifina_ledger::domain::coa::{AccountPolicyValidator, AccountVersion, ContractAccountBalance};
 use serde_json::{Value, json};
-use store_pg::{PgPool, PgSemanticQuery};
+use aifina_store_pg::{PgPool, PgSemanticQuery};
 
 use super::{dispatch, query};
 

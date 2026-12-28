@@ -3,8 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid, RationalRate, RoundingMode};
-use reghub::{
+use aifina_core::{BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid, RationalRate, RoundingMode};
+use aifina_reghub::{
     AgencyFiscalTags, HoldbackStatus, MoRBillingError, MoROrderRequest, MoRPolicyConfig,
     MoRRefundRequest, NpdReceiptHoldbackReconciler, PayoutHoldbackRecord,
     RationalTaxCommissionAdapter, ReceiptStatusProbe, ReceiptVerificationOutcome,

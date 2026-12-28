@@ -1,6 +1,6 @@
 use super::*;
-use kernel::{BusinessDate, CurrencyCode, Money, OrgId, PaymentId, PrefixedUlid};
-use ports::BankStatementEntryStatus;
+use aifina_core::{BusinessDate, CurrencyCode, Money, OrgId, PaymentId, PrefixedUlid};
+use aifina_ports::BankStatementEntryStatus;
 
 fn entry(
     minor: i64,
@@ -310,7 +310,7 @@ fn concurrent_edit_diff_closed_period_and_revocation_recovery() {
         "minor must be a JSON string, never a number"
     );
     let jcs_str =
-        kernel::canonicalize_jcs_value(&conflict_value).expect("rfc8785 jcs canonicalize");
+        aifina_core::canonicalize_jcs_value(&conflict_value).expect("rfc8785 jcs canonicalize");
     assert!(jcs_str.contains(r#""proposedAmount":{"currency":"RUB","minor":"7000001"}"#));
     assert!(!jcs_str.contains(r#""proposedAmountMinor""#));
     let round_trip: ArticleConflictComparison =

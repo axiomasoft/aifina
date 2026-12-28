@@ -4,8 +4,8 @@ use super::{
     mc_predicates_16_to_26_tax_pack_bridge::{MonthCloseRules, TaxControls},
     mc_predicates_27_to_36_fsbu_pbu18_flux::StatementControls,
 };
-use kernel::ProblemDetails;
-use ledger::domain::month_close::{
+use aifina_core::ProblemDetails;
+use aifina_ledger::domain::month_close::{
     finding_ref::{
         COPILOT_ANALYTICS_CATALOG, COPILOT_ANALYTICS_REVISION, FINDING_REF_SCHEMA_V2,
         FindingOriginKey, FindingReferenceV2, FindingScope, FindingSourceKind,
@@ -92,8 +92,8 @@ impl MonthCloseSnapshot {
                     // Never silently discard an unmapped ledger blocker such as MC-21.
                     if finding.severity == PrecheckSeverity::Blocking
                         && translate_ledger_code(
-                            ledger::domain::month_close::finding_ref::LEDGER_PRECHECK_CATALOG,
-                            ledger::domain::month_close::finding_ref::LEDGER_PRECHECK_REVISION,
+                            aifina_ledger::domain::month_close::finding_ref::LEDGER_PRECHECK_CATALOG,
+                            aifina_ledger::domain::month_close::finding_ref::LEDGER_PRECHECK_REVISION,
                             source_code,
                         )
                         .ok()
@@ -237,8 +237,8 @@ fn finding_with_ref(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel::{BusinessDate, PrefixedUlid};
-    use ledger::domain::month_close::finding_ref::{
+    use aifina_core::{BusinessDate, PrefixedUlid};
+    use aifina_ledger::domain::month_close::finding_ref::{
         LEDGER_PRECHECK_CATALOG, LEDGER_PRECHECK_REVISION, LEDGER_TO_COPILOT_MAP,
         LEDGER_TO_COPILOT_TRANSLATION_VERSION,
     };
@@ -294,7 +294,7 @@ mod tests {
         pre.open_transit_5701
             .push(("tr-1".into(), BusinessDate::new(2026, 12, 1).expect("date")));
         pre.missing_fx_quote_currencies
-            .push(kernel::CurrencyCode::USD);
+            .push(aifina_core::CurrencyCode::USD);
 
         let mut snap = MonthCloseSnapshot {
             precheck: pre,

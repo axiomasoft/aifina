@@ -5,19 +5,19 @@ use pg_session::client as seat_client;
 mod pg_session;
 use axum::{body::Body, http::Request};
 use http_body_util::BodyExt;
-use kernel::{OrgId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
+use aifina_core::{OrgId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::{Arc, OnceLock};
-use store_pg::{
+use aifina_store_pg::{
     PerOrgTokenBucket, PgFileCustody, PgPool, PgStoreError, PgTx2Hook, TenantPrologueCtx,
     edo_repo::PgEdoStore,
     metadata_database as database,
     tenant_tx::{begin_read_tx, begin_write_tx},
     with_pg_custody_context, with_pg_tx_hook,
 };
-use store_sqlite::engines::ocr;
-use testkit::{
+use aifina_store_sqlite::engines::ocr;
+use aifina_testkit::{
     TestPg19, document_scenario::Call, edo_delivery_scenario::Res, ocr_attachment_scenario::*,
     ocr_intake_scenario::*,
 };

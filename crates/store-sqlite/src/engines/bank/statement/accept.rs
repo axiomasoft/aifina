@@ -5,12 +5,12 @@
 //! idempotent receipt commit or roll back together.
 use super::{StatementStore, rows};
 use crate::engines::bank::storage::{encode, invalid, optional_row};
-use kernel::{DateRange, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex};
-use ports::{BankStatementEntryStatus, RawBankStatementEntry};
+use aifina_core::{DateRange, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex};
+use aifina_ports::{BankStatementEntryStatus, RawBankStatementEntry};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use tax::ports::TaxStorePort;
-use treasury::{
+use aifina_tax::ports::TaxStorePort;
+use aifina_treasury::{
     dedup::{IncrementalPositionMode, StatementDedupEngine, StatementScope},
     statement_import::{
         AttemptLineSummary, ClientChannel, CoverageStatus, EntryDisposition,
@@ -228,7 +228,7 @@ pub(crate) async fn accept_selection_with_hook(
     )
     .await?
     .ok_or_else(|| invalid("account outside connection scope"))?;
-    let currency: kernel::CurrencyCode = acct_row
+    let currency: aifina_core::CurrencyCode = acct_row
         .get("currency_code")
         .ok_or_else(|| invalid("currency"))?
         .parse()
@@ -562,7 +562,7 @@ pub(crate) async fn accept_selection_with_hook(
 }
 
 /// CQRS query key for reading an account acceptance receipt by `intentKey`.
-pub(crate) use treasury::statement_import::READ_RECEIPT_QUERY;
+pub(crate) use aifina_treasury::statement_import::READ_RECEIPT_QUERY;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

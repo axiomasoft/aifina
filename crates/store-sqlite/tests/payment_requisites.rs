@@ -11,11 +11,11 @@ mod payment_catalog;
 use aifina_pack_ru_wasm::bank::{
     order_58n_builder::PaymentHeader as GuestHeader, order_58n_loader::PaymentRules as Guest,
 };
-use kernel::*;
+use aifina_core::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, RwLock};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::tax,
     engines::bank::{
         budget_requisites::Instruction::{self, *},
@@ -27,7 +27,7 @@ use store_sqlite::{
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
     treasury::SqliteBankStore,
 };
-use treasury::sync_worker::{BankWorkStore, Operation, Progress, Transition};
+use aifina_treasury::sync_worker::{BankWorkStore, Operation, Progress, Transition};
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const SFR: &str = "BUDGET_SFR_TRAUMA_6911";
 const FSSP: &str = "FSSP_GARNISHMENT";

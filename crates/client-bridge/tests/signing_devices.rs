@@ -1,13 +1,13 @@
 //! Native hardware approval crosses the FRB command boundary without secret input.
 #![forbid(unsafe_code)]
-use client_bridge::{UKEP_CONNECTOR, api::*};
-use crypto_gost::pkcs11_bridge::ZeroizingPin;
+use aifina_client_bridge::{UKEP_CONNECTOR, api::*};
+use aifina_crypto_gost::pkcs11_bridge::ZeroizingPin;
 use ed25519_dalek::SigningKey;
-use ports::{QueryRequest, SemanticQuery};
+use aifina_ports::{QueryRequest, SemanticQuery};
 use serde_json::json;
 use std::sync::Arc;
-use store_sqlite::engines::ukep::{CHALLENGE, PREPARE, Runtime, SUBMIT};
-use testkit::{
+use aifina_store_sqlite::engines::ukep::{CHALLENGE, PREPARE, Runtime, SUBMIT};
+use aifina_testkit::{
     document_scenario::Call,
     signature_claims_scenario::{ENV, Res as TestResult, Services, VAULT, provision, seed},
 };
@@ -31,7 +31,7 @@ fn pin_buffer_erases_and_drops() {
 #[cfg(feature = "desktop-pkcs11")]
 #[test]
 fn authenticated_provider_sessions() -> TestResult {
-    use crypto_gost::pkcs11_bridge::{Pkcs11BridgeError, Pkcs11TokenBridge};
+    use aifina_crypto_gost::pkcs11_bridge::{Pkcs11BridgeError, Pkcs11TokenBridge};
     // A disposable, pre-initialized SoftHSM test fixture only. No PIN in
     // process arguments, environment, serialized commands or error output.
     let module = std::env::var("AIFINA_TEST_SOFTHSM_MODULE")?;

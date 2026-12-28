@@ -4,7 +4,7 @@ use crate::domain::{
     coa::LegSide,
     journal::{PostingGroup, invalid},
 };
-use kernel::{PrefixedUlid, ProblemDetails, canonicalize_jcs_bytes};
+use aifina_core::{PrefixedUlid, ProblemDetails, canonicalize_jcs_bytes};
 use std::collections::BTreeMap;
 
 /// A rollup key carries the period, account identity and analysis or correspondence grain.
@@ -13,7 +13,7 @@ pub struct RollupKey {
     /// Physical projection.
     pub grain: Grain,
     /// Functional currency of this projection.
-    pub currency: kernel::CurrencyCode,
+    pub currency: aifina_core::CurrencyCode,
     /// Book code.
     pub book: crate::domain::coa::BookScope,
     /// Day or month.

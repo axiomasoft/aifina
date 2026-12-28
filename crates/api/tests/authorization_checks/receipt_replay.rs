@@ -232,7 +232,7 @@ async fn receipt_replay_preserves_dual_control_and_payroll_sensitivity() -> Resu
             Ok((apr.approval_id.clone(), apr.operation_digest.clone()))
         })
         .map_err(|e| e.to_string())?;
-    api::authz_cqrs::with_human_proof_ctx(
+    aifina_api::authz_cqrs::with_human_proof_ctx(
         Some(proof_cfo.clone()),
         state.command_bus.dispatch(
             &ctx_cfo,
@@ -311,7 +311,7 @@ async fn receipt_replay_preserves_dual_control_and_payroll_sensitivity() -> Resu
         idempotency_key: "idem-r3-m3-upsert-1".to_owned(),
         payload: json!({ "bankAccount": acct }),
     };
-    let r_first = api::authz_cqrs::with_human_proof_ctx(
+    let r_first = aifina_api::authz_cqrs::with_human_proof_ctx(
         Some(proof_owner.clone()),
         state
             .command_bus
@@ -322,7 +322,7 @@ async fn receipt_replay_preserves_dual_control_and_payroll_sensitivity() -> Resu
     assert!(!r_first.idempotency_replayed);
 
     // Distinct CFO approves first payment -> clears latch to Verified!
-    api::authz_cqrs::with_human_proof_ctx(
+    aifina_api::authz_cqrs::with_human_proof_ctx(
         Some(proof_cfo),
         state.command_bus.dispatch(
             &ctx_cfo,
@@ -341,7 +341,7 @@ async fn receipt_replay_preserves_dual_control_and_payroll_sensitivity() -> Resu
     .map_err(|e| e.to_string())?;
 
     // Replay the original bank-account upsert -> idempotency_replayed == true -> latch MUST stay Verified!
-    let r_replayed = api::authz_cqrs::with_human_proof_ctx(
+    let r_replayed = aifina_api::authz_cqrs::with_human_proof_ctx(
         Some(proof_owner.clone()),
         state.command_bus.dispatch(&ctx_owner_chief, upsert_cmd),
     )
@@ -353,7 +353,7 @@ async fn receipt_replay_preserves_dual_control_and_payroll_sensitivity() -> Resu
         .with_lock(|st| {
             Ok(matches!(
                 st.sod.bank_account_latch(&org_a, acct),
-                Some(authz::BankAccountLatchState::Verified { .. })
+                Some(aifina_authz::BankAccountLatchState::Verified { .. })
             ))
         })
         .map_err(|e| e.to_string())?;
@@ -363,7 +363,7 @@ async fn receipt_replay_preserves_dual_control_and_payroll_sensitivity() -> Resu
     );
 
     // Creator can still approve a subsequent payment on the verified bank account!
-    api::authz_cqrs::with_human_proof_ctx(
+    aifina_api::authz_cqrs::with_human_proof_ctx(
         Some(proof_owner),
         state.command_bus.dispatch(
             &ctx_owner,

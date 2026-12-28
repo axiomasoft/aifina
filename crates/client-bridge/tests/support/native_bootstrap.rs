@@ -1,5 +1,5 @@
 //! Preserve native host identity when installing a frozen data-plane archive.
-use store_sqlite::rusqlite::{self, Connection, params_from_iter, types::Value};
+use aifina_store_sqlite::rusqlite::{self, Connection, params_from_iter, types::Value};
 
 pub(super) fn copy(src: &Connection, dst: &Connection) -> rusqlite::Result<()> {
     for name in [

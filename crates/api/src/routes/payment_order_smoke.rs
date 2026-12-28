@@ -1,7 +1,7 @@
 use super::*;
-use kernel::{BusinessDate, CurrencyCode, Money, PartyId};
+use aifina_core::{BusinessDate, CurrencyCode, Money, PartyId};
 use std::sync::atomic::Ordering;
-use store_sqlite::engines::bank::{
+use aifina_store_sqlite::engines::bank::{
     order_58n_builder::PaymentHeader, order_58n_loader::PaymentRules,
 };
 
@@ -60,7 +60,7 @@ async fn payment_order_smoke_proof_gated_upload_and_replay() -> Result<(), Error
             .execute(
                 &other,
                 QueryRequest {
-                    view_key: treasury::adapters::bank::payment_orders::VIEW.into(),
+                    view_key: aifina_treasury::adapters::bank::payment_orders::VIEW.into(),
                     filters: json!({"orderId":id}),
                     cursor: None,
                     limit: 1
@@ -160,8 +160,8 @@ async fn payment_order_smoke_proof_gated_upload_and_replay() -> Result<(), Error
     // Bind active approval and execution-limit guard through the production coordinator.
     {
         use crate::routes::bank_payment_orders::handoff::ApprovedOrderVersion;
-        use kernel::PrefixedUlid;
-        use treasury::{
+        use aifina_core::PrefixedUlid;
+        use aifina_treasury::{
             bdds_guard::LimitPolicy,
             budget_limits::{BudgetKind, BudgetLimitPool},
             execution_limit_guard::ExecutionLimitGuard,

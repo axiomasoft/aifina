@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
-use kernel::{BusinessDate, RationalRate, RoundingMode};
-use ledger::domain::coa::BookScope;
-use ledger::domain::periods::statutory_policy::{EXTRA_CLOSE_ROLES, REQUIRED_CLOSE_ROLES};
+use aifina_core::{BusinessDate, RationalRate, RoundingMode};
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::periods::statutory_policy::{EXTRA_CLOSE_ROLES, REQUIRED_CLOSE_ROLES};
 use rusqlite::{Connection, params};
 
 use super::{POLICY_KEY, resolve_policy_from_pack};

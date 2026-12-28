@@ -3,14 +3,14 @@ use crate::{
     ApiState,
     routes::{attendance, catering::PREFIX},
 };
-use bridges::sibling::{deal::invalid, denied, unavailable};
+use aifina_bridges::sibling::{deal::invalid, denied, unavailable};
 use ed25519_dalek::SigningKey;
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes, scan_json_strict};
-use ports::FileCustodyPort;
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes, scan_json_strict};
+use aifina_ports::FileCustodyPort;
 use serde::Deserialize;
 use serde_json::Value;
 use std::sync::Arc;
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{
         catering::{self, Admission},
         sibling::{command_ability, query_ability},
@@ -166,9 +166,9 @@ mod tests {
     };
     use base64::{Engine, engine::general_purpose::STANDARD};
     use ed25519_dalek::Signer;
-    use kernel::{ActorKind, OrgId};
+    use aifina_core::{ActorKind, OrgId};
     use serde_json::json;
-    use store_sqlite::{
+    use aifina_store_sqlite::{
         adapters::{
             catering::fixtures::{Error as FixErr, ORG, custody, seed_with_archives, shift},
             coa, journal, settlement,
@@ -176,7 +176,7 @@ mod tests {
         licensing::{self, SqliteLicensingConfig},
         local_vault_cas_adapter::LocalVaultCasAdapter,
     };
-    use testkit::license::{signed_license, test_signing_key};
+    use aifina_testkit::license::{signed_license, test_signing_key};
     use tower::ServiceExt;
 
     const NOW: i64 = 1_800_000_000;
@@ -201,7 +201,7 @@ mod tests {
             let vk = sk.verifying_key();
             let reader_sk = SigningKey::from_bytes(&[7; 32]);
             let reader_vk = reader_sk.verifying_key();
-            let mut ring = licensing::TrustedKeyRing::empty();
+            let mut ring = aifina_licensing::TrustedKeyRing::empty();
             ring.insert("axioma-lic-ed25519-2026-q4", vk);
             let license = SqliteEntitlementStore::try_new(SqliteLicensingConfig {
                 verifying_keys: ring,
@@ -237,7 +237,7 @@ mod tests {
             )?;
             s.set_clock_override_epoch_secs(Some(NOW));
             s.authz.grant_role(
-                authz::UserRoleAssignment {
+                aifina_authz::UserRoleAssignment {
                     id: "catering-reader".into(),
                     org_id: OrgId::parse(ORG)?,
                     user_id: "usr_01J00000000000000000000002".into(),
@@ -247,7 +247,7 @@ mod tests {
                     granted_by: "owner".into(),
                     grant_reason: "catering read-only check".into(),
                 },
-                authz::SodGovernanceMode::SoloFasttrack,
+                aifina_authz::SodGovernanceMode::SoloFasttrack,
             )?;
             s.authz.with_lock(|a| {
                 a.direction_scopes.insert(
@@ -261,7 +261,7 @@ mod tests {
             coa::apply_coa_dimensions_migration(db)?;
             journal::apply_journal_migration(db)?;
             settlement::apply_settlement_migration(db)?;
-            licensing::apply_sqlite_licensing_migrations(db)?;
+            aifina_licensing::apply_sqlite_licensing_migrations(db)?;
             let base = aifina_pack_ru_pack_builder::release_candidate::prepare_release(
                 "2026.10.0",
                 vec![],
@@ -271,7 +271,7 @@ mod tests {
                 &manifest,
                 "RU-30",
                 2025,
-                kernel::Money::new(6_000_000, kernel::CurrencyCode::RUB)?,
+                aifina_core::Money::new(6_000_000, aifina_core::CurrencyCode::RUB)?,
                 "published",
             )?;
             seed_with_archives(db, &base, &overlay, "6000000")?;
@@ -284,7 +284,7 @@ mod tests {
                 let (mut ctx, _) = s.sibling.catering.bindings.context(
                     &s,
                     "pos",
-                    kernel::CommandReceiptId::generate(),
+                    aifina_core::CommandReceiptId::generate(),
                     NOW,
                 )?;
                 ctx.actor_kind = ActorKind::Human;
@@ -370,7 +370,7 @@ mod tests {
         //    write allowed for chief_accountant, write denied (403) for read-only owner,
         //    read (tax-delta) allowed for owner.
         let both = Harness::new(&["app:accounting", "conf:resto"]).await?;
-        let orig = custody(&*both.cas, &kernel::OrgId::parse(ORG)?, shift()).await?;
+        let orig = custody(&*both.cas, &aifina_core::OrgId::parse(ORG)?, shift()).await?;
         let (st_role_denied, err_role) = both.send("shifts", &orig, "reader", 1).await?;
         assert_eq!(st_role_denied, 403, "{err_role}");
         assert_eq!(both.counts().await?, (0, 0));
@@ -387,7 +387,7 @@ mod tests {
         let (ctx_pos, _) = both.state.sibling.catering.bindings.context(
             &both.state,
             "pos",
-            kernel::CommandReceiptId::generate(),
+            aifina_core::CommandReceiptId::generate(),
             NOW,
         )?;
         let raw_orig = canonicalize_jcs_bytes(&orig)?;
@@ -414,7 +414,7 @@ mod tests {
         let (ctx_held, _) = no_bridge.state.sibling.catering.bindings.context(
             &no_bridge.state,
             "pos",
-            kernel::CommandReceiptId::generate(),
+            aifina_core::CommandReceiptId::generate(),
             NOW,
         )?;
         Admission::verify(

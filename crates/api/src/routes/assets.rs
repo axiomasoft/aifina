@@ -11,7 +11,7 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use kernel::{AssetId, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_core::{AssetId, PrefixedUlid, ProblemDetails, TenantCtx};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -63,7 +63,7 @@ pub(crate) fn admit(
         }
         return Ok(());
     }
-    treasury::adapters::bank::full_scope(ctx)?;
+    aifina_treasury::adapters::bank::full_scope(ctx)?;
     if method == "POST" && (template.contains("{assetId}") || (lease && template.contains("{id}")))
     {
         let field = if lease { "contractId" } else { "assetId" };
@@ -131,7 +131,7 @@ async fn explain_balance(
         super::admin_access::permits_live(&s, &c.tenant_ctx, "doc.primary.read", now);
     let mut ctx = c.tenant_ctx.clone();
     ctx.policy_epoch = snap_start.rules_version;
-    let query = ports::QueryRequest {
+    let query = aifina_ports::QueryRequest {
         view_key: "assets.explain_balance".to_owned(),
         filters: json!({
             "assetId": q.asset_id.unwrap_or_default(),
@@ -173,7 +173,7 @@ pub(crate) async fn list(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Slice {
-    as_of: Option<kernel::BusinessDate>,
+    as_of: Option<aifina_core::BusinessDate>,
     known_at: Option<i64>,
 }
 #[utoipa::path(get,path="/assets/{assetId}",tag="assets",params(("assetId"=String,Path),("asOf"=Option<String>,Query),("knownAt"=Option<i64>,Query)),responses((status=200,description="Effective revision and posted charges")))]

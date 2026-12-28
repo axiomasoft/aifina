@@ -2,9 +2,9 @@
 use super::*;
 use crate::adapters::ru_vat;
 use crate::engines::vat::rounded_advance::{RegisteredAdvance, RoundedAdvanceCapture};
-use bridges::finbridge::{AppliedReceipt, VatRule};
+use aifina_bridges::finbridge::{AppliedReceipt, VatRule};
 use fixtures::{BUYER_CONTRACT, BUYER_PARTY};
-use ledger::adapters::periods::storage::decode_tax_rate;
+use aifina_ledger::adapters::periods::storage::decode_tax_rate;
 mod clearing;
 mod rejections;
 
@@ -142,7 +142,7 @@ impl Capture {
             db.execute("INSERT INTO ext_identity_link(id,org_id,created_at,external_system,external_id,entity_kind,internal_id)
                 VALUES(?1,?2,0,'SUBLEDGER',?3,?4,?5)",params![PrefixedUlid::generate("ext")?.as_str(),org.as_str(),external,kind,internal])?;
         }
-        let accounts = testkit::journal_fixture::cash_and_receivable_accounts(org.as_str(), "RUB");
+        let accounts = aifina_testkit::journal_fixture::cash_and_receivable_accounts(org.as_str(), "RUB");
         db.execute_batch(
             &accounts
                 .replace("000051", "000071")
@@ -277,7 +277,7 @@ async fn authenticated_cent_keeps_policy_without_tax_movement() -> TestResult {
         assert_eq!(c.count(table), n, "{table}");
     }
     let snapshot:String=db.query_row("SELECT context_snapshot_jcs FROM tax_event WHERE id=?1 AND taxability_reason='TAXABLE' AND event_status='COMMITTED'",[registered.tax_event_id.as_str()],|r|r.get(0))?;
-    let (rules, q) = tax::adapters::events::read_committed_quote(&snapshot)?;
+    let (rules, q) = aifina_tax::adapters::events::read_committed_quote(&snapshot)?;
     assert_eq!(q.legs.len(), 1);
     let r = &rules[&q.legs[0].rule_id];
     assert_eq!(

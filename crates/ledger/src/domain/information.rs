@@ -1,5 +1,5 @@
 //! Register facts and accruals.
-use kernel::{BusinessDate, Money, PrefixedUlid, ProblemDetails, domain::temporal::ValidInterval};
+use aifina_core::{BusinessDate, Money, PrefixedUlid, ProblemDetails, domain::temporal::ValidInterval};
 use serde::Deserialize;
 
 /// Canonical RFC 8785 JCS payload for a bitemporal information-register fact.
@@ -18,7 +18,7 @@ impl<'de> Deserialize<'de> for CanonicalFactJson {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = serde_json::Value::deserialize(deserializer)?;
         let canonical_jcs =
-            kernel::canonicalize_jcs_string(&raw).map_err(serde::de::Error::custom)?;
+            aifina_core::canonicalize_jcs_string(&raw).map_err(serde::de::Error::custom)?;
         Ok(Self { canonical_jcs })
     }
 }

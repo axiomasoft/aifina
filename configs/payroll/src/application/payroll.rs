@@ -1,6 +1,6 @@
 //! M1 Payroll Lite run (`payroll.run.post`), FNS NPD receipt storage, and pure salary proration.
 
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, JournalEntryId, Money, PartyId, PrefixedUlid, ProblemDetails,
     TenantCtx,
 };

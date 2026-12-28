@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use schema_gen::{check_migrations, emit_all_migrations};
+use aifina_schema_gen::{check_migrations, emit_all_migrations};
 
 fn discover_repo_root() -> Result<PathBuf, String> {
     let is_root = |p: &Path| p.join("Cargo.toml").is_file() && p.join("crates").is_dir();

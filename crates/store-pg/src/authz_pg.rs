@@ -4,11 +4,11 @@
 
 use std::collections::BTreeSet;
 
-use authz::{
+use aifina_authz::{
     JournalLineRow, MandatorySecurityRewriter, QuerySecurityMode, ReadAuditEntry,
     RewrittenJournalResult, SodAuditRecord, SubjectSnapshot, requires_audit_read,
 };
-use kernel::{ActorKind, CurrencyCode, Money, PrefixedUlid};
+use aifina_core::{ActorKind, CurrencyCode, Money, PrefixedUlid};
 use sqlx::Row;
 
 use crate::pool_factory::PgStoreError;

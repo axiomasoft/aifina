@@ -1,16 +1,16 @@
 //! Shared PG19 Control Plane fixture reusing `support/pg_database.rs`.
 #[path = "pg_database.rs"]
 mod pg_db;
-use api::{ApiConfig, ApiState, OidcServerConfig, PgServerConfig};
-use authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_api::{ApiConfig, ApiState, OidcServerConfig, PgServerConfig};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use ed25519_dalek::VerifyingKey;
-use kernel::TenantCtx;
+use aifina_core::TenantCtx;
 use pg_db::TestDatabase as Db;
 use serde_json::json;
 use std::path::Path;
-use store_pg::{PgPool, apply_data_plane_p26_licensing_migrations as lm, metadata_database::*};
-pub(crate) use testkit::{human_ctx, license::*};
+use aifina_store_pg::{PgPool, apply_data_plane_p26_licensing_migrations as lm, metadata_database::*};
+pub(crate) use aifina_testkit::{human_ctx, license::*};
 pub(crate) use tokio_util::sync::CancellationToken;
 pub(crate) type Res<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 pub(crate) type Pools = (Db, PgPool, PgPool, PgPool);

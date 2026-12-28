@@ -1,5 +1,5 @@
 use super::*;
-use kernel::PrefixedUlid;
+use aifina_core::PrefixedUlid;
 use std::collections::BTreeSet;
 
 #[test]

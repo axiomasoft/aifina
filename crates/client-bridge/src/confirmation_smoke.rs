@@ -1,14 +1,14 @@
 use super::super::journal_host::initialize;
 use super::*;
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::{canonicalize_jcs_bytes, canonicalize_jcs_string};
-use ports::FileCustodyPort;
+use aifina_core::{canonicalize_jcs_bytes, canonicalize_jcs_string};
+use aifina_ports::FileCustodyPort;
 use serde_json::{Value, json};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::hitl::{Source, TOOL},
     rusqlite::params,
 };
-use testkit::journal_fixture::cash_and_receivable_accounts;
+use aifina_testkit::journal_fixture::cash_and_receivable_accounts;
 #[path = "../../api/tests/approval_restart/conformance.rs"]
 mod conformance;
 #[path = "../../api/tests/approval_restart/decision.rs"]
@@ -49,7 +49,7 @@ async fn scenario_runner_hitl_primary_commit_and_replay() -> Result<()> {
     let mut source: Source =
         serde_json::from_str(include_str!("../tests/fixtures/confirmation_source.json"))?;
     source.org_id = org.clone();
-    source.grant_id = kernel::PrefixedUlid::generate("grt")?;
+    source.grant_id = aifina_core::PrefixedUlid::generate("grt")?;
     let doc = &source.postings["26"].document_id;
     let tx = engine.host.begin_immediate_write().await?;
     let conn = tx.conn()?;
@@ -63,7 +63,7 @@ async fn scenario_runner_hitl_primary_commit_and_replay() -> Result<()> {
         serde_json::from_str(include_str!("../tests/fixtures/confirmation_draft.json"))?;
     for (key, v) in commands {
         ctx.correlation_id = CommandReceiptId::generate();
-        use store_sqlite::adapters::metadata::dispatch;
+        use aifina_store_sqlite::adapters::metadata::dispatch;
         let receipt = ctx.correlation_id.as_str();
         dispatch(conn, &ctx, &key, &v, receipt, 2000, false)?;
     }

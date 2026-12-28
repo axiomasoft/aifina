@@ -1,18 +1,18 @@
 //! Exercise the transaction's CommitAuthorizer with a live Tier 2 approval grant.
 //! The posting privilege and the MFA-bearing approval privilege are distinct.
-use api::authz_runtime::AuthzRuntime;
-use authz::{
+use aifina_api::authz_runtime::AuthzRuntime;
+use aifina_authz::{
     DelegationRecord, Pdp, PersonaId, PreparedAuthzCommand, SodGovernanceMode, TrustedMfaEvidence,
     UserRoleAssignment, WriteTier,
 };
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, Money, OrgId, PrefixedUlid, SessionId, TenantCtx,
     canonicalize_jcs_string,
 };
-use ports::{CommandBus, HitlDecision, HumanActorProof, Proposal, StructuredDiffPreview};
+use aifina_ports::{CommandBus, HitlDecision, HumanActorProof, Proposal, StructuredDiffPreview};
 use serde_json::json;
 use std::sync::Arc;
-use store_sqlite::adapters::hitl::{Action, CommitAuthorizer, Source};
+use aifina_store_sqlite::adapters::hitl::{Action, CommitAuthorizer, Source};
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 pub(super) const LINES:&str="SELECT l.book_code||':'||l.side||':'||a.code||':'||l.amount_minor||':'||l.currency, j.document_id
@@ -138,7 +138,7 @@ pub(super) async fn exercise(
 ) -> Test {
     use Case::*;
     assert_eq!(
-        authz::lookup_ability(APPROVE).ok_or("approval")?.write_tier,
+        aifina_authz::lookup_ability(APPROVE).ok_or("approval")?.write_tier,
         WriteTier::Tier2Commit
     );
     let now = jiff::Timestamp::now();

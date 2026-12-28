@@ -1,6 +1,6 @@
 //! Shared verified contract and twelve full economic months for payroll and pack smoke tests.
 use super::{EarningsMonth, EarningsPart, Event, Snapshot};
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DateRange, JournalEntryId, Money, PrefixedUlid, RationalRate,
 };
 pub(super) fn with_snapshot<T>(

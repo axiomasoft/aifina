@@ -11,15 +11,15 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::Response,
 };
-use bridges::{
+use aifina_bridges::{
     procurement::Fact,
     sibling::{deal::invalid, denied, unavailable},
 };
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes, scan_json_strict};
-use ports::{CommandBus, CommandEnvelope, FileCustodyPort, XsdValidator};
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes, scan_json_strict};
+use aifina_ports::{CommandBus, CommandEnvelope, FileCustodyPort, XsdValidator};
 use serde::Deserialize;
 use std::{collections::HashMap, sync::Arc};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::procurement::{Admission, COMMAND, Contract},
     standalone_db_opener::SqliteLifecycleHost,
 };
@@ -43,9 +43,9 @@ impl Host {
     pub(crate) fn configure(&mut self, raw: &[u8]) -> Result<()> {
         scan_json_strict(raw).map_err(invalid)?;
         let c: Config = serde_json::from_slice(raw).map_err(invalid)?;
-        let worker = parser_sandbox::resolve_parser_worker_binary()
+        let worker = aifina_parser_sandbox::resolve_parser_worker_binary()
             .ok_or_else(|| unavailable("missing parser worker"))?;
-        let validator = parser_sandbox::SandboxedParserHost::new(
+        let validator = aifina_parser_sandbox::SandboxedParserHost::new(
             worker,
             Some(c.schema_dir.canonicalize().map_err(unavailable)?),
         );
@@ -124,7 +124,7 @@ pub(crate) async fn import(
         };
         let now = current_epoch_secs(&s).saturating_mul(1000);
         if let Some(router) = &s.placement_router {
-            store_pg::adapters::procurement::Writer(router, &a, now, c.held_shared_pod_permit)
+            aifina_store_pg::adapters::procurement::Writer(router, &a, now, c.held_shared_pod_permit)
                 .dispatch(&c.tenant_ctx, cmd)
                 .await
         } else {
@@ -134,7 +134,7 @@ pub(crate) async fn import(
                 .local
                 .as_deref()
                 .ok_or_else(|| unavailable("missing procurement writer"))?;
-            store_pg::adapters::procurement::LocalWriter(host, &a, now)
+            aifina_store_pg::adapters::procurement::LocalWriter(host, &a, now)
                 .dispatch(&c.tenant_ctx, cmd)
                 .await
         }

@@ -1,6 +1,6 @@
 //! Shared Dual-DB SQL helpers for treasury adapters.
-use kernel::{Money, ProblemDetails, TenantCtx, canonicalize_jcs_string, canonicalize_jcs_value};
-use ports::{DualDbSqlTx, SqlParam, SqlRow};
+use aifina_core::{Money, ProblemDetails, TenantCtx, canonicalize_jcs_string, canonicalize_jcs_value};
+use aifina_ports::{DualDbSqlTx, SqlParam, SqlRow};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;

@@ -1,7 +1,7 @@
 //! Real file-backed SQLite tests for `forecast::generate` / `inputs.sql` reconciliation (Z125/GAP_DETECTED).
 use super::{generate, read};
 use crate::adapters::tax::{self, transaction::Transaction as SqlTx};
-use kernel::{
+use aifina_core::{
     AccountId, ActorId, CommandReceiptId, OrgId, PartyId, PaymentId, PrefixedUlid, SessionId,
     TenantCtx,
 };
@@ -9,7 +9,7 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::time::Instant;
-use treasury::adapters::sql::forecast::read_day_composition;
+use aifina_treasury::adapters::sql::forecast::read_day_composition;
 
 type Err = Box<dyn std::error::Error>;
 type TestResult = Result<(), Err>;
@@ -122,8 +122,8 @@ async fn sqlite_forecast_inputs_sql_reconciles_r_u_hold_and_rejects_gap_detected
     {
         let mut conn = open_wal(&db_path)?;
         let tx = conn.transaction()?;
-        for spec in schema_gen::baseline_table_specs() {
-            tx.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+        for spec in aifina_schema_gen::baseline_table_specs() {
+            tx.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
                 &spec,
             )?)?;
         }
@@ -182,7 +182,7 @@ async fn sqlite_forecast_inputs_sql_reconciles_r_u_hold_and_rejects_gap_detected
             (&row_r, "ref-r", "slot-r", "Rent December 2026"),
             (&row_u, "ref-u", "slot-u", "One-off consulting service"),
         ] {
-            let fp = kernel::jcs_sha256_hex(&(ext, 7_000_000_i64, purpose))?;
+            let fp = aifina_core::jcs_sha256_hex(&(ext, 7_000_000_i64, purpose))?;
             tx.execute(
                 "INSERT INTO bnk_statement_tx(org_id,id,account_id,import_id,booking_date,amount_minor,currency_code,is_credit,provider_tx_id,provider_tx_id_mutable,econ_fp_sha256,occurrence_seq,dedup_slot_key,status,counterparty_name,counterparty_inn,purpose) VALUES(?1,?2,?3,?4,?5,7000000,'RUB',0,?6,0,?7,0,?8,'POSTED_SETTLED','Landlord LLC','7727406020',?9)",
                 params![org_a.as_str(), tx_id.as_str(), acc_id.as_str(), imp_id.as_str(), AS_OF, ext, fp, slot, purpose],

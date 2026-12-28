@@ -3,9 +3,9 @@
 //! strict `WireMoney` (zero floats), Z130 arithmetic against live `BddsBudgetGuard`,
 //! partial-scope invariants, batch item keys, signer capability gating, and compatibility pairs.
 
-use kernel::{CurrencyCode, Money, OrgId, PrefixedUlid, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_core::{CurrencyCode, Money, OrgId, PrefixedUlid, canonicalize_jcs_string, jcs_sha256_hex};
 use serde_json::Value;
-use treasury::bdds_guard::{BddsBudgetGuard, LimitPolicy, Reservation};
+use aifina_treasury::bdds_guard::{BddsBudgetGuard, LimitPolicy, Reservation};
 
 const SCHEMA_JSON: &str =
     include_str!("../../../contracts/schemas/financial-action-result.v1.schema.json");

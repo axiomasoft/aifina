@@ -32,35 +32,35 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use api::pii_vault_runtime::{
+use aifina_api::pii_vault_runtime::{
     RegisteredRkn179Signer, Rkn179SignerConfigEntry, ServerPiiVaultStore,
 };
-use api::workers::crypto_shredding_scheduler::run_scheduled_expiry_tick;
-use api::{ApiConfig, ApiState, BearerSession, PgServerConfig};
-use authz::{SodGovernanceMode, UserRoleAssignment};
-use ci::pg19_odyssey::IsolatedPg19WithOdyssey;
+use aifina_api::workers::crypto_shredding_scheduler::run_scheduled_expiry_tick;
+use aifina_api::{ApiConfig, ApiState, BearerSession, PgServerConfig};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_ci::pg19_odyssey::IsolatedPg19WithOdyssey;
 use ed25519_dalek::SigningKey;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use jiff::ToSpan;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,
 };
-use org::PG19_PII_VAULT_DDL;
-use org::pii_vault::retention::utc_date_from_epoch_secs;
-use org::pii_vault::{
+use aifina_org::PG19_PII_VAULT_DDL;
+use aifina_org::pii_vault::retention::utc_date_from_epoch_secs;
+use aifina_org::pii_vault::{
     DestructionSlot, PII_LEAK_VIOLATION_CODE, RetentionBasis, Rkn179EntityDetails,
     ScheduledRetentionMandate, SubjectCategory, VaultStatus,
 };
-use ports::HumanActorProof;
+use aifina_ports::HumanActorProof;
 use serde_json::{Value, json};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{AssertSqlSafe, PgPool, Row};
-use store_pg::control_plane::PodStatus;
-use store_pg::{
+use aifina_store_pg::control_plane::PodStatus;
+use aifina_store_pg::{
     DATA_PLANE_IDEMPOTENCY_DDL_SQL, ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL,
     ORG_LOCAL_EPOCH_CDC_TRIGGERS_DDL_SQL, ORG_LOCAL_EPOCH_COORDINATOR_HELPERS_DDL_SQL,
     PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL, PodCatalogEntry,

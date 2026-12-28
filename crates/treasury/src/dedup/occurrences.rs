@@ -3,9 +3,9 @@ mod classify;
 
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
-use axioma_banking::dedup::{NormalizedStatementRow, StatementDedup};
-use kernel::PrefixedUlid;
-use ports::RawBankStatementEntry;
+use erp_sdk_banking::dedup::{NormalizedStatementRow, StatementDedup};
+use aifina_core::PrefixedUlid;
+use aifina_ports::RawBankStatementEntry;
 
 use self::classify::{
     Disp, apply_entry_update, check_compat, classify_batch, eligible, has_stable_identity,

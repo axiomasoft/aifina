@@ -20,8 +20,8 @@ mod publisher;
 use authenticated_http::*;
 use ed25519_dalek::SigningKey;
 use journal_host::*;
-use kernel::{PartyId, TenantCtx};
-use ports::{CommandBus, CommandEnvelope, CustodyBlobRef, FileCustodyPort};
+use aifina_core::{PartyId, TenantCtx};
+use aifina_ports::{CommandBus, CommandEnvelope, CustodyBlobRef, FileCustodyPort};
 use publisher::{Gateway, REGISTER, packages};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
@@ -29,12 +29,12 @@ use std::{
     sync::{Arc, OnceLock, atomic::Ordering},
     time::Duration,
 };
-use store_pg::{metadata_database as database, *};
-use store_sqlite::{
+use aifina_store_pg::{metadata_database as database, *};
+use aifina_store_sqlite::{
     adapters::legal_evidence::{CHECK, IMPORT, REFRESH, SEARCH},
     engines::art54_1_ru_registries::RegistryHost,
 };
-use testkit::{TestPg19, document_scenario::Call};
+use aifina_testkit::{TestPg19, document_scenario::Call};
 
 const DB: &str = "legal_restart";
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -285,7 +285,7 @@ async fn signed_install_and_sealed_registry_retry_on_application_role() -> TestR
             .fetch_one(tx.conn()).await.map_err(|e|PgStoreError::Backend(e.to_string()))?;
             assert_eq!(staged, 1);
             Err(PgStoreError::Metadata(
-                kernel::ProblemDetails::from_code(
+                aifina_core::ProblemDetails::from_code(
                     "aifina.infra.upstream_unavailable",
                     "after seal",
                 )

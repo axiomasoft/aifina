@@ -12,25 +12,25 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use ed25519_dalek::{Signer as _, SigningKey};
-use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
-use ports::{HumanActorProof, OsSecretStorePort};
-use schema_gen::{baseline_table_specs, compile_all_sqlite_migration};
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
+use aifina_ports::{HumanActorProof, OsSecretStorePort};
+use aifina_schema_gen::{baseline_table_specs, compile_all_sqlite_migration};
 use serde::Serialize;
-use store_pg::{
+use aifina_store_pg::{
     CpRuntimeAuthorityIssuer, DataPlanePoolFactory, EffectDispatchGateway,
     ExternalEffectSendRequest, OnPremSealAnchorAdapter, PgStoreError, PoolFactoryConfig,
     PoolProfile, RuntimeAuthorityGuard, RuntimeAuthorityTokenPayloadV1, RuntimeAuthorityTokenV1,
     ServerSealFileAnchor, generate_lineage_uuid_v4,
 };
-use store_sqlite::SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL;
-use store_sqlite::authority_keychain::{
+use aifina_store_sqlite::SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL;
+use aifina_store_sqlite::authority_keychain::{
     SqliteSignedReconciliationClearance, claim_disaster_recovery_writer_sqlite,
     desktop_external_effect_idempotency_key,
 };
-use store_sqlite::local_authority_anchor::{
+use aifina_store_sqlite::local_authority_anchor::{
     AuthoritySealPayload, InstanceWriteMode, LocalAuthorityAnchor, LocalDbAuthorityState,
 };
-use store_sqlite::os_secret_store::InMemoryOsSecretStore;
+use aifina_store_sqlite::os_secret_store::InMemoryOsSecretStore;
 
 use super::fixtures::{MockExternalGateway, authority_database};
 

@@ -9,6 +9,6 @@ pub use policy::{
     classify_line, missing_tnved_or_weight, queue_status_code, validate_tnved_and_weight,
 };
 
-pub(crate) fn bad422(e: impl ToString) -> kernel::ProblemDetails {
+pub(crate) fn bad422(e: impl ToString) -> aifina_core::ProblemDetails {
     aifina_config_marketplaces::invalid(e).with_status(422)
 }

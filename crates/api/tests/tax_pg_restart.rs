@@ -7,9 +7,9 @@ use seat_client::license as licensed_bus;
 mod seated_bus;
 use sqlx::{AssertSqlSafe, Row};
 use std::sync::OnceLock;
-use store_pg::metadata_database as database;
-use testkit::tax_guards;
-use testkit::{TestPg19, document_scenario::Call, tax_reconcile::PackSet, tax_scenario};
+use aifina_store_pg::metadata_database as database;
+use aifina_testkit::tax_guards;
+use aifina_testkit::{TestPg19, document_scenario::Call, tax_reconcile::PackSet, tax_scenario};
 #[path = "support/journal_host.rs"]
 mod journal_host;
 use journal_host::*;
@@ -89,7 +89,7 @@ async fn tax_restart() -> Result<(), String> {
     )
     .await?;
     let mut outsider = c.clone();
-    outsider.tenant_id = kernel::TenantId::generate();
+    outsider.tenant_id = aifina_core::TenantId::generate();
     let denial = command(&bus, &outsider, evidence.commit.clone()).await;
     assert!(
         matches!(denial, Err(ref m) if m == "[403 SEAT_LEASE_INVALID] Current seat grant required"),
@@ -218,7 +218,7 @@ async fn tax_restart() -> Result<(), String> {
     assert_eq!(bal.as_deref(), Some("0"));
     let rd = async |k: &str, v: serde_json::Value| query(&reads, &c, k, v).await;
     let wr = async |call| run(&bus, call).await;
-    let ov_snap = testkit::tax_reconcile::exercise_coverage_and_overlays(
+    let ov_snap = aifina_testkit::tax_reconcile::exercise_coverage_and_overlays(
         &packs.overlays,
         &evidence.unit,
         wr,
@@ -235,8 +235,8 @@ async fn tax_restart() -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     assert!(ov_jcs.contains("\"reg_exempt\""), "{ov_jcs}");
     tax_scenario::future_amendment(&evidence, &packs.future, wr, rd).await?;
-    let raw = testkit::license::signed_license_for_account(
-        &testkit::license::test_signing_key(),
+    let raw = aifina_testkit::license::signed_license_for_account(
+        &aifina_testkit::license::test_signing_key(),
         c.tenant_id.as_str(),
         2,
         "2026-02-01T00:00:00Z",
@@ -267,8 +267,8 @@ async fn tax_restart() -> Result<(), String> {
 }
 
 async fn upgrade(pg: &TestPg19, admin: &sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
-    use store_pg::{PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, adapters::tax};
-    use testkit::tax_history;
+    use aifina_store_pg::{PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, adapters::tax};
+    use aifina_testkit::tax_history;
     sqlx::query("CREATE DATABASE tax_history")
         .execute(admin)
         .await?;

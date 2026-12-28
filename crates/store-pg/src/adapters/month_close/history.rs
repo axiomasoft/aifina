@@ -1,8 +1,8 @@
 //! PostgreSQL 19 forward migration (`0019`), WORM provenance persistence, and RLS-scoped
 //! historical readers for `MonthCloseDAG` and `D1`-bound late-document links (`J06b`).
 
-use kernel::{PrefixedUlid, ProblemDetails, TenantCtx};
-use schema_gen::month_close_history_tables;
+use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_schema_gen::month_close_history_tables;
 use sqlx::{AssertSqlSafe, PgConnection, PgPool, Row};
 
 use super::db_err;
@@ -99,7 +99,7 @@ pub async fn record_confirmed_attempt_receipt(
         .budget_actual_minor
         .checked_sub(input.budget_plan_minor)
         .ok_or_else(|| {
-            kernel::problem_from_code(
+            aifina_core::problem_from_code(
                 "aifina.ledger.overflow",
                 "budget variance exceeds signed 64-bit minor units",
             )
@@ -327,7 +327,7 @@ pub async fn record_late_doc_posting_link(
     {
         let stored_digest: String = existing.try_get("body_digest").map_err(db_err)?;
         if stored_digest != body_digest {
-            return Err(kernel::problem_from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.idempotency.payload_mismatch",
                 "reused posting_intent_key carries a different payload",
             )

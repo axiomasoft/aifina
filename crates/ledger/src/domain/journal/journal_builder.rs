@@ -4,7 +4,7 @@ use crate::domain::coa::{
     AccountPolicyValidator, AccountVersion, BookScope, CorrespondencePair, LegInput, LegSide,
     ReportingRole,
 };
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, MAX_GL_MINOR, Money, PrefixedUlid, ProblemDetails,
     QtyMicro, domain::temporal::TemporalSlice,
 };

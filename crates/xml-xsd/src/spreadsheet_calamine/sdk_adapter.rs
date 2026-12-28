@@ -1,7 +1,7 @@
 //! Adapter delegating spreadsheet parsing to `axioma-xml-xsd` while preserving the public
 //! `aifina-xml-xsd` contract and keeping `AfmigContainerInvalid` isolated to `.afmig` unpacking.
 
-use axioma_xml_xsd as sdk;
+use erp_sdk_xml_xsd as sdk;
 
 use super::{
     CalamineParseOptions, CellValue, ParsedCell, ParsedRow, ParsedSheet, ParsedSpreadsheet,

@@ -1,9 +1,9 @@
 //! Derive a 94n opening trial balance from operational register positions.
 use super::{DonorTopology, source_adapter::invalid};
 use crate::OsvBalanceRow;
-use kernel::{CurrencyCode, Money};
+use aifina_core::{CurrencyCode, Money};
 use std::collections::BTreeMap;
-use xml_xsd::XmlXsdError;
+use aifina_xml_xsd::XmlXsdError;
 
 /// Operational balance with a known accounting classification.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

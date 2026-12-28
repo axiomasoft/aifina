@@ -1,6 +1,6 @@
 //! In-memory `PayrollRepo` and `EgressPort` test doubles for fast `M1 HR Lite` unit tests.
 
-use ports::ports::payroll::{Efs1DeliveryClaim, Efs1DeliveryClaims, Efs1DeliveryConfirmation};
+use aifina_ports::ports::payroll::{Efs1DeliveryClaim, Efs1DeliveryClaims, Efs1DeliveryConfirmation};
 use std::{
     collections::BTreeMap,
     sync::{
@@ -14,12 +14,12 @@ use aifina_config_payroll::ports::{
     PayCalcRegisterRecord, PayrollRepo, PayrollRepoAnswer, PayrollRepoMutation, PayrollRepoQuery,
     PayrollRepoReceipt, SensitivePayrollPosting, VerifiedNpdReceiptRecord,
 };
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, JournalEntryId, Money, OrgId,
     OrgTimeZone, PrefixedUlid, ProblemDetails, SessionId, TenantCtx, TenantId,
 };
-use ports::ports::payroll::org_time_zone_or_default;
-use ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
+use aifina_ports::ports::payroll::org_time_zone_or_default;
+use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
 use serde_json::Value;
 
 #[derive(Default)]

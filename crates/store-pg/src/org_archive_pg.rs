@@ -11,7 +11,7 @@
 //! - quarantine on missing/corrupted original blobs (even with equal document sums);
 //! - rollback via [`OrgArchiveSliceStore::revoke_incomplete_release`].
 
-use docs::archive::org_archive_v1::{
+use aifina_docs::archive::org_archive_v1::{
     ALL_DATA_CLASSES, ArchiveAccessCtx, ArchiveArtifactEntry, ArchiveClassInventory,
     ArchiveCompleteness, ArchiveDataClass, ArchiveDocumentEntry, ArchiveException, ArchiveMoney,
     ArchiveQueueEntry, ArchiveRequestIdentity, BookCurrencyControlTotal, ExternalDependency,
@@ -19,7 +19,7 @@ use docs::archive::org_archive_v1::{
     ORG_ARCHIVE_KIND, ORG_ARCHIVE_SCHEMA_VERSION, OrgArchiveManifestV1, ProtectedOriginalsAccess,
     ReaderCompat, verify_org_archive_v1,
 };
-use kernel::{ProblemDetails, canonicalize_jcs_bytes};
+use aifina_core::{ProblemDetails, canonicalize_jcs_bytes};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;

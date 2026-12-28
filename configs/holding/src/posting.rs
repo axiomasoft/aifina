@@ -6,8 +6,8 @@ use crate::domain::{
     mirror_and_icmr::{IcmrMatchOutcome, IcmrPairInput, IcmrReconciliationMatcher},
     urp_shadow::ShadowLotState,
 };
-use docs::model::Amounts;
-use kernel::{
+use aifina_docs::model::Amounts;
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid, ProblemDetails, RationalRate,
     apply_rational_rate,
 };

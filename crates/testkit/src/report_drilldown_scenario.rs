@@ -7,10 +7,10 @@ use crate::{
     journal_fixture::cash_and_receivable_accounts,
     report_delivery_scenario::denied,
 };
-use kernel::{
+use aifina_core::{
     CommandReceiptId, JournalEntryId, OrgId, PrefixedUlid, TenantCtx, canonicalize_jcs_bytes,
 };
-use ports::{QueryRequest, SemanticQuery};
+use aifina_ports::{QueryRequest, SemanticQuery};
 pub use quarter::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -289,11 +289,11 @@ pub async fn permissions(
             ..c.clone()
         },
         TenantCtx {
-            actor_id: kernel::ActorId::generate(),
+            actor_id: aifina_core::ActorId::generate(),
             ..c.clone()
         },
         TenantCtx {
-            session_id: kernel::SessionId::generate(),
+            session_id: aifina_core::SessionId::generate(),
             ..c.clone()
         },
         TenantCtx {
@@ -309,7 +309,7 @@ pub async fn permissions(
             ..c.clone()
         },
         TenantCtx {
-            tenant_id: kernel::TenantId::generate(),
+            tenant_id: aifina_core::TenantId::generate(),
             ..c.clone()
         },
         TenantCtx {

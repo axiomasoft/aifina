@@ -1,5 +1,5 @@
 use super::*;
-use ports::{DualDbSqlTx, SqlParam as Param};
+use aifina_ports::{DualDbSqlTx, SqlParam as Param};
 
 macro_rules! bind { ($($value:expr),* $(,)?) => {vec![$(Param::from($value)),*]} }
 fn conflict(field: &str) -> ProblemDetails {
@@ -27,7 +27,7 @@ pub fn require_single_decision(count: u64) -> Result<(), ProblemDetails> {
 pub async fn lock_periods(
     db: &mut impl DualDbSqlTx,
     org: &str,
-    day: kernel::BusinessDate,
+    day: aifina_core::BusinessDate,
     pg: bool,
 ) -> Result<(), ProblemDetails> {
     let period = day.to_string();
@@ -58,7 +58,7 @@ pub async fn apply(
     {
         return Err(denied());
     }
-    tax::adapters::dispatch::authorize(ctx, Some(&p.ability_key), false)?;
+    aifina_tax::adapters::dispatch::authorize(ctx, Some(&p.ability_key), false)?;
     (a.authorize)(ctx, now)?;
     let frozen = FrozenPlanBounds::freeze(p.clone())?;
     let group = a.source.postings.get(&a.account).ok_or_else(denied)?;
@@ -69,7 +69,7 @@ pub async fn apply(
         let mut debits = book
             .lines
             .iter()
-            .filter(|l| l.leg.side == ledger::domain::coa::LegSide::Debit);
+            .filter(|l| l.leg.side == aifina_ledger::domain::coa::LegSide::Debit);
         let gross = debits
             .try_fold(Money::zero(a.source.gross.currency), |total, line| {
                 total.checked_add(line.leg.amount)

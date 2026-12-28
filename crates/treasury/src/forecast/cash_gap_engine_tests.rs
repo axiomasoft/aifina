@@ -8,7 +8,7 @@ use crate::{
     payment_calendar::AccountRestriction,
     payment_request::PaymentRequestState,
 };
-use kernel::{PrefixedUlid, canonicalize_jcs_string};
+use aifina_core::{PrefixedUlid, canonicalize_jcs_string};
 
 type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -55,7 +55,7 @@ fn base_inputs(
             collected: 20,
             missed: 0,
             recovery_rate_nano: 1_000_000_000,
-            rounding: kernel::RoundingMode::HalfUp,
+            rounding: aifina_core::RoundingMode::HalfUp,
             art76: false,
             red_zsk: false,
         });

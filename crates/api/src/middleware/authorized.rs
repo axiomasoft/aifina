@@ -33,7 +33,7 @@ pub(super) async fn dispatch(
     use crate::routes::sibling_saga;
     let sibling = request
         .extensions()
-        .get::<bridges::sibling::saga::Subject>()
+        .get::<aifina_bridges::sibling::saga::Subject>()
         .cloned()
         .filter(|_| {
             path == "/mcp/v1"
@@ -52,7 +52,7 @@ pub(super) async fn dispatch(
         });
     if let Some(signed) = request
         .extensions()
-        .get::<store_sqlite::adapters::sibling::attendance::Admission>()
+        .get::<aifina_store_sqlite::adapters::sibling::attendance::Admission>()
     {
         if let Err(e) = crate::routes::attendance::check(&state, tenant_ctx, signed, now_secs).await
         {
@@ -88,7 +88,7 @@ pub(super) async fn dispatch(
             && let Some(key) = path.strip_prefix("/api/v1/metadata/commands/")
             && key.starts_with("studio.")
         {
-            studio::application::overlay_sandbox::effect_topic(key, true).into_owned()
+            aifina_studio::application::overlay_sandbox::effect_topic(key, true).into_owned()
         } else {
             format!("{} {}", method.as_str(), route_template)
         };
@@ -240,7 +240,7 @@ pub(super) async fn dispatch(
                 }
             }
         } else if is_sibling_deal_create && let Some(host) = state.sibling.sqlite.as_deref() {
-            let store = store_sqlite::adapters::sibling::deals::LocalDeals(
+            let store = aifina_store_sqlite::adapters::sibling::deals::LocalDeals(
                 host,
                 now_secs.saturating_mul(1000),
             );
@@ -569,13 +569,13 @@ pub(super) async fn dispatch(
     let host = state.sibling.sqlite.clone();
     let dispatch = crate::partner_runtime::with_active_partner_ctx(partner_context, async move {
         if valid_until_ms.is_some() {
-            store_pg::with_authz_valid_until_ms(valid_until_ms, next.run(request)).await
+            aifina_store_pg::with_authz_valid_until_ms(valid_until_ms, next.run(request)).await
         } else {
             next.run(request).await
         }
     });
     let traced = tracing::Instrument::instrument(dispatch, span);
-    let dispatch = store_pg::licensing::seat_lease_repo::with_seat_grant(grant, traced);
+    let dispatch = aifina_store_pg::licensing::seat_lease_repo::with_seat_grant(grant, traced);
     let response = match sibling {
         Some(subject) => sibling_saga::scope(subject, host, dispatch).await,
         None => dispatch.await,

@@ -13,7 +13,7 @@ pub(super) async fn copilot_preview(
                 .map_err(|e| e.to_string())?;
         uri.query_pairs_mut().append_pair(
             "filters",
-            &kernel::canonicalize_jcs_string(filters).map_err(|e| e.to_string())?,
+            &aifina_core::canonicalize_jcs_string(filters).map_err(|e| e.to_string())?,
         );
         let path = uri
             .as_str()
@@ -53,7 +53,7 @@ pub(super) async fn copilot_preview(
     let [dr, cr] = accounts.as_slice() else {
         return Err("missing two posted accounts".into());
     };
-    let base: kernel::WireMoney =
+    let base: aifina_core::WireMoney =
         serde_json::from_value(dr["after"].clone()).map_err(|e| e.to_string())?;
     filters["postings"] = json!([{"debit":dr["account"],"credit":cr["account"],"amount":{"minor":"123","currency":currency}}]);
     let preview = read(&filters).await?;

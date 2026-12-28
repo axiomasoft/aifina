@@ -4,10 +4,10 @@ use aifina_pack_ru_transport_bank::{
     PushedAuthorizationRequest, WireDecodeError, alfa, modulbank, sber_gost, tbank, tochka,
     vtb_cbr_fapi,
 };
-use axioma_banking::StatementEntryStatus::{PendingHold, PostedSettled};
-use kernel::{CurrencyCode, Money, canonicalize_jcs_bytes as wire};
+use erp_sdk_banking::StatementEntryStatus::{PendingHold, PostedSettled};
+use aifina_core::{CurrencyCode, Money, canonicalize_jcs_bytes as wire};
 use serde_json::json;
-use store_sqlite::engines::bank;
+use aifina_store_sqlite::engines::bank;
 type Check = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
@@ -111,7 +111,7 @@ fn unsigned_draft_status_and_request_identifiers() -> Check {
     ] {
         assert_eq!(decode(uid).err(), Some(WireDecodeError::InvalidRequestId));
     }
-    let order = ports::ValidatedPaymentOrder58n {
+    let order = aifina_ports::ValidatedPaymentOrder58n {
         order_id: "pay_01J00000000000000000000054".parse()?,
         document_number: "17".into(),
         document_date: "2026-12-07".parse()?,

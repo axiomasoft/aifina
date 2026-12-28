@@ -1,7 +1,7 @@
 //! Core enums and error types for the 152-FZ PII Vault (`ADR-013`, `P2.5`).
 
-use kernel::ProblemDetails;
-use ports::RetentionKeyringError;
+use aifina_core::ProblemDetails;
+use aifina_ports::RetentionKeyringError;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -349,7 +349,7 @@ impl PiiVaultError {
     pub fn to_problem_details(&self) -> ProblemDetails {
         match self {
             Self::LegalHoldLocked(msg) => {
-                kernel::problem_from_code("aifina.archive.legal_hold_locked", msg.clone())
+                aifina_core::problem_from_code("aifina.archive.legal_hold_locked", msg.clone())
             }
             Self::AiExecutionForbidden(msg) => {
                 ProblemDetails::from_code("aifina.auth.ai_execution_forbidden", msg.clone())
@@ -365,7 +365,7 @@ impl PiiVaultError {
                 format!("subject slot fenced while destruction operation {op} is pending"),
             ),
             Self::AlreadyShredded(msg) => {
-                kernel::problem_from_code("aifina.archive.legal_hold_locked", msg.clone())
+                aifina_core::problem_from_code("aifina.archive.legal_hold_locked", msg.clone())
                     .with_status(409)
             }
             Self::InvalidIdentifier(msg) => {

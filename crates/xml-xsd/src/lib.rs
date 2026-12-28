@@ -20,8 +20,8 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use kernel::ProblemDetails;
-use ports::{XsdValidationReport, XsdValidator};
+use aifina_core::ProblemDetails;
+use aifina_ports::{XsdValidationReport, XsdValidator};
 use thiserror::Error;
 
 /// FFI-aligned success status (`AIFINA_RS_OK`).
@@ -77,7 +77,7 @@ impl XmlXsdError {
     }
 }
 
-/// Offline `libxml2` XSD validator implementing [`ports::XsdValidator`].
+/// Offline `libxml2` XSD validator implementing [`aifina_ports::XsdValidator`].
 #[derive(Debug, Default, Clone)]
 pub struct Libxml2XsdValidator {
     schemas: BTreeMap<String, Vec<u8>>,
@@ -182,7 +182,7 @@ thread_local! {
 pub(crate) fn validate_cached_libxml2(
     xml: &[u8],
     xsd: &[u8],
-) -> Result<Vec<ports::XsdViolation>, String> {
+) -> Result<Vec<aifina_ports::XsdViolation>, String> {
     let key = *blake3::hash(xsd).as_bytes();
     let miss = SCHEMA_CACHE.with(|c| !c.borrow().contains_key(&key));
     if miss {
@@ -262,10 +262,10 @@ pub fn validate_shadow_uppsala(
     let validator = uppsala::xsd::XsdValidator::from_schema(&xsd_doc).map_err(|e| {
         ProblemDetails::from_code("aifina.parser.xsd_invalid", format!("uppsala schema: {e}"))
     })?;
-    let violations: Vec<ports::XsdViolation> = validator
+    let violations: Vec<aifina_ports::XsdViolation> = validator
         .validate(&doc)
         .into_iter()
-        .map(|err| ports::XsdViolation {
+        .map(|err| aifina_ports::XsdViolation {
             line: 0,
             column: 0,
             code: 1,

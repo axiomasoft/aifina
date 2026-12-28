@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, ProblemDetails, canonicalize_jcs_bytes, canonicalize_jcs_string,
     jcs_sha256_hex, scan_json_strict,
 };

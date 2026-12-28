@@ -3,8 +3,8 @@ use ed25519_dalek::{SigningKey, VerifyingKey};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
-use store_sqlite::local_authority_anchor::{LocalAuthorityAnchor, LocalDbAuthorityState};
-use store_sqlite::standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection};
+use aifina_store_sqlite::local_authority_anchor::{LocalAuthorityAnchor, LocalDbAuthorityState};
+use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection};
 use zeroize::Zeroizing;
 
 pub(super) fn write_authority_key_new_exclusive(

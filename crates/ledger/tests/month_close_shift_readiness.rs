@@ -2,21 +2,21 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{CurrencyCode, ProblemDetails};
-use ledger::domain::month_close::readiness::drafts::{
+use aifina_core::{CurrencyCode, ProblemDetails};
+use aifina_ledger::domain::month_close::readiness::drafts::{
     DEFAULT_MAX_DRAFT_PAGES, DRAFT_QUEUE_ROUTE, DraftQueueItem, DraftQueuePage, DraftQueuePort,
     DraftTransition, DraftVersionStatus, evaluate_draft_readiness,
 };
-use ledger::domain::month_close::readiness::imports::{
+use aifina_ledger::domain::month_close::readiness::imports::{
     DEFAULT_MAX_IMPORT_PAGES, IMPORT_RECON_ROUTE, ImportReconciliationPage,
     ImportReconciliationPort, ImportStreamRecord, ImportTransition, TotalPair,
     evaluate_import_readiness,
 };
-use ledger::domain::month_close::readiness::shifts::{
+use aifina_ledger::domain::month_close::readiness::shifts::{
     DEFAULT_MAX_SHIFT_PAGES, DeliveredShiftRecord, ExpectedShiftPoint, SHIFT_HANDOVER_ROUTE,
     ShiftHandoverPage, ShiftHandoverPort, ShiftPointKey, ShiftTransition, evaluate_shift_readiness,
 };
-use ledger::domain::month_close::readiness::{
+use aifina_ledger::domain::month_close::readiness::{
     ProviderState, ReadinessAction, ReadinessPermissions, evaluate_readiness,
 };
 

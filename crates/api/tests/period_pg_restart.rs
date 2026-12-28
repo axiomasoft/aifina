@@ -3,11 +3,11 @@
 use pg_session::client as seat_client;
 #[path = "support/pg_session.rs"]
 mod pg_session;
-use kernel::{DocumentId, TenantCtx};
+use aifina_core::{DocumentId, TenantCtx};
 use serde_json::{Value, json};
 use std::sync::OnceLock;
-use store_pg::{PgPool, TenantPrologueCtx, TenantTx, TenantTxPrologue};
-use testkit::{
+use aifina_store_pg::{PgPool, TenantPrologueCtx, TenantTx, TenantTxPrologue};
+use aifina_testkit::{
     TestPg19,
     document_scenario::Call,
     journal_scenario,
@@ -16,7 +16,7 @@ use testkit::{
 #[path = "support/authenticated_http.rs"]
 mod authenticated_http;
 use authenticated_http::{http_post_as, open_http_host};
-use store_pg::metadata_database as database;
+use aifina_store_pg::metadata_database as database;
 #[path = "support/journal_host.rs"]
 mod journal_host;
 use journal_host::*;

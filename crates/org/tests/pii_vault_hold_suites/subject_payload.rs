@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) async fn verify(
-    svc: &PiiVaultService<store_sqlite::pii_vault_sqlite::SqlitePiiVaultStore>,
+    svc: &PiiVaultService<aifina_store_sqlite::pii_vault_sqlite::SqlitePiiVaultStore>,
     org_id: &OrgId,
     today_iso: &str,
     now_secs: i64,
@@ -41,21 +41,21 @@ pub(super) async fn verify(
         );
     }
     assert!(
-        org::pii_vault::partition_person_pii_payload_bytes(Some(
+        aifina_org::pii_vault::partition_person_pii_payload_bytes(Some(
             br#"{"core":{"mobilePhone":"+79991112233"}}"#
         ))
         .is_err(),
         "Blocker 3: explicit core sub-object MUST reject non-allowlisted mobilePhone"
     );
     assert!(
-        org::pii_vault::partition_person_pii_payload_bytes(Some(
+        aifina_org::pii_vault::partition_person_pii_payload_bytes(Some(
             br#"{"core":{"fio":"Test","passport":{"contactPhone":"+79991112233"}}}"#
         ))
         .is_err(),
         "Blocker 3: explicit core sub-object MUST reject nested operational contact fields"
     );
     let (part_core, part_opt, part_bi) =
-        org::pii_vault::partition_person_pii_payload_bytes(Some(
+        aifina_org::pii_vault::partition_person_pii_payload_bytes(Some(
             r#"{"core":{"fio":"Иванов Иван"},"mobilePhone":"+79991112233","workEmail":"ivan@example.ru"}"#.as_bytes(),
         ))
         .map_err(|e| e.to_string())?;

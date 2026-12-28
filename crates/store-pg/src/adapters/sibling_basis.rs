@@ -11,7 +11,7 @@
 //!   the original revision for author comparison.
 //! - Updates/corrections require explicit F06 `expected_version` (`None` -> `422`, mismatch -> `409`).
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, Row};
 
@@ -100,7 +100,7 @@ pub struct ReserveBasisInput {
 
 /// Applies the generated Dual-DB PG 19 DDL for `sibling_draft_basis` (strictly additive).
 pub async fn ensure_schema(conn: &mut PgConnection) -> Result<(), ProblemDetails> {
-    let ddl = schema_gen::sibling_basis::basis_schema(true).map_err(internal_err)?;
+    let ddl = aifina_schema_gen::sibling_basis::basis_schema(true).map_err(internal_err)?;
     sqlx::raw_sql(sqlx::AssertSqlSafe(ddl))
         .execute(&mut *conn)
         .await

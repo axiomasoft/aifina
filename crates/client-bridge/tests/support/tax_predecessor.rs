@@ -1,11 +1,11 @@
 //! Frozen encrypted predecessor and checks shared by the tax upgrade suites.
 use super::{TestRes, with_encrypted_conn};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::ru_vat,
     rusqlite::{self, Connection, ffi},
     standalone_db_opener::SqliteLifecycleHost,
 };
-use testkit::{
+use aifina_testkit::{
     regcloud::*,
     vat_scenario::fixtures::{self, P41_ORG_ID as ORG},
 };

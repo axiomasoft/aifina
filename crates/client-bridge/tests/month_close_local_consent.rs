@@ -8,31 +8,31 @@
 
 use std::time::Instant;
 
-use client_bridge::{api::*, with_client_version, with_month_close_write_enabled};
-use kernel::{
+use aifina_client_bridge::{api::*, with_client_version, with_month_close_write_enabled};
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, CurrencyCode, OrgId, PrefixedUlid, SessionId, TenantCtx,
     TenantId, WireMoney, canonicalize_jcs_string, jcs_sha256_hex,
 };
-use ledger::adapters::month_close::MonthCloseQuery;
-use ledger::domain::coa::BookScope;
-use ledger::domain::month_close::consent::{
+use aifina_ledger::adapters::month_close::MonthCloseQuery;
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::month_close::consent::{
     BudgetSliceRef, CLOSE_CONSENT_SCHEMA_V2, CloseConfirmationV2,
 };
-use ledger::domain::month_close::precheck::PrecheckReport;
-use ledger::domain::month_close::readiness::{
+use aifina_ledger::domain::month_close::precheck::PrecheckReport;
+use aifina_ledger::domain::month_close::readiness::{
     MandatorySourcePorts, ReadinessAggregationInput, ReadinessPermissions, WarningAcknowledgement,
 };
 use serde_json::{Value, json};
-use store_sqlite::adapters::month_close::{
+use aifina_store_sqlite::adapters::month_close::{
     apply_month_close_history_migration, compute_close_financial_fingerprint_sqlite,
     compute_close_readiness_sqlite, query as query_mc,
 };
-use store_sqlite::rusqlite::params;
-use testkit::document_scenario::Call;
-use testkit::month_close_fixtures::{
+use aifina_store_sqlite::rusqlite::params;
+use aifina_testkit::document_scenario::Call;
+use aifina_testkit::month_close_fixtures::{
     close_elections_json, rub_json, seed_weekday_production_calendar_sql,
 };
-use testkit::month_close_scenario::seed_month_close_tax_pack_sql;
+use aifina_testkit::month_close_scenario::seed_month_close_tax_pack_sql;
 
 #[expect(unused_macros, reason = "Reuse shared encrypted local host bootstrap")]
 #[macro_use]

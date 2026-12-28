@@ -4,8 +4,8 @@ use super::super::helpers::{
 };
 use super::TreasurySqlHost;
 use crate::bdds_guard::{BddsBudgetGuard, LimitPolicy};
-use kernel::{BusinessDate, Money, PrefixedUlid, ProblemDetails, TenantCtx};
-use ports::SqlParam;
+use aifina_core::{BusinessDate, Money, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ports::SqlParam;
 use serde::Deserialize;
 use serde_json::json;
 

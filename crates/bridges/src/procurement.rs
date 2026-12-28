@@ -1,6 +1,6 @@
 //! Signed external procurement facts and their verified contract profile.
 use crate::sibling::{deal::invalid, uuid_v7};
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, PrefixedUlid, ProblemDetails, money::decimal_i64,
     scan_json_strict,
 };

@@ -8,19 +8,19 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use kernel::{
+use aifina_core::{
     CurrencyCode, IJSON_MAX_SAFE_INT, MAX_GL_MINOR, Money, MoneyAllocation, PlannedTargetDelta,
     RationalRate, RoundingMode, TargetBucket as CoreTargetBucket, apply_rational_rate,
     canonicalize_jcs_value, jcs_sha256_hex, scan_json_strict,
 };
 use serde_json::{Map, Value, json};
 
-/// Exact Hamilton largest-remainder allocation delegating to `kernel::MoneyAllocation`.
+/// Exact Hamilton largest-remainder allocation delegating to `aifina_core::MoneyAllocation`.
 fn allocate_indexed(total: Money, weights: &[i64]) -> Result<Vec<Money>, String> {
     MoneyAllocation::allocate_indexed(total, weights).map_err(|e| e.to_string())
 }
 
-/// Keyed Hamilton largest-remainder allocation delegating to `kernel::MoneyAllocation`.
+/// Keyed Hamilton largest-remainder allocation delegating to `aifina_core::MoneyAllocation`.
 fn allocate_keyed(
     total: Money,
     buckets: &[(&str, i128)],
@@ -35,7 +35,7 @@ struct TargetBucket<'a> {
     weight: i128,
 }
 
-/// Delegates `CumulativeTargetPoster.planAggregate` to `kernel::MoneyAllocation`.
+/// Delegates `CumulativeTargetPoster.planAggregate` to `aifina_core::MoneyAllocation`.
 fn plan_cumulative_aggregate(
     aggregate_target: Money,
     buckets: &[TargetBucket<'_>],

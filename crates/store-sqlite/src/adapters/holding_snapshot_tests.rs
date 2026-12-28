@@ -2,16 +2,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use analytics::{
+use aifina_analytics::{
     consolidation_snapshot::{EmptyKind, ExcludedEntity, ExclusionReason, IncompleteReason},
     drilldown::uri_codec::{DrilldownScope, DrilldownToken},
     planner::query_cost_guard::QueryCostGuard,
 };
-use kernel::{AccountId, ActorId, BusinessDate, CurrencyCode, DateRange, OrgId, PrefixedUlid};
-use ledger::domain::coa::BookScope;
-use ports::cqrs::QueryRequest;
+use aifina_core::{AccountId, ActorId, BusinessDate, CurrencyCode, DateRange, OrgId, PrefixedUlid};
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ports::cqrs::QueryRequest;
 use rusqlite::{Connection, params};
-use schema_gen::{DualDbDdlCompiler, baseline_table_specs};
+use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs};
 use serde_json::json;
 
 use super::{

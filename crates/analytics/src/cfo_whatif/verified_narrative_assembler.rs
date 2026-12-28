@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::drilldown::uri_codec::{DrilldownScope, DrilldownToken};
-use kernel::{ProblemDetails, WireMoney};
+use aifina_core::{ProblemDetails, WireMoney};
 
 /// A computed value that can be referenced by narrative text.
 pub struct NumberSlot {

@@ -6,44 +6,44 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use api::idempotency::{
+use aifina_api::idempotency::{
     IdempotencyCoordinator, ReplayProbeResult, RequestTupleFingerprint, StoredReceiptOutcome,
     compute_request_fingerprint, validate_idempotency_key,
 };
-use api::middleware::KillSwitchSnapshot;
+use aifina_api::middleware::KillSwitchSnapshot;
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::{
+use aifina_core::{
     ActorId, BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid, SessionId,
     canonicalize_jcs_bytes,
 };
-use partners::PartnerError;
-use partners::conveyor::ConveyorRole;
-use partners::epoch_cache::PartnerStaffEpochCache;
-use partners::staff_epoch_revoker::{
+use aifina_partners::PartnerError;
+use aifina_partners::conveyor::ConveyorRole;
+use aifina_partners::epoch_cache::PartnerStaffEpochCache;
+use aifina_partners::staff_epoch_revoker::{
     LivePartnerEpochs, PartnerEpochRepository, StaffEpochRevoker, StaffRevocationRecord,
     TrustedStaffRevision,
 };
-use ports::os_secret_store::{OsSecretError, OsSecretStorePort};
-use ports::{BankStatementEntryStatus, BoxFuture, HumanActorProof, RawBankStatementEntry};
-use schema_gen::{DualDbDdlCompiler, baseline_table_specs};
+use aifina_ports::os_secret_store::{OsSecretError, OsSecretStorePort};
+use aifina_ports::{BankStatementEntryStatus, BoxFuture, HumanActorProof, RawBankStatementEntry};
+use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs};
 use serde::Serialize;
 use serde_json::json;
-use store_pg::authority::runtime_lineage::external_effect_idempotency_key;
-use store_sqlite::SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL;
-use store_sqlite::authority_keychain::{
+use aifina_store_pg::authority::runtime_lineage::external_effect_idempotency_key;
+use aifina_store_sqlite::SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL;
+use aifina_store_sqlite::authority_keychain::{
     SqliteSignedReconciliationClearance, claim_disaster_recovery_writer_sqlite,
     desktop_external_effect_idempotency_key,
 };
-use store_sqlite::local_authority_anchor::{
+use aifina_store_sqlite::local_authority_anchor::{
     AuthoritySealPayload, InstanceWriteMode, LocalAuthorityAnchor, LocalDbAuthorityState,
 };
-use store_sqlite::migration_cdc::seed_sqlite_org_authority_and_epoch;
-use store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
-use store_sqlite::storage_safety_gate::{
+use aifina_store_sqlite::migration_cdc::seed_sqlite_org_authority_and_epoch;
+use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
+use aifina_store_sqlite::storage_safety_gate::{
     LINUX_NFS_SUPER_MAGIC, LINUX_SMB2_MAGIC_NUMBER, StorageSafetyGate, blocked_linux_fs_magic_name,
     check_userspace_cloud_sync, detect_blocked_mountinfo_fs,
 };
-use treasury::dedup::{StatementDedupEngine, StatementScope};
+use aifina_treasury::dedup::{StatementDedupEngine, StatementScope};
 use zeroize::Zeroizing;
 
 use super::{BoxErr, elapsed_ms, wrap};

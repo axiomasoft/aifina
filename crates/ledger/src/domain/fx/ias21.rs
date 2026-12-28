@@ -7,7 +7,7 @@
 //!    translation differences accumulate in **per-entity CTA** (`EntityCtaLedger`) for rollforward
 //!    and full reclassification to P&L on subsidiary disposal.
 
-use kernel::{
+use aifina_core::{
     CurrencyCode, CurrencyScale, FxRate, Money, OrgId, ProblemDetails, RoundingPolicy,
     convert_fx_i128,
 };
@@ -241,7 +241,7 @@ impl EntityCtaLedger {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel::RoundingMode;
+    use aifina_core::RoundingMode;
 
     #[test]
     fn executes_two_step_ias21_remeasurement_translation_and_entity_cta_disposal()

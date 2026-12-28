@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) struct VerifyMovedPlacementContext<'a> {
-    pub(super) state: &'a api::ApiState,
+    pub(super) state: &'a aifina_api::ApiState,
     pub(super) su: &'a sqlx::PgPool,
     pub(super) cp_pool: &'a sqlx::PgPool,
     pub(super) org: &'a OrgId,

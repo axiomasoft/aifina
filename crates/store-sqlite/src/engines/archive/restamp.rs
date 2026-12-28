@@ -1,9 +1,9 @@
 //! Versioned detached evidence and tenant-scoped outbox consumption.
 use super::*;
-use crypto_gost::{SkziCryptoProvider, SkziIdentity, latest_tsa_window};
-use crypto_gost::{inspect_cms_der, streebog_256};
-use docs::archive::worm_custody_service::restamp_archive;
-use ports::CmsSignature;
+use aifina_crypto_gost::{SkziCryptoProvider, SkziIdentity, latest_tsa_window};
+use aifina_crypto_gost::{inspect_cms_der, streebog_256};
+use aifina_docs::archive::worm_custody_service::restamp_archive;
+use aifina_ports::CmsSignature;
 
 /// Drain due archive work through the command bus.
 pub const DRAIN: &str = "docs.archive.restamp_due";

@@ -4,14 +4,14 @@
 use std::sync::Arc;
 
 use hyper::{Method, StatusCode};
-use kernel::{ActorId, OrgId, TenantId};
+use aifina_core::{ActorId, OrgId, TenantId};
 use serde_json::json;
-use store_pg::{
+use aifina_store_pg::{
     CAS_CHUNK_BYTES, DeltaPage, OfflineOutboxPushItem, OfflineSyncOperation, PlacementRouter,
     PoolProfile, PullCursor, SyncChangelogDraft, TenantPrologueCtx, TenantTx, TenantTxPrologue,
     commit_tenant_tx_with_sync_seq, pull_tenant_deltas, push_outbox_t14_idempotent,
 };
-use store_sqlite::migration_cdc::{
+use aifina_store_sqlite::migration_cdc::{
     OfflineSyncOperation as SqOp, archive_sync_conflict, assert_sqlite_sync_operation_allowed,
 };
 

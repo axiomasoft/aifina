@@ -6,7 +6,7 @@
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::{canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_core::{canonicalize_jcs_string, jcs_sha256_hex};
 use serde_json::{Value, json};
 
 /// Alternating signatures and canonical fact bodies from the subledger sample.

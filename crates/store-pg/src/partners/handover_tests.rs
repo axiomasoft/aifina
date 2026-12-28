@@ -1,7 +1,7 @@
 //! Unit tests for Control Plane client handover binding, SQLSTATE mapping, and DDL guards.
 
-use partners::PartnerError;
-use partners::client_handover::DurableHandoverRecord;
+use aifina_partners::PartnerError;
+use aifina_partners::client_handover::DurableHandoverRecord;
 
 use super::{
     HANDOVER_INTENT_BINDING, HandoverIntentBinding, handover_target_matches,

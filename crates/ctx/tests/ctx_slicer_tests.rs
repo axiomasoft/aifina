@@ -4,12 +4,12 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use ctx::indexer::{
+use aifina_ctx::indexer::{
     AST_FACTS_REL_PATH, build_ast_facts, load_ast_facts, locate_query, slice_module,
     verify_freshness, write_ast_facts_atomic,
 };
-use ctx::{MAX_LOCATE_BYTES, MAX_SLICE_BYTES};
-use kernel::{PrefixedUlid, canonicalize_jcs_string};
+use aifina_ctx::{MAX_LOCATE_BYTES, MAX_SLICE_BYTES};
+use aifina_core::{PrefixedUlid, canonicalize_jcs_string};
 
 fn repo_root() -> Result<PathBuf, String> {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -64,7 +64,7 @@ fn workspace_lookup_tracks_target_dependencies_sdk_exports_and_vue_components()
     std::fs::write(root.join("apps/aifina-web/src/Shell.vue"), "<script />")?;
     assert!(matches!(
         verify_freshness(&root),
-        Err(ctx::CtxError::Stale(_))
+        Err(aifina_ctx::CtxError::Stale(_))
     ));
     std::fs::remove_dir_all(root)?;
     Ok(())
@@ -121,7 +121,7 @@ fn sql_tables_prefer_shipped_declarations_and_track_each_source()
         let path = tmp.join(rel);
         std::fs::write(&path, format!("{sql}\n-- source changed\n"))?;
         assert!(
-            matches!(verify_freshness(&tmp), Err(ctx::CtxError::Stale(_))),
+            matches!(verify_freshness(&tmp), Err(aifina_ctx::CtxError::Stale(_))),
             "{rel}"
         );
         std::fs::write(path, sql)?;

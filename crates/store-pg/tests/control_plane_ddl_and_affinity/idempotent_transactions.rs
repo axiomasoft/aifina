@@ -47,7 +47,7 @@ async fn sqlx_4423_cancel_race_and_t14_idempotency() -> Result<(), String> {
 
     let idem_cancel = "idem-pg19-cancel-before-commit-01";
     let fp_cancel = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let mut tx1 = store_pg::begin_write_tx(&pool_tx, &prologue)
+    let mut tx1 = aifina_store_pg::begin_write_tx(&pool_tx, &prologue)
         .await
         .map_err(|e| e.to_string())?;
     let claim = claim_idempotency_lease_pg19(
@@ -167,7 +167,7 @@ async fn sqlx_4423_cancel_race_and_t14_idempotency() -> Result<(), String> {
 
     // Simulated response loss after commit + concurrent retries with same fingerprint
     let r_a = {
-        let mut tx = store_pg::begin_write_tx(&pool_tx, &prologue)
+        let mut tx = aifina_store_pg::begin_write_tx(&pool_tx, &prologue)
             .await
             .map_err(|e| e.to_string())?;
         let res = claim_idempotency_lease_pg19(
@@ -197,7 +197,7 @@ async fn sqlx_4423_cancel_race_and_t14_idempotency() -> Result<(), String> {
     }
 
     // Mutated payload fingerprint -> 422 axioma.idempotency.fingerprint_mismatch
-    let mut tx_bad = store_pg::begin_write_tx(&pool_tx, &prologue)
+    let mut tx_bad = aifina_store_pg::begin_write_tx(&pool_tx, &prologue)
         .await
         .map_err(|e| e.to_string())?;
     let mismatch = claim_cmd_receipt_pg19(
@@ -255,7 +255,7 @@ async fn sqlx_4423_cancel_race_and_t14_idempotency() -> Result<(), String> {
         let ctx_w = ctx.clone();
         let jcs_w = race_expected_jcs.clone();
         race_futs.push(tokio::spawn(async move {
-            let mut tx1_w = store_pg::begin_write_tx(&pool_w, &prol_w)
+            let mut tx1_w = aifina_store_pg::begin_write_tx(&pool_w, &prol_w)
                 .await
                 .map_err(|e| e.to_string())?;
             let outcome = claim_idempotency_lease_pg19(
@@ -335,7 +335,7 @@ async fn sqlx_4423_cancel_race_and_t14_idempotency() -> Result<(), String> {
     );
 
     // Retry returns byte-for-byte stored JCS and DB holds strictly 1 race effect & 1 event
-    let mut tx_replay = store_pg::begin_write_tx(&pool_tx, &prologue)
+    let mut tx_replay = aifina_store_pg::begin_write_tx(&pool_tx, &prologue)
         .await
         .map_err(|e| e.to_string())?;
     let race_replay = claim_idempotency_lease_pg19(
@@ -413,7 +413,7 @@ async fn unit_of_work_outbox_write_is_rejected_after_its_authz_deadline() -> Res
         TenantPrologueCtx::from_tenant_ctx(&ctx, 1, "*", true, false).map_err(|e| e.to_string())?;
 
     // A deadline in the past is inherited from the caller's scope, like for `TenantTx`.
-    let uow = store_pg::with_authz_valid_until_ms(
+    let uow = aifina_store_pg::with_authz_valid_until_ms(
         Some(1),
         PgCommandUnitOfWork::begin_write(&pool, &prologue),
     )

@@ -1,9 +1,9 @@
 use super::LocalCommand;
-use kernel::{JournalEntryId, ProblemDetails};
+use aifina_core::{JournalEntryId, ProblemDetails};
 use serde::Deserialize;
 use serde_json::Value;
-use store_sqlite::engines::bfo;
-use store_sqlite::{
+use aifina_store_sqlite::engines::bfo;
+use aifina_store_sqlite::{
     adapters::{archive, journal, month_close, periods, ru_regimes, ru_vat, settlement, tax},
     local_vault_cas_adapter::LocalVaultCasAdapter,
     rusqlite::Connection,
@@ -78,7 +78,7 @@ impl LocalCommand<'_> {
         let key = cmd.command_key.as_str();
         let idem = &cmd.idempotency_key;
         if tax::command_ability(key).is_some() {
-            let body = if key == store_sqlite::engines::ocr::INTAKE {
+            let body = if key == aifina_store_sqlite::engines::ocr::INTAKE {
                 dispatch_payload
             } else {
                 payload
@@ -87,7 +87,7 @@ impl LocalCommand<'_> {
                 tax::command(conn, ctx, key, body, idem, now_ms)
             })?;
             let id = crate::core::bfo::aggregate_id(&result)?;
-            if key == store_sqlite::engines::archive::SEAL {
+            if key == aifina_store_sqlite::engines::archive::SEAL {
                 archive::retain_files(conn, cas, &ctx.org_id, &id)?;
             }
             return Ok(Some((id, result)));
@@ -155,17 +155,17 @@ impl LocalCommand<'_> {
         payload: &Value,
         license_epoch: Option<i64>,
     ) -> Result<(String, String), ProblemDetails> {
-        use ledger::adapters::month_close::MonthCloseQuery;
-        use ledger::application::month_close_admission::CloseIntakeGate;
-        use ledger::domain::month_close::consent::{
+        use aifina_ledger::adapters::month_close::MonthCloseQuery;
+        use aifina_ledger::application::month_close_admission::CloseIntakeGate;
+        use aifina_ledger::domain::month_close::consent::{
             CloseConfirmationV2, reject_incompatible_write_version,
         };
-        use ledger::domain::month_close::period_end_date;
-        use ledger::domain::month_close::precheck::PrecheckReport;
-        use ledger::domain::month_close::readiness::{
+        use aifina_ledger::domain::month_close::period_end_date;
+        use aifina_ledger::domain::month_close::precheck::PrecheckReport;
+        use aifina_ledger::domain::month_close::readiness::{
             MandatorySourcePorts, ReadinessAggregationInput, ReadinessPermissions,
         };
-        use store_sqlite::rusqlite::{OptionalExtension, params};
+        use aifina_store_sqlite::rusqlite::{OptionalExtension, params};
 
         let schema_ver = payload
             .get("schemaVersion")

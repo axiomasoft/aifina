@@ -1,6 +1,6 @@
 //! Wire deserialization enforces the same invariants as the validating constructors.
 
-use kernel::{DateRange, RationalRate};
+use aifina_core::{DateRange, RationalRate};
 
 #[test]
 fn rational_rate_rejects_non_positive_denominator_on_wire() {

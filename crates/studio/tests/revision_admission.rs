@@ -4,10 +4,10 @@
 mod bundle;
 use bundle::*;
 use ed25519_dalek::SigningKey;
-use kernel::{ProblemDetails, canonicalize_jcs_bytes};
+use aifina_core::{ProblemDetails, canonicalize_jcs_bytes};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use studio::{
+use aifina_studio::{
     adapters::yaml_loader,
     application::{
         bundle_service::AxiomaIrBundle as Bundle,

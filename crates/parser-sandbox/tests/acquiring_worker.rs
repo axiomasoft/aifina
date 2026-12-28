@@ -2,8 +2,8 @@
 #![forbid(unsafe_code)]
 #[path = "../../xml-xsd/tests/support/register.rs"]
 mod register;
-use parser_sandbox::{MAX_IPC_FRAME_BYTES, SandboxedParserHost, resolve_parser_worker_binary};
-use ports::tabular::{
+use aifina_parser_sandbox::{MAX_IPC_FRAME_BYTES, SandboxedParserHost, resolve_parser_worker_binary};
+use aifina_ports::tabular::{
     AcquiringFormat::{self, *},
     AcquiringRegistryParserPort,
 };

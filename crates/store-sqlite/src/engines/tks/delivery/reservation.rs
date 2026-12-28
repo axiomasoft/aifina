@@ -1,7 +1,7 @@
 //! Execute the committed reservation outside the writer. Only a winning claim can send.
 use super::{Claim, DeliveryStore, Operators, Transition};
-use kernel::{ProblemDetails, TaxId, TenantCtx};
-use ports::{EgressPort, EgressRequest, EgressResponse};
+use aifina_core::{ProblemDetails, TaxId, TenantCtx};
+use aifina_ports::{EgressPort, EgressRequest, EgressResponse};
 
 pub(super) async fn dispatch(
     store: &impl DeliveryStore,

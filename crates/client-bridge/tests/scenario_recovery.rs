@@ -16,13 +16,13 @@ mod evidence;
 #[path = "support/journal_host.rs"]
 mod journal_host;
 use bank::*;
-use client_bridge::api::*;
+use aifina_client_bridge::api::*;
 use evidence::*;
 use journal_host::envelope;
-use kernel::{OrgId, TenantCtx};
+use aifina_core::{OrgId, TenantCtx};
 use std::time::Duration;
-use store_sqlite::{adapters::scenario, rusqlite::params_from_iter};
-use testkit::{
+use aifina_store_sqlite::{adapters::scenario, rusqlite::params_from_iter};
+use aifina_testkit::{
     document_scenario::Call, journal_fixture::cash_and_receivable_accounts, period_scenario,
 };
 

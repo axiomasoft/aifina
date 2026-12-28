@@ -2,13 +2,13 @@
 mod codec;
 use super::{McpServices, catalog::ToolDefinition, claim_check::ClaimCheckUri};
 use codec::{Codec, State};
-use docs::adapters::hitl::{Action, Source, TOOL, denied, invalid};
+use aifina_docs::adapters::hitl::{Action, Source, TOOL, denied, invalid};
 use ed25519_dalek::{Signature, VerifyingKey};
-use kernel::{
+use aifina_core::{
     PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_bytes, canonicalize_jcs_string,
     jcs_sha256_hex,
 };
-use ports::{HitlDecision, HumanActorProof, Proposal, StructuredDiffPreview};
+use aifina_ports::{HitlDecision, HumanActorProof, Proposal, StructuredDiffPreview};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -44,7 +44,7 @@ async fn source(host: &McpServices<'_>, ctx: &TenantCtx, args: &Value) -> Result
     if bytes.len() > 262144 || hex::encode(Sha256::digest(&bytes)) != uri.sha256_hex() {
         return Err(denied());
     }
-    kernel::scan_json_strict(&bytes).map_err(invalid)?;
+    aifina_core::scan_json_strict(&bytes).map_err(invalid)?;
     let signed: Signed = serde_json::from_slice(&bytes).map_err(invalid)?;
     let mut vk = [0; 32];
     hex::decode_to_slice(
@@ -139,7 +139,7 @@ pub(super) async fn invoke(
                 .map_err(invalid)?,
             revision: 1,
             preview: StructuredDiffPreview {
-                before: kernel::Money::zero(source.gross.currency),
+                before: aifina_core::Money::zero(source.gross.currency),
                 after: source.gross,
                 rate: Some(source.rate),
                 rounding_mode: source.rounding,
@@ -188,10 +188,10 @@ pub(super) async fn invoke(
     };
     let challenge = action.challenge(&choice)?;
     let pending =
-        authz::xpia::FrozenPlanBounds::freeze(action.proposal.clone())?.decision(&choice)?;
+        aifina_authz::xpia::FrozenPlanBounds::freeze(action.proposal.clone())?.decision(&choice)?;
     let key=if let Some(op)=input.action{
         let Some(token)=input.proof_token else {
-            if ctx.actor_kind!=kernel::ActorKind::Human || ctx.actor_id==action.proposal.initiator_actor_id || now>=state.expires/1000{return Err(denied())}
+            if ctx.actor_kind!=aifina_core::ActorKind::Human || ctx.actor_id==action.proposal.initiator_actor_id || now>=state.expires/1000{return Err(denied())}
             return Ok(json!({"resultType":"input_required","requestState":sealed,"proposal":pending.plan().proposal(),"journal":journal,"challenge":challenge}))
         };
         let evidence=host.authz.with_lock(|s|s.trusted_mfa.get(&token).cloned().ok_or_else(denied))?;

@@ -13,7 +13,7 @@ pub mod vat_registration;
 
 pub use fiscal_calendar::{AccountingPeriod, AccountingPeriodKind, FiscalCalendar};
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 
 fn invalid(detail: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code("aifina.ledger.invalid_period_route", detail.to_string())

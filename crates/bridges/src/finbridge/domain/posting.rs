@@ -1,9 +1,9 @@
 //! Accounting inputs pinned by the tenant transaction and effects for a future posting.
 use std::collections::BTreeMap;
 
-use kernel::{BusinessDate, CurrencyCode, DateRange, DocumentId, Money, OrgId, PartyId, TenantId};
-use ledger::domain::settlement::PeriodLockState;
-use tax::domain::entry_kind::EntryKind;
+use aifina_core::{BusinessDate, CurrencyCode, DateRange, DocumentId, Money, OrgId, PartyId, TenantId};
+use aifina_ledger::domain::settlement::PeriodLockState;
+use aifina_tax::domain::entry_kind::EntryKind;
 use thiserror::Error;
 
 use super::{FactError, FactType, SettledAdvance};
@@ -21,7 +21,7 @@ pub struct AccountingScope {
 #[derive(Debug, Clone)]
 pub struct VatRule {
     /// Historical rule version, signed package and snapshot digests, rational rate and rounding.
-    pub pinned: ledger::domain::periods::statutory_policy::PinnedTaxRate,
+    pub pinned: aifina_ledger::domain::periods::statutory_policy::PinnedTaxRate,
     /// Donor hint codes corresponding to this rule (including historical aliases).
     pub hint_codes: Vec<String>,
 }
@@ -99,7 +99,7 @@ pub struct PostingDimensions {
     /// Buyer after temporal alias resolution.
     pub buyer: PartyId,
     /// Mapped contract, if present on the fact.
-    pub contract: Option<kernel::PrefixedUlid>,
+    pub contract: Option<aifina_core::PrefixedUlid>,
     /// Mapped legal document, if present on the fact.
     pub legal_document: Option<DocumentId>,
 }
@@ -271,13 +271,13 @@ pub enum ProjectionError {
     Wire(#[from] FactError),
     /// Invalid amount or mixed currencies.
     #[error(transparent)]
-    Money(#[from] kernel::MoneyError),
+    Money(#[from] aifina_core::MoneyError),
     /// Calendar allocation failed.
     #[error(transparent)]
-    Allocation(#[from] kernel::AllocationError),
+    Allocation(#[from] aifina_core::AllocationError),
     /// Failure reading the scoped snapshot or allocating a ledger slice.
     #[error(transparent)]
-    Ledger(Box<kernel::ProblemDetails>),
+    Ledger(Box<aifina_core::ProblemDetails>),
     /// Invalid or incomplete accounting snapshot.
     #[error("invalid FinBridge accounting state: {0}")]
     State(&'static str),
@@ -285,8 +285,8 @@ pub enum ProjectionError {
     #[error("FinBridge accounting scope mismatch")]
     Scope,
 }
-impl From<kernel::ProblemDetails> for ProjectionError {
-    fn from(value: kernel::ProblemDetails) -> Self {
+impl From<aifina_core::ProblemDetails> for ProjectionError {
+    fn from(value: aifina_core::ProblemDetails) -> Self {
         Self::Ledger(Box::new(value))
     }
 }

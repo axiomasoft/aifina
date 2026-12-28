@@ -1,9 +1,9 @@
 //! Agent transfer supplement to the production 5.03 seller title.
 use super::*;
 use crate::engines::{primary_print, trade_traceability::identity};
-use kernel::{PrefixedUlid, TenantCtx};
+use aifina_core::{PrefixedUlid, TenantCtx};
 use std::collections::BTreeSet;
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 
 fn digits(s: &str, len: usize) -> bool {
     s.len() == len && s.bytes().all(|b| b.is_ascii_digit())
@@ -19,7 +19,7 @@ pub(crate) fn is_rnpt(code: &str) -> bool {
 fn qty_11(raw: i128) -> String {
     let n = raw.unsigned_abs();
     let sign = if raw < 0 { "-" } else { "" };
-    let scale = kernel::QtyScaled11::SCALE.unsigned_abs();
+    let scale = aifina_core::QtyScaled11::SCALE.unsigned_abs();
     let s = format!("{sign}{}.{:011}", n / scale, n % scale);
     s.trim_end_matches('0').trim_end_matches('.').into()
 }
@@ -27,7 +27,7 @@ fn qty_11(raw: i128) -> String {
 impl Xml {
     pub(super) fn marks(
         &mut self,
-        line: &docs::model::DocPrimaryLine,
+        line: &aifina_docs::model::DocPrimaryLine,
     ) -> Result<(), ProblemDetails> {
         self.element("ДопСведТов", &[], false)?;
         self.element("НомСредИдентТов", &[], false)?;
@@ -43,7 +43,7 @@ impl Xml {
     }
     pub(super) fn rnpt_traces(
         &mut self,
-        line: &docs::model::DocPrimaryLine,
+        line: &aifina_docs::model::DocPrimaryLine,
     ) -> Result<(), ProblemDetails> {
         let mut codes = line.traces.iter().filter(|t| is_rnpt(&t.code));
         let Some(trace) = codes.next() else {
@@ -74,7 +74,7 @@ pub async fn agent_title(
     units: &BTreeSet<String>,
     now: i64,
 ) -> Result<Option<SourceXml>, ProblemDetails> {
-    let page = primary_print::query(db, ctx, docs::storage::PRINT, Some(doc_id), now).await?;
+    let page = primary_print::query(db, ctx, aifina_docs::storage::PRINT, Some(doc_id), now).await?;
     let doc: PrimaryDocument =
         serde_json::from_value(page.data["document"].clone()).map_err(invalid)?;
     let title: SellerTitle =
@@ -90,7 +90,7 @@ pub async fn agent_title(
             .map(|t| identity(&t.code))
             .collect::<Result<BTreeSet<_>, _>>()?;
         if marks.len() != line.traces.len()
-            || marks.len() as i128 * kernel::QtyScaled11::SCALE != line.qty_scaled_11.raw()
+            || marks.len() as i128 * aifina_core::QtyScaled11::SCALE != line.qty_scaled_11.raw()
             || !confirmed.is_disjoint(&marks)
         {
             return Err(invalid("agent title unit count or identity mismatch"));

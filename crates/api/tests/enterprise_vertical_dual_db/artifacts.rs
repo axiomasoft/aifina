@@ -1,7 +1,7 @@
 use super::*;
-use docs::posting_sandbox::{PostingEvent, PostingSandbox};
-use kernel::{CurrencyCode, DocumentId, ExtensionId, OrgId, WireMoney, canonicalize_jcs_bytes};
-use render::{
+use aifina_docs::posting_sandbox::{PostingEvent, PostingSandbox};
+use aifina_core::{CurrencyCode, DocumentId, ExtensionId, OrgId, WireMoney, canonicalize_jcs_bytes};
+use aifina_render::{
     pdfa_compiler::*,
     signature_guard::{DocKind, StampMode},
 };
@@ -73,7 +73,7 @@ fn linked_invoice_component() -> Test {
         total: WireMoney::new(9_007_199_254_740_993, CurrencyCode::parse("USD")?),
         kill_state: Arc::new(AtomicU8::new(0)),
     };
-    let snapshot = kernel::canonicalize_jcs_string(
+    let snapshot = aifina_core::canonicalize_jcs_string(
         &json!({"links":{"ent_project":{"targetId":PROJECT,"ext":{}}}}),
     )?;
     let hook = PostingSandbox::prepare_checked(&host, &component, snapshot)?;

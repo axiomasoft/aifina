@@ -4,7 +4,7 @@ use crate::{
     PG19_SDK_BASELINE_TABLES_RLS_SQL, TenantPrologueCtx, TenantTx, TenantTxPrologue,
     apply_control_plane_migrations, apply_data_plane_p23_migrations,
 };
-use kernel::{PrefixedUlid, TenantCtx};
+use aifina_core::{PrefixedUlid, TenantCtx};
 use sqlx::{PgPool, postgres::PgConnectOptions};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;

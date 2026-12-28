@@ -1,7 +1,7 @@
 //! Exercise the real scoped transaction under an explicit database role.
-use kernel::TenantCtx;
+use aifina_core::TenantCtx;
 use sqlx::{AssertSqlSafe, PgPool};
-use store_pg::{TenantPrologueCtx, TenantTx, TenantTxPrologue};
+use aifina_store_pg::{TenantPrologueCtx, TenantTx, TenantTxPrologue};
 
 pub(super) async fn role_tx<'a>(
     pool: &'a PgPool,

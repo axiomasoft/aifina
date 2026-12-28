@@ -3,7 +3,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::model::AssetError;
-use kernel::{CurrencyCode, Money, MoneyError, RoundingMode, canonicalize_jcs_string, div_rounded};
+use aifina_core::{CurrencyCode, Money, MoneyError, RoundingMode, canonicalize_jcs_string, div_rounded};
 use serde::Serialize;
 
 const UNIT: i128 = 100_000;

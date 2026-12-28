@@ -1,15 +1,15 @@
 //! Drive the archive policy and durable vault port from a committed outbox record.
-use docs::archive::{
+use aifina_docs::archive::{
     retention_policy::RetentionRule,
     worm_custody_service::{CustodyMutation, guard_mutation},
 };
-use kernel::{ActorId, ActorKind, BusinessDate, OrgId, SessionId, scan_json_strict};
-use org::pii_vault::{
+use aifina_core::{ActorId, ActorKind, BusinessDate, OrgId, SessionId, scan_json_strict};
+use aifina_org::pii_vault::{
     HoldBasis, PiiVaultAuthzContext, PiiVaultError, PiiVaultStore, RetentionBasis,
     RetentionHoldRecord, SubjectCategory, SubjectRecord, VaultStatus,
 };
-use ports::HumanActorProof;
-use testkit::asset_history_scenario::{Res, register::ASSET};
+use aifina_ports::HumanActorProof;
+use aifina_testkit::asset_history_scenario::{Res, register::ASSET};
 
 fn ids(org: &OrgId) -> (String, String) {
     (

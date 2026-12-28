@@ -1,13 +1,13 @@
 //! Deterministic sequences of prospective changes and independent book totals.
 #![forbid(unsafe_code)]
-use assets::{
+use aifina_assets::{
     capex_and_commissioning::{CipCostItem, CommissionPolicy, commission_asset},
     commands::{EffectiveChange, ReviseAsset, TaxDestination, Valuation},
     depreciation_engine::{Production, allocate_nonlinear_pool, depreciate},
     model::*,
     temporal_revision::{RevisionSplit, dispose_asset, modernize, supersede},
 };
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, MAX_GL_MINOR, Money, MoneyError, OrgId, PrefixedUlid, QtyScaled11,
     RationalRate, domain::temporal::ValidInterval,
 };

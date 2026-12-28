@@ -4,7 +4,7 @@ use axum::body::Body;
 use http_body_util::BodyExt;
 use hyper::{Request, Response, body::Incoming, server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
-use kernel::{ExtensionId, OrgId, TenantCtx, canonicalize_jcs_bytes, canonicalize_jcs_string};
+use aifina_core::{ExtensionId, OrgId, TenantCtx, canonicalize_jcs_bytes, canonicalize_jcs_string};
 use serde_json::json;
 use std::{
     sync::{
@@ -13,7 +13,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use store_sqlite::adapters::metadata::pre_enrich::{prepare, scoped, test_fact, with_test_app};
+use aifina_store_sqlite::adapters::metadata::pre_enrich::{prepare, scoped, test_fact, with_test_app};
 use tokio::sync::Barrier;
 use tokio_rustls::{
     TlsAcceptor,
@@ -141,7 +141,7 @@ impl Gateway {
             ),
             record(
                 &TenantCtx {
-                    tenant_id: kernel::TenantId::generate(),
+                    tenant_id: aifina_core::TenantId::generate(),
                     ..c.clone()
                 },
                 4,

@@ -1,14 +1,14 @@
 //! Native encrypted SQLite restart tests for period locks, PBU 22/Art. 54, UKD/ISF,
 //! delta costing, rollback receipt/outbox counts, and authorizer guards.
-use client_bridge::api::*;
-use kernel::canonicalize_jcs_string;
+use aifina_client_bridge::api::*;
+use aifina_core::canonicalize_jcs_string;
 use std::path::Path;
-use store_sqlite::{
+use aifina_store_sqlite::{
     rusqlite::{OptionalExtension, params},
     standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection},
     three_slot_keystore::ThreeSlotKeystoreFile,
 };
-use testkit::{
+use aifina_testkit::{
     document_scenario::Call,
     period_scenario::{self, exercise_statutory_and_adjustments, tax_pack_seed::seed_tax_pack_sql},
 };
@@ -21,7 +21,7 @@ const PASSWORD: &str = "StoreTesting#2026!";
 
 fn with_encrypted_conn<R>(
     store_dir: &Path,
-    f: impl FnOnce(&store_sqlite::rusqlite::Connection) -> Result<R, String>,
+    f: impl FnOnce(&aifina_store_sqlite::rusqlite::Connection) -> Result<R, String>,
 ) -> Result<R, String> {
     let ks = ThreeSlotKeystoreFile::read_from_file(&store_dir.join("standalone.aifina.keystore"))
         .map_err(|e| e.to_string())?;

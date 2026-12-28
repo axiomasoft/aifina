@@ -1,6 +1,6 @@
 //! Wire projections for the Sibling deal invoice slot.
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use kernel::{CommandReceiptId, CurrencyCode, DocumentId, OrgId, ProblemDetails, WireMoney};
+use aifina_core::{CommandReceiptId, CurrencyCode, DocumentId, OrgId, ProblemDetails, WireMoney};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;

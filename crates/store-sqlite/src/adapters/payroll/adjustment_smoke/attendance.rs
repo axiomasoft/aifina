@@ -7,8 +7,8 @@ use crate::{
     },
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
 };
-use kernel::{ActorKind, canonicalize_jcs_bytes};
-use ports::CommandEnvelope;
+use aifina_core::{ActorKind, canonicalize_jcs_bytes};
+use aifina_ports::CommandEnvelope;
 
 async fn import(host: &SqliteLifecycleHost, ctx: &TenantCtx, revision: i64) -> Result<(), Error> {
     let mut service = ctx.clone();

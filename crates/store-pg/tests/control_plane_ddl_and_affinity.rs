@@ -14,23 +14,23 @@ use std::str::FromStr;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, PrefixedUlid, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,
 };
-use ports::{CustodyHoldMode, FileCustodyPort, OutboxEvent, OutboxPort};
+use aifina_ports::{CustodyHoldMode, FileCustodyPort, OutboxEvent, OutboxPort};
 use proptest::prelude::*;
 use sea_query::{ColumnDef, Iden, PostgresQueryBuilder, Query, Table};
 use sea_query_sqlx::SqlxBinder;
 use serde_json::json;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{AssertSqlSafe, PgPool, Row};
-use store_pg::control_plane::{
+use aifina_store_pg::control_plane::{
     AffinityAllocator, EvacuationTrigger, OrgMetrics, Pg19PodMaintenanceCoordinator,
     PlacementAllocationRequest, PodCatalogEntry, PodStatus, PodTierKind, TenantAccountRecord,
     TenantPodRepo, TierPlan, allocate_and_persist_placement, apply_control_plane_migrations,
 };
-use store_pg::{
+use aifina_store_pg::{
     DATA_PLANE_IDEMPOTENCY_DDL_SQL, DATA_PLANE_P27_PARTNER_TX2_DDL_SQL, DataPlanePoolFactory,
     IdempotentClaimOutcome, OutboxCursor, PerOrgTokenBucket, PgCommandUnitOfWork, PgFileCustody,
     PgStoreError, PlacementFreezeState, PlacementRouter, PodRoute, PoolFactoryConfig, PoolProfile,
@@ -47,7 +47,7 @@ const PG19_BOOTSTRAP_SQL: &str = include_str!(
 );
 
 struct ControlPlaneDb {
-    _server: Option<testkit::TestPg19>,
+    _server: Option<aifina_testkit::TestPg19>,
     host: String,
     port: u16,
     db_name: String,
@@ -72,7 +72,7 @@ impl ControlPlaneDb {
         }
         let db_name = "aifina_store_test".to_owned();
         let super_pw = "aifina_test_pw".to_owned();
-        let server = testkit::TestPg19::start_with_settings(
+        let server = aifina_testkit::TestPg19::start_with_settings(
             "control-plane",
             &db_name,
             &super_pw,

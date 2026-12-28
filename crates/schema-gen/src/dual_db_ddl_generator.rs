@@ -1,7 +1,7 @@
-//! Single-Source Dual-DB DDL facade delegating compilation to [`axioma_schema_gen`] with
+//! Single-Source Dual-DB DDL facade delegating compilation to [`erp_sdk_schema_gen`] with
 //! AiFina-specific [`AifinaDdlHooks`].
 
-pub use axioma_schema_gen::dual_db_ddl_generator::{
+pub use erp_sdk_schema_gen::dual_db_ddl_generator::{
     ColumnSemantic, ColumnSpec, DdlCompilerHooks, DialectScope, IndexSpec, LogicalType,
     MutabilityPolicy, NamedConstraint, NoopDdlCompilerHooks, PgRoleNames, PiiColumnMeta, PiiTier,
     RlsConfig, SchemaGenError, SchemaNamespace, SyncClass, TableSpec, classify_table_namespace,
@@ -11,7 +11,7 @@ pub use axioma_schema_gen::dual_db_ddl_generator::{
 };
 
 /// AiFina-specific [`DdlCompilerHooks`] wiring accounting/tax/pack constraints, PG roles,
-/// and sealed ledger triggers onto the universal [`axioma_schema_gen::DualDbDdlCompiler`].
+/// and sealed ledger triggers onto the universal [`erp_sdk_schema_gen::DualDbDdlCompiler`].
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AifinaDdlHooks;
 
@@ -220,7 +220,7 @@ impl DdlCompilerHooks for AifinaDdlHooks {
     }
 }
 
-/// Thin AiFina facade around [`axioma_schema_gen::DualDbDdlCompiler`] with [`AifinaDdlHooks`].
+/// Thin AiFina facade around [`erp_sdk_schema_gen::DualDbDdlCompiler`] with [`AifinaDdlHooks`].
 pub struct DualDbDdlCompiler;
 
 const ENV_SENTINEL: &str = "ext_axioma_envelope_sentinel_tbl";
@@ -253,25 +253,25 @@ fn bridge_sql(
 impl DualDbDdlCompiler {
     /// Validates structural, namespace, `SyncClass`, PII Vault, and parity invariants.
     pub fn validate(t: &TableSpec) -> Result<(), SchemaGenError> {
-        use axioma_schema_gen::DualDbDdlCompiler as B;
+        use erp_sdk_schema_gen::DualDbDdlCompiler as B;
         bridge_sql(t, t.name, |s| B::validate(s).map(|()| String::new())).map(|_| ())
     }
 
     /// Column declaration used for PostgreSQL installation and additive upgrades.
     #[must_use]
     pub fn pg19_column(c: &ColumnSpec) -> String {
-        axioma_schema_gen::DualDbDdlCompiler::pg19_column(c)
+        erp_sdk_schema_gen::DualDbDdlCompiler::pg19_column(c)
     }
 
     /// Column declaration used for SQLite `STRICT` installation and additive upgrades.
     #[must_use]
     pub fn sqlite_strict_column(c: &ColumnSpec) -> String {
-        axioma_schema_gen::DualDbDdlCompiler::sqlite_strict_column(c)
+        erp_sdk_schema_gen::DualDbDdlCompiler::sqlite_strict_column(c)
     }
 
     /// Compiles a single [`TableSpec`] into PostgreSQL 19.0 DDL with AiFina hooks.
     pub fn compile_pg19(t: &TableSpec) -> Result<String, SchemaGenError> {
-        use axioma_schema_gen::DualDbDdlCompiler as B;
+        use erp_sdk_schema_gen::DualDbDdlCompiler as B;
         bridge_sql(t, t.name, |s| {
             B::compile_pg19_with_hooks(s, &AifinaDdlHooks)
         })
@@ -280,7 +280,7 @@ impl DualDbDdlCompiler {
     /// Compiles a single [`TableSpec`] into SQLite 3.54+ `STRICT` DDL with AiFina hooks.
     pub fn compile_sqlite_strict(t: &TableSpec) -> Result<String, SchemaGenError> {
         use crate::entity_envelope::AxiomaEntityEnvelope as E;
-        use axioma_schema_gen::DualDbDdlCompiler as B;
+        use erp_sdk_schema_gen::DualDbDdlCompiler as B;
         let env = E::validate_table(t).is_ok();
         let dst = if env {
             format!("_raw_{}", t.name)
@@ -296,7 +296,7 @@ impl DualDbDdlCompiler {
     }
 
     pub(crate) fn sqlite_table(t: &TableSpec) -> Result<String, SchemaGenError> {
-        use axioma_schema_gen::DualDbDdlCompiler as B;
+        use erp_sdk_schema_gen::DualDbDdlCompiler as B;
         bridge_sql(t, t.name, |s| {
             B::sqlite_table_with_hooks(s, &AifinaDdlHooks)
         })

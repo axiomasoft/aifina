@@ -1,6 +1,6 @@
 //! Typed zero-float input structures loaded transactionally for `MonthCloseDAG` (`Stage 0..11`).
 
-use kernel::{PrefixedUlid, RationalRate};
+use aifina_core::{PrefixedUlid, RationalRate};
 use serde::{Deserialize, Serialize};
 
 pub use super::inputs_tax::{

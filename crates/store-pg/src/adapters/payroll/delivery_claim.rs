@@ -1,9 +1,9 @@
 //! Short placement-fenced transactions around each statutory delivery transition.
 use crate::{PgStoreError, PlacementRouter, token_bucket::PerOrgTokenBucket};
-use kernel::{OrgId, PrefixedUlid, ProblemDetails, TenantCtx};
-pub use store_sqlite::adapters::payroll::delivery_claim::Admission;
-use store_sqlite::adapters::payroll::delivery_claim::claim_or_ack;
-use store_sqlite::engines::sedo::delivery::{Claim, DeliveryStore};
+use aifina_core::{OrgId, PrefixedUlid, ProblemDetails, TenantCtx};
+pub use aifina_store_sqlite::adapters::payroll::delivery_claim::Admission;
+use aifina_store_sqlite::adapters::payroll::delivery_claim::claim_or_ack;
+use aifina_store_sqlite::engines::sedo::delivery::{Claim, DeliveryStore};
 
 type Result<T> = std::result::Result<T, ProblemDetails>;
 

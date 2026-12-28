@@ -6,14 +6,14 @@ use crate::engines::bank::{
     order_58n_loader::{PaymentRules, invalid},
     proxyma, storage,
 };
-use kernel::{PartyId, PaymentId, ProblemDetails, TenantCtx};
-use ports::{BankDraftUploadReceipt, ValidatedPaymentOrder58n};
+use aifina_core::{PartyId, PaymentId, ProblemDetails, TenantCtx};
+use aifina_ports::{BankDraftUploadReceipt, ValidatedPaymentOrder58n};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tax::ports::TaxStorePort;
-use treasury::{payments::commands::PaymentOrderState, sync_worker::Operation};
+use aifina_tax::ports::TaxStorePort;
+use aifina_treasury::{payments::commands::PaymentOrderState, sync_worker::Operation};
 
-pub use treasury::adapters::bank::payment_orders::{CREATE, VIEW};
+pub use aifina_treasury::adapters::bank::payment_orders::{CREATE, VIEW};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -397,7 +397,7 @@ pub(crate) async fn operation(
 pub(crate) async fn complete(
     db: &mut impl TaxStorePort,
     org: &str,
-    work: &treasury::sync_worker::Reservation,
+    work: &aifina_treasury::sync_worker::Reservation,
     receipt: &BankDraftUploadReceipt,
 ) -> Result<u64, ProblemDetails> {
     proxyma::validate_receipt(receipt)?;

@@ -6,11 +6,11 @@
 use std::sync::Arc;
 
 use hyper::{Method, StatusCode};
-use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
-use licensing::{CreditReserveRequest, CreditSettleRequest, Tx1LeaseBinding};
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
+use aifina_licensing::{CreditReserveRequest, CreditSettleRequest, Tx1LeaseBinding};
 use serde_json::json;
-use store_pg::licensing::CreditReserveOutcome;
-use store_pg::{
+use aifina_store_pg::licensing::CreditReserveOutcome;
+use aifina_store_pg::{
     IdempotentClaimOutcome, PerOrgTokenBucket, PgEntitlementStore, PlacementRouter,
     TenantAccountRecord, TenantPodRepo,
 };
@@ -61,7 +61,7 @@ async fn reserve_call(
     ctx: &TenantCtx,
     spec: (&str, &str, &str, &str, i64),
     tx1: Option<Tx1LeaseBinding>,
-) -> Result<CreditReserveOutcome, kernel::ProblemDetails> {
+) -> Result<CreditReserveOutcome, aifina_core::ProblemDetails> {
     let (ym, plan, step, fp, est) = spec;
     let req = CreditReserveRequest {
         org_id: ctx.org_id.to_string(),

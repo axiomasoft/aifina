@@ -1,9 +1,9 @@
 //! Real HTTP + SQLite verification for `L54` (`Z220`) draft handoff and `L57` (`Z223`) masked HR XLSX export.
 
 use super::*;
-use authz::{PersonaId, UserRoleAssignment};
+use aifina_authz::{PersonaId, UserRoleAssignment};
 use std::io::{Cursor, Read};
-use store_sqlite::rusqlite::params;
+use aifina_store_sqlite::rusqlite::params;
 
 async fn call_as_proof(
     app: &Router,

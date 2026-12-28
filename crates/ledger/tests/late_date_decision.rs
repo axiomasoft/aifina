@@ -15,43 +15,43 @@
     reason = "integration test harness assertions"
 )]
 
-use kernel::domain::temporal::ValidInterval;
-use kernel::{
+use aifina_core::domain::temporal::ValidInterval;
+use aifina_core::{
     AccountId, ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, DocumentId,
     JournalEntryId, Money, OrgId, PrefixedUlid, RationalRate, RoundingMode, SessionId, TenantCtx,
     TenantId, WireMoney,
 };
-use ledger::adapters::periods::{ability, authorize_date_decision};
-use ledger::application::periods::statutory_posting::{
+use aifina_ledger::adapters::periods::{ability, authorize_date_decision};
+use aifina_ledger::application::periods::statutory_posting::{
     PostLateDocumentCommand, post_late_document,
 };
-use ledger::domain::coa::{
+use aifina_ledger::domain::coa::{
     AccountClass, AccountKind, AccountVersion, BookScope, FxRevalMode, ReportingRole,
 };
-use ledger::domain::dimensions::SubkontoSchema;
-use ledger::domain::journal::sealed::SealedGroup;
-use ledger::domain::journal::{PostingGroup, ReconBridgeCode};
-use ledger::domain::periods::late_date_decision::{
+use aifina_ledger::domain::dimensions::SubkontoSchema;
+use aifina_ledger::domain::journal::sealed::SealedGroup;
+use aifina_ledger::domain::journal::{PostingGroup, ReconBridgeCode};
+use aifina_ledger::domain::periods::late_date_decision::{
     LATE_DATE_DECISION_CMD, LATE_DATE_DECISION_SCHEMA_V2, LateDateDecisionOutcome,
     LateDateDecisionPermissions, LateDateResolution, LateDocumentDateDecisionCommand,
     LateDocumentDateDecisionReceipt, LateDocumentPostByDecisionCommand,
     admit_posting_by_decision_ref, evaluate_date_decision, lookup_decision_for_comparison,
     reject_legacy_without_decision,
 };
-use ledger::domain::periods::late_document_router::{CorrectionOrigin, LateDocumentRouter};
-use ledger::domain::periods::period_lock_state_machine::{
+use aifina_ledger::domain::periods::late_document_router::{CorrectionOrigin, LateDocumentRouter};
+use aifina_ledger::domain::periods::period_lock_state_machine::{
     PeriodLockStateMachine, PeriodTransition,
 };
-use ledger::domain::periods::statutory_policy::{
+use aifina_ledger::domain::periods::statutory_policy::{
     AmendedTaxDeltaRecord, FiscalYearTaxState, PinnedStatutoryPolicy, PinnedTaxRate,
     StatutoryAccountRoles, TaxPeriodLockSnapshot,
 };
-use ledger::domain::periods::vat_lineage_types::{
+use aifina_ledger::domain::periods::vat_lineage_types::{
     BuyerConsentRecord, LotLineageGraph, LotLineageRecord, VatRegisterRecord,
 };
-use ledger::domain::settlement::{PeriodLockState, TaxPeriodLockState};
-use ledger::ports::journal::JournalRepository;
-use ledger::ports::periods::{LockCommand, PeriodRoutingRepository, PinnedPolicyRepository};
+use aifina_ledger::domain::settlement::{PeriodLockState, TaxPeriodLockState};
+use aifina_ledger::ports::journal::JournalRepository;
+use aifina_ledger::ports::periods::{LockCommand, PeriodRoutingRepository, PinnedPolicyRepository};
 use std::collections::BTreeMap;
 
 const ORG_A: &str = "org_01J0000000000000000000000A";
@@ -206,7 +206,7 @@ impl JournalRepository for StubRoutingRepo {
     async fn account_version(
         &mut self,
         id: &PrefixedUlid,
-    ) -> Result<AccountVersion, kernel::ProblemDetails> {
+    ) -> Result<AccountVersion, aifina_core::ProblemDetails> {
         Ok(self
             .accounts
             .get(id)
@@ -217,15 +217,15 @@ impl JournalRepository for StubRoutingRepo {
     async fn original_group(
         &mut self,
         _id: &JournalEntryId,
-    ) -> Result<SealedGroup, kernel::ProblemDetails> {
-        Err(kernel::ProblemDetails::from_code(
+    ) -> Result<SealedGroup, aifina_core::ProblemDetails> {
+        Err(aifina_core::ProblemDetails::from_code(
             "aifina.ledger.not_found",
             "no original group in stub",
         )
         .with_status(404))
     }
 
-    async fn seal_group(&mut self, group: &SealedGroup) -> Result<(), kernel::ProblemDetails> {
+    async fn seal_group(&mut self, group: &SealedGroup) -> Result<(), aifina_core::ProblemDetails> {
         self.sealed_groups.push(group.posting.clone());
         Ok(())
     }
@@ -235,7 +235,7 @@ impl PinnedPolicyRepository for StubRoutingRepo {
     async fn load_statutory_policy(
         &mut self,
         _valid_on: BusinessDate,
-    ) -> Result<PinnedStatutoryPolicy, kernel::ProblemDetails> {
+    ) -> Result<PinnedStatutoryPolicy, aifina_core::ProblemDetails> {
         Ok(PinnedStatutoryPolicy {
             materiality: rub(10_000_000),
             simplified: false,
@@ -269,7 +269,7 @@ impl PinnedPolicyRepository for StubRoutingRepo {
         &mut self,
         _tax_code: &str,
         _tax_point_date: BusinessDate,
-    ) -> Result<PinnedTaxRate, kernel::ProblemDetails> {
+    ) -> Result<PinnedTaxRate, aifina_core::ProblemDetails> {
         Ok(PinnedTaxRate {
             rule_version_id: PrefixedUlid::generate("tax").expect("id"),
             rate: RationalRate::new(25, 100).expect("rate"),
@@ -283,7 +283,7 @@ impl PinnedPolicyRepository for StubRoutingRepo {
         &mut self,
         fiscal_year: i16,
         _currency: CurrencyCode,
-    ) -> Result<FiscalYearTaxState, kernel::ProblemDetails> {
+    ) -> Result<FiscalYearTaxState, aifina_core::ProblemDetails> {
         Ok(FiscalYearTaxState {
             fiscal_year,
             profit_base: rub(1_000_000),
@@ -295,7 +295,7 @@ impl PinnedPolicyRepository for StubRoutingRepo {
         &mut self,
         book: BookScope,
         _month: &str,
-    ) -> Result<(PeriodLockState, i64), kernel::ProblemDetails> {
+    ) -> Result<(PeriodLockState, i64), aifina_core::ProblemDetails> {
         Ok(match book {
             BookScope::Rsbu => (self.rsbu_state, self.rsbu_epoch),
             _ => (self.mgmt_state, 1),
@@ -306,7 +306,7 @@ impl PinnedPolicyRepository for StubRoutingRepo {
         &mut self,
         _tax_regime: &str,
         _period: &str,
-    ) -> Result<TaxPeriodLockSnapshot, kernel::ProblemDetails> {
+    ) -> Result<TaxPeriodLockSnapshot, aifina_core::ProblemDetails> {
         Ok(TaxPeriodLockSnapshot {
             state: TaxPeriodLockState::Open,
             lock_epoch: 1,
@@ -322,7 +322,7 @@ impl PinnedPolicyRepository for StubRoutingRepo {
         code: &str,
         _valid_on: BusinessDate,
         _known_at_ms: i64,
-    ) -> Result<AccountVersion, kernel::ProblemDetails> {
+    ) -> Result<AccountVersion, aifina_core::ProblemDetails> {
         let id = PrefixedUlid::generate("acv").expect("id");
         let av = make_av(id.clone(), book, code);
         self.accounts.insert(id, av.clone());
@@ -336,20 +336,20 @@ impl PeriodRoutingRepository for StubRoutingRepo {
         _policy: &PinnedStatutoryPolicy,
         _valid_from: BusinessDate,
         _now_ms: i64,
-    ) -> Result<(), kernel::ProblemDetails> {
+    ) -> Result<(), aifina_core::ProblemDetails> {
         Ok(())
     }
     async fn save_fiscal_year_tax_state(
         &mut self,
         _state: &FiscalYearTaxState,
         _now_ms: i64,
-    ) -> Result<(), kernel::ProblemDetails> {
+    ) -> Result<(), aifina_core::ProblemDetails> {
         Ok(())
     }
     async fn record_tax_amended_delta(
         &mut self,
         _delta: &AmendedTaxDeltaRecord,
-    ) -> Result<(), kernel::ProblemDetails> {
+    ) -> Result<(), aifina_core::ProblemDetails> {
         Ok(())
     }
     async fn link_amended_delta_snapshot(
@@ -360,42 +360,42 @@ impl PeriodRoutingRepository for StubRoutingRepo {
         _pack_sha256: &str,
         _rule_snapshot_hash: &str,
         _linked_at_ms: i64,
-    ) -> Result<(), kernel::ProblemDetails> {
+    ) -> Result<(), aifina_core::ProblemDetails> {
         Ok(())
     }
     async fn record_buyer_consent(
         &mut self,
         _consent: &BuyerConsentRecord,
-    ) -> Result<(), kernel::ProblemDetails> {
+    ) -> Result<(), aifina_core::ProblemDetails> {
         Ok(())
     }
     async fn load_buyer_consent(
         &mut self,
         _original_doc_id: &DocumentId,
         _adjustment_doc_id: &DocumentId,
-    ) -> Result<Option<(PrefixedUlid, BusinessDate)>, kernel::ProblemDetails> {
+    ) -> Result<Option<(PrefixedUlid, BusinessDate)>, aifina_core::ProblemDetails> {
         Ok(None)
     }
     async fn record_vat_registration(
         &mut self,
         _record: &VatRegisterRecord,
-    ) -> Result<(), kernel::ProblemDetails> {
+    ) -> Result<(), aifina_core::ProblemDetails> {
         Ok(())
     }
     async fn record_lot_lineage_edge(
         &mut self,
         _edge: &LotLineageRecord,
-    ) -> Result<(), kernel::ProblemDetails> {
+    ) -> Result<(), aifina_core::ProblemDetails> {
         Ok(())
     }
     async fn read_lot_lineage(
         &mut self,
         lot_id: &PrefixedUlid,
-    ) -> Result<LotLineageGraph, kernel::ProblemDetails> {
+    ) -> Result<LotLineageGraph, aifina_core::ProblemDetails> {
         Ok(LotLineageGraph {
             lot_id: lot_id.clone(),
             root_node: "lot".to_owned(),
-            initial_qty: kernel::QtyMicro(0),
+            initial_qty: aifina_core::QtyMicro(0),
             transfers: Vec::new(),
             retained: Vec::new(),
         })

@@ -1,5 +1,5 @@
 //! Paired `ENABLE + FORCE RLS` SQL compiler facade delegating RLS policy generation to
-//! [`axioma_schema_gen::rls_compiler`] with [`AifinaDdlHooks`].
+//! [`erp_sdk_schema_gen::rls_compiler`] with [`AifinaDdlHooks`].
 
 pub use crate::released_migrations::emit_all_migrations;
 
@@ -7,13 +7,13 @@ use crate::dual_db_ddl_generator::{
     AifinaDdlHooks, DialectScope, DualDbDdlCompiler, SchemaGenError, TableSpec,
 };
 
-pub use axioma_schema_gen::rls_compiler::{RlsCompiledArtifact, compile_studio_branch_policy};
+pub use erp_sdk_schema_gen::rls_compiler::{RlsCompiledArtifact, compile_studio_branch_policy};
 
 /// Compiles the PostgreSQL 19.0 ownership, privilege, and Paired `FORCE RLS` block for `t`
 /// using AiFina roles and hooks.
 #[must_use]
 pub fn compile_pg19_rls_block(t: &TableSpec) -> String {
-    axioma_schema_gen::compile_pg19_rls_block_with_hooks(t, &AifinaDdlHooks)
+    erp_sdk_schema_gen::compile_pg19_rls_block_with_hooks(t, &AifinaDdlHooks)
 }
 
 /// Compiles the full deterministic PostgreSQL 19.0 migration from the single-source [`TableSpec`] list.

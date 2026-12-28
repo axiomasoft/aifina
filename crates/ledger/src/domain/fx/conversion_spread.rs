@@ -1,6 +1,6 @@
 //! Bank currency conversion spread calculator and single-source KUDIR income/expense classifier.
 
-use kernel::{Money, ProblemDetails, RoundingMode};
+use aifina_core::{Money, ProblemDetails, RoundingMode};
 use serde::{Deserialize, Serialize};
 
 use super::{ExchangeQuote, FxPolicySnapshot, FxRateResolver, TaxSystemKind, fx_error};

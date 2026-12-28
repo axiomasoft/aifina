@@ -4,8 +4,8 @@ use crate::{
     PgEntitlementStore, PgStoreError, PlacementRouter, TenantPrologueCtx, TenantTx, begin_write_tx,
     current_pg_sandbox_mode,
 };
-use kernel::{PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use ports::{
+use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_ports::{
     BoxFuture,
     ports::payroll::{Efs1DeliveryClaim, Efs1DeliveryClaims, Efs1DeliveryConfirmation},
 };

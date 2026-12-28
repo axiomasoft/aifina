@@ -1,13 +1,13 @@
 use super::*;
 use ed25519_dalek::VerifyingKey;
-use kernel::CommandReceiptId;
-use ports::{
+use aifina_core::CommandReceiptId;
+use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery,
 };
-use reghub::{delivery::LiveModules, persistence};
+use aifina_reghub::{delivery::LiveModules, persistence};
 use serde_json::{Value, json};
-use store_pg::{PlacementRouter, TenantPrologueCtx, begin_read_tx, begin_write_tx};
-use store_sqlite::standalone_db_opener::SqliteLifecycleHost;
+use aifina_store_pg::{PlacementRouter, TenantPrologueCtx, begin_read_tx, begin_write_tx};
+use aifina_store_sqlite::standalone_db_opener::SqliteLifecycleHost;
 
 enum Backend {
     Pg(Arc<PlacementRouter>),
@@ -294,7 +294,7 @@ impl CapabilityTokenStore {
             .strip_prefix("/v1/deliveries/")
             .and_then(|path| path.strip_suffix("/install-receipt"));
         if let Some(id) = delivery {
-            kernel::PrefixedUlid::parse_with_prefix("dlv", id).map_err(|_| unavailable())?;
+            aifina_core::PrefixedUlid::parse_with_prefix("dlv", id).map_err(|_| unavailable())?;
         }
         let event = self
             .read(c, "pending", json!({"event":filter,"delivery":delivery}))
@@ -311,7 +311,7 @@ impl CapabilityTokenStore {
             return Err(unavailable());
         }
         let body = if delivery.is_some() {
-            kernel::canonicalize_jcs_bytes(&json!({
+            aifina_core::canonicalize_jcs_bytes(&json!({
                 "receipt_digest": hex::encode(Sha256::digest(payload.as_bytes()))
             }))
             .map_err(|_| unavailable())?
@@ -335,7 +335,7 @@ impl CapabilityTokenStore {
             if response_status != 200 {
                 return Err(unavailable());
             }
-            kernel::scan_json_strict(&reply).map_err(|_| unavailable())?;
+            aifina_core::scan_json_strict(&reply).map_err(|_| unavailable())?;
             let ack: Value = serde_json::from_slice(&reply).map_err(|_| unavailable())?;
             if ack["delivery_id"] != id
                 || ack["installed"] != true

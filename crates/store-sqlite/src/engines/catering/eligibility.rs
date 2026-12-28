@@ -1,11 +1,11 @@
 //! Dated pack selection and annual decisions over confirmed organization evidence.
 use crate::engines::bad_pack;
 const WAGE_SLOT: &str = "RU_CATERING_OKVED_56_WAGE";
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, OrgId, ProblemDetails, RoundingMode, TenantId, WireMoney,
     div_rounded,
 };
-use tax::{
+use aifina_tax::{
     domain::pack::{Coverage, Manifest, PackData},
     ports::TaxStorePort,
 };

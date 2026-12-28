@@ -11,7 +11,7 @@ use crate::{
     },
     ports::DocumentRepository,
 };
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 
 /// Resolve the command to its authorization capability.
 pub fn ability(key: &str) -> Option<&'static str> {

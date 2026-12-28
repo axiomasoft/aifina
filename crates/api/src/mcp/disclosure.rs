@@ -126,14 +126,14 @@ fn progressive_disclosure_and_budget_smoke() {
 
 pub(super) fn list_live_tools(
     catalog: &super::catalog::ToolCatalog<'static>,
-    legacy: &[authz::McpToolDescriptor],
+    legacy: &[aifina_authz::McpToolDescriptor],
     params: &serde_json::Value,
-    ctx: &kernel::TenantCtx,
-    snapshot: &authz::SubjectSnapshot,
+    ctx: &aifina_core::TenantCtx,
+    snapshot: &aifina_authz::SubjectSnapshot,
     sibling: bool,
-) -> Result<serde_json::Value, kernel::ProblemDetails> {
+) -> Result<serde_json::Value, aifina_core::ProblemDetails> {
     use super::{budget_problem, pagination::SafePageBuilder};
-    use kernel::ProblemDetails;
+    use aifina_core::ProblemDetails;
     use serde_json::json;
     use std::{borrow::Cow, sync::LazyLock};
 
@@ -166,7 +166,7 @@ pub(super) fn list_live_tools(
     let cursor = param("cursor")?;
     enum Listed<'a> {
         Canonical(&'a str, &'a super::catalog::CatalogEntry<'static>),
-        Registered(&'a authz::McpToolDescriptor),
+        Registered(&'a aifina_authz::McpToolDescriptor),
     }
     let canonical = catalog
         .entries()
@@ -202,8 +202,8 @@ pub(super) fn list_live_tools(
         Listed::Canonical(_,tool) => tool.descriptor().map(Cow::Borrowed)
             .map_err(|e| ProblemDetails::from_code("aifina.internal.unexpected", e.to_string())),
         Listed::Registered(t) => {
-            let read_only = authz::lookup_ability(&t.ability_key)
-                .is_some_and(|spec| spec.write_tier == authz::WriteTier::Tier0Read);
+            let read_only = aifina_authz::lookup_ability(&t.ability_key)
+                .is_some_and(|spec| spec.write_tier == aifina_authz::WriteTier::Tier0Read);
             let annotations = super::catalog::ToolAnnotations {
                 read_only_hint: read_only, destructive_hint: !read_only, idempotent_hint: read_only,
                 open_world_hint: !matches!(t.name.as_str(), "aifina.query" | "aifina.payroll.summary"),

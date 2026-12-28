@@ -9,7 +9,7 @@ pub use aifina_sdk_contracts::{
     BusinessDate, ECONOMIC_DATE_DESCRIPTOR, QtyScaled11, SALES_ORDER_CONTRACT_DESCRIPTOR,
     SalesOrderDraftDto, SalesOrderLineDto, ValidatedSalesOrderDraft,
 };
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 pub use package::Package;
 
 type Result<T> = std::result::Result<T, ProblemDetails>;
@@ -31,9 +31,9 @@ pub use contracts::{
     ApprovalGraph, ApprovalInstance, ApprovalNode, ContractVersion, EscalationEvent,
     OptionalCapabilityGuard, StepState, TransitionOutcome,
 };
-use kernel::{ActorKind, DocumentId, PrefixedUlid, TenantCtx};
+use aifina_core::{ActorKind, DocumentId, PrefixedUlid, TenantCtx};
 pub use local::LocalEnterprise;
-use ports::{DualDbSqlTx, sql::SqlParam};
+use aifina_ports::{DualDbSqlTx, sql::SqlParam};
 pub use pricing::{BitemporalPrice, PricedLine, compute_discounted_price};
 use serde_json::Value;
 pub use views::{query, query_ability};
@@ -173,7 +173,7 @@ pub async fn dispatch(
     pg: bool,
     invoice: Option<&DocumentId>,
 ) -> Result<()> {
-    tax::adapters::dispatch::authorize(ctx, command_ability(command), !pg)?;
+    aifina_tax::adapters::dispatch::authorize(ctx, command_ability(command), !pg)?;
     db.verify_org(ctx).await?;
     db.lock_entity(ctx.org_id.as_str(), SLOT).await?;
     if command == "ent.configure" {

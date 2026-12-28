@@ -1,6 +1,6 @@
 //! OpenAPI 3.1 with JCS, a SHA-256 schemaHash and explicit mutation idempotency.
-use kernel::{canonicalize_jcs_string, jcs_sha256_hex};
-pub use ports::wire::MoneyDto;
+use aifina_core::{canonicalize_jcs_string, jcs_sha256_hex};
+pub use aifina_ports::wire::MoneyDto;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::{OpenApi, ToSchema};

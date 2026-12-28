@@ -5,13 +5,13 @@ use super::construction::{
 use super::{schema_upgrade, tax::transaction::Transaction};
 use aifina_config_construction::RuConstructionPolicy;
 use aifina_pack_ru_pack_builder::release_candidate::prepare_release;
-use bridges::construction::{KS_PACKAGE_SCHEMA, M15_REPORT_SCHEMA};
-use kernel::{
+use aifina_bridges::construction::{KS_PACKAGE_SCHEMA, M15_REPORT_SCHEMA};
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, OrgId, PrefixedUlid, SessionId, TenantCtx,
     TenantId,
 };
 use rusqlite::Connection;
-use schema_gen::DualDbDdlCompiler;
+use aifina_schema_gen::DualDbDdlCompiler;
 
 const ORG: &str = "org_01J00000000000000000000001";
 const TEN: &str = "ten_01J00000000000000000000001";
@@ -24,7 +24,7 @@ fn setup_db() -> Result<Connection, Box<dyn std::error::Error>> {
     db.pragma_update(None, "foreign_keys", true)?;
     let tx = db.transaction()?;
     for name in ["core_organization", "cat_contract", "ext_identity_link"] {
-        let spec = schema_gen::baseline_table_specs()
+        let spec = aifina_schema_gen::baseline_table_specs()
             .into_iter()
             .find(|s| s.name == name)
             .ok_or(name)?;

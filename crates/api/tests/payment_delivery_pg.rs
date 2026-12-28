@@ -30,21 +30,21 @@ mod shapes;
 use bank_day::{ACCOUNT, Check, ENP, INVALID, order};
 use delivery::*;
 use journal_host::*;
-use kernel::{TenantCtx, canonicalize_jcs_bytes};
+use aifina_core::{TenantCtx, canonicalize_jcs_bytes};
 use licensed_bus::*;
-use ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
+use aifina_ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
 use role_tx::role_tx;
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, Row};
 use std::sync::{Arc, OnceLock, atomic::Ordering::SeqCst};
-use store_pg::{
+use aifina_store_pg::{
     PerOrgTokenBucket, PgPool, PgStoreError, metadata_database as database, treasury::PgBankStore,
     with_pg_pre_commit_guard,
 };
-use store_sqlite::engines::bank::{
+use aifina_store_sqlite::engines::bank::{
     payment_orders::VIEW, proxyma::deliver, statement::TRANSACTIONS,
 };
-use testkit::{TestPg19, document_scenario::Call};
+use aifina_testkit::{TestPg19, document_scenario::Call};
 
 static PG: OnceLock<Result<TestPg19, String>> = OnceLock::new();
 const CURRENCY:&str="INSERT INTO ref_currency(id,code,numeric_code,minor_exponent,rounding_mode_amount,rounding_mode_price,created_at)
@@ -174,7 +174,7 @@ async fn catalog(pool: &PgPool, c: &TenantCtx, peers: &[&TenantCtx]) -> Check {
 }
 
 async fn upgrade(pg: &TestPg19, admin: &PgPool) -> Check {
-    use store_pg::{PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL};
+    use aifina_store_pg::{PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL};
     let mut c = ctx();
     c.org_id = shapes::ORG.parse()?;
     c.tenant_id = shapes::TENANT.parse()?;
@@ -213,7 +213,7 @@ async fn upgrade(pg: &TestPg19, admin: &PgPool) -> Check {
         database::seed_pg_org_and_accounts(&db, shapes::TENANT, shapes::ORG, 1, "ACTIVE", false)
             .await?;
         for pass in 0..2 {
-            store_pg::adapters::tax::migrate(&db).await?;
+            aifina_store_pg::adapters::tax::migrate(&db).await?;
             let (pool, _, _) = open_in(pg, &[&c], name).await?;
             let mut tx = role_tx(&pool, &c, ROLE, true).await?;
             if !old && pass == 0 {
@@ -301,7 +301,7 @@ async fn authenticated_draft_recovery_and_settlement() -> Check {
     let contexts = [&c, &sibling, &other];
     let admin = initialize(pg, &contexts).await?;
     let budget_sql =
-        schema_gen::budget_version_tables::upgrade_sql(true).map_err(|e| e.to_string())?;
+        aifina_schema_gen::budget_version_tables::upgrade_sql(true).map_err(|e| e.to_string())?;
     sqlx::raw_sql(AssertSqlSafe(budget_sql))
         .execute(&admin)
         .await?;
@@ -323,7 +323,7 @@ async fn authenticated_draft_recovery_and_settlement() -> Check {
     tx.commit().await?;
     let dir = tempfile::tempdir()?;
     let bank = Arc::new(Gateway::default());
-    let vault = Arc::new(store_sqlite::os_secret_store::InMemoryOsSecretStore::new());
+    let vault = Arc::new(aifina_store_sqlite::os_secret_store::InMemoryOsSecretStore::new());
     let (pool, base, _) = open(pg, &contexts).await?;
     let bus = pg_session::SessionBus::new(base, placement(&pool, &contexts))?;
     let mut author = c.to_owned();
@@ -361,7 +361,7 @@ async fn authenticated_draft_recovery_and_settlement() -> Check {
     drop((bus, state, app));
     pool.close().await;
     bank.mismatch.store(false, SeqCst);
-    store_pg::adapters::tax::migrate(&admin).await?;
+    aifina_store_pg::adapters::tax::migrate(&admin).await?;
     let (pool, base, q) = open(pg, &contexts).await?;
     let router = placement(&pool, &contexts);
     let bus = pg_session::SessionBus::new(base, router.clone())?;
@@ -413,7 +413,7 @@ async fn authenticated_draft_recovery_and_settlement() -> Check {
     }
     drop((bus, q, app, state, store));
     pool.close().await;
-    store_pg::adapters::tax::migrate(&admin).await?;
+    aifina_store_pg::adapters::tax::migrate(&admin).await?;
     let (pool, base, q) = open(pg, &contexts).await?;
     let bus = pg_session::SessionBus::new(base, placement(&pool, &contexts))?;
     let replay = bus.dispatch(&c, env(order(true))).await?;

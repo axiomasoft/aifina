@@ -3,21 +3,21 @@
 pub(super) mod outage;
 #[path = "tks_approval.rs"]
 mod tks_approval;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TaxId, TenantCtx,
     TenantId,
 };
-use ports::{
+use aifina_ports::{
     BoxFuture, CustodyBlobRef, EgressHttpMethod, EgressPort, EgressRequest, EgressResponse,
     FileCustodyPort, TksPdoReceipt,
 };
 use serde_json::Value;
 use std::time::Duration;
-use store_sqlite::engines::tks::{
+use aifina_store_sqlite::engines::tks::{
     approval::Approval,
     delivery::{Claim, DeliveryStore, OperatorEndpoint, Operators, Transition, deliver},
 };
-use testkit::{
+use aifina_testkit::{
     tks_history::{ORG, TENANT},
     tks_receipts::*,
 };

@@ -85,7 +85,7 @@ pub(super) async fn verify_reused_roles(
         // 1b. Write as Org A inside TenantTx
         let p_a = TenantPrologueCtx::from_tenant_ctx(&ctx_a, 1, "*", true, false)
             .map_err(|e| e.to_string())?;
-        let mut tx_a = store_pg::begin_write_tx(&pool, &p_a)
+        let mut tx_a = aifina_store_pg::begin_write_tx(&pool, &p_a)
             .await
             .map_err(|e| e.to_string())?;
         sqlx::query(
@@ -102,7 +102,7 @@ pub(super) async fn verify_reused_roles(
         // 1c. Reuse SAME single pooled connection for Org B -> must see 0 rows of Org A and reject write into Org A!
         let p_b = TenantPrologueCtx::from_tenant_ctx(&ctx_b, 1, "*", true, false)
             .map_err(|e| e.to_string())?;
-        let mut tx_b = store_pg::begin_write_tx(&pool, &p_b)
+        let mut tx_b = aifina_store_pg::begin_write_tx(&pool, &p_b)
             .await
             .map_err(|e| e.to_string())?;
         let visible_to_b: i64 =

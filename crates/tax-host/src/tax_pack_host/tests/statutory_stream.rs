@@ -1,8 +1,8 @@
 //! Exercise the real component and read the private store limiter after resource drop.
 use super::TaxPackHost;
 use sha2::{Digest, Sha256};
-use testkit::vat_scenario::fixtures::resolve_ru_wasm_bytes;
-use wasm_host::validate_wasm_policy;
+use aifina_testkit::vat_scenario::fixtures::resolve_ru_wasm_bytes;
+use aifina_wasm_host::validate_wasm_policy;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const ORG: &str = "org_01J00000000000000000000001";

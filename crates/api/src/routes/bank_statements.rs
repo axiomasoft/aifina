@@ -13,11 +13,11 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use kernel::{PaymentId, ProblemDetails};
+use aifina_core::{PaymentId, ProblemDetails};
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
-use treasury::adapters::bank::statement;
+use aifina_treasury::adapters::bank::statement;
 
 const SYNC: &str = "/api/v1/bank/connections/{conn_id}/sync";
 const IMPORT: &str = "/api/v1/bank/statements/import-file";
@@ -152,7 +152,7 @@ pub(crate) async fn categorize(
     if let Err(e) = bind_path(&mut ctx, "txId", id.clone()) {
         return jcs_problem_response(&e);
     }
-    let prediction = treasury::adapters::bank::model::Prediction::request(
+    let prediction = aifina_treasury::adapters::bank::model::Prediction::request(
         state.semantic_query.as_ref(),
         &ctx.tenant_ctx,
         &id,
@@ -413,7 +413,7 @@ pub(crate) async fn read_posting_batch(
 #[cfg(test)]
 mod posting_contract_tests {
     use super::*;
-    use docs::storage::posting_batch::BatchRowOutcome;
+    use aifina_docs::storage::posting_batch::BatchRowOutcome;
 
     #[test]
     fn posting_queue_and_batch_abilities_match_command_registry() {

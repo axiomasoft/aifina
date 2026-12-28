@@ -11,11 +11,11 @@ use crate::engines::bank::statement::{
     selection_accept::{AcceptSelectionReviewRequest, accept_selection_review_with_guard},
     selection_review::{CreateSelectionReviewRequest, RowProposalInput, create_selection_review},
 };
-use kernel::{
+use aifina_core::{
     AccountId, ActorId, BusinessDate, CommandReceiptId, CurrencyCode, DateRange, DocumentId, Money,
     OrgId, PaymentId, PrefixedUlid, ProblemDetails, SessionId, TenantCtx,
 };
-use ports::{BankStatementEntryStatus, RawBankStatementBatch, RawBankStatementEntry};
+use aifina_ports::{BankStatementEntryStatus, RawBankStatementBatch, RawBankStatementEntry};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -75,8 +75,8 @@ async fn setup_rows(
     let settings = json!({"bankLedgerAccounts": {acc_id.as_str(): gl.as_str()}}).to_string();
 
     let tx = conn.transaction()?;
-    for spec in schema_gen::baseline_table_specs() {
-        tx.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+    for spec in aifina_schema_gen::baseline_table_specs() {
+        tx.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
             &spec,
         )?)?;
     }
@@ -274,11 +274,11 @@ async fn z122_handoff_preserves_edited_draft_isolates_u_and_allows_readonly_hist
 
     // Verify CommandBus/SemanticQuery capability registration (B55A-01).
     assert_eq!(
-        treasury::adapters::bank::command_ability(POSTING_QUEUE_COMMAND),
+        aifina_treasury::adapters::bank::command_ability(POSTING_QUEUE_COMMAND),
         Some("bank.statement.post")
     );
     assert_eq!(
-        treasury::adapters::bank::query_ability(READ_POSTING_QUEUE_QUERY),
+        aifina_treasury::adapters::bank::query_ability(READ_POSTING_QUEUE_QUERY),
         Some("bank.statement.read")
     );
 

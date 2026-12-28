@@ -5,19 +5,19 @@ use pg_session::client as seat_client;
 mod pg_session;
 use axum::{Router, body::Body, http::Request};
 use http_body_util::BodyExt;
-use kernel::{OrgId, TenantCtx, canonicalize_jcs_bytes};
+use aifina_core::{OrgId, TenantCtx, canonicalize_jcs_bytes};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
-use store_pg::{
+use aifina_store_pg::{
     PerOrgTokenBucket, PgFileCustody, PgPool, PgTx2Hook, TenantPrologueCtx, adapters::tax::migrate,
     begin_write_tx, metadata_database as database, with_pg_custody_context, with_pg_tx_hook,
 };
-use store_sqlite::engines::ocr;
-use testkit::{
+use aifina_store_sqlite::engines::ocr;
+use aifina_testkit::{
     TestPg19, document_scenario::Call, edo_delivery_scenario::Res, ocr_attachment_scenario::*,
 };
 use tower::ServiceExt;
@@ -350,7 +350,7 @@ async fn interrupt(
         let observed = observed.clone();
         let killer = killer.clone();
         Box::pin(async move {
-            let backend = |e: sqlx::Error| store_pg::PgStoreError::Backend(e.to_string());
+            let backend = |e: sqlx::Error| aifina_store_pg::PgStoreError::Backend(e.to_string());
             let pid: i32 = sqlx::query_scalar(
                 "SELECT pg_backend_pid() FROM doc_attachment a
                 JOIN doc_primary_dedup_idx i ON i.org_id=a.org_id AND i.id=a.document_id

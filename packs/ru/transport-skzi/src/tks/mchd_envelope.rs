@@ -1,8 +1,8 @@
 //! Assembles a [`MchdAttachment`] from a representative's previously signed power of attorney
 //! without reserializing the signed XML bytes.
 
-use kernel::ProblemDetails;
-use ports::{MchdAttachment, TaxAgency};
+use aifina_core::ProblemDetails;
+use aifina_ports::{MchdAttachment, TaxAgency};
 
 fn invalid(detail: &str) -> ProblemDetails {
     ProblemDetails::from_code("aifina.skzi.invalid_mandate_attachment", detail).with_status(422)

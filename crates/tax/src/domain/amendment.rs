@@ -1,5 +1,5 @@
 //! Re-evaluation of filed evidence at an explicit business date and knowledge instant.
-use kernel::{
+use aifina_core::{
     BusinessDate, Money, OrgId, TaxId,
     domain::temporal::{TemporalSlice, ValidInterval},
     money::MoneyError,
@@ -179,7 +179,7 @@ mod visibility;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel::CurrencyCode;
+    use aifina_core::CurrencyCode;
 
     #[test]
     fn law_watch_polygon_hitl_and_amendment_smoke() -> Result<(), Box<dyn std::error::Error>> {

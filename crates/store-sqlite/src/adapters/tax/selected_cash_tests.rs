@@ -2,9 +2,9 @@
 use super::transaction::Transaction;
 use crate::engines::usn::{self, SelectedCash};
 use crate::{adapters::journal::Repository, licensing};
-use bridges::finbridge::{FactValidator, TrustedSource, ValidatedFact};
-use kernel::*;
-use ledger::{
+use aifina_bridges::finbridge::{FactValidator, TrustedSource, ValidatedFact};
+use aifina_core::*;
+use aifina_ledger::{
     application::posting_pipeline::PostingPipeline,
     domain::{
         coa::BookScope,
@@ -15,8 +15,8 @@ use ledger::{
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use tax_host::CountryPackHost;
-use testkit::{
+use aifina_tax_host::CountryPackHost;
+use aifina_testkit::{
     journal_fixture::{CASH_VERSION, JournalFixture, RECEIVABLE_VERSION},
     license, usn_scenario,
     vat_scenario::fixtures,
@@ -26,7 +26,7 @@ use testkit::{
 static PACK_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 type Effects = (i64, i64, i64, i64, String, Option<i64>);
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-const CAPTURE: &str = bridges::finbridge::fixtures::facts::SUBLEDGER_FACTS;
+const CAPTURE: &str = aifina_bridges::finbridge::fixtures::facts::SUBLEDGER_FACTS;
 const MAX_SIG: &str = "ed25519;kid=billing;sig=9SKPH7wjhtC3A03USgDPtTmtxP_2MlvtKjhHD0GRwhXv_gzSpUB7QaUbXjYCeoGkG9bxo1Dn-SbQU2WT6xDpDQ";
 const NUMBER: &str = "ADV-10401";
 const VAT_DR: &str = "acv_01J00000000000000000000076";
@@ -71,11 +71,11 @@ async fn command(
 }
 
 fn license(db: &Connection, ctx: &TenantCtx, now: i64) -> TestResult {
-    licensing::apply_sqlite_licensing_migrations(db)?;
+    aifina_licensing::apply_sqlite_licensing_migrations(db)?;
     let key = license::test_signing_key();
-    let mut keys = licensing::TrustedKeyRing::empty();
+    let mut keys = aifina_licensing::TrustedKeyRing::empty();
     keys.insert("axioma-lic-ed25519-2026-q4", key.verifying_key());
-    let store = licensing::SqliteEntitlementStore::try_new(licensing::SqliteLicensingConfig {
+    let store = aifina_licensing::SqliteEntitlementStore::try_new(aifina_licensing::SqliteLicensingConfig {
         verifying_keys: keys,
         custom_schema_json: None,
         local_instance_id: None,
@@ -155,7 +155,7 @@ impl Case {
         crate::adapters::journal::apply_journal_migration(&db)?;
         let ctx = TenantCtx {
             read_sensitive: true,
-            ..testkit::human_ctx("standalone_owner")
+            ..aifina_testkit::human_ctx("standalone_owner")
         };
         let org = &ctx.org_id;
         db.execute("INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,?2,1,'Company','RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{}')",params![org.as_str(),ctx.tenant_id.as_str()])?;
@@ -163,7 +163,7 @@ impl Case {
         db.execute_batch(&fixtures::seed_ru_vat_sql(org, &release, false)?)?;
         let (seed, _) = usn_scenario::seed(org)?;
         db.execute_batch(&seed.replace("'62'", "'62.02'"))?;
-        let accounts = testkit::journal_fixture::cash_and_receivable_accounts(org.as_str(), "RUB");
+        let accounts = aifina_testkit::journal_fixture::cash_and_receivable_accounts(org.as_str(), "RUB");
         db.execute_batch(
             &accounts
                 .replace("000051", "000076")

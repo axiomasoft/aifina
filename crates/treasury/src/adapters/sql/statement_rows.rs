@@ -1,8 +1,8 @@
 //! Shared named projections and parameterized writes on the active store transaction.
 use crate::dedup::{StatementRow, StatementScope};
-use kernel::{PaymentId, ProblemDetails, TenantCtx};
-use ports::{BankStatementEntryStatus as Status, RawBankStatementEntry};
-use ports::{DualDbSqlTx, SqlParam as Param};
+use aifina_core::{PaymentId, ProblemDetails, TenantCtx};
+use aifina_ports::{BankStatementEntryStatus as Status, RawBankStatementEntry};
+use aifina_ports::{DualDbSqlTx, SqlParam as Param};
 
 /// Map a statement validation failure to the stable bank problem.
 pub fn invalid(_: impl std::fmt::Display) -> ProblemDetails {
@@ -41,7 +41,7 @@ pub async fn load(
                 "EXPIRED_HOLD" => (Status::PendingHold, true),
                 _ => return Err(invalid("invalid statement status")),
             };
-            let journal_entry_id: Option<kernel::JournalEntryId> = r
+            let journal_entry_id: Option<aifina_core::JournalEntryId> = r
                 .os("journal_entry_id")
                 .map_err(invalid)?
                 .map(|v| v.parse())
@@ -74,9 +74,9 @@ pub async fn load(
                         .transpose()
                         .map_err(invalid)?,
                     status: entry_status,
-                    booking_date: kernel::BusinessDate::parse(field("booking_date")?)
+                    booking_date: aifina_core::BusinessDate::parse(field("booking_date")?)
                         .map_err(invalid)?,
-                    amount: kernel::Money::new(
+                    amount: aifina_core::Money::new(
                         field("minor")?.parse().map_err(invalid)?,
                         field("currency_code")?.parse().map_err(invalid)?,
                     )

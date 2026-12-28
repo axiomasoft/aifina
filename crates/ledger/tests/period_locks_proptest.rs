@@ -1,6 +1,6 @@
 //! Civil-date and lock-epoch invariants.
-use kernel::{BusinessDate, canonicalize_jcs_string};
-use ledger::domain::{
+use aifina_core::{BusinessDate, canonicalize_jcs_string};
+use aifina_ledger::domain::{
     periods::{
         five_date_vector::{FiveDateVector, quarter},
         period_lock_state_machine::{PeriodLockStateMachine, PeriodTransition},
@@ -37,7 +37,7 @@ fn quarter_boundaries_match_fixed_wire_bytes() {
 }
 #[test]
 fn period_guard_conflicts_are_distinct_from_storage_failures() {
-    use ledger::adapters::periods::storage::storage_problem;
+    use aifina_ledger::adapters::periods::storage::storage_problem;
     for marker in [
         "ERR_REOPEN_APPROVAL",
         "ERR_PERIOD_EPOCH",
@@ -64,7 +64,7 @@ fn period_guard_conflicts_are_distinct_from_storage_failures() {
 #[test]
 fn stored_tax_evidence_faults_are_distinct_from_an_unconfigured_rate()
 -> Result<(), Box<dyn std::error::Error>> {
-    use ledger::adapters::periods::storage::decode_tax_rate;
+    use aifina_ledger::adapters::periods::storage::decode_tax_rate;
     let date = BusinessDate::parse("2026-01-01")?;
     let missing = decode_tax_rate(None, "PROFIT_TAX", date)
         .err()

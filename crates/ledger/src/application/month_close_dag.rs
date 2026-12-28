@@ -1,7 +1,7 @@
 //! `MonthCloseDAG` (`Stage 0..11`) transactional orchestrator integrating real P3.6 FX,
 //! Hamilton cost closing, Art. 170 VAT proportion, 3-channel PBU 18/02, and year reformation.
 
-use kernel::{Money, PrefixedUlid, ProblemDetails, jcs_sha256_hex};
+use aifina_core::{Money, PrefixedUlid, ProblemDetails, jcs_sha256_hex};
 
 use crate::application::fx_revaluation::FxRevaluationService;
 use crate::application::month_close_admission::{

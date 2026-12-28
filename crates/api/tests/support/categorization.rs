@@ -5,19 +5,19 @@
 )]
 #[path = "../approval_restart/decision.rs"]
 mod decision;
-use api::authz_runtime::AuthzRuntime;
-use kernel::{ActorKind, CommandReceiptId, Money, OrgId, PrefixedUlid, TenantCtx, TenantId};
-use ports::{
+use aifina_api::authz_runtime::AuthzRuntime;
+use aifina_core::{ActorKind, CommandReceiptId, Money, OrgId, PrefixedUlid, TenantCtx, TenantId};
+use aifina_ports::{
     CommandBus, CommandEnvelope, HitlDecision, HumanActorProof, Proposal, QueryRequest,
     SemanticQuery, StructuredDiffPreview,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
-use store_sqlite::adapters::{
+use aifina_store_sqlite::adapters::{
     hitl::{Action, Source},
     scenario,
 };
-use testkit::journal_fixture::cash_and_receivable_accounts;
+use aifina_testkit::journal_fixture::cash_and_receivable_accounts;
 
 pub(super) type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 pub(super) const ORG: &str = "org_01J00000000000000000000001";
@@ -255,7 +255,7 @@ pub(super) async fn edit(bus: &dyn CommandBus, c: &TenantCtx) -> Check {
         },
     };
     let now = jiff::Timestamp::now();
-    let authorize: Arc<store_sqlite::adapters::hitl::CommitAuthorizer> =
+    let authorize: Arc<aifina_store_sqlite::adapters::hitl::CommitAuthorizer> =
         Arc::new(move |ctx, ms| {
             let (_, denial) = auth.evaluate_and_record_trace(
                 ctx,

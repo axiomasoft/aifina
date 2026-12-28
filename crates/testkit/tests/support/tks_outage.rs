@@ -1,6 +1,6 @@
 //! Exercise the post-signature relay, including a process loss between switch and send.
 use super::*;
-use kernel::canonicalize_jcs_bytes;
+use aifina_core::canonicalize_jcs_bytes;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};

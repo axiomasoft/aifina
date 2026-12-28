@@ -3,7 +3,7 @@ use axum::{
     extract::{MatchedPath, Request},
     http::Method,
 };
-use ports::licensing::seat_lease::SeatLeaseGrant;
+use aifina_ports::licensing::seat_lease::SeatLeaseGrant;
 
 pub(crate) fn exempt(req: &Request) -> bool {
     let Some(route) = req.extensions().get::<MatchedPath>() else {
@@ -35,7 +35,7 @@ pub(crate) fn exempt(req: &Request) -> bool {
 
 pub(crate) fn grant(req: &Request) -> Option<SeatLeaseGrant> {
     let bytes = req.headers().get("x-seat-grant")?.as_bytes();
-    kernel::scan_json_strict(bytes).ok()?;
+    aifina_core::scan_json_strict(bytes).ok()?;
     serde_json::from_slice(bytes).ok()
 }
 

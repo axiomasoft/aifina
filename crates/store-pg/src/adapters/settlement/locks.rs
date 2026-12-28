@@ -1,6 +1,6 @@
 //! Transaction-scoped C-order advisory locks (`T08`, `T13`, Odyssey transaction-pooler safe).
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use sqlx::PgConnection;
 
 use super::pg_err;

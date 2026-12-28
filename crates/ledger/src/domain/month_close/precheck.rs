@@ -1,6 +1,6 @@
 //! Stage 0 (`PRECHECK_AUDIT`): MC-01..MC-36 read-only audit before any GL movement.
 
-use kernel::{BusinessDate, ProblemDetails, canonicalize_jcs_string};
+use aifina_core::{BusinessDate, ProblemDetails, canonicalize_jcs_string};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -311,7 +311,7 @@ impl SubledgerDebt {
     }
 
     /// The caller can repair the debt and retry without changing the period epoch.
-    pub fn refusal(self) -> kernel::ProblemDetails {
+    pub fn refusal(self) -> aifina_core::ProblemDetails {
         let hint = match self {
             Self::Quarantine => {
                 "Resolve the open FinBridge facts and reconcile each required currency."
@@ -323,10 +323,10 @@ impl SubledgerDebt {
                 "Catch up to the signed donor tail and reconcile each configured stream and currency."
             }
         };
-        kernel::problem_from_code("aifina.ledger.period_closed", self.reason())
+        aifina_core::problem_from_code("aifina.ledger.period_closed", self.reason())
             .with_status(409)
             .with_hint(hint)
-            .with_violations(vec![kernel::ProblemViolation {
+            .with_violations(vec![aifina_core::ProblemViolation {
                 field: "reason".into(),
                 code: self.reason().into(),
                 message: hint.into(),

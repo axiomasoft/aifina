@@ -1,17 +1,17 @@
 //! Issuer-bound categorization facts and transaction-time admission.
 use super::*;
-use authz::xpia::FrozenPlanBounds;
+use aifina_authz::xpia::FrozenPlanBounds;
 use ed25519_dalek::{Signature, VerifyingKey};
-use kernel::{Money, PartyId, RoundingMode, canonicalize_jcs_bytes};
-use ledger::domain::{coa::LegSide, journal::PostingGroup, settlement::PeriodLockState};
-use ports::{Proposal, StructuredDiffPreview, scenario::StandingAuthorization};
-use treasury::autopilot::*;
+use aifina_core::{Money, PartyId, RoundingMode, canonicalize_jcs_bytes};
+use aifina_ledger::domain::{coa::LegSide, journal::PostingGroup, settlement::PeriodLockState};
+use aifina_ports::{Proposal, StructuredDiffPreview, scenario::StandingAuthorization};
+use aifina_treasury::autopilot::*;
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Plan {
     pub run_id: PrefixedUlid,
-    org_id: kernel::OrgId,
+    org_id: aifina_core::OrgId,
     grant_id: PrefixedUlid,
     engagement_epoch: i64,
     policy_epoch: u64,
@@ -33,7 +33,7 @@ pub(super) struct Step {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     prepayment: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    embedding: Option<treasury::categorization_memory::Embedding>,
+    embedding: Option<aifina_treasury::categorization_memory::Embedding>,
     confidence_nano: i64,
     median: Money,
     mad: Money,

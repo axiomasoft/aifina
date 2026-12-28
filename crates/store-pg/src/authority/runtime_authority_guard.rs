@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use kernel::TenantCtx;
-use ports::BoxFuture;
+use aifina_core::TenantCtx;
+use aifina_ports::BoxFuture;
 use sqlx::{PgPool, Row};
 use tokio::sync::Mutex;
 

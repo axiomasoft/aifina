@@ -1,9 +1,9 @@
 //! Studio product checks run on the command's admitted TenantTx connection.
 use super::db;
-use docs::adapters::studio_revision as shared;
-use kernel::{ProblemDetails, TenantCtx};
+use aifina_docs::adapters::studio_revision as shared;
+use aifina_core::{ProblemDetails, TenantCtx};
 use serde_json::Value;
-use studio::application::overlay_sandbox::{ActiveRevision, RevisionCommand};
+use aifina_studio::application::overlay_sandbox::{ActiveRevision, RevisionCommand};
 
 pub(crate) async fn change(
     conn: &mut sqlx::PgConnection,

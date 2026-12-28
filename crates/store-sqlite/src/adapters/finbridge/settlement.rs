@@ -3,8 +3,8 @@ use super::{
     service::{Service, SignedDelivery},
     *,
 };
-use bridges::finbridge::*;
-use kernel::{BusinessDate, DocumentId, JournalEntryId, Money, TaxId};
+use aifina_bridges::finbridge::*;
+use aifina_core::{BusinessDate, DocumentId, JournalEntryId, Money, TaxId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -175,10 +175,10 @@ impl<D: JournalTx> FinBridgeStore<D> {
             | ExposureDiscrepancy => return Ok(Settlement::Other),
         };
         for ability in [
-            ledger::adapters::settlement::ability(ability),
+            aifina_ledger::adapters::settlement::ability(ability),
             crate::engines::vat::dispatch::command_ability("ru.vat.sales_book.record"),
         ] {
-            tax::adapters::dispatch::authorize(ctx, ability, D::STANDALONE)?;
+            aifina_tax::adapters::dispatch::authorize(ctx, ability, D::STANDALONE)?;
         }
         if d.fact_type == InvoiceIssued {
             let unit = unique(

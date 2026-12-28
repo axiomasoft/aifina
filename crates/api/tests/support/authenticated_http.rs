@@ -5,26 +5,26 @@ pub(crate) mod jwt_harness;
 pub(crate) mod seat_http;
 use std::sync::Arc;
 
-use api::{ApiConfig, ApiState, BearerSession};
-use authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
+use aifina_api::{ApiConfig, ApiState, BearerSession};
+use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
-use kernel::{TenantCtx, canonicalize_jcs_string};
+use aifina_core::{TenantCtx, canonicalize_jcs_string};
 use serde_json::Value;
-use store_pg::{PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery};
-use testkit::TestPg19;
+use aifina_store_pg::{PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery};
+use aifina_testkit::TestPg19;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 /// Start a hosted router using the requested production command handler and active personas.
-pub(super) async fn open_http_host<B: ports::CommandBus + 'static>(
+pub(super) async fn open_http_host<B: aifina_ports::CommandBus + 'static>(
     pg: &TestPg19,
     db: &str,
     ctx: &TenantCtx,
-    router_fn: impl FnOnce(&PgPool, &[&TenantCtx]) -> Arc<store_pg::PlacementRouter>,
-    configure_bus: impl FnOnce(PgCommandBus, Arc<store_pg::PlacementRouter>) -> Result<B, String>,
+    router_fn: impl FnOnce(&PgPool, &[&TenantCtx]) -> Arc<aifina_store_pg::PlacementRouter>,
+    configure_bus: impl FnOnce(PgCommandBus, Arc<aifina_store_pg::PlacementRouter>) -> Result<B, String>,
     roles: &[(&str, &str)],
     configure_state: impl FnOnce(&ApiState),
 ) -> Result<(PgPool, Router), String> {
@@ -49,8 +49,8 @@ pub(super) async fn open_http_host<B: ports::CommandBus + 'static>(
             if active_role == "external_auditor" {
                 let at = jiff::Timestamp::now().as_second();
                 (
-                    kernel::ActorId::generate(),
-                    kernel::SessionId::generate(),
+                    aifina_core::ActorId::generate(),
+                    aifina_core::SessionId::generate(),
                     at - 1,
                     Some(at + 3600),
                 )

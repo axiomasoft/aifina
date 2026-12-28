@@ -7,7 +7,7 @@
 use crate::journal_fixture::{
     CASH_VERSION, JournalFixture, RECEIVABLE_VERSION, cash_and_receivable_accounts,
 };
-use kernel::{JournalEntryId, PrefixedUlid};
+use aifina_core::{JournalEntryId, PrefixedUlid};
 use serde_json::Value;
 
 /// Which directions a reader may see.

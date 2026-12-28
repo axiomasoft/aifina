@@ -12,16 +12,16 @@ mod pg_session;
 use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 
-use kernel::{PartyId, PrefixedUlid, TenantCtx, canonicalize_jcs_string};
-use ledger::domain::coa::CoaProfile;
-use ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
+use aifina_core::{PartyId, PrefixedUlid, TenantCtx, canonicalize_jcs_string};
+use aifina_ledger::domain::coa::CoaProfile;
+use aifina_ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
 use serde_json::{Value, json};
-use store_pg::{PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, PlacementRouter};
-use testkit::TestPg19;
+use aifina_store_pg::{PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, PlacementRouter};
+use aifina_testkit::TestPg19;
 
 #[path = "support/placement.rs"]
 mod placement;
-use store_pg::metadata_database as database;
+use aifina_store_pg::metadata_database as database;
 #[path = "coa_pg_restart/rls_and_guards.rs"]
 mod rls_and_guards;
 #[path = "coa_pg_restart/scenarios.rs"]
@@ -37,7 +37,7 @@ pub(crate) const RSBU_94N_JCS: &str =
 pub(crate) const MGMT_JCS: &str = include_str!("../../ledger/assets/coa/mgmt_baseline.jcs.json");
 
 fn new_ctx() -> TenantCtx {
-    testkit::human_ctx("chief_accountant")
+    aifina_testkit::human_ctx("chief_accountant")
 }
 
 pub(crate) fn placement(pool: &PgPool, contexts: &[&TenantCtx]) -> Arc<PlacementRouter> {

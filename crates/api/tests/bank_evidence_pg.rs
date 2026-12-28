@@ -16,21 +16,21 @@ mod role_tx;
 use bank_catalog::*;
 use bank_day::*;
 use journal_host::*;
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
 use licensed_bus::*;
-use ports::{CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
+use aifina_ports::{CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
 use role_tx::role_tx;
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::{Arc, OnceLock};
-use store_pg::{
+use aifina_store_pg::{
     PerOrgTokenBucket, PgPool, PgStoreError, metadata_database as database, treasury::PgBankStore,
     with_pg_pre_commit_guard,
 };
-use store_sqlite::engines::bank::{
+use aifina_store_sqlite::engines::bank::{
     payment_orders::VIEW, proxyma::deliver, statement::TRANSACTIONS,
 };
-use testkit::{TestPg19, document_scenario::Call};
+use aifina_testkit::{TestPg19, document_scenario::Call};
 
 static PG: OnceLock<Result<TestPg19, String>> = OnceLock::new();
 const DB: &str = "bank_day";
@@ -142,7 +142,7 @@ async fn postgres_bank_day() -> Check {
         let mut ids = None;
         for pass in 0..3 {
             if pass != 0 {
-                store_pg::adapters::tax::migrate(&admin).await?;
+                aifina_store_pg::adapters::tax::migrate(&admin).await?;
                 catalog(&admin).await?;
             }
             let (pool, base, q) = if mode == 0 {

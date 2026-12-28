@@ -1,11 +1,11 @@
 //! Pair using a locally displayed SAS and single-use PIN over the pinned TLS channel.
 //! A paired device still needs the employee's independent 256-bit access key.
 use super::{Result, publish, tls_spki_binding::SignedBinding};
-use api::{
+use aifina_api::{
     ApiState, BearerSession, sign_session_jwt,
     wire::{jcs_json_response, jcs_problem_response, parse_json_body_strict},
 };
-use authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
+use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
 use axum::{
     Router,
     body::Bytes,
@@ -16,7 +16,7 @@ use axum::{
     routing::post,
 };
 use ed25519_dalek::SigningKey;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, OrgId, ProblemDetails, SessionId, TenantId, canonicalize_jcs_bytes,
 };
 use serde::Deserialize;
@@ -26,7 +26,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
-use store_pg::cp_get_auth_epoch;
+use aifina_store_pg::cp_get_auth_epoch;
 use subtle::ConstantTimeEq;
 
 #[derive(Deserialize)]
@@ -194,7 +194,7 @@ pub(super) fn configure(
         }
         api.authz.grant_role(
             UserRoleAssignment {
-                id: kernel::PrefixedUlid::generate("asn")?.to_string(),
+                id: aifina_core::PrefixedUlid::generate("asn")?.to_string(),
                 org_id: api.default_org_id.clone(),
                 user_id: user.actor.to_string(),
                 role_id: role.builtin_role_key().into(),

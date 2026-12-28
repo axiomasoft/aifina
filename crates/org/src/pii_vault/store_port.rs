@@ -4,8 +4,8 @@ mod mandates;
 pub use mandates::ScheduledRetentionMandate;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-use kernel::{ActorId, ActorKind, OrgId, canonicalize_jcs_bytes};
-use ports::{BoxFuture, HumanActorProof};
+use aifina_core::{ActorId, ActorKind, OrgId, canonicalize_jcs_bytes};
+use aifina_ports::{BoxFuture, HumanActorProof};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};

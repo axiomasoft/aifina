@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
-use kernel::{ProblemDetails, TenantCtx};
+use aifina_core::{ProblemDetails, TenantCtx};
 
 use super::model::{RecoveryOwnerScope, internal_error};
 use super::reconcile::RecoveryAccessVerifier;

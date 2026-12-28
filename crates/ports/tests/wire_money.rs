@@ -1,6 +1,6 @@
 //! The string-typed `MoneyDto` and the typed `WireMoney` share one JSON/JCS form.
-use kernel::{CurrencyCode, MAX_GL_MINOR, Money, WireMoney, canonicalize_jcs_string};
-use ports::wire::MoneyDto;
+use aifina_core::{CurrencyCode, MAX_GL_MINOR, Money, WireMoney, canonicalize_jcs_string};
+use aifina_ports::wire::MoneyDto;
 
 #[test]
 fn money_dto_and_wire_money_canonicalize_identically() -> Result<(), Box<dyn std::error::Error>> {

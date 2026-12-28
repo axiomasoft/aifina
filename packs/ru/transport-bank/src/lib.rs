@@ -1,4 +1,4 @@
-//! Russian bank transport plugins implementing [`axioma_banking::BankProviderPlugin`]:
+//! Russian bank transport plugins implementing [`erp_sdk_banking::BankProviderPlugin`]:
 //! Proxyma, Tochka, T-Bank, Alfa, Modulbank, Sber GOST, VTB CBR FAPI, and NSPK dynamic QR.
 #![forbid(unsafe_code)]
 
@@ -19,11 +19,11 @@ mod provider_fixtures;
 
 use std::sync::Arc;
 
-use axioma_banking::{
+use erp_sdk_banking::{
     BankConnectorRouter, BankDataError, BankProviderRegistry, DraftStatus,
     NormalizedStatementEntry, StatementEntryStatus, ValidatedPaymentDraft,
 };
-use kernel::{BusinessDate, Money, canonicalize_jcs_bytes};
+use aifina_core::{BusinessDate, Money, canonicalize_jcs_bytes};
 use serde::{Deserialize, Serialize};
 
 pub use alfa::AlfaPlugin;
@@ -69,7 +69,7 @@ pub const fn ru_bank_router() -> BankConnectorRouter<'static, RuBankProfile> {
     ])
 }
 
-/// Registers all 7 Russian [`axioma_banking::BankProviderPlugin`] implementations into `registry`.
+/// Registers all 7 Russian [`erp_sdk_banking::BankProviderPlugin`] implementations into `registry`.
 pub fn register_ru_bank_plugins(registry: &mut BankProviderRegistry, config: ProxymaConfig) {
     registry
         .register(Arc::new(ProxymaPlugin::new(config.clone())))
@@ -103,7 +103,7 @@ impl RuBankProfile {
         struct WireDraft<'a> {
             status: &'static str,
             #[serde(flatten)]
-            draft: &'a axioma_banking::UnsignedPaymentDraft,
+            draft: &'a erp_sdk_banking::UnsignedPaymentDraft,
         }
         Ok(canonicalize_jcs_bytes(&WireDraft {
             status: self.draft_status().as_str(),
@@ -174,15 +174,15 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Mutex;
 
-    use authz::TrustedMfaEvidence;
-    use axioma_banking::{
+    use aifina_authz::TrustedMfaEvidence;
+    use erp_sdk_banking::{
         BankAccountRef, BankProviderPlugin, BankTransportCtx, UnsignedPaymentDraft,
     };
-    use kernel::{
+    use aifina_core::{
         ActorId, ActorKind, CommandReceiptId, CurrencyCode, OrgId, PartyId, PaymentId,
         ProblemDetails, SessionId, TenantCtx, TenantId,
     };
-    use ports::{
+    use aifina_ports::{
         BankConnectionId, BoxFuture, EgressPort, EgressRequest, EgressResponse, HumanActorProof,
     };
     use serde_json::{Value, json};

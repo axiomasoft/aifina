@@ -1,6 +1,6 @@
 //! Test-only TUF envelopes and rotation shared with the tax verifier's integration suite.
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::{canonicalize_jcs_bytes, canonicalize_jcs_string};
+use aifina_core::{canonicalize_jcs_bytes, canonicalize_jcs_string};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 type Res<T> = Result<T, Box<dyn std::error::Error>>;

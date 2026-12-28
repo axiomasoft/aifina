@@ -1,10 +1,10 @@
 //! Store a validated group as normalized headers, lines, explicit pairs and seals.
 use super::{Repository, db};
 use crate::adapters::coa::SqliteCoaRepository;
-use kernel::{JournalEntryId, PrefixedUlid, ProblemDetails, canonicalize_jcs_string};
-use ledger::application::intern_dimension_set::verify_posting_dimensions;
-use ledger::ports::coa::CoaRepository;
-use ledger::{
+use aifina_core::{JournalEntryId, PrefixedUlid, ProblemDetails, canonicalize_jcs_string};
+use aifina_ledger::application::intern_dimension_set::verify_posting_dimensions;
+use aifina_ledger::ports::coa::CoaRepository;
+use aifina_ledger::{
     domain::{coa::AccountVersion, journal::sealed::SealedGroup},
     ports::journal::JournalRepository,
 };
@@ -21,7 +21,7 @@ impl JournalRepository for Repository<'_> {
     async fn account_versions(
         &mut self,
         ids: &std::collections::BTreeSet<PrefixedUlid>,
-    ) -> Result<ledger::ports::journal::AccountVersions, ProblemDetails> {
+    ) -> Result<aifina_ledger::ports::journal::AccountVersions, ProblemDetails> {
         SqliteCoaRepository::new(self.conn)
             .posting_versions(self.ctx, ids, db)
             .await

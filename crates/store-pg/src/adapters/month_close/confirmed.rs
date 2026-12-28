@@ -2,33 +2,33 @@
 //! budget-revision verification as of date, WORM receipt/snapshot persistence, and
 //! idempotent `D1` late-document decision/link helpers (`J06d`).
 
-use kernel::{
+use aifina_core::{
     CurrencyCode, PrefixedUlid, ProblemDetails, TenantCtx, WireMoney, canonicalize_jcs_string,
     jcs_sha256_hex,
 };
-use ledger::application::month_close_admission::{
+use aifina_ledger::application::month_close_admission::{
     CloseAdmissionOutcome, CloseAdmissionRejection, CloseIntakeGate, ConfirmedMonthCloseInput,
 };
-use ledger::application::month_close_dag::MonthCloseDagOrchestrator;
-use ledger::domain::coa::BookScope;
-use ledger::domain::month_close::consent::{
+use aifina_ledger::application::month_close_dag::MonthCloseDagOrchestrator;
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::month_close::consent::{
     CLOSE_CONSENT_SCHEMA_V2, CloseAdmissionDecision, CloseConfirmationV2, CloseReceiptV2,
     LEGACY_CLOSE_SCHEMA_V1, LEGACY_ORIGIN_UNKNOWN, reject_incompatible_write_version,
     validate_close_confirmation,
 };
-use ledger::domain::month_close::precheck::PrecheckAuditEngine;
-use ledger::domain::month_close::readiness::{
+use aifina_ledger::domain::month_close::precheck::PrecheckAuditEngine;
+use aifina_ledger::domain::month_close::readiness::{
     AggregatedMonthCloseReadiness, MandatorySourcePorts, ProviderReadinessSnapshot, ProviderState,
     ReadBoundary, ReadinessAggregationInput, ReadinessPermissions, ReadinessProviderKind,
     aggregate_month_close_readiness,
 };
-use ledger::domain::month_close::{CloseRunStatus, MonthCloseFingerprintInput, period_end_date};
-use ledger::domain::periods::period_lock_state_machine::PeriodLockStateMachine;
-use ledger::ports::month_close::{CloseRunOutcomeKind, MonthCloseRepository, RunMonthCloseCommand};
-use ledger::ports::periods::PinnedPolicyRepository;
+use aifina_ledger::domain::month_close::{CloseRunStatus, MonthCloseFingerprintInput, period_end_date};
+use aifina_ledger::domain::periods::period_lock_state_machine::PeriodLockStateMachine;
+use aifina_ledger::ports::month_close::{CloseRunOutcomeKind, MonthCloseRepository, RunMonthCloseCommand};
+use aifina_ledger::ports::periods::PinnedPolicyRepository;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
-use treasury::adapters::sql::treasury_requests::{
+use aifina_treasury::adapters::sql::treasury_requests::{
     PLAN_FACT as BUDGET_PLAN_FACT_QUERY, query as query_treasury_budget,
 };
 
@@ -278,7 +278,7 @@ async fn verify_budget_revision_as_of_date(
         .and_then(|s| s.parse::<i64>().ok())
         .filter(|&n| n >= 1 && format!("v{n}") == confirmation.budget.budget_version)
         .ok_or_else(|| {
-            kernel::problem_from_code(
+            aifina_core::problem_from_code(
                 "aifina.ledger.invalid_budget_version",
                 format!(
                     "budget_version `{}` must follow canonical `v<N>` format (N >= 1)",
@@ -290,7 +290,7 @@ async fn verify_budget_revision_as_of_date(
     if let Some(bound_no) = binding.revision_no
         && bound_no != confirmed_rev_no
     {
-        return Err(kernel::problem_from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.ledger.budget_version_mismatch",
             format!(
                 "budget binding revision v{bound_no} does not match confirmed budgetVersion `{}`",
@@ -313,7 +313,7 @@ async fn verify_budget_revision_as_of_date(
         }
         (None, None) => {}
         _ => {
-            return Err(kernel::problem_from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.validation.invalid_payload",
                 "asOfEpochMs and orgTzOffsetMinutes must both be provided or both omitted",
             )
@@ -337,7 +337,7 @@ async fn verify_budget_revision_as_of_date(
     .await?;
     let payload: Value = serde_json::from_str(&raw).map_err(db_err)?;
     let Some(sel) = payload.get("selectedRevision").filter(|v| !v.is_null()) else {
-        return Err(kernel::problem_from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.ledger.budget_revision_not_found",
             format!(
                 "no published budget revision `{}` found for limit `{}` in period `{}`",
@@ -356,7 +356,7 @@ async fn verify_budget_revision_as_of_date(
         .ok_or_else(|| db_err("missing periodEndDay"))?;
     if let Some(as_of_date) = payload.get("asOfLocalDate").and_then(Value::as_str) {
         if !as_of_date.starts_with(&confirmation.posting_period) {
-            return Err(kernel::problem_from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.ledger.budget_period_mismatch",
                 format!(
                     "budget as-of local date `{as_of_date}` does not belong to posting period `{}`",
@@ -366,7 +366,7 @@ async fn verify_budget_revision_as_of_date(
             .with_status(409));
         }
         if as_of_date < period_start_day || as_of_date > period_end_day {
-            return Err(kernel::problem_from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.ledger.budget_as_of_out_of_range",
                 format!(
                     "budget as-of local date `{as_of_date}` is outside revision window [{period_start_day}, {period_end_day}]"
@@ -405,7 +405,7 @@ async fn verify_budget_revision_as_of_date(
         currency_code,
     };
     if format!("v{}", rev.revision_no) != confirmation.budget.budget_version {
-        return Err(kernel::problem_from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.ledger.budget_version_mismatch",
             format!(
                 "loaded budget revision v{} does not match confirmed `{}`",
@@ -415,7 +415,7 @@ async fn verify_budget_revision_as_of_date(
         .with_status(409));
     }
     if rev.period_month != confirmation.posting_period {
-        return Err(kernel::problem_from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.ledger.budget_period_mismatch",
             format!(
                 "budget revision period `{}` does not match posting period `{}`",
@@ -425,7 +425,7 @@ async fn verify_budget_revision_as_of_date(
         .with_status(409));
     }
     if rev.currency_code != confirmation.functional_currency.as_str() {
-        return Err(kernel::problem_from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.ledger.budget_currency_mismatch",
             format!(
                 "budget revision currency `{}` does not match `{}`",
@@ -435,7 +435,7 @@ async fn verify_budget_revision_as_of_date(
         .with_status(422));
     }
     if rev.plan_limit_minor != confirmation.budget.plan_amount.minor {
-        return Err(kernel::problem_from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.ledger.budget_plan_mismatch",
             format!(
                 "budget revision v{} plan {} does not match confirmed plan {}",
@@ -488,7 +488,7 @@ pub async fn compute_close_readiness_pg(
     input: ReadinessAggregationInput<'_>,
     license_admission_epoch: Option<i64>,
     now_ms: i64,
-) -> Result<ledger::domain::month_close::readiness::AggregatedMonthCloseReadiness, ProblemDetails> {
+) -> Result<aifina_ledger::domain::month_close::readiness::AggregatedMonthCloseReadiness, ProblemDetails> {
     let mut repo = PgSettlementRepository::new(conn, ctx, now_ms, String::new(), "readiness-check")
         .with_license_admission_epoch(license_admission_epoch);
     MonthCloseDagOrchestrator::new(&mut repo)
@@ -643,7 +643,7 @@ pub async fn execute_confirmed_month_close_pg(
 ) -> Result<PgConfirmedCloseResult, CloseAdmissionRejection> {
     if let CloseIntakeGate::Closed { reason } = &req.intake_gate {
         return Err(CloseAdmissionRejection::from_problem(
-            kernel::problem_from_code(
+            aifina_core::problem_from_code(
                 "aifina.ledger.close_intake_closed",
                 format!("month-close command intake is closed: {reason}"),
             )
@@ -654,7 +654,7 @@ pub async fn execute_confirmed_month_close_pg(
 
     let org = ctx.org_id.as_str();
     if req.confirmation.org_id != org || req.confirmation.actor_id != ctx.actor_id.as_str() {
-        return Err(kernel::problem_from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.auth.permission_denied",
             "ERR_CLOSE_ACTOR_OR_ORG_MISMATCH",
         )
@@ -662,7 +662,7 @@ pub async fn execute_confirmed_month_close_pg(
         .into());
     }
     if !req.permissions.can_run_close {
-        return Err(kernel::problem_from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.auth.permission_denied",
             "ERR_CLOSE_RUN_PERMISSION_REQUIRED",
         )
@@ -673,7 +673,7 @@ pub async fn execute_confirmed_month_close_pg(
     let book = req.confirmation.book_code;
     let period = req.confirmation.posting_period.clone();
     if !matches!(book, BookScope::Rsbu | BookScope::Mgmt) {
-        return Err(kernel::problem_from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.ledger.invalid_book_scope",
             "RSBU/MGMT only",
         )
@@ -681,7 +681,7 @@ pub async fn execute_confirmed_month_close_pg(
         .into());
     }
     if req.confirmation.is_year_reformation && !period.ends_with("-12") {
-        return Err(kernel::problem_from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.ledger.year_reformation_requires_december",
             "Dec only",
         )
@@ -689,7 +689,7 @@ pub async fn execute_confirmed_month_close_pg(
         .into());
     }
     if req.confirmation.intent_key.trim().is_empty() {
-        return Err(kernel::problem_from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.validation.invalid_payload",
             "intentKey must be non-empty",
         )
@@ -702,7 +702,7 @@ pub async fn execute_confirmed_month_close_pg(
     // Acquire all three serialization barriers in deadlock-free global order:
     // 1) FinBridge org close lock, 2) period advisory lock + fin_period_lock row lock,
     // 3) month-close advisory lock.
-    bridges::finbridge::lock_close(&mut Transaction(conn), org).await?;
+    aifina_bridges::finbridge::lock_close(&mut Transaction(conn), org).await?;
     let period_lock_key = format!("{org}:period:{}:{period}", book.as_str());
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(&period_lock_key)
@@ -732,7 +732,7 @@ pub async fn execute_confirmed_month_close_pg(
         load_receipt_v2_by_intent_key_raw(conn, ctx, &req.confirmation.intent_key).await?;
     if let Some(existing) = existing_by_key.as_ref() {
         if existing.org_id != org {
-            return Err(kernel::problem_from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.auth.permission_denied",
                 "ERR_CLOSE_RECEIPT_ORG_MISMATCH",
             )
@@ -740,7 +740,7 @@ pub async fn execute_confirmed_month_close_pg(
             .into());
         }
         if !existing.origin_confirmed {
-            return Err(kernel::problem_from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.ledger.legacy_origin_unknown",
                 "historical v1 run lacks verified metadata; read-only receipt remains available",
             )
@@ -748,7 +748,7 @@ pub async fn execute_confirmed_month_close_pg(
             .into());
         }
         if existing.body_digest != body_digest_raw {
-            return Err(kernel::problem_from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.idempotency.payload_mismatch",
                 "reused intentKey carries a different confirmation payload",
             )
@@ -829,7 +829,7 @@ pub async fn execute_confirmed_month_close_pg(
         });
     };
     if receipt.outcome == CloseRunOutcomeKind::NoopAlreadyCurrent {
-        return Err(kernel::problem_from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.ledger.unexpected_noop_outcome",
             "confirmed execution must not persist a fingerprint-only noop receipt",
         )
@@ -880,7 +880,7 @@ async fn persist_confirmed_outcome(
     period: &str,
     is_year_reformation: bool,
     currency: CurrencyCode,
-    budget_ref: &ledger::domain::month_close::consent::BudgetSliceRef,
+    budget_ref: &aifina_ledger::domain::month_close::consent::BudgetSliceRef,
     verified_budget: Option<&VerifiedBudgetRevision>,
     warning_acks_jcs: Option<&str>,
     current_policy_version: &str,
@@ -932,7 +932,7 @@ async fn persist_confirmed_outcome(
     let emitted_ids: Vec<&str> = receipt
         .emitted_entry_ids
         .iter()
-        .map(kernel::JournalEntryId::as_str)
+        .map(aifina_core::JournalEntryId::as_str)
         .collect();
     let emitted_entry_ids_jcs = canonicalize_jcs_string(&emitted_ids).map_err(db_err)?;
     let reversed_entry_ids_jcs = canonicalize_jcs_string(&reversed_entry_ids).map_err(db_err)?;
@@ -1030,14 +1030,14 @@ pub(crate) async fn execute_confirmed_v2_dispatch_pg(
     reject_incompatible_write_version(&confirmation.schema_version)?;
     let org = ctx.org_id.as_str();
     if confirmation.org_id != org || confirmation.actor_id != ctx.actor_id.as_str() {
-        return Err(kernel::problem_from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.auth.permission_denied",
             "ERR_CLOSE_ACTOR_OR_ORG_MISMATCH",
         )
         .with_status(403));
     }
     if !permissions.can_run_close {
-        return Err(kernel::problem_from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.auth.permission_denied",
             "ERR_CLOSE_RUN_PERMISSION_REQUIRED",
         )
@@ -1046,21 +1046,21 @@ pub(crate) async fn execute_confirmed_v2_dispatch_pg(
     let book = confirmation.book_code;
     let period = confirmation.posting_period.clone();
     if !matches!(book, BookScope::Rsbu | BookScope::Mgmt) {
-        return Err(kernel::problem_from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.ledger.invalid_book_scope",
             "RSBU/MGMT only",
         )
         .with_status(422));
     }
     if confirmation.is_year_reformation && !period.ends_with("-12") {
-        return Err(kernel::problem_from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.ledger.year_reformation_requires_december",
             "Dec only",
         )
         .with_status(422));
     }
     if confirmation.intent_key.trim().is_empty() {
-        return Err(kernel::problem_from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.validation.invalid_payload",
             "intentKey must be non-empty",
         )
@@ -1073,7 +1073,7 @@ pub(crate) async fn execute_confirmed_v2_dispatch_pg(
         .variance_amount(confirmation.functional_currency)?;
     let body_digest_raw = confirmation.body_digest()?;
 
-    bridges::finbridge::lock_close(&mut Transaction(conn), org).await?;
+    aifina_bridges::finbridge::lock_close(&mut Transaction(conn), org).await?;
     let period_lock_key = format!("{org}:period:{}:{period}", book.as_str());
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(&period_lock_key)
@@ -1101,21 +1101,21 @@ pub(crate) async fn execute_confirmed_v2_dispatch_pg(
         load_receipt_v2_by_intent_key_raw(conn, ctx, &confirmation.intent_key).await?
     {
         if existing.org_id != org {
-            return Err(kernel::problem_from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.auth.permission_denied",
                 "ERR_CLOSE_RECEIPT_ORG_MISMATCH",
             )
             .with_status(403));
         }
         if !existing.origin_confirmed {
-            return Err(kernel::problem_from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.ledger.legacy_origin_unknown",
                 "historical v1 run lacks verified metadata; read-only receipt remains available",
             )
             .with_status(409));
         }
         if existing.body_digest != body_digest_raw {
-            return Err(kernel::problem_from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.idempotency.payload_mismatch",
                 "reused intentKey carries a different confirmation payload",
             )
@@ -1160,7 +1160,7 @@ pub(crate) async fn execute_confirmed_v2_dispatch_pg(
         let pol = repo.resolve_month_close_policy(book, end).await?;
         let b = repo.load_month_close_bundle(book, &period, end).await?;
         if b.license_admission_epoch.is_none_or(|v| v <= 0) {
-            return Err(kernel::problem_from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.license.admission_required",
                 "Month close requires a captured license admission epoch",
             )
@@ -1171,7 +1171,7 @@ pub(crate) async fn execute_confirmed_v2_dispatch_pg(
         }
         let cur = b.functional_currency;
         if confirmation.functional_currency != cur {
-            return Err(kernel::problem_from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.ledger.currency_mismatch",
                 format!(
                     "org functional currency is `{cur}`, caller supplied `{}`",
@@ -1230,7 +1230,7 @@ pub(crate) async fn execute_confirmed_v2_dispatch_pg(
             permissions,
         })?;
         if live_fp != confirmation.financial_fingerprint {
-            return Err(kernel::problem_from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.ledger.financial_fingerprint_drifted",
                 "financial inputs changed since confirmation; refresh readiness and reconfirm",
             )
@@ -1257,7 +1257,7 @@ pub(crate) async fn execute_confirmed_v2_dispatch_pg(
                     .as_ref()
                     .is_none_or(|p| p.input_fingerprint != live_fp)
                 {
-                    return Err(kernel::problem_from_code(
+                    return Err(aifina_core::problem_from_code(
                         "aifina.ledger.predecessor_mismatch",
                         "active run fingerprint does not match confirmed receipt; refresh and reconfirm",
                     )
@@ -1283,7 +1283,7 @@ pub(crate) async fn execute_confirmed_v2_dispatch_pg(
                     .execute(run_cmd, now_ms)
                     .await?;
                 if dag_receipt.outcome == CloseRunOutcomeKind::NoopAlreadyCurrent {
-                    return Err(kernel::problem_from_code(
+                    return Err(aifina_core::problem_from_code(
                         "aifina.ledger.unexpected_noop_outcome",
                         "confirmed execution must not wrap a fingerprint-only noop receipt as Executed",
                     )
@@ -1433,7 +1433,7 @@ pub async fn record_late_doc_date_decision(
     {
         let stored_digest: String = existing.try_get("body_digest").map_err(db_err)?;
         if stored_digest != body_digest {
-            return Err(kernel::problem_from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.idempotency.payload_mismatch",
                 "reused D1 intent_key carries a different payload",
             )

@@ -4,13 +4,13 @@
 
 use std::collections::BTreeMap;
 
-use client_bridge::api::*;
-use kernel::{
+use aifina_client_bridge::api::*;
+use aifina_core::{
     CommandReceiptId, CurrencyCode, Money, OrgId, PartyId, PrefixedUlid, canonicalize_jcs_string,
 };
-use ledger::domain::coa::{AccountPolicyValidator, AccountVersion, ContractAccountBalance};
+use aifina_ledger::domain::coa::{AccountPolicyValidator, AccountVersion, ContractAccountBalance};
 use serde_json::{Value, json};
-use testkit::license::{signed_license, write_test_axlic_keys};
+use aifina_testkit::license::{signed_license, write_test_axlic_keys};
 
 #[path = "coa_sqlite_restart/schema_guards.rs"]
 mod schema_guards;

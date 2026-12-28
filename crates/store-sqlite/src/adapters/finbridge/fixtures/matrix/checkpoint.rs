@@ -1,6 +1,6 @@
 use super::*;
 use crate::adapters::finbridge::service::SignedCheckpoint;
-use kernel::{CurrencyCode, PrefixedUlid};
+use aifina_core::{CurrencyCode, PrefixedUlid};
 
 impl<D: Database, F: AccountingSetup> Matrix<'_, D, F> {
     pub(super) fn checkpoint(&self, ar: i64, cash: i64, exposure: i64) -> Result<SignedCheckpoint> {
@@ -44,7 +44,7 @@ impl<D: Database, F: AccountingSetup> Matrix<'_, D, F> {
     pub(super) async fn save(
         &self,
         p: SignedCheckpoint,
-    ) -> std::result::Result<Value, kernel::ProblemDetails> {
+    ) -> std::result::Result<Value, aifina_core::ProblemDetails> {
         Ok(self
             .svc
             .record_checkpoint(self.bus, &self.ctx, p)
@@ -236,7 +236,7 @@ impl<D: Database, F: AccountingSetup> Matrix<'_, D, F> {
             )
         );
         let mut foreign = self.ctx.clone();
-        foreign.org_id = kernel::OrgId::generate();
+        foreign.org_id = aifina_core::OrgId::generate();
         let err = self
             .svc
             .record_checkpoint(

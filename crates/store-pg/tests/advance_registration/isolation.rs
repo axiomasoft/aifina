@@ -1,5 +1,5 @@
 use super::*;
-use bridges::finbridge::fixtures::owner;
+use aifina_bridges::finbridge::fixtures::owner;
 use clearing::{clear, document, post, posting};
 use tokio::{
     sync::Barrier,

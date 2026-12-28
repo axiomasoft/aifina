@@ -7,15 +7,15 @@ use crate::engines::bank::{
     statement::{Account, intent, merge},
     storage::{DISPUTE_ACCEPT_ENABLED, enqueue, query, transition},
 };
-use kernel::{
+use aifina_core::{
     ActorId, BusinessDate, CommandReceiptId, CurrencyCode, DateRange, Money, OrgId, PaymentId,
     PrefixedUlid, SessionId, TenantCtx, WireMoney,
 };
-use ports::{BankStatementEntryStatus, RawBankStatementBatch, RawBankStatementEntry};
+use aifina_ports::{BankStatementEntryStatus, RawBankStatementBatch, RawBankStatementEntry};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use treasury::{
+use aifina_treasury::{
     adapters::bank::{command_ability, query_ability},
     statement_import::REQUEST_SYNC_COMMAND,
     sync_worker::{Progress, Reply, Transition},
@@ -51,8 +51,8 @@ fn setup() -> Result<(Connection, TenantCtx, TenantCtx, PaymentId, PrefixedUlid)
     let acc = PrefixedUlid::from_parts("pay", 1, 0, 1)?;
     let tenant = "ten_01J00000000000000000000001";
     let tx = conn.transaction()?;
-    for spec in schema_gen::baseline_table_specs() {
-        tx.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+    for spec in aifina_schema_gen::baseline_table_specs() {
+        tx.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
             &spec,
         )?)?;
     }

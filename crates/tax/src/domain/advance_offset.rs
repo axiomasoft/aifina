@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use kernel::{BusinessDate, CurrencyCode, Money, ProblemDetails, TenantCtx, jcs_sha256_hex};
+use aifina_core::{BusinessDate, CurrencyCode, Money, ProblemDetails, TenantCtx, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
 
 /// Classification of one immutable event in an advance-lot offset chain.

@@ -13,11 +13,11 @@ use crate::engines::{
 };
 use aifina_config_trade::{gs1::valid_sscc, marking::*, stocktake};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use kernel::*;
+use aifina_core::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use stock::{Custody, PostingPlan};
-use tax::ports::TaxStorePort;
+use aifina_stock::{Custody, PostingPlan};
+use aifina_tax::ports::TaxStorePort;
 
 pub(super) const PREPARE: &str = "inventory.shipment.prepare";
 pub(super) const GET: &str = "inventory.traceability.get";

@@ -2,21 +2,21 @@ mod migration;
 use crate::PgStoreError;
 pub use migration::migrate;
 pub(crate) mod transaction;
-use kernel::{OrgId, PrefixedUlid};
-use stock::{LockedItem, PostingPlan, StockPostingPort};
-use store_sqlite::adapters::tax::dispatch::{self, Dispatch, Host};
-pub use store_sqlite::adapters::tax::{command_ability, query_ability};
-use store_sqlite::adapters::{seller_reports, stock, stock_storage};
-use store_sqlite::engines::bank::storage as bank;
+use aifina_core::{OrgId, PrefixedUlid};
+use aifina_stock::{LockedItem, PostingPlan, StockPostingPort};
+use aifina_store_sqlite::adapters::tax::dispatch::{self, Dispatch, Host};
+pub use aifina_store_sqlite::adapters::tax::{command_ability, query_ability};
+use aifina_store_sqlite::adapters::{seller_reports, stock, stock_storage};
+use aifina_store_sqlite::engines::bank::storage as bank;
 
 pub use bank::check_receipt;
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
 use serde_json::Value;
 pub(crate) async fn verify_org(
     conn: &mut sqlx::PgConnection,
     ctx: &TenantCtx,
 ) -> Result<(), PgStoreError> {
-    tax::adapters::dispatch::verify_org(&mut transaction::Transaction(conn), ctx)
+    aifina_tax::adapters::dispatch::verify_org(&mut transaction::Transaction(conn), ctx)
         .await
         .map_err(PgStoreError::Metadata)
 }
@@ -62,7 +62,7 @@ pub async fn command(
                 now,
                 sandbox: false,
             };
-            store_sqlite::adapters::sibling::deals::create(
+            aifina_store_sqlite::adapters::sibling::deals::create(
                 &mut repo,
                 ctx,
                 payload,
@@ -85,14 +85,14 @@ pub async fn query(
     key: &str,
     filters: &Value,
     now: i64,
-) -> Result<ports::QueryPage, ProblemDetails> {
+) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     if key.starts_with("inventory.") {
         Host::Server {
             sandbox: crate::current_pg_sandbox_mode(),
         }
         .stock_live()?;
     }
-    let mut page = store_sqlite::adapters::tax::query_in_tx(
+    let mut page = aifina_store_sqlite::adapters::tax::query_in_tx(
         &mut transaction::Transaction(conn),
         ctx,
         key,
@@ -105,7 +105,7 @@ pub async fn query(
         && page.data["journalEntryId"].is_string()
         && page.data.get("cmdReceiptId").is_none()
         && let Some(doc_id) = filters["id"].as_str()
-        && let Ok(parsed_doc_id) = kernel::DocumentId::parse(doc_id)
+        && let Ok(parsed_doc_id) = aifina_core::DocumentId::parse(doc_id)
     {
         let receipt: Option<(String,)> = sqlx::query_as(
             "SELECT id FROM cmd_receipt \
@@ -122,9 +122,9 @@ pub async fn query(
         .bind(parsed_doc_id.as_str())
         .fetch_optional(&mut *conn)
         .await
-        .map_err(|e| tax::adapters::storage::failure(e.to_string()))?;
+        .map_err(|e| aifina_tax::adapters::storage::failure(e.to_string()))?;
         if let Some((raw_id,)) = receipt
-            && let Ok(valid_id) = kernel::CommandReceiptId::parse(&raw_id)
+            && let Ok(valid_id) = aifina_core::CommandReceiptId::parse(&raw_id)
             && let Some(obj) = page.data.as_object_mut()
         {
             obj.insert("cmdReceiptId".into(), serde_json::json!(valid_id));
@@ -161,7 +161,7 @@ pub(crate) fn check_response(key: &str, raw: &str) -> Result<(), ProblemDetails>
 }
 
 use super::periods::routing::PgPeriodRoutingRepo as RoutingRepo;
-use ledger::application::periods::cost_adjustment::post_cost_adjustment_graph;
+use aifina_ledger::application::periods::cost_adjustment::post_cost_adjustment_graph;
 
 impl stock::StockWriter for transaction::Transaction<'_> {
     async fn adjust(
@@ -181,7 +181,7 @@ impl stock::StockWriter for transaction::Transaction<'_> {
     async fn transfer_journal(
         &mut self,
         run: &stock::Execution<'_>,
-        group: ledger::domain::journal::PostingGroup,
+        group: aifina_ledger::domain::journal::PostingGroup,
     ) -> Result<(), ProblemDetails> {
         super::journal::commit_document(self.0, run.ctx, group, run.key, run.now)
             .await
@@ -216,47 +216,47 @@ impl seller_reports::SellerWriter for transaction::Transaction<'_> {
             .bind(pack)
             .fetch_one(&mut *self.0)
             .await
-            .map_err(tax::adapters::storage::failure)
+            .map_err(aifina_tax::adapters::storage::failure)
     }
     async fn seal_journal(
         &mut self,
         ctx: &TenantCtx,
-        group: ledger::domain::journal::PostingGroup,
+        group: aifina_ledger::domain::journal::PostingGroup,
         key: &str,
         now: i64,
-    ) -> Result<kernel::JournalEntryId, ProblemDetails> {
+    ) -> Result<aifina_core::JournalEntryId, ProblemDetails> {
         let sealed = super::journal::commit_document(self.0, ctx, group, key, now).await?;
         sealed
             .identities
             .into_iter()
             .next()
             .map(|i| i.id)
-            .ok_or_else(|| tax::adapters::storage::failure("missing statutory journal"))
+            .ok_or_else(|| aifina_tax::adapters::storage::failure("missing statutory journal"))
     }
     async fn reverse_journal(
         &mut self,
         ctx: &TenantCtx,
-        cmd: ledger::application::red_storno_service::ReverseCommand,
+        cmd: aifina_ledger::application::red_storno_service::ReverseCommand,
         key: &str,
         now: i64,
-    ) -> Result<kernel::JournalEntryId, ProblemDetails> {
+    ) -> Result<aifina_core::JournalEntryId, ProblemDetails> {
         let mut repo = super::journal::Repository {
             conn: self.0,
             ctx,
             now,
             soft_override: false,
-            request_hash: kernel::jcs_sha256_hex(&cmd).map_err(tax::adapters::storage::failure)?,
+            request_hash: aifina_core::jcs_sha256_hex(&cmd).map_err(aifina_tax::adapters::storage::failure)?,
             key,
         };
         let sealed =
-            ledger::application::red_storno_service::RedStornoService::reverse(&mut repo, cmd, now)
+            aifina_ledger::application::red_storno_service::RedStornoService::reverse(&mut repo, cmd, now)
                 .await?;
         sealed
             .identities
             .into_iter()
             .next()
             .map(|i| i.id)
-            .ok_or_else(|| tax::adapters::storage::failure("missing reversal journal"))
+            .ok_or_else(|| aifina_tax::adapters::storage::failure("missing reversal journal"))
     }
 }
 
@@ -285,7 +285,7 @@ mod tests {
             .collect();
         assert_eq!(tables.len(), 5);
         for table in tables {
-            let ddl = schema_gen::DualDbDdlCompiler::compile_pg19(&table)?;
+            let ddl = aifina_schema_gen::DualDbDdlCompiler::compile_pg19(&table)?;
             assert!(ddl.contains(&format!(
                 "CALL axioma.install_paired_force_rls('public', '{}', 'org_id'",
                 table.name
@@ -314,8 +314,8 @@ mod tests {
             super::query_ability("assets.card"),
             Some("assets.card.read")
         );
-        for table in schema_gen::asset_tables::tables() {
-            let ddl = schema_gen::DualDbDdlCompiler::compile_pg19(&table)?;
+        for table in aifina_schema_gen::asset_tables::tables() {
+            let ddl = aifina_schema_gen::DualDbDdlCompiler::compile_pg19(&table)?;
             assert!(ddl.contains(&format!(
                 "CALL axioma.install_paired_force_rls('public', '{}', 'org_id'",
                 table.name
@@ -341,10 +341,10 @@ mod tests {
             Some("sellers.report.read")
         );
         let found: Vec<_> = crate::control_plane::migrations::data_plane_registers()
-            .filter(|t| t.name == schema_gen::seller_report_tables::reward_period::TABLE)
+            .filter(|t| t.name == aifina_schema_gen::seller_report_tables::reward_period::TABLE)
             .collect();
         assert_eq!(found.len(), 1);
-        let ddl = schema_gen::DualDbDdlCompiler::compile_pg19(&found[0])?;
+        let ddl = aifina_schema_gen::DualDbDdlCompiler::compile_pg19(&found[0])?;
         assert!(ddl.contains(
             "CALL axioma.install_paired_force_rls('public', 'mkt_reward_netting_period', 'org_id'"
         ));
@@ -353,7 +353,7 @@ mod tests {
 
     #[test]
     fn eaeu_pg_dispatch_and_rls() -> Result<(), Box<dyn std::error::Error>> {
-        use schema_gen::seller_report_tables::eaeu::{QUEUE_TABLE, STATEMENT_TABLE};
+        use aifina_schema_gen::seller_report_tables::eaeu::{QUEUE_TABLE, STATEMENT_TABLE};
         for (key, expected) in [
             ("sellers.eaeu.confirm_0vat", "sellers.report.post"),
             ("sellers.eaeu.sweep_180d", "sellers.report.post"),
@@ -375,7 +375,7 @@ mod tests {
             .collect();
         assert_eq!(found.len(), 2);
         for table in found {
-            let ddl = schema_gen::DualDbDdlCompiler::compile_pg19(&table)?;
+            let ddl = aifina_schema_gen::DualDbDdlCompiler::compile_pg19(&table)?;
             assert!(ddl.contains(&format!(
                 "CALL axioma.install_paired_force_rls('public', '{}', 'org_id'",
                 table.name

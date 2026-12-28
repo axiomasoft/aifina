@@ -10,17 +10,17 @@ use super::selection_review::{
     normalize_proposals,
 };
 use crate::engines::bank::storage::{encode, invalid, optional_row, scope};
-use kernel::{PaymentId, PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex};
+use aifina_core::{PaymentId, PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 
 const ACCEPT_SEL_PREFIX: &str = "sel_accept:";
 const ACCEPT_SEL_KIND: &str = "STATEMENT_SELECTION_ACCEPT";
 /// Command key for accepting only unchanged rows of a saved selection review.
-pub(crate) use treasury::adapters::bank::statement::SELECTION_REVIEW_ACCEPT as ACCEPT_REVIEW_COMMAND;
+pub(crate) use aifina_treasury::adapters::bank::statement::SELECTION_REVIEW_ACCEPT as ACCEPT_REVIEW_COMMAND;
 /// Query key for reading durable accepted/stale/not-started status of an acceptance intent.
-pub(crate) use treasury::adapters::bank::statement::SELECTION_REVIEW_ACCEPT_STATUS as READ_ACCEPT_QUERY;
+pub(crate) use aifina_treasury::adapters::bank::statement::SELECTION_REVIEW_ACCEPT_STATUS as READ_ACCEPT_QUERY;
 /// Contract version emitted by selection acceptance records.
 pub(crate) const SELECTION_ACCEPT_VERSION: u32 = 1;
 
@@ -120,7 +120,7 @@ fn check_batch_enabled(enabled: Option<bool>) -> Result<(), ProblemDetails> {
 
 fn candidate_drift_reason(
     cand: &SnapshotCandidate,
-    live_row: Option<&treasury::dedup::StatementRow>,
+    live_row: Option<&aifina_treasury::dedup::StatementRow>,
     prop: Option<&RowProposalInput>,
 ) -> Result<Option<String>, ProblemDetails> {
     let amt_minor: i64 = cand.amount_minor.parse().map_err(invalid)?;

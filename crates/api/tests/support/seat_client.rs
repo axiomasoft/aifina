@@ -3,10 +3,10 @@ use super::{journal_host, seat};
 #[path = "licensed_bus.rs"]
 pub(crate) mod license;
 
-use kernel::{ProblemDetails, SessionId, TenantCtx};
-use ports::licensing::seat_lease::SeatLeaseGrant;
+use aifina_core::{ProblemDetails, SessionId, TenantCtx};
+use aifina_ports::licensing::seat_lease::SeatLeaseGrant;
 use std::sync::Arc;
-use store_pg::{PgCommandBus, PlacementRouter};
+use aifina_store_pg::{PgCommandBus, PlacementRouter};
 
 /// A separate test client has its own execution context. Concurrent writers
 /// on that client share its grant and race inside the actual business transaction.

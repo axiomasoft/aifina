@@ -7,7 +7,7 @@ use crate::{
     domain::{entry_kind::EntryKind, pack::PackData},
     ports::{Param, TaxStorePort},
 };
-use kernel::{
+use aifina_core::{
     CurrencyCode, Money, ProblemDetails, TaxId, TenantCtx, jcs_sha256_hex, scan_json_strict,
 };
 use serde::{Deserialize, Serialize};

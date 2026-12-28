@@ -1,15 +1,15 @@
 use super::*;
 use crate::{FinBridgeBootStatus, boot_finbridge};
-use api::ApiConfig;
-use api::workers::finbridge::FinBridgePollStatus;
+use aifina_api::ApiConfig;
+use aifina_api::workers::finbridge::FinBridgePollStatus;
 use ed25519_dalek::SigningKey;
-use kernel::{CommandReceiptId, TenantCtx, canonicalize_jcs_bytes};
-use ports::{
+use aifina_core::{CommandReceiptId, TenantCtx, canonicalize_jcs_bytes};
+use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery,
 };
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use store_sqlite::adapters::finbridge::fixtures::{facts::signed_payload, service};
+use aifina_store_sqlite::adapters::finbridge::fixtures::{facts::signed_payload, service};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
@@ -183,8 +183,8 @@ fn write_config_bundle(
         tenant_id: TenantId::parse("ten_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
         org_id: OrgId::parse("org_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
         actor_id: ActorId::from_parts(1_700_000_000_000, 0, 1),
-        actor_kind: kernel::ActorKind::Service,
-        session_id: kernel::SessionId::from_parts(1_700_000_000_000, 0, 1),
+        actor_kind: aifina_core::ActorKind::Service,
+        session_id: aifina_core::SessionId::from_parts(1_700_000_000_000, 0, 1),
         active_role_id: "chief_accountant".to_owned(),
         policy_epoch: 1,
         staff_epoch: 1,

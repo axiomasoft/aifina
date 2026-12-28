@@ -3,8 +3,8 @@
 //! Ensures the read-only close-check tool never forwards foreign-org references, unknown
 //! catalog revisions, fabricated translations, or mutating fix commands.
 
-use kernel::ProblemDetails;
-use ledger::domain::month_close::finding_ref::{
+use aifina_core::ProblemDetails;
+use aifina_ledger::domain::month_close::finding_ref::{
     FINDING_REF_SCHEMA_V2, FindingReferenceV2, KNOWN_CATALOG_REVISIONS, validate_finding_ref,
 };
 use serde_json::{Map, Value, json};
@@ -103,7 +103,7 @@ pub(super) fn filter_close_findings(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ledger::domain::month_close::{
+    use aifina_ledger::domain::month_close::{
         finding_ref::{FindingScope, build_ledger_finding_ref},
         precheck::PrecheckSeverity,
     };

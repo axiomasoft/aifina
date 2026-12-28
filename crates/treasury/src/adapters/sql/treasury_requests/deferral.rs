@@ -10,10 +10,10 @@ use crate::calendar_deferral::{
     CalendarDeferralService, DeferralPermissions, DeferralRecord, DeferralRequestInput,
     unverified_link_calculation,
 };
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx,
 };
-use ports::DualDbSqlTx;
+use aifina_ports::DualDbSqlTx;
 use serde::Deserialize;
 use serde_json::json;
 

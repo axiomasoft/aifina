@@ -9,14 +9,14 @@ pub(super) async fn lock(
         .bind(id)
         .fetch_optional(&mut *tx.0)
         .await
-        .map_err(tax::adapters::storage::failure)?;
+        .map_err(aifina_tax::adapters::storage::failure)?;
     Ok(())
 }
 
 #[test]
 fn treasury_request_smoke_handlers_and_rls() {
     use crate::adapters::tax::{command_ability, query_ability};
-    use treasury::adapters::sql::treasury_requests::*;
+    use aifina_treasury::adapters::sql::treasury_requests::*;
     for k in [CREATE, APPROVE, MANAGE] {
         assert_eq!(command_ability(k), Some(k));
     }

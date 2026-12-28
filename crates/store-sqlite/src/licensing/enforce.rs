@@ -5,8 +5,8 @@ use usage_period::resolve_authoritative_period_and_close_run_sqlite;
 #[cfg(test)]
 use usage_period::sqlite_table_exists;
 
-use kernel::{ProblemDetails, ProblemViolation};
-use licensing::{
+use aifina_core::{ProblemDetails, ProblemViolation};
+use aifina_licensing::{
     ClockAnchorCheckInput, EntitlementEvaluationInput, EntitlementEvaluationResult,
     EntitlementStateMachine, OperationLicenseClass, PlaneAState, classify_command_operation,
     parse_period_ym, verify_installed_axlic,
@@ -154,7 +154,7 @@ impl SqliteEntitlementStore {
         let op = ai_slot.map_or(op, |required_slot| {
             OperationLicenseClass::SlotScopedMutation { required_slot }
         });
-        let payroll = licensing::op_registry::payroll_write_class(command_key, &eval);
+        let payroll = aifina_licensing::op_registry::payroll_write_class(command_key, &eval);
         EntitlementStateMachine::check_operation_admission(
             &eval,
             payroll.map_or(op, |(class, _)| class),

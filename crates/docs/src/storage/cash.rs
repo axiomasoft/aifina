@@ -1,9 +1,9 @@
 //! One agreement per cash document, protected by the owning receipt transaction.
 use super::{Post, field, hidden, invalid, revision_conflict};
-use kernel::{CurrencyCode, DocumentId, Money, PrefixedUlid, ProblemDetails, TenantCtx};
-use ledger::domain::balance::{Movement, Resource, ScopeKind};
+use aifina_core::{CurrencyCode, DocumentId, Money, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ledger::domain::balance::{Movement, Resource, ScopeKind};
 use std::collections::BTreeMap;
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 
 pub(super) async fn bind(
     db: &mut impl TaxStorePort,

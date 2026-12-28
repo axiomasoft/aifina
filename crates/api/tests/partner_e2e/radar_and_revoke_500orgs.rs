@@ -7,11 +7,11 @@ mod radar_latency;
 use std::time::Instant;
 
 use hyper::{Method, StatusCode};
-use partners::radar_projector::{
+use aifina_partners::radar_projector::{
     OrgRadarSignalV1, PartnerRadarRepository, PrecloseLight, RadarUpsertOutcome,
 };
 use serde_json::json;
-use store_pg::PgPartnerRadarRepository;
+use aifina_store_pg::PgPartnerRadarRepository;
 
 use super::{
     PgPartnerCluster, compute_p95_us, fmt_us_as_ms, http_get_keepalive_series_us, http_req,

@@ -1,8 +1,8 @@
 //! Bounded PNG/JPEG decoding and QR detection inside the single-use worker.
 use crate::{MAX_IPC_FRAME_BYTES, SandboxedParserHost, WorkerRequest, WorkerResponse};
 use image::{ImageFormat, ImageReader};
-use kernel::ProblemDetails;
-use ports::SandboxQuota;
+use aifina_core::ProblemDetails;
+use aifina_ports::SandboxQuota;
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 

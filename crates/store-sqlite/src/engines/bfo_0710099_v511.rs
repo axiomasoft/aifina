@@ -3,8 +3,8 @@ use crate::engines::bfo::{
     Generate, invalid,
     projection::{Lines, Source},
 };
-use kernel::ProblemDetails;
-use ports::XsdValidator;
+use aifina_core::ProblemDetails;
+use aifina_ports::XsdValidator;
 use quick_xml::{
     Writer,
     events::{BytesDecl, BytesEnd, BytesStart, Event},
@@ -317,7 +317,7 @@ pub(crate) fn build(
         return Err(invalid("statement text cannot be encoded in Windows-1251"));
     }
     let bytes = bytes.into_owned();
-    let worker = parser_sandbox::resolve_parser_worker_binary()
+    let worker = aifina_parser_sandbox::resolve_parser_worker_binary()
         .ok_or_else(|| invalid("parser worker unavailable"))?;
     let dir = tempfile::tempdir().map_err(invalid)?;
     let schema_archive = crate::engines::load_pack_asset("forms/fns/0710099_511/schema.zip")?;
@@ -334,12 +334,12 @@ pub(crate) fn build(
         return Err(invalid("bundled 5.11 schema digest mismatch"));
     }
     std::fs::write(dir.path().join(filename), &schema).map_err(invalid)?;
-    let report = parser_sandbox::SandboxedParserHost::new(worker, Some(dir.path().to_owned()))
+    let report = aifina_parser_sandbox::SandboxedParserHost::new(worker, Some(dir.path().to_owned()))
         .validate(&bytes, SCHEMA_ID)?;
     #[cfg(feature = "ci-shadow-uppsala")]
     {
-        let mirror = xml_xsd::transcode::transcode_cp1251_xml(&schema);
-        let shadow = xml_xsd::validate_shadow_uppsala(&bytes, &mirror, SCHEMA_ID)?;
+        let mirror = aifina_xml_xsd::transcode::transcode_cp1251_xml(&schema);
+        let shadow = aifina_xml_xsd::validate_shadow_uppsala(&bytes, &mirror, SCHEMA_ID)?;
         if shadow.valid != report.valid {
             return Err(invalid(format!(
                 "shadow disagreement: {:?}",

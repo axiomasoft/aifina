@@ -4,22 +4,22 @@ pub mod posting_service;
 pub mod reconciliation_engine;
 pub mod subset_sum_solver;
 
-use kernel::Money;
-use ports::AcquiringSlip;
+use aifina_core::Money;
+use aifina_ports::AcquiringSlip;
 
-pub use axioma_banking::acquiring::AcquiringError;
+pub use erp_sdk_banking::acquiring::AcquiringError;
 
 /// Validated net amount for a positive sale, in the slip currency.
 pub fn slip_net(slip: &AcquiringSlip) -> Result<Money, AcquiringError> {
-    axioma_banking::acquiring::slip_net_amount(&slip.slip_id, slip.gross_amount, slip.fee_amount)
+    erp_sdk_banking::acquiring::slip_net_amount(&slip.slip_id, slip.gross_amount, slip.fee_amount)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::dedup::{StatementDedupEngine, StatementScope};
-    use kernel::{BusinessDate, CurrencyCode, MoneyError, OrgId, PrefixedUlid, WireMoney};
-    use ports::{AcquiringSlipRegistry, BankStatementEntryStatus, RawBankStatementEntry};
+    use aifina_core::{BusinessDate, CurrencyCode, MoneyError, OrgId, PrefixedUlid, WireMoney};
+    use aifina_ports::{AcquiringSlipRegistry, BankStatementEntryStatus, RawBankStatementEntry};
     use reconciliation_engine::{
         AcquiringReconciliationEngine as Engine, FiscalReceipt, MatchReferences, MatchRule,
         RegistryEvidence, SettlementMatch,
@@ -160,7 +160,7 @@ mod tests {
             id(4)?,
             date,
             amount(101)?,
-            kernel::RationalRate::new(1, 2)?,
+            aifina_core::RationalRate::new(1, 2)?,
         )?;
         assert_eq!(estimated.net, WireMoney::new(50, ccy));
         let shift = |n, minor, day| -> Result<_, Box<dyn std::error::Error>> {

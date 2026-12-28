@@ -11,10 +11,10 @@ use crate::{
     },
     payment_request::PaymentRequestDraft,
 };
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx,
 };
-use ports::DualDbSqlTx;
+use aifina_ports::DualDbSqlTx;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;

@@ -11,7 +11,7 @@ pub mod operator;
 pub mod receipt_events;
 pub mod submission_orchestrator;
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 
 fn invalid(detail: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code("aifina.tax.invalid_input", detail.to_string()).with_status(422)

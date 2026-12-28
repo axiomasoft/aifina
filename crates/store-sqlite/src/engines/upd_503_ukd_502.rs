@@ -1,9 +1,9 @@
 //! Offline primary-title encoding. Schema IDs and the electronic-title version belong to the pack.
-use docs::model::{AdvanceInvoiceLink as Advance, PrimaryDocument, PrimaryKind};
+use aifina_docs::model::{AdvanceInvoiceLink as Advance, PrimaryDocument, PrimaryKind};
 use encoding_rs::WINDOWS_1251;
-use kernel::{BusinessDate, ProblemDetails};
-use parser_sandbox::SandboxedParserHost;
-use ports::XsdValidator;
+use aifina_core::{BusinessDate, ProblemDetails};
+use aifina_parser_sandbox::SandboxedParserHost;
+use aifina_ports::XsdValidator;
 use quick_xml::{
     Writer,
     events::{BytesEnd, BytesStart, BytesText, Event},
@@ -381,7 +381,7 @@ impl Title {
 /// Keep the worker's read-only schema mount alive for the validation call.
 pub(super) fn offline_validator()
 -> Result<(SandboxedParserHost, Option<tempfile::TempDir>), ProblemDetails> {
-    let worker = parser_sandbox::resolve_parser_worker_binary().ok_or_else(|| {
+    let worker = aifina_parser_sandbox::resolve_parser_worker_binary().ok_or_else(|| {
         ProblemDetails::from_code(
             "aifina.infra.upstream_unavailable",
             "parser worker unavailable",

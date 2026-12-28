@@ -1,13 +1,13 @@
 //! Dual-DB parity, legacy non-fabrication, and predecessor-isolation tests for
-//! [`schema_gen::month_close_history_tables`] (`J06a`).
+//! [`aifina_schema_gen::month_close_history_tables`] (`J06a`).
 
 #![forbid(unsafe_code)]
 
-use schema_gen::month_close_history_tables::{
+use aifina_schema_gen::month_close_history_tables::{
     ATTEMPT_RECEIPT, LATE_DATE_DECISION, LATE_POSTING_LINK, SOURCE_SNAP,
     is_month_close_history_table, tables, upgrade_sql,
 };
-use schema_gen::{DualDbDdlCompiler, MutabilityPolicy, SchemaGenError};
+use aifina_schema_gen::{DualDbDdlCompiler, MutabilityPolicy, SchemaGenError};
 
 #[test]
 fn month_close_history_dual_db_parity_and_rls_test() -> Result<(), SchemaGenError> {
@@ -212,6 +212,6 @@ fn emits_deterministic_sql_matching_both_dialects_without_baseline_drift()
     assert!(pg.len() > 2_000 && sq.len() > 2_000);
     // Verify published 0003 migrations remain byte-for-byte intact.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    schema_gen::check_migrations(&root).map_err(|e| format!("baseline drift: {e}"))?;
+    aifina_schema_gen::check_migrations(&root).map_err(|e| format!("baseline drift: {e}"))?;
     Ok(())
 }

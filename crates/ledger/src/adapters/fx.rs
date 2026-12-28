@@ -1,6 +1,6 @@
 //! Typed CQRS command adapter for multi-mode FX revaluation and conversion operations.
 
-use kernel::{PrefixedUlid, ProblemDetails, canonicalize_jcs_string, scan_json_strict};
+use aifina_core::{PrefixedUlid, ProblemDetails, canonicalize_jcs_string, scan_json_strict};
 use serde::Serialize;
 
 use crate::application::fx_revaluation::FxRevaluationService;

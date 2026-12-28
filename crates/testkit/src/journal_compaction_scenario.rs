@@ -4,8 +4,8 @@ use crate::{
     document_scenario::Call,
     journal_fixture::{CASH_VERSION as CASH, RECEIVABLE_VERSION as AR},
 };
-use kernel::{CommandReceiptId, JournalEntryId, TenantCtx, canonicalize_jcs_bytes};
-use ports::{QueryRequest, SemanticQuery};
+use aifina_core::{CommandReceiptId, JournalEntryId, TenantCtx, canonicalize_jcs_bytes};
+use aifina_ports::{QueryRequest, SemanticQuery};
 pub use reconciliation::*;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;

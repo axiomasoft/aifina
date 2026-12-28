@@ -1,7 +1,7 @@
 //! Independent filed bytes and correction provenance, including superseded installations.
 use super::*;
 use crate::tax_bundle::signing::sha;
-use kernel::{CommandReceiptId, jcs_sha256_hex};
+use aifina_core::{CommandReceiptId, jcs_sha256_hex};
 
 impl Scenario {
     pub(super) fn check_archive(

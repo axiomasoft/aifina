@@ -3,10 +3,10 @@
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::{CustomRecordId, ProblemDetails, canonicalize_jcs_bytes, jcs_sha256_hex};
+use aifina_core::{CustomRecordId, ProblemDetails, canonicalize_jcs_bytes, jcs_sha256_hex};
 use serde_json::{Value, json};
 use std::{cell::Cell, collections::BTreeMap};
-use studio::{
+use aifina_studio::{
     application::{
         bundle_service::AxiomaIrBundle,
         overlay_sandbox::{ActiveRevision, PREVIEW, RevisionCommand},
@@ -423,8 +423,8 @@ fn signed_layout_and_axf_reject_over_budget_and_nested_dialogs() -> Result {
 
 #[test]
 fn ir_to_wit_to_component_load_uses_canonical_world() -> Result {
-    use studio::CANONICAL_POSTING_HOOK_WORLD as CANON;
-    use wasm_host::{DeploymentProfile, WasmHostRuntime, wasmtime::component::Component};
+    use aifina_studio::CANONICAL_POSTING_HOOK_WORLD as CANON;
+    use aifina_wasm_host::{DeploymentProfile, WasmHostRuntime, wasmtime::component::Component};
     let parsed = bundle(&signed(fixture(ALICE, 1)?, 29)?)?;
     assert_eq!(parsed.pro_code_hook_worlds(), vec![CANON]);
     let mut dr = fixture(ALICE, 1)?;
@@ -439,8 +439,8 @@ fn ir_to_wit_to_component_load_uses_canonical_world() -> Result {
     let ver = n.version.as_ref().ok_or("ver")?;
     let full = format!("{}:{}/{}@{ver}", n.namespace, n.name, res.worlds[w].name);
     assert_eq!(full, CANON);
-    let wasm = testkit::posting_guest::guest(43, "USD")?;
-    wasm_host::validate_posting_hook_module(&wasm)?;
+    let wasm = aifina_testkit::posting_guest::guest(43, "USD")?;
+    aifina_wasm_host::validate_posting_hook_module(&wasm)?;
     let rt = WasmHostRuntime::new(DeploymentProfile::OfficeDesktop4GiB, false)?;
     Component::from_binary(rt.hook_engine(), &wasm)?;
     Ok(())

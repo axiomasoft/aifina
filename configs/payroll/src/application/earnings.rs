@@ -7,9 +7,9 @@ pub use crate::domain::{
     leave_year::{LeaveMovement, WorkingYear},
     vacation_reserve::ReserveBasis,
 };
-use kernel::{CurrencyCode, DateRange, JournalEntryId, Money, PrefixedUlid};
-use ledger::domain::month_close::inputs::VacationReserveInput;
-use ports::ports::payroll::{
+use aifina_core::{CurrencyCode, DateRange, JournalEntryId, Money, PrefixedUlid};
+use aifina_ledger::domain::month_close::inputs::VacationReserveInput;
+use aifina_ports::ports::payroll::{
     HrEmploymentRecord, PayCalcRegisterRecord, adjustment::CatalogAttributes,
 };
 
@@ -53,7 +53,7 @@ pub struct EarningsPlan {
     /// Installed, signed rule version.
     pub pack_digest: [u8; 32],
     /// Rounding rule selected from the effective edition.
-    pub rounding: kernel::RoundingMode,
+    pub rounding: aifina_core::RoundingMode,
     /// Rounded daily (or hourly) earnings and resulting gross.
     pub amounts: (Money, Money),
     /// Main and statutory climate component, sharing one posting.

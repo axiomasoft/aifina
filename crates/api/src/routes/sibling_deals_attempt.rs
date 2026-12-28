@@ -21,9 +21,9 @@ use axum::{
     http::StatusCode,
     response::Response,
 };
-use bridges::sibling::{deal, uuid_v7};
-use kernel::{CommandReceiptId, DocumentId, ProblemDetails, TenantCtx};
-use ports::QueryRequest;
+use aifina_bridges::sibling::{deal, uuid_v7};
+use aifina_core::{CommandReceiptId, DocumentId, ProblemDetails, TenantCtx};
+use aifina_ports::QueryRequest;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -106,7 +106,7 @@ fn check_read_rights_and_epoch(
         .unwrap_or(ctx.policy_epoch);
     if live_epoch == 0 {
         return Err(unknown_problem(
-            bridges::sibling::unavailable("unknown live policy epoch"),
+            aifina_bridges::sibling::unavailable("unknown live policy epoch"),
             "unknown_policy_epoch",
             0,
         ));
@@ -246,7 +246,7 @@ pub(crate) async fn attempt_status(
         }
         Err(prob) if prob.status >= 500 => {
             return jcs_problem_response(&unknown_problem(
-                bridges::sibling::unavailable("attempt status store unavailable"),
+                aifina_bridges::sibling::unavailable("attempt status store unavailable"),
                 "comparison_unavailable",
                 live_epoch,
             ));
@@ -274,7 +274,7 @@ fn build_attempt_response(
 ) -> Response {
     let Some(obj) = row.as_object() else {
         return jcs_problem_response(&unknown_problem(
-            bridges::sibling::unavailable("malformed attempt status projection"),
+            aifina_bridges::sibling::unavailable("malformed attempt status projection"),
             "comparison_unavailable",
             live_epoch,
         ));
@@ -345,28 +345,28 @@ fn verify_committed(
 ) -> Response {
     if obj.get("schemaVersion").and_then(Value::as_str) != Some(RECEIPT_SCHEMA_V2) {
         return jcs_problem_response(&unknown_problem(
-            bridges::sibling::unavailable("incomplete non-v2 receipt cannot verify h4"),
+            aifina_bridges::sibling::unavailable("incomplete non-v2 receipt cannot verify h4"),
             "comparison_unavailable",
             live_epoch,
         ));
     }
     let Some(stored_basis) = obj.get("basisKeySha256").and_then(Value::as_str) else {
         return jcs_problem_response(&unknown_problem(
-            bridges::sibling::unavailable("missing stored basisKeySha256"),
+            aifina_bridges::sibling::unavailable("missing stored basisKeySha256"),
             "comparison_unavailable",
             live_epoch,
         ));
     };
     let Some(stored_h4) = obj.get("bodyDigestSha256").and_then(Value::as_str) else {
         return jcs_problem_response(&unknown_problem(
-            bridges::sibling::unavailable("missing stored bodyDigestSha256"),
+            aifina_bridges::sibling::unavailable("missing stored bodyDigestSha256"),
             "comparison_unavailable",
             live_epoch,
         ));
     };
     if !is_sha256_hex(stored_basis) || !is_sha256_hex(stored_h4) {
         return jcs_problem_response(&unknown_problem(
-            bridges::sibling::unavailable("malformed stored digest"),
+            aifina_bridges::sibling::unavailable("malformed stored digest"),
             "comparison_unavailable",
             live_epoch,
         ));
@@ -415,7 +415,7 @@ fn verify_committed(
         .and_then(|s| DocumentId::parse(s).ok())
     else {
         return jcs_problem_response(&unknown_problem(
-            bridges::sibling::unavailable("malformed stored invoiceId"),
+            aifina_bridges::sibling::unavailable("malformed stored invoiceId"),
             "comparison_unavailable",
             live_epoch,
         ));
@@ -426,7 +426,7 @@ fn verify_committed(
         .and_then(|s| CommandReceiptId::parse(s).ok())
     else {
         return jcs_problem_response(&unknown_problem(
-            bridges::sibling::unavailable("malformed stored cmdReceiptId"),
+            aifina_bridges::sibling::unavailable("malformed stored cmdReceiptId"),
             "comparison_unavailable",
             live_epoch,
         ));
@@ -437,7 +437,7 @@ fn verify_committed(
         .filter(|&v| v >= 1)
     else {
         return jcs_problem_response(&unknown_problem(
-            bridges::sibling::unavailable("malformed stored documentVersion"),
+            aifina_bridges::sibling::unavailable("malformed stored documentVersion"),
             "comparison_unavailable",
             live_epoch,
         ));
@@ -448,7 +448,7 @@ fn verify_committed(
         .filter(|s| !s.trim().is_empty())
     else {
         return jcs_problem_response(&unknown_problem(
-            bridges::sibling::unavailable("missing stored state"),
+            aifina_bridges::sibling::unavailable("missing stored state"),
             "comparison_unavailable",
             live_epoch,
         ));
@@ -559,10 +559,10 @@ fn envelope_response(
 /// Read-only SQLite lookup backing `ATTEMPT_STATUS_VIEW` in `SiblingSqliteSemanticQuery`.
 /// Never acquires a seat lease and never treats absence as `confirmed_absent` (returns 404).
 pub(crate) async fn read_sqlite_attempt(
-    host: &store_sqlite::standalone_db_opener::SqliteLifecycleHost,
+    host: &aifina_store_sqlite::standalone_db_opener::SqliteLifecycleHost,
     ctx: &TenantCtx,
     filters: &Value,
-) -> Result<ports::QueryPage, ProblemDetails> {
+) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     let org = ctx.org_id.as_str().to_owned();
     let attempt_key = filters["attemptKey"]
         .as_str()
@@ -570,7 +570,7 @@ pub(crate) async fn read_sqlite_attempt(
         .to_owned();
     let row = host
         .with_reader(move |conn| {
-            use store_sqlite::rusqlite::{OptionalExtension, params};
+            use aifina_store_sqlite::rusqlite::{OptionalExtension, params};
             let res = conn
                 .query_row(
                     "SELECT command_type, status, result_json FROM cmd_receipt WHERE org_id=?1 AND idempotency_key=?2",
@@ -588,8 +588,8 @@ pub(crate) async fn read_sqlite_attempt(
             Ok(res)
         })
         .await
-        .map_err(bridges::sibling::unavailable)?
-        .map_err(bridges::sibling::unavailable)?;
+        .map_err(aifina_bridges::sibling::unavailable)?
+        .map_err(aifina_bridges::sibling::unavailable)?;
 
     let Some((command_type, status, raw_json)) = row else {
         return Err(deal::hidden());
@@ -625,7 +625,7 @@ pub(crate) async fn read_sqlite_attempt(
         } else {
             "unknown"
         };
-        return Ok(ports::QueryPage {
+        return Ok(aifina_ports::QueryPage {
             data: json!({
                 "outcome": outcome,
                 "orgId": ctx.org_id.as_str(),
@@ -637,11 +637,11 @@ pub(crate) async fn read_sqlite_attempt(
         });
     }
     let Some(raw) = raw_json else {
-        return Err(bridges::sibling::unavailable(
+        return Err(aifina_bridges::sibling::unavailable(
             "committed receipt missing body",
         ));
     };
-    let parsed: Value = serde_json::from_str(&raw).map_err(bridges::sibling::unavailable)?;
+    let parsed: Value = serde_json::from_str(&raw).map_err(aifina_bridges::sibling::unavailable)?;
     let data = if parsed.get("schemaVersion").and_then(Value::as_str) == Some(RECEIPT_SCHEMA_V2) {
         parsed
     } else if parsed
@@ -663,7 +663,7 @@ pub(crate) async fn read_sqlite_attempt(
         obj.insert("outcome".to_owned(), json!("committed"));
         obj.insert("orgId".to_owned(), json!(ctx.org_id.as_str()));
     }
-    Ok(ports::QueryPage {
+    Ok(aifina_ports::QueryPage {
         data: out,
         next_cursor: None,
     })

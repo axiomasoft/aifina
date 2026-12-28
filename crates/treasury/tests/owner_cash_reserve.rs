@@ -1,6 +1,6 @@
 //! One credit pool, protected payroll and the inclusive three-day warning window.
-use kernel::{BusinessDate, CurrencyCode, OrgId, PrefixedUlid, WireMoney};
-use treasury::{
+use aifina_core::{BusinessDate, CurrencyCode, OrgId, PrefixedUlid, WireMoney};
+use aifina_treasury::{
     forecast::{
         CashGapForecastEngine, CashGapForecastQuery, ForecastInputs,
         free_cash_b0::CashPosition,

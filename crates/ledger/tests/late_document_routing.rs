@@ -1,7 +1,7 @@
 //! Exact statutory vectors, independent tax and book periods, and lineage conservation.
 #![cfg(test)]
-use kernel::{BusinessDate, CurrencyCode, Money, QtyMicro, RationalRate, RoundingMode};
-use ledger::domain::{
+use aifina_core::{BusinessDate, CurrencyCode, Money, QtyMicro, RationalRate, RoundingMode};
+use aifina_ledger::domain::{
     periods::{
         art54_profit_tax_barrier::{Art54ProfitTaxBarrier, TaxTreatment},
         delta_costing_allocator::{DeltaCostingAllocator, LotTransfer},

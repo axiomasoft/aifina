@@ -9,18 +9,18 @@ mod pg_databases;
 pub mod support;
 use support::metadata_database;
 
-use bridges::finbridge::{
+use aifina_bridges::finbridge::{
     AccountingScope, BalanceCheckpoint, DonorExposureBasis, ExposureKind, Reconciliation,
     ReconciliationRuleVersion, ThreeWayStatus,
 };
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, CurrencyCode, JournalEntryId, OrgId, PrefixedUlid,
     SessionId, TenantCtx, TenantId, WireMoney, canonicalize_jcs_string, jcs_sha256_hex,
 };
 use pg_databases::TestDatabases;
 use serde_json::json;
 use sqlx::{AssertSqlSafe, postgres::PgPoolOptions};
-use store_pg::{
+use aifina_store_pg::{
     PgPool, TenantPrologueCtx,
     adapters::finbridge::{
         LEGACY_TWO_OF_THREE_LABEL, StoredReconciliationReceipt, StreamBinding,
@@ -28,7 +28,7 @@ use store_pg::{
     },
     begin_read_tx, begin_write_tx,
 };
-use testkit::journal_fixture::JournalFixture;
+use aifina_testkit::journal_fixture::JournalFixture;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

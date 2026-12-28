@@ -1,6 +1,6 @@
 //! Shared FX reference seeding, legacy P3.4 SQLite DDL, and typed command builders.
 
-use kernel::{BusinessDate, DocumentId, OrgId, PartyId};
+use aifina_core::{BusinessDate, DocumentId, OrgId, PartyId};
 use serde_json::{Value, json};
 
 use crate::document_scenario::Call;
@@ -35,12 +35,12 @@ const RULE_SHA: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 /// Compiles the legacy P3.4 `fin_open_item` SQLite STRICT DDL (`open_bu <= orig_bu` CHECK)
 /// for testing the filled-DB table rebuild upgrade path.
 pub fn legacy_p34_open_item_sqlite_ddl() -> Result<String, String> {
-    let spec = schema_gen::settlement_tables::new_tables()
+    let spec = aifina_schema_gen::settlement_tables::new_tables()
         .into_iter()
         .find(|t| t.name == "fin_open_item")
         .ok_or("missing fin_open_item spec")?;
     Ok(
-        schema_gen::DualDbDdlCompiler::compile_sqlite_strict(&spec)
+        aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(&spec)
             .map_err(|e| e.to_string())?
             .replace(
                 "CHECK (((fx_settlement_mode = 'NONE' OR item_kind IN ('AR_ADVANCE', 'AP_ADVANCE')) AND open_bu_base_minor <= orig_bu_base_minor AND open_nu_base_minor <= orig_nu_base_minor) OR (fx_settlement_mode <> 'NONE' AND item_kind NOT IN ('AR_ADVANCE', 'AP_ADVANCE')))",

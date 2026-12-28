@@ -9,9 +9,9 @@ pub(super) fn verify_sqlite_seals(
         &str,
         Option<i64>,
         Option<&str>,
-    ) -> Result<testkit::journal_fixture::JournalSql, String>,
+    ) -> Result<aifina_testkit::journal_fixture::JournalSql, String>,
 ) -> Result<(), String> {
-    let acv_51 = testkit::journal_fixture::CASH_VERSION;
+    let acv_51 = aifina_testkit::journal_fixture::CASH_VERSION;
     // 4. SQLite 3.54+ STRICT parity (`T01`, `T11`, `T12`, `QtyScaled11`, WORM) using generated schema!
     let sqlite_sql =
         compile_all_sqlite_migration(&baseline_table_specs()).map_err(|e| e.to_string())?;

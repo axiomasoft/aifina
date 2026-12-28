@@ -1,7 +1,7 @@
 //! Upgrade a pre-lease asset master before installing its dependent contract tables.
 use crate::standalone_db_opener::SqliteOpenError;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
-use schema_gen::{DualDbDdlCompiler, asset_tables, lease_tables};
+use aifina_schema_gen::{DualDbDdlCompiler, asset_tables, lease_tables};
 
 pub(super) fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
     let backend = |e: rusqlite::Error| SqliteOpenError::Backend(e.to_string());

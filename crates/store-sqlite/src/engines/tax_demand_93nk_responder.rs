@@ -2,7 +2,7 @@
 
 use crate::engines::tks::demand_504_builder::{DemandArticle, DemandDeadlines, demand_deadlines};
 use crate::engines::upd_503_ukd_502::invalid;
-use kernel::{BusinessDate, ProblemDetails};
+use aifina_core::{BusinessDate, ProblemDetails};
 use std::{
     collections::BTreeSet,
     ops::Bound::{Excluded, Unbounded},

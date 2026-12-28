@@ -16,7 +16,7 @@
 //! Reversal/storno is always modeled as a separate explicit command rather than
 //! mutating the original record in place.
 
-use kernel::{Money, QtyMicro};
+use aifina_core::{Money, QtyMicro};
 
 /// All 10 sync conflict classes handled during cloud/desktop reconciliation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1209,7 +1209,7 @@ mod tests {
 
     #[test]
     fn lot_conflict_holds_second_issue_and_attaches_separate_revaluation_basis() {
-        use kernel::CurrencyCode;
+        use aifina_core::CurrencyCode;
 
         let prior = Money::new(34_050, CurrencyCode::RUB).expect("valid prior money");
         let adjusted = Money::new(33_550, CurrencyCode::RUB).expect("valid adjusted money");

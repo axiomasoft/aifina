@@ -1,7 +1,7 @@
 //! Pinned statutory policy, historical tax rates, and prior-year amendment records.
 use super::invalid;
 use crate::domain::settlement::TaxPeriodLockState;
-use kernel::{
+use aifina_core::{
     BusinessDate, DocumentId, JournalEntryId, Money, PrefixedUlid, ProblemDetails, RationalRate,
     RoundingMode,
 };

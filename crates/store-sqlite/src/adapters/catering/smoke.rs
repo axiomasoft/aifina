@@ -20,8 +20,8 @@ async fn kitchen_custody_and_inventory() -> std::result::Result<(), Error> {
     )?;
     let tx = host.begin_immediate_write().await?;
     let db = tx.conn()?;
-    for t in schema_gen::baseline_table_specs() {
-        db.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(&t)?)?;
+    for t in aifina_schema_gen::baseline_table_specs() {
+        db.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(&t)?)?;
     }
     tax::migrate(db)?;
     db.execute_batch(include_str!(
@@ -34,7 +34,7 @@ async fn kitchen_custody_and_inventory() -> std::result::Result<(), Error> {
     tx.commit()?;
     let run = async |key, v: Value| -> std::result::Result<CommandReceipt, Error> {
         let mut ctx = ctx.clone();
-        ctx.correlation_id = kernel::CommandReceiptId::generate();
+        ctx.correlation_id = aifina_core::CommandReceiptId::generate();
         let a = Admission::verify(&ctx, "pos".into(), key, &v, &cas).await?;
         let tx = host.begin_immediate_write().await?;
         let cmd = CommandEnvelope {
@@ -54,7 +54,7 @@ async fn kitchen_custody_and_inventory() -> std::result::Result<(), Error> {
             .await
             .is_err()
     );
-    let foreign = custody(&cas, &kernel::OrgId::generate(), doc.clone()).await?;
+    let foreign = custody(&cas, &aifina_core::OrgId::generate(), doc.clone()).await?;
     assert!(run(KITCHEN, foreign).await.is_err());
     let valid = custody(&cas, &ctx.org_id, doc.clone()).await?;
     assert_eq!(run(KITCHEN, valid.clone()).await?.status_code, 202);

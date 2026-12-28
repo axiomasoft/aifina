@@ -72,10 +72,10 @@ impl ArgumentKind {
     }
 
     pub(super) fn accepts(self, v: &Value) -> bool {
-        use kernel::{BusinessDate, Money, PrefixedUlid};
+        use aifina_core::{BusinessDate, Money, PrefixedUlid};
         let text = v.as_str();
         match self {
-            Self::Scenario => analytics::adapters::reports::copilot::valid_scenario(&v.to_string()),
+            Self::Scenario => aifina_analytics::adapters::reports::copilot::valid_scenario(&v.to_string()),
             Self::Postings => v.as_array().is_some_and(|a| {
                 a.iter().all(|p| {
                     p.as_object().is_some_and(|m| m.len() == 3)

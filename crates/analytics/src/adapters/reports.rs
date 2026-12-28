@@ -17,12 +17,12 @@ use crate::{
         trial_balance_osv::TrialBalanceFold,
     },
 };
-use kernel::{
+use aifina_core::{
     AccountId, BusinessDate, CurrencyCode, DateRange, Money, PartyId, PrefixedUlid, ProblemDetails,
     TenantCtx,
 };
-use ledger::domain::coa::{AccountKind, BookScope, LegSide};
-use ports::{QueryPage, QueryRequest};
+use aifina_ledger::domain::coa::{AccountKind, BookScope, LegSide};
+use aifina_ports::{QueryPage, QueryRequest};
 use serde::Deserialize;
 use std::{collections::BTreeMap, sync::OnceLock};
 
@@ -96,7 +96,7 @@ pub struct Report {
 }
 fn session_key(ctx: &TenantCtx) -> Result<[u8; 32], ProblemDetails> {
     use hmac::{Hmac, Mac};
-    use kernel::{SecretToken, SecretTokenError};
+    use aifina_core::{SecretToken, SecretTokenError};
     use sha2::Sha256;
 
     static SECRET: OnceLock<Result<SecretToken, SecretTokenError>> = OnceLock::new();
@@ -107,7 +107,7 @@ fn session_key(ctx: &TenantCtx) -> Result<[u8; 32], ProblemDetails> {
     let mut mac = Hmac::<Sha256>::new_from_slice(secret.expose_bytes()).map_err(backend)?;
     // A session may outlive a role assignment or a narrowing of its grants.
     mac.update(
-        &kernel::canonicalize_jcs_bytes(&(
+        &aifina_core::canonicalize_jcs_bytes(&(
             &ctx.tenant_id,
             &ctx.org_id,
             &ctx.session_id,
@@ -315,7 +315,7 @@ struct StoredLine {
     doc: Option<PrefixedUlid>,
     book: BookScope,
     group: PrefixedUlid,
-    bridge: ledger::domain::journal::ReconBridgeCode,
+    bridge: aifina_ledger::domain::journal::ReconBridgeCode,
     difference: Option<String>,
     #[serde(default)]
     close_run: Option<String>,
@@ -324,7 +324,7 @@ struct Origin {
     entry: PrefixedUlid,
     doc: Option<PrefixedUlid>,
     group: PrefixedUlid,
-    bridge: ledger::domain::journal::ReconBridgeCode,
+    bridge: aifina_ledger::domain::journal::ReconBridgeCode,
 }
 /// Assemble the same typed core snapshot from either dialect.
 pub fn evaluate(

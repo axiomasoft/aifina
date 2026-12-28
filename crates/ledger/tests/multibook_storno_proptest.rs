@@ -1,6 +1,6 @@
 //! Signed turnover reversibility and full rebuild parity for all three rollups.
-use kernel::{BusinessDate, CurrencyCode, Money, PrefixedUlid, QtyMicro};
-use ledger::{
+use aifina_core::{BusinessDate, CurrencyCode, Money, PrefixedUlid, QtyMicro};
+use aifina_ledger::{
     application::rollup_projection_builder::RollupProjectionBuilder,
     domain::{
         coa::{BookScope, LegInput, LegSide},

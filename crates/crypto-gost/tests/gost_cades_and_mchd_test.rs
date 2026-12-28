@@ -6,12 +6,12 @@
 #[path = "gost_cades_and_mchd_test/provider_ffi.rs"]
 mod provider_ffi;
 
-use crypto_gost::{
+use aifina_crypto_gost::{
     SkziCryptoProvider, SkziIdentity, check_skzi_fsb_gate, inspect_cms_der, streebog_256,
     streebog_512,
 };
-use kernel::{ActorId, BusinessDate, PrefixedUlid, SessionId};
-use ports::{CadesLevel, CmsSignature, CryptoProvider, HumanActorProof, SignRequest};
+use aifina_core::{ActorId, BusinessDate, PrefixedUlid, SessionId};
+use aifina_ports::{CadesLevel, CmsSignature, CryptoProvider, HumanActorProof, SignRequest};
 
 #[test]
 fn streebog_256_m1_rfc6986_and_streebog_512_match_known_vectors() {

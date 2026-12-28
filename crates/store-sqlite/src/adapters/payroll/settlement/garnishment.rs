@@ -3,12 +3,12 @@
 use aifina_config_payroll::{
     payroll_adjustment::AdjustmentTransaction, payroll_settlement::TrancheGarnishment,
 };
-use kernel::{BusinessDate, CurrencyCode, Money, PrefixedUlid, TenantCtx, canonicalize_jcs_string};
-use ports::ports::payroll::{
+use aifina_core::{BusinessDate, CurrencyCode, Money, PrefixedUlid, TenantCtx, canonicalize_jcs_string};
+use aifina_ports::ports::payroll::{
     PayrollRepo, PayrollRepoAnswer, PayrollRepoMutation, PayrollRepoQuery, SensitivePayrollPosting,
 };
 use serde_json::{Value, json};
-use tax::ports::{DualDbSqlTx, Param, TaxStorePort};
+use aifina_tax::ports::{DualDbSqlTx, Param, TaxStorePort};
 
 use super::super::adjustment::{Result, amount, bind, conflict, field, invalid, one};
 use super::{

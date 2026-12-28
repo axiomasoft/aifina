@@ -4,10 +4,10 @@ use super::{
 };
 use crate::engines::bank::{forecast, statement, storage, treasury_requests as requests};
 use crate::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
-use kernel::{ActorId, PaymentId, PrefixedUlid, TenantCtx};
+use aifina_core::{ActorId, PaymentId, PrefixedUlid, TenantCtx};
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use treasury::sync_worker::{Progress, Reply, Transition};
+use aifina_treasury::sync_worker::{Progress, Reply, Transition};
 type Error = Box<dyn std::error::Error>;
 const ORG: &str = "org_01J00000000000000000000001";
 const PARTY: &str = "pty_00000000000000000000000001";
@@ -29,8 +29,8 @@ async fn fixture() -> Result<(tempfile::TempDir, SqliteLifecycleHost, TenantCtx)
     )?;
     let tx = host.begin_immediate_write().await?;
     let db = tx.conn()?;
-    for t in schema_gen::baseline_table_specs() {
-        db.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(&t)?)?;
+    for t in aifina_schema_gen::baseline_table_specs() {
+        db.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(&t)?)?;
     }
     super::journal::apply_journal_migration(db)?;
     super::settlement::apply_settlement_migration(db)?;
@@ -117,9 +117,9 @@ fn command(
     ctx: &TenantCtx,
     key: &str,
     v: Value,
-) -> Result<String, kernel::ProblemDetails> {
+) -> Result<String, aifina_core::ProblemDetails> {
     let mut request = ctx.clone();
-    request.correlation_id = kernel::CommandReceiptId::generate();
+    request.correlation_id = aifina_core::CommandReceiptId::generate();
     tax::command(db, &request, key, &v, PaymentId::generate().as_str(), 1000)
 }
 #[tokio::test]
@@ -188,7 +188,7 @@ async fn procurement_payment_fields_and_free_cash() -> Result<(), Error> {
         for key in ["owned", "registered"] {
             evidence[key]["account"] = json!(to);
         }
-        std::fs::write(&path, kernel::canonicalize_jcs_bytes(&evidence)?)?;
+        std::fs::write(&path, aifina_core::canonicalize_jcs_bytes(&evidence)?)?;
         let mut input = payment(2, to);
         input["id"] = json!(id("pay", 10 + i));
         input["form"]["orderId"] = json!(id("pay", 10 + i));
@@ -202,7 +202,7 @@ async fn procurement_payment_fields_and_free_cash() -> Result<(), Error> {
     create(operating, 2).await?;
     for (i, code) in [(3, "APPROVED_SUBCONTRACT"), (4, "TAXES_ON_CONTRACT")] {
         let grant = json!([{"articleId":id("art",2),"code":code,"recipientSpecialAccount":PAYEE,"recipientBik":"044525225"}]);
-        db.execute("UPDATE procurement_contract SET allowlist_jcs=?1 WHERE org_id=?2 AND local_contract_id=?3",(kernel::canonicalize_jcs_string(&grant)?,ORG,id("cnt",1)))?;
+        db.execute("UPDATE procurement_contract SET allowlist_jcs=?1 WHERE org_id=?2 AND local_contract_id=?3",(aifina_core::canonicalize_jcs_string(&grant)?,ORG,id("cnt",1)))?;
         if i == 3 {
             refused(payment(2, "40702810200000000027"));
         }
@@ -290,17 +290,17 @@ async fn procurement_statement_holds_close() -> Result<(), Error> {
 async fn advance_uses_receipt_cash_account_without_changing_settlement_defaults()
 -> Result<(), Error> {
     use crate::engines::procurement::ProcurementTransaction;
-    use ledger::{
+    use aifina_ledger::{
         domain::settlement::SettlementAccountMap, ports::settlement::SettlementRepository,
     };
     let (_dir, host, ctx) = fixture().await?;
     let tx = host.begin_immediate_write().await?;
     let db = tx.conn()?;
     let defaults: SettlementAccountMap =
-        serde_json::from_str(testkit::finbridge::inputs::SETTLEMENT_ACCOUNTS)?;
+        serde_json::from_str(aifina_testkit::finbridge::inputs::SETTLEMENT_ACCOUNTS)?;
     for (_, book, code) in defaults.as_role_bindings() {
         db.execute("INSERT INTO fin_account(org_id,id,created_at,code,book_scope,kind,currency,opened_on) VALUES(?1,?2,1,?3,?4,'active','RUB',?5)",
-            (ORG, kernel::AccountId::generate().as_str(), code, book.as_str(), DAY))?;
+            (ORG, aifina_core::AccountId::generate().as_str(), code, book.as_str(), DAY))?;
     }
     let mut repo =
         super::procurement::local_repository(&tx, &ctx, 1000, "digest", "advance-receipt")?;

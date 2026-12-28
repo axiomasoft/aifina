@@ -1,5 +1,5 @@
 //! Transactional upgrade of a predecessor containing real header and line rows.
-use store_sqlite::{adapters::metadata::apply_metadata_migration, rusqlite::Connection};
+use aifina_store_sqlite::{adapters::metadata::apply_metadata_migration, rusqlite::Connection};
 const DOC: &str = "doc_01J00000000000000000000011";
 const ORG: &str = "org_01J00000000000000000000011";
 fn predecessor(posted_by: Option<&str>) -> Result<Connection, String> {
@@ -7,7 +7,7 @@ fn predecessor(posted_by: Option<&str>) -> Result<Connection, String> {
     c.execute_batch("PRAGMA foreign_keys=ON;
         CREATE TABLE doc_document(id TEXT,org_id TEXT,created_at INTEGER,doc_type TEXT,doc_number TEXT,doc_date INTEGER,economic_date TEXT,party_id TEXT,contract_id TEXT,direction_id TEXT,status TEXT,currency TEXT,total_minor INTEGER,total_tax_minor INTEGER,tax_calculation_id TEXT,origin TEXT,ext TEXT,posted_at INTEGER,posted_by TEXT, PRIMARY KEY(org_id,id)) STRICT;
         CREATE TABLE doc_line(id TEXT,org_id TEXT,created_at INTEGER,document_id TEXT,line_no INTEGER,product_ref TEXT,qty_scaled11 TEXT,price_minor INTEGER,amount_minor INTEGER,tax_rule_version_id TEXT,tax_amount_minor INTEGER,ext TEXT,PRIMARY KEY(org_id,id),FOREIGN KEY(org_id,document_id) REFERENCES doc_document(org_id,id)) STRICT;").map_err(|e|e.to_string())?;
-    c.execute("INSERT INTO doc_document VALUES(?1,?2,1,'INVOICE','INV-2026-000009',1,'2026-01-01',NULL,NULL,NULL,'POSTED','USD',120,0,NULL,'ARCHIVE','{}',10,?3)",store_sqlite::rusqlite::params![DOC,ORG,posted_by]).map_err(|e|e.to_string())?;
+    c.execute("INSERT INTO doc_document VALUES(?1,?2,1,'INVOICE','INV-2026-000009',1,'2026-01-01',NULL,NULL,NULL,'POSTED','USD',120,0,NULL,'ARCHIVE','{}',10,?3)",aifina_store_sqlite::rusqlite::params![DOC,ORG,posted_by]).map_err(|e|e.to_string())?;
     c.execute("INSERT INTO doc_line VALUES('lin_01J00000000000000000000012',?1,1,?2,1,NULL,'100000',120,120,NULL,0,'{}')",[ORG,DOC]).map_err(|e|e.to_string())?;
     Ok(c)
 }
@@ -21,7 +21,7 @@ fn upgrade_preserves_posting_and_composite_line_reference() -> Result<(), String
     )
     .map_err(|e| e.to_string())?;
     let tx = c
-        .transaction_with_behavior(store_sqlite::rusqlite::TransactionBehavior::Immediate)
+        .transaction_with_behavior(aifina_store_sqlite::rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
     apply_metadata_migration(&tx).map_err(|e| e.to_string())?;
     apply_metadata_migration(&tx).map_err(|e| e.to_string())?;

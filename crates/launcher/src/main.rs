@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use kernel::PrefixedUlid;
-use launcher::slot_ab_coordinator::{
+use aifina_core::PrefixedUlid;
+use aifina_launcher::slot_ab_coordinator::{
     LauncherError, LauncherUpdateMode, SlotAbCoordinator, WATCHDOG_TIMEOUT, detect_update_mode,
 };
-use launcher::tuf_aup_bundle_verifier::{
+use aifina_launcher::tuf_aup_bundle_verifier::{
     MAX_ONLINE_TIMESTAMP_TTL_SECS, TufClockMode, TufTrustStore, verify_and_fetch_aup,
 };
 use url::Url;
@@ -63,7 +63,7 @@ async fn main() -> ExitCode {
             );
             match recover(Path::new(&state_dir), &coord).and_then(|_lock| coord.reconcile_state()) {
                 Ok(state) => {
-                    if let Ok(json) = kernel::canonicalize_jcs_string(&state) {
+                    if let Ok(json) = aifina_core::canonicalize_jcs_string(&state) {
                         println!("{json}");
                     }
                     ExitCode::SUCCESS

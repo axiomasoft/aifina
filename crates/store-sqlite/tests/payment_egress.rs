@@ -4,8 +4,8 @@
 #[path = "../../api/tests/support/bank_day.rs"]
 mod bank_day;
 use bank_day::{ACCOUNT, Check, order};
-use kernel::*;
-use ports::{
+use aifina_core::*;
+use aifina_ports::{
     BankConnectionId, BankConnectorPort, BoxFuture, EgressPort, EgressRequest, EgressResponse,
     HumanActorProof,
 };
@@ -14,11 +14,11 @@ use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering::SeqCst},
 };
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::tax,
     engines::bank::{proxyma::*, storage::DRAFT},
 };
-use treasury::{
+use aifina_treasury::{
     RefreshLease,
     sync_worker::{Operation, Reservation},
 };
@@ -74,7 +74,7 @@ async fn unsigned_connector_and_registry_boundaries() -> Check {
         issued_at_epoch_seconds: 1,
         max_age_seconds: 300,
     };
-    let ev = authz::TrustedMfaEvidence {
+    let ev = aifina_authz::TrustedMfaEvidence {
         actor_user_id: ctx.actor_id.to_owned(),
         session_id: ctx.session_id.to_owned(),
         factor_kind: "totp".into(),
@@ -87,9 +87,9 @@ async fn unsigned_connector_and_registry_boundaries() -> Check {
     };
     let create = order(false);
     let form = &create.body["form"];
-    let mut db = store_sqlite::rusqlite::Connection::open_in_memory()?;
+    let mut db = aifina_store_sqlite::rusqlite::Connection::open_in_memory()?;
     let tx =
-        db.transaction_with_behavior(store_sqlite::rusqlite::TransactionBehavior::Immediate)?;
+        db.transaction_with_behavior(aifina_store_sqlite::rusqlite::TransactionBehavior::Immediate)?;
     tx.execute_batch(include_str!(
         "../../../migrations/sqlite/0003_sdk_baseline_tables_strict.sql"
     ))?;
@@ -136,7 +136,7 @@ async fn unsigned_connector_and_registry_boundaries() -> Check {
     tx.commit()?;
     let connection = PaymentId::generate();
     let conn = BankConnectionId(connection.as_prefixed().to_owned());
-    let saved: ports::ValidatedPaymentOrder58n = serde::Deserialize::deserialize(form)?;
+    let saved: aifina_ports::ValidatedPaymentOrder58n = serde::Deserialize::deserialize(form)?;
     let endpoint = "https://bank.test/drafts";
     let good = "https://bank.test/human/17";
     let pin = "ab".repeat(32);

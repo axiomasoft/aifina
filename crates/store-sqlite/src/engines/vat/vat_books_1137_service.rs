@@ -6,10 +6,10 @@
 use super::art170_types::{Art170BatchSnapshot, Art170Outcome};
 use jiff::Timestamp;
 use jiff::tz::Offset;
-use kernel::{BusinessDate, CurrencyCode, Money, ProblemDetails, RoundingMode, div_rounded};
-use ledger::domain::month_close::stages_tax::{Vat170Plan, Vat170ProportionSnapshot};
-use ledger::domain::month_close::{CloseStage, PlannedCloseEntry};
-use ledger::domain::settlement::TaxPeriodLockState;
+use aifina_core::{BusinessDate, CurrencyCode, Money, ProblemDetails, RoundingMode, div_rounded};
+use aifina_ledger::domain::month_close::stages_tax::{Vat170Plan, Vat170ProportionSnapshot};
+use aifina_ledger::domain::month_close::{CloseStage, PlannedCloseEntry};
+use aifina_ledger::domain::settlement::TaxPeriodLockState;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::engines::ports::{RuVatPackConfig, RuVatSheetKind};

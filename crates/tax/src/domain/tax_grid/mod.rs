@@ -11,7 +11,7 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use kernel::{CurrencyCode, Money, ProblemDetails, jcs_sha256_hex};
+use aifina_core::{CurrencyCode, Money, ProblemDetails, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 

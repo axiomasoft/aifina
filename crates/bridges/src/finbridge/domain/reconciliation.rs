@@ -1,5 +1,5 @@
 //! Account-62 balances at an inclusive FinBridge cursor.
-use kernel::{CurrencyCode, MoneyError, WireMoney};
+use aifina_core::{CurrencyCode, MoneyError, WireMoney};
 
 use super::posting::{AccountingScope, ProjectionError};
 

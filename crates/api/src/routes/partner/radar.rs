@@ -7,10 +7,10 @@ use axum::http::{HeaderValue, StatusCode, header::CONTENT_TYPE};
 use axum::response::Response;
 use axum::routing::get;
 use axum::{Router, body::Body};
-use kernel::{IJSON_MAX_SAFE_INT, IJSON_MIN_SAFE_INT, ProblemDetails};
-use partners::PartnerError;
-use partners::conveyor::ConveyorRole;
-use partners::radar_projector::{PartnerRadarRow, RadarProjector};
+use aifina_core::{IJSON_MAX_SAFE_INT, IJSON_MIN_SAFE_INT, ProblemDetails};
+use aifina_partners::PartnerError;
+use aifina_partners::conveyor::ConveyorRole;
+use aifina_partners::radar_projector::{PartnerRadarRow, RadarProjector};
 use serde::{Deserialize, Serialize};
 
 use crate::middleware::PipelineRequestContext;

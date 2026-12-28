@@ -1,5 +1,5 @@
 use super::*;
-use org::pii_vault::vault_orchestrator::revoke_subject_keys;
+use aifina_org::pii_vault::vault_orchestrator::revoke_subject_keys;
 use rusqlite::Transaction;
 
 pub(super) fn subject_exists(
@@ -109,11 +109,11 @@ pub fn reapply_worm_history_on_sqlite_conn(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use org::pii_vault::{
+    use aifina_org::pii_vault::{
         CANONICAL_DESTRUCTION_METHOD, DestructionReasonCode, ISPDN_IDENTIFIER,
         InMemoryExternalRetentionKeyring, reapply_post_cutoff_destruction_acts,
     };
-    use org::{SQLITE_STRICT_HIERARCHY_DDL, SQLITE_STRICT_PII_VAULT_DDL};
+    use aifina_org::{SQLITE_STRICT_HIERARCHY_DDL, SQLITE_STRICT_PII_VAULT_DDL};
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 
     #[tokio::test]

@@ -2,13 +2,13 @@
 use pg_session::client as seat_client;
 #[path = "support/pg_session.rs"]
 mod pg_session;
-use kernel::{OrgId, TenantId};
-use ports::{CommandBus, CommandEnvelope};
+use aifina_core::{OrgId, TenantId};
+use aifina_ports::{CommandBus, CommandEnvelope};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::OnceLock;
-use store_pg::{TenantPrologueCtx, begin_read_tx, begin_write_tx, metadata_database as database};
-use testkit::{
+use aifina_store_pg::{TenantPrologueCtx, begin_read_tx, begin_write_tx, metadata_database as database};
+use aifina_testkit::{
     TestPg19,
     tks_history::{ORG, TENANT},
     tks_receipts::filing,
@@ -54,7 +54,7 @@ async fn poll_resume_and_answer() -> TestResult {
         json!([])
     );
     let cycle =
-        async |bus: &crate::pg_session::SessionBus, reads: &store_pg::PgSemanticQuery, reopened| {
+        async |bus: &crate::pg_session::SessionBus, reads: &aifina_store_pg::PgSemanticQuery, reopened| {
             exercise(
                 reopened,
                 async || Ok(query(reads, &c, VIEW, json!({})).await?),

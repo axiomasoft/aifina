@@ -3,7 +3,7 @@
 mod policy;
 mod targets;
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 
 use crate::application::fx_conversion::SpotRevalInput;
 use crate::application::fx_posting::{EntryCtx, FactCtx, push_unique};

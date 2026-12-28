@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, btree_map::Entry};
 use std::num::NonZeroUsize;
 
-use kernel::{PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx};
 
 use crate::domain::dimensions::{
     DimensionRegistry, ExtraDimTypeCode, InternedDimensionSet, MAX_EXTRA_DIMENSIONS,

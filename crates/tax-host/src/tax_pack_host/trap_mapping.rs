@@ -9,7 +9,7 @@ use wasm_encoder::{
     FunctionSection, GlobalSection, GlobalType, ImportSection, Instruction, MemorySection,
     MemoryType, Module, TypeSection, ValType,
 };
-use wasm_host::{
+use aifina_wasm_host::{
     DeploymentProfile, HostStoreState, PluginRuntimeState, WasmHostRuntime, WorkloadClass,
     create_sandboxed_store,
 };
@@ -180,14 +180,14 @@ fn spinning_host(
 }
 
 fn must_err<T>(
-    result: Result<T, kernel::ProblemDetails>,
-) -> Result<kernel::ProblemDetails, Box<dyn std::error::Error>> {
+    result: Result<T, aifina_core::ProblemDetails>,
+) -> Result<aifina_core::ProblemDetails, Box<dyn std::error::Error>> {
     result
         .err()
         .ok_or_else(|| wasmtime::Error::msg("guest must trap").into())
 }
 
-fn assert_deadline(err: &kernel::ProblemDetails) {
+fn assert_deadline(err: &aifina_core::ProblemDetails) {
     assert_eq!(
         (err.status, err.code.as_str(), err.retryable, err.same_key),
         (503, "INFRA_RETRYABLE", true, true),
@@ -196,7 +196,7 @@ fn assert_deadline(err: &kernel::ProblemDetails) {
     );
 }
 
-fn assert_revoked(err: &kernel::ProblemDetails) {
+fn assert_revoked(err: &aifina_core::ProblemDetails) {
     assert_eq!(err.code, "aifina.plugin.incompatible_or_parked");
     assert_eq!(err.status, 503);
     assert!(!err.retryable);

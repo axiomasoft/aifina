@@ -1,6 +1,6 @@
 use super::*;
-use bridges::finbridge::{FactType, PostingPlan, ValidatedFact};
-use kernel::{DateRange, Money};
+use aifina_bridges::finbridge::{FactType, PostingPlan, ValidatedFact};
+use aifina_core::{DateRange, Money};
 
 impl<D: JournalTx> FinBridgeStore<D> {
     pub(super) async fn settlement_balances(

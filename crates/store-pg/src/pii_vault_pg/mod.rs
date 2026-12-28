@@ -1,5 +1,5 @@
 //! Real PostgreSQL 19.0 (`TenantTx` + Paired `FORCE RLS` + `SELECT ... FOR UPDATE`)
-//! implementation of [`org::pii_vault::PiiVaultStore`].
+//! implementation of [`aifina_org::pii_vault::PiiVaultStore`].
 
 mod storage;
 pub use storage::PgPiiVaultStore;
@@ -12,16 +12,16 @@ mod retention;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use kernel::PrefixedUlid;
-use org::pii_vault::store_port::{FencedDestructionState, LoadedSubjectState};
-use org::pii_vault::{
+use aifina_core::PrefixedUlid;
+use aifina_org::pii_vault::store_port::{FencedDestructionState, LoadedSubjectState};
+use aifina_org::pii_vault::{
     BlindIndexFieldKind, BlindIndexRecord, DestructionActRecord, DestructionAuditAttribution,
     DestructionSlot, PiiVaultError, PiiVaultReadAuditEntry, PiiVaultStore, RetentionHoldRecord,
     SubjectRecord, VaultCipherRecord, VaultKeyRecord, VaultStatus, check_full_shred_eligibility,
     check_sod10_litigation_release_vs_shred, compute_release_retain_until,
     extend_retention_deadline,
 };
-use ports::BoxFuture;
+use aifina_ports::BoxFuture;
 use sqlx::{PgPool, Row};
 
 use crate::placement_router::PlacementRouter;

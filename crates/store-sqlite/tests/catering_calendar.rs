@@ -8,15 +8,15 @@ use aifina_pack_ru_pack_builder::release_candidate::{prepare_catering_region, pr
 use aifina_pack_ru_wasm::{
     LocalizationBatchRequest, catering::eligibility as guest, evaluate_localization_batch,
 };
-use bridges::shift_close::project;
+use aifina_bridges::shift_close::project;
 use ed25519_dalek::Signer;
 use fixtures::*;
-use kernel::{
+use aifina_core::{
     CurrencyCode, Money, OrgTimeZone, WireMoney, canonicalize_jcs_bytes, canonicalize_jcs_string,
 };
 use serde_json::{Value, json};
 use std::path::Path;
-use store_sqlite::engines::catering::{eligibility as host, posting::*};
+use aifina_store_sqlite::engines::catering::{eligibility as host, posting::*};
 const RUB: CurrencyCode = CurrencyCode::RUB;
 const REGION: &str = "RU-30";
 fn money(n: i64) -> WireMoney {
@@ -34,7 +34,7 @@ fn prior_year_refunds_corrected_wages_and_crossings() -> Result<(), Error> {
         Money::new(6000000, RUB)?,
         "fixture",
     )?;
-    let signer = testkit::license::test_signing_key();
+    let signer = aifina_testkit::license::test_signing_key();
     let digest = |raw: &[u8]| -> Result<String, Error> {
         let signature = signer.sign(raw);
         signer.verifying_key().verify_strict(raw, &signature)?;
@@ -44,7 +44,7 @@ fn prior_year_refunds_corrected_wages_and_crossings() -> Result<(), Error> {
                 .verify_strict(raw, &signature)
                 .is_err()
         );
-        Ok(kernel::jcs_sha256_hex(&serde_json::from_slice::<Value>(
+        Ok(aifina_core::jcs_sha256_hex(&serde_json::from_slice::<Value>(
             raw,
         )?)?)
     };
@@ -53,7 +53,7 @@ fn prior_year_refunds_corrected_wages_and_crossings() -> Result<(), Error> {
     let m = serde_json::from_slice(&region.manifest)?;
     let data=region.compose(&m,data,serde_json::from_value(json!({"install_id":"tax_00000000000000000000000001","digest":base_digest,"component_digest":null}))?)?;
     let date = "2026-12-31".parse()?;
-    let org: kernel::OrgId = ORG.parse()?;
+    let org: aifina_core::OrgId = ORG.parse()?;
     for wrong in ["", "RU-31"] {
         assert!(host::Policy::resolve(&m, &data, &region_digest, date, wrong).is_none());
     }
@@ -179,7 +179,7 @@ fn prior_year_refunds_corrected_wages_and_crossings() -> Result<(), Error> {
             expected,
             "guest {i}"
         );
-        let fmt = |d: Option<kernel::BusinessDate>| d.map(|v| v.to_string());
+        let fmt = |d: Option<aifina_core::BusinessDate>| d.map(|v| v.to_string());
         assert_eq!(
             (
                 hd.eligible,
@@ -271,7 +271,7 @@ fn local_midnight_receipts() -> Result<(), Error> {
         v["economicDate"] = json!(before);
         let err = read(&v).err().ok_or("wrong register day accepted")?;
         let p = err
-            .downcast_ref::<kernel::ProblemDetails>()
+            .downcast_ref::<aifina_core::ProblemDetails>()
             .ok_or("fiscal error")?;
         assert_eq!(
             (p.status, p.code.as_str()),
@@ -352,7 +352,7 @@ fn acquiring_calendar() -> Result<(), Error> {
 
 #[test]
 fn retained_payout_and_negative_carry() -> Result<(), Error> {
-    use treasury::acquiring::{AcquiringError, reconciliation_engine::payout};
+    use aifina_treasury::acquiring::{AcquiringError, reconciliation_engine::payout};
     for (gross, fee, adjustments, expected) in [
         (
             20000000,

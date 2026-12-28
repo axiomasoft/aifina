@@ -83,11 +83,11 @@ async fn sqlite(path: &Path, old: Option<&str>, stock: bool) -> Test<Vec<String>
     assert_eq!(n("SELECT count(*) FROM pragma_foreign_key_check")?, 0);
     let mut result=db.prepare(&format!("SELECT sql FROM sqlite_schema WHERE tbl_name IN {TABLES} AND sql IS NOT NULL AND type IN ('index','trigger') ORDER BY name"))?.query_map([],|r|r.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?;
     let mut total = 0;
-    for spec in schema_gen::baseline_table_specs()
+    for spec in aifina_schema_gen::baseline_table_specs()
         .iter()
         .filter(|s| TABLES.contains(&format!("'{}'", s.name)))
     {
-        use schema_gen::DualDbDdlCompiler;
+        use aifina_schema_gen::DualDbDdlCompiler;
         total += 1;
         let name = spec.name;
         assert!(DualDbDdlCompiler::compile_pg19(spec)?.contains("install_paired_force_rls"));

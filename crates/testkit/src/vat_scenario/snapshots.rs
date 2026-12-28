@@ -1,6 +1,6 @@
 //! Persisted Art. 170 snapshot checks shared by fresh and reopened database fixtures.
 
-use kernel::OrgId;
+use aifina_core::OrgId;
 
 /// Exercise the fresh schema's disabled election and allocation constraints before first use.
 pub fn fresh_snapshot_sql(org: &OrgId) -> String {

@@ -5,8 +5,8 @@ use crate::sync::{
     OfflineOutboxPushItem, assert_offline_push_command_admissible, push_outbox_t14_idempotent,
 };
 use crate::tenant_tx::{TenantPrologueCtx, TenantTx, TenantTxPrologue};
-use kernel::{CommandReceiptId, ProblemDetails, TenantCtx};
-use ports::{CommandEnvelope, CommandReceipt};
+use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx};
+use aifina_ports::{CommandEnvelope, CommandReceipt};
 use serde_json::{Value, json};
 
 impl PgCommandBus {
@@ -50,7 +50,7 @@ impl PgCommandBus {
                 .map(|(receipt, _)| Some(receipt))
                 .map_err(|e| e.to_problem_details());
         }
-        if store_sqlite::adapters::scenario::sibling::direction(&cmd.command_key).is_some() {
+        if aifina_store_sqlite::adapters::scenario::sibling::direction(&cmd.command_key).is_some() {
             let context = ctx.clone();
             let command = cmd.clone();
             return self
@@ -74,7 +74,7 @@ impl PgCommandBus {
                 .map(|(receipt, _)| Some(receipt))
                 .map_err(|e| e.to_problem_details());
         }
-        if cmd.command_key == docs::adapters::hitl::COMMAND {
+        if cmd.command_key == aifina_docs::adapters::hitl::COMMAND {
             return self.confirm(ctx, cmd).await.map(Some);
         }
         if cmd.command_key == "lic.envelope.override" {

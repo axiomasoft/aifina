@@ -105,7 +105,7 @@ pub(super) async fn exercise(pg: &TestPg19, c: &TenantCtx) -> Check {
     )?;
     assert_eq!(claim["pinnedWatermark"], "610");
     let blob = claim["uri"].as_str().ok_or("blob")?;
-    blob.parse::<api::mcp::claim_check::ClaimCheckUri>()?;
+    blob.parse::<aifina_api::mcp::claim_check::ClaimCheckUri>()?;
     let forged = altered_signature(&ticket)?;
     query_report(
         &app,
@@ -132,7 +132,7 @@ pub(super) async fn exercise(pg: &TestPg19, c: &TenantCtx) -> Check {
     evidence::error(&refusal, 403, "aifina.auth.permission_denied")?;
     assert!(!refusal.contains(blob));
     authz.grant_role(
-        authz::UserRoleAssignment {
+        aifina_authz::UserRoleAssignment {
             id: "asn_restored".into(),
             org_id: c.org_id.clone(),
             user_id: c.actor_id.to_string(),
@@ -142,7 +142,7 @@ pub(super) async fn exercise(pg: &TestPg19, c: &TenantCtx) -> Check {
             granted_by: "owner".into(),
             grant_reason: "Restore report access".into(),
         },
-        authz::SodGovernanceMode::SoloFasttrack,
+        aifina_authz::SodGovernanceMode::SoloFasttrack,
     )?;
     issue(&app).await?;
     pool.close().await;

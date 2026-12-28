@@ -14,16 +14,16 @@ use authenticated_http::{http_post_as, open_http_host};
 use axum::{Router, body::Bytes, http::StatusCode};
 use bank::*;
 use journal_host::*;
-use kernel::{OrgId, TenantCtx, canonicalize_jcs_bytes};
+use aifina_core::{OrgId, TenantCtx, canonicalize_jcs_bytes};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::{sync::OnceLock, time::Duration};
-use store_pg::{
+use aifina_store_pg::{
     PgPool, TenantPrologueCtx, apply_data_plane_p23_migrations, begin_write_tx,
     metadata_database as database,
 };
-use store_sqlite::adapters::{agent_events, scenario};
-use testkit::{TestPg19, document_scenario::Call, journal_fixture::cash_and_receivable_accounts};
+use aifina_store_sqlite::adapters::{agent_events, scenario};
+use aifina_testkit::{TestPg19, document_scenario::Call, journal_fixture::cash_and_receivable_accounts};
 
 const DB: &str = "scenario_restart";
 static PG: OnceLock<Result<TestPg19, String>> = OnceLock::new();
@@ -453,7 +453,7 @@ async fn scenario_receipt_exclusion_after_upgrade() -> Check {
         "validation:invalid-payload",
     )?;
     assert_eq!(inspect(&pool, &owner, &b, &[key, SAME_KEY]).await?, saved);
-    let reads = store_pg::PgSemanticQuery::new(placement(&pool, &contexts));
+    let reads = aifina_store_pg::PgSemanticQuery::new(placement(&pool, &contexts));
     for c in contexts {
         let v = query(
             &reads,

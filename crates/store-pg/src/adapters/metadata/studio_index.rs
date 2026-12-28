@@ -4,7 +4,7 @@ use crate::{
     begin_write_tx,
 };
 use sqlx::{AssertSqlSafe, Connection};
-use store_sqlite::adapters::metadata::studio_index as jobs;
+use aifina_store_sqlite::adapters::metadata::studio_index as jobs;
 
 fn failure(e: impl std::fmt::Display) -> PgStoreError {
     PgStoreError::Backend(e.to_string())
@@ -40,7 +40,7 @@ pub async fn build_on_pod(
                 .conn
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .map_err(failure)?;
-            store_sqlite::adapters::journal::analytics::verify_placement(&tx, &org, epoch)
+            aifina_store_sqlite::adapters::journal::analytics::verify_placement(&tx, &org, epoch)
                 .map_err(PgStoreError::Metadata)?;
             jobs::build(&tx, &org).map_err(PgStoreError::Metadata)?;
             tx.commit().map_err(failure)

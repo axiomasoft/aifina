@@ -18,9 +18,9 @@ pub(crate) use reads::query;
 pub(crate) use repository::SqliteSettlementRepository;
 
 use futures_util::FutureExt;
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
-use ledger::adapters::settlement;
-use ledger::application::settlement_commands::SettlementConfig;
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_ledger::adapters::settlement;
+use aifina_ledger::application::settlement_commands::SettlementConfig;
 use rusqlite::Connection;
 use serde_json::Value;
 
@@ -69,7 +69,7 @@ pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
     } else {
         ("aifina.ledger.storage_error", 500)
     };
-    kernel::problem_from_code(code, detail).with_status(status)
+    aifina_core::problem_from_code(code, detail).with_status(status)
 }
 
 /// Dispatches a registered settlement command inside the caller's active `BEGIN IMMEDIATE` TX.

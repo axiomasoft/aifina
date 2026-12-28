@@ -27,11 +27,11 @@ localization-v2 = []
 
 [dev-dependencies]
 serde_json.workspace = true
-kernel.workspace = true
-ledger.workspace = true
-parser-sandbox.workspace = true
-ports.workspace = true
-xml-xsd.workspace = true
+aifina-core.workspace = true
+aifina-ledger.workspace = true
+aifina-parser-sandbox.workspace = true
+aifina-ports.workspace = true
+aifina-xml-xsd.workspace = true
 proptest = { workspace = true }
 zip.workspace = true
 

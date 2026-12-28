@@ -3,12 +3,12 @@
 
 use std::sync::Arc;
 
-use api::ApiState;
-use axioma_banking::BankProviderRegistry;
-use axioma_edo::EdoOperatorRegistry;
-use axioma_submission::SubmissionGatewayRegistry;
-use kernel::ProblemDetails;
-use ports::{DocumentSigningPort, MandateVerifierPort, SignatureUpgradePort};
+use aifina_api::ApiState;
+use erp_sdk_banking::BankProviderRegistry;
+use erp_sdk_edo::EdoOperatorRegistry;
+use erp_sdk_submission::SubmissionGatewayRegistry;
+use aifina_core::ProblemDetails;
+use aifina_ports::{DocumentSigningPort, MandateVerifierPort, SignatureUpgradePort};
 
 /// Runtime pack-composition configuration resolved by `aifina-server`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,7 +113,7 @@ impl ComposedPlatform {
 
     /// Return the transport only when the pack was registered by this host.
     #[must_use]
-    pub fn attachment_upload(&self) -> Option<api::production::AttachmentUpload> {
+    pub fn attachment_upload(&self) -> Option<aifina_api::production::AttachmentUpload> {
         #[cfg(feature = "pack-ru")]
         if self.active_packs.contains(&"ru") {
             return Some(aifina_pack_ru_transport_edo::DiadocV8Plugin::upload_attachment);
@@ -158,7 +158,7 @@ fn register_ru_transports(
     let _skzi_defaults = aifina_pack_ru_transport_skzi::SkziRuntimeConfig {
         signers: Vec::new(),
         default_tsa_url: None,
-        initial_cades_level: ports::CadesLevel::CadesBes,
+        initial_cades_level: aifina_ports::CadesLevel::CadesBes,
     };
     Ok(())
 }

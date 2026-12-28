@@ -1,10 +1,10 @@
 //! Signed Sibling settlement events on the admitted tenant transaction.
 use super::PgSettlementRepository;
 use crate::{TenantTx, adapters::tax::transaction::Transaction};
-use bridges::sibling::{advance_lock::TOPIC, deal::invalid, uuid_v7};
-use kernel::{ProblemDetails, TenantCtx};
-use store_sqlite::adapters::settlement::advance_lock;
-use tax::ports::TaxStorePort;
+use aifina_bridges::sibling::{advance_lock::TOPIC, deal::invalid, uuid_v7};
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_store_sqlite::adapters::settlement::advance_lock;
+use aifina_tax::ports::TaxStorePort;
 
 pub(super) async fn write(
     repo: &mut PgSettlementRepository<'_>,
@@ -21,7 +21,7 @@ pub(super) async fn write(
         .to_utc_midnight_ms()
         .map_err(super::db_err)?;
     let ctx = repo.ctx;
-    let rows = sqlx::query_as(store_sqlite::adapters::sibling::identity::LINK_SQL)
+    let rows = sqlx::query_as(aifina_store_sqlite::adapters::sibling::identity::LINK_SQL)
         .bind(ctx.org_id.as_str())
         .bind("deal")
         .bind(&advance.deal)
@@ -32,7 +32,7 @@ pub(super) async fn write(
         .await
         .map_err(super::pg_err)?;
     advance_lock::bind_deal(ctx, &mut advance, rows, at)?;
-    let event = bridges::sibling::advance_lock::project(repo, advance, repo.now_ms).await?;
+    let event = aifina_bridges::sibling::advance_lock::project(repo, advance, repo.now_ms).await?;
     let envelope = event.signed(&advance_lock::signing_key()?)?;
     let deal = event.deal_uuid.to_string();
     let org = ctx.org_id.as_str();

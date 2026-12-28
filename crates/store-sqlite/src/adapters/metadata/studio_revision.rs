@@ -1,8 +1,8 @@
 //! Native index admission on the immediate writer.
-pub use docs::adapters::studio_revision::*;
-use kernel::{ProblemDetails, TenantCtx};
+pub use aifina_docs::adapters::studio_revision::*;
+use aifina_core::{ProblemDetails, TenantCtx};
 use serde_json::Value;
-use studio::application::overlay_sandbox::{ActiveRevision, RevisionCommand};
+use aifina_studio::application::overlay_sandbox::{ActiveRevision, RevisionCommand};
 
 /// Dispatch a revision through the immediate SQLite writer.
 pub fn local_change(

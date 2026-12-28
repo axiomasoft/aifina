@@ -13,9 +13,9 @@ mod periods;
 mod posting_hooks;
 mod reads;
 mod registers;
-use kernel::{ProblemDetails, TenantCtx};
-use ledger::application::DocumentConfig;
-use parties::domain::contracts::IdentifierSchemeConfig;
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ledger::application::DocumentConfig;
+use aifina_parties::domain::contracts::IdentifierSchemeConfig;
 pub use reads::query_metadata;
 use serde_json::Value;
 
@@ -41,7 +41,7 @@ pub(super) struct Repository<'a> {
 pub(super) fn invalid(detail: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code("aifina.validation.invalid_payload", detail.to_string())
 }
-pub(super) use ledger::adapters::storage_errors::metadata as db;
+pub(super) use aifina_ledger::adapters::storage_errors::metadata as db;
 /// Execute metadata inside an admitted receipt transaction.
 pub async fn dispatch(
     conn: &mut sqlx::PgConnection,
@@ -54,16 +54,16 @@ pub async fn dispatch(
 ) -> Result<(), ProblemDetails> {
     if let Some(ability) = aifina_config_enterprise::command_ability(key) {
         if sandbox {
-            return Err(docs::adapters::hitl::denied());
+            return Err(aifina_docs::adapters::hitl::denied());
         }
-        tax::adapters::dispatch::authorize(ctx, Some(ability), false)?;
+        aifina_tax::adapters::dispatch::authorize(ctx, Some(ability), false)?;
         let invoice = aifina_config_enterprise::invoice_source(key, v)?;
         if let Some(id) = &invoice
             && query_metadata(
                 conn,
                 ctx,
                 false,
-                ledger::adapters::queries::MetadataQuery::Document(id.clone()),
+                aifina_ledger::adapters::queries::MetadataQuery::Document(id.clone()),
             )
             .await?
             .data
@@ -86,12 +86,12 @@ pub async fn dispatch(
         )
         .await;
     }
-    if ledger::adapters::periods::lock_ability(key).is_some() {
+    if aifina_ledger::adapters::periods::lock_ability(key).is_some() {
         return crate::adapters::periods::locks::apply(
             conn,
             ctx,
             key,
-            &kernel::canonicalize_jcs_string(v).map_err(invalid)?,
+            &aifina_core::canonicalize_jcs_string(v).map_err(invalid)?,
             now,
         )
         .await;
@@ -102,8 +102,8 @@ pub async fn dispatch(
         now,
         sandbox,
     };
-    let payload_json = kernel::canonicalize_jcs_string(v).map_err(invalid)?;
-    let ns = docs::adapters::studio_revision::namespaces(
+    let payload_json = aifina_core::canonicalize_jcs_string(v).map_err(invalid)?;
+    let ns = aifina_docs::adapters::studio_revision::namespaces(
         &mut crate::adapters::tax::transaction::Transaction(repo.conn),
         ctx,
         sandbox,
@@ -114,8 +114,8 @@ pub async fn dispatch(
     let allowed: Vec<_> = ns.iter().map(String::as_str).collect();
     let node = "MAIN".to_string();
     let config = DocumentConfig::new(9000, &node)?;
-    if ledger::adapters::dispatch(&mut repo, &config, key, &payload_json, idempotency).await?
-        || parties::adapters::dispatch(
+    if aifina_ledger::adapters::dispatch(&mut repo, &config, key, &payload_json, idempotency).await?
+        || aifina_parties::adapters::dispatch(
             &mut repo,
             ctx,
             &PARTY_IDENTIFIER_SCHEMES,
@@ -124,16 +124,16 @@ pub async fn dispatch(
             now,
         )
         .await?
-        || studio::adapters::dispatch(
+        || aifina_studio::adapters::dispatch(
             &mut repo,
-            studio::application::StudioConfig {
+            aifina_studio::application::StudioConfig {
                 allowed_entity_namespaces: &allowed,
             },
             key,
             v,
         )
         .await?
-        || org::adapters::dispatch(&mut repo, ctx, key, &payload_json, now).await?
+        || aifina_org::adapters::dispatch(&mut repo, ctx, key, &payload_json, now).await?
     {
         return Ok(());
     }
@@ -167,8 +167,8 @@ pub fn command_ability(key: &str, sandbox: bool) -> Option<&'static str> {
         "info.version.supersede" | "calc.accrual.record" => Some("ledger.entry.post"),
         _ => aifina_config_enterprise::command_ability(key)
             .or_else(|| crate::adapters::coa::command_ability(key))
-            .or_else(|| ledger::adapters::ability(key))
-            .or_else(|| ledger::adapters::month_close::ability(key))
+            .or_else(|| aifina_ledger::adapters::ability(key))
+            .or_else(|| aifina_ledger::adapters::month_close::ability(key))
             .or_else(|| crate::adapters::payroll::command_ability(key))
             .or_else(|| crate::adapters::tax::command_ability(key))
             .or_else(|| crate::adapters::ru_vat::command_ability(key))

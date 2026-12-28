@@ -6,8 +6,8 @@ use super::{
 };
 use ed25519_dalek::SigningKey;
 use serde_json::{Value, json};
-use store_sqlite::adapters::finbridge::fixtures::facts::{delivery, second_capture, source};
-use testkit::finbridge::{AccountingSetup, SettlementSetup};
+use aifina_store_sqlite::adapters::finbridge::fixtures::facts::{delivery, second_capture, source};
+use aifina_testkit::finbridge::{AccountingSetup, SettlementSetup};
 
 pub(super) fn captures(signer: &SigningKey) -> (Value, Value, [Value; 2]) {
     let small = delivery(signer, 0, |f| f["money"]["amount"] = json!("0.01"));

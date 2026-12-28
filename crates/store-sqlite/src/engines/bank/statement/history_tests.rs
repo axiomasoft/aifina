@@ -11,13 +11,13 @@ use crate::engines::bank::{
     },
     storage,
 };
-use kernel::{BusinessDate, CurrencyCode, DateRange, Money, OrgId, PaymentId, ProblemDetails};
-use ports::{BankStatementEntryStatus as Status, RawBankStatementBatch, RawBankStatementEntry};
+use aifina_core::{BusinessDate, CurrencyCode, DateRange, Money, OrgId, PaymentId, ProblemDetails};
+use aifina_ports::{BankStatementEntryStatus as Status, RawBankStatementBatch, RawBankStatementEntry};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::time::Instant;
-use treasury::statement_import::{
+use aifina_treasury::statement_import::{
     AttemptLineSummary, CoverageStatus, EntryDisposition, INTERACTIVE_IMPORT_VERSION,
     ImportContractPolicy, READ_ATTEMPT_QUERY, UNPROCESSED_REPORT_QUERY,
 };

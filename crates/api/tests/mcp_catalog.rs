@@ -1,5 +1,5 @@
 //! Check the live S03.04 contract and track differences from the example v1 schema.
-use api::mcp::catalog::{CatalogError, ToolCatalog, ToolId, wire_name};
+use aifina_api::mcp::catalog::{CatalogError, ToolCatalog, ToolId, wire_name};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 

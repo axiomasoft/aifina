@@ -1,10 +1,10 @@
 //! Structured statement facts resolved against the activated Russian pack.
 use super::storage::{invalid, optional_row};
-use kernel::{BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx};
-use ports::RawBankStatementEntry;
-use tax::domain::pack::PackData;
-use tax::ports::TaxStorePort;
-use treasury::categorizer::rule_engine::RuleFacts;
+use aifina_core::{BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ports::RawBankStatementEntry;
+use aifina_tax::domain::pack::PackData;
+use aifina_tax::ports::TaxStorePort;
+use aifina_treasury::categorizer::rule_engine::RuleFacts;
 
 /// The KBK inventory from the activated archive's `catalogs/payroll_catalog.json`.
 #[derive(serde::Deserialize)]

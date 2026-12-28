@@ -1,11 +1,11 @@
 //! One statement and posting oracle for both real hosts.
 use base64::{Engine, engine::general_purpose::STANDARD};
-use kernel::{JournalEntryId, OrgId, ProblemDetails, canonicalize_jcs_bytes};
-use ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
+use aifina_core::{JournalEntryId, OrgId, ProblemDetails, canonicalize_jcs_bytes};
+use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
 use serde_json::{Value, json};
 use std::{fmt::Write, sync::Arc};
-use store_sqlite::engines::bank::{payment_orders, proxyma::Proxyma, statement::*};
-use testkit::{document_scenario::Call, journal_fixture::*, vat_scenario::fixtures};
+use aifina_store_sqlite::engines::bank::{payment_orders, proxyma::Proxyma, statement::*};
+use aifina_testkit::{document_scenario::Call, journal_fixture::*, vat_scenario::fixtures};
 pub(super) type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 pub(super) const ACCOUNT: &str = "40702810200000000001";
 pub(super) const BANK: &str = "pay_01J00000000000000000000051";
@@ -66,7 +66,7 @@ pub(super) fn seed(org: &OrgId, pg: bool) -> Check<(String, Call, JournalEntryId
     opening.statutory = true;
     opening.amount = 100000000;
     sql.push_str(&opening.sql()?.complete());
-    let fingerprint = kernel::jcs_sha256_hex(&(
+    let fingerprint = aifina_core::jcs_sha256_hex(&(
         org,
         BANK,
         "2026-04-13",

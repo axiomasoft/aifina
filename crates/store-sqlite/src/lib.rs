@@ -1,13 +1,13 @@
 //! Standalone encrypted SQLite storage engine (`sqlite3mc 2.8.0` on SQLite `3.54.1`) for AiFina 2.0.
 //!
-//! Re-exports the universal Layer-0 storage kernel from [`axioma_store_sqlite`]
+//! Re-exports the universal Layer-0 storage kernel from [`erp_sdk_store_sqlite`]
 //! (`branding`, `kernel`, `storage_safety_gate`, `os_secret_store`, `three_slot_keystore`,
 //! `local_authority_anchor`, `authority_keychain`, `local_vault_cas_adapter`) and adds AiFina-only
 //! accounting/statutory repository adapters, licensing guards, and Dual-DB SQL engines.
 
 #![deny(unsafe_code)]
 
-pub use axioma_store_sqlite::{
+pub use erp_sdk_store_sqlite::{
     MIN_MIGRATOR_BUSY_TIMEOUT_MS, SqliteMigrationBackup, StorageBranding, authority_keychain,
     branding, create_vacuum_into_pre_backup, enforce_single_writer_immediate_sql,
     execute_12_step_table_rebuild, kernel, local_authority_anchor, local_vault_cas_adapter,
@@ -21,7 +21,7 @@ pub mod storage_safety_gate {
     pub use crate::desktop_storage::{
         StorageSafetyGate, check_storage_safety, check_storage_safety_with_branding,
     };
-    pub use axioma_store_sqlite::storage_safety_gate::{
+    pub use erp_sdk_store_sqlite::storage_safety_gate::{
         AXIOMA_RS_ERR_STORAGE_CLOUD_SYNC_BLOCKED as AIFINA_RS_ERR_STORAGE_CLOUD_SYNC_BLOCKED,
         AXIOMA_RS_ERR_STORAGE_IO as AIFINA_RS_ERR_STORAGE_IO,
         AXIOMA_RS_ERR_STORAGE_LOCK_CONTENTION as AIFINA_RS_ERR_STORAGE_LOCK_CONTENTION,
@@ -54,7 +54,7 @@ pub fn apply_sqlite_p27_partner_tx2_migrations(
 }
 
 /// Crate identifier.
-pub const CRATE_NAME: &str = "store-sqlite";
+pub const CRATE_NAME: &str = "aifina-store-sqlite";
 
 pub mod adapters;
 pub mod edo_repo;

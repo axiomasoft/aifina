@@ -2,10 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{ProblemDetails, canonicalize_jcs_bytes};
+use aifina_core::{ProblemDetails, canonicalize_jcs_bytes};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tax::domain::{
+use aifina_tax::domain::{
     entry_kind::EntryKind,
     pack::{Archive, Manifest},
 };
@@ -170,10 +170,10 @@ pub fn prepare_catering_region(
     base: &Manifest,
     region: &str,
     year: i16,
-    benchmark: kernel::Money,
+    benchmark: aifina_core::Money,
     source: &str,
 ) -> Result<Archive, ProblemDetails> {
-    use kernel::{BusinessDate, CurrencyCode};
+    use aifina_core::{BusinessDate, CurrencyCode};
     if !base.extension_slots.contains(WAGE_SLOT)
         || base.jurisdiction != "RU"
         || benchmark.currency != CurrencyCode::RUB

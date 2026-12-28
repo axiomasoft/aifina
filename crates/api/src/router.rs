@@ -3,7 +3,7 @@
 mod authority;
 pub mod axioma_builder;
 pub mod bff_auth;
-use ports::CommandBus;
+use aifina_ports::CommandBus;
 mod bootstrap;
 mod command_dispatch;
 mod defaults;
@@ -31,12 +31,12 @@ use crate::ws::WsIntentHub;
 use arc_swap::ArcSwap;
 use axum::Router;
 use ed25519_dalek::VerifyingKey;
-use kernel::{ActorId, ActorKind, OrgId, SessionId, TenantId};
-use ports::{EntitlementMode, FileCustodyPort, HumanActorProof, SemanticQuery};
+use aifina_core::{ActorId, ActorKind, OrgId, SessionId, TenantId};
+use aifina_ports::{EntitlementMode, FileCustodyPort, HumanActorProof, SemanticQuery};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize};
 use std::sync::{Arc, Mutex};
-use store_pg::{
+use aifina_store_pg::{
     ExternalAuthorityAnchor, ExternalEffectGatewayPort, PerOrgTokenBucket, PgEntitlementStore,
     PlacementRouter, ResumableCasStore, WorkerPool,
 };
@@ -51,7 +51,7 @@ pub struct PartnerSessionBinding {
     /// Session-bound `cp_partner_client_grant.engagement_epoch`.
     pub engagement_epoch: i64,
     /// Optional explicit conveyor lane role bound to this partner session.
-    pub lane_role: Option<partners::conveyor::ConveyorRole>,
+    pub lane_role: Option<aifina_partners::conveyor::ConveyorRole>,
 }
 
 /// Tenant and organization one `X-Axioma-Wire-Signature` kid is allowed to authenticate as.
@@ -127,7 +127,7 @@ pub struct ApiState {
     /// Online subscriptions bound by the composition root. Empty on the default host.
     pub finbridge: Vec<Arc<crate::workers::finbridge::Subscription>>,
     pub(crate) signing_devices: Option<crate::routes::ukep::device::Devices>,
-    pub(crate) ukep: Option<Arc<store_sqlite::engines::ukep::Runtime>>,
+    pub(crate) ukep: Option<Arc<aifina_store_sqlite::engines::ukep::Runtime>>,
     pub(crate) edo: Option<Arc<crate::routes::edo::Relay>>,
     pub(crate) assistant: Option<Arc<crate::copilots::assistant_provider::AssistantHost>>,
     pub(crate) bank_workers: Mutex<std::collections::BTreeSet<(String, String)>>,
@@ -136,17 +136,17 @@ pub struct ApiState {
     pub(crate) draft_handoffs:
         Mutex<crate::routes::bank_payment_orders::handoff::DraftHandoffCoordinator>,
     /// Pluggable EDO operator transport registry wired by the composition root.
-    pub edo_registry: Arc<axioma_edo::EdoOperatorRegistry>,
+    pub edo_registry: Arc<erp_sdk_edo::EdoOperatorRegistry>,
     /// Pluggable banking provider transport registry wired by the composition root.
-    pub bank_registry: Arc<axioma_banking::BankProviderRegistry>,
+    pub bank_registry: Arc<erp_sdk_banking::BankProviderRegistry>,
     /// Pluggable external statutory submission gateway registry wired by the composition root.
-    pub submission_registry: Arc<axioma_submission::SubmissionGatewayRegistry>,
+    pub submission_registry: Arc<erp_sdk_submission::SubmissionGatewayRegistry>,
     /// Optional document signing port registered by the composition root.
-    pub signing_port: Option<Arc<dyn ports::DocumentSigningPort>>,
+    pub signing_port: Option<Arc<dyn aifina_ports::DocumentSigningPort>>,
     /// Optional mandate verifier port registered by the composition root.
-    pub mandate_verifier: Option<Arc<dyn ports::MandateVerifierPort>>,
+    pub mandate_verifier: Option<Arc<dyn aifina_ports::MandateVerifierPort>>,
     /// Optional signature upgrade port registered by the composition root.
-    pub signature_upgrade: Option<Arc<dyn ports::SignatureUpgradePort>>,
+    pub signature_upgrade: Option<Arc<dyn aifina_ports::SignatureUpgradePort>>,
     /// Runtime configuration (`enable_migrations = false`).
     pub config: ApiConfig,
     /// Readiness flag flipped to `false` on shutdown (`GET /readyz` -> `503`).
@@ -156,7 +156,7 @@ pub struct ApiState {
     /// Lock-free Kill-Switch snapshot (`< 5 ms` Barrier 7).
     pub kill_switch: ArcSwap<KillSwitchSnapshot>,
     /// Per-module 4-barrier `RegHub` Kill-Switch coordinator (`ArcSwap`).
-    pub reghub_killswitch: ArcSwap<reghub::FourBarrierKillSwitchCoordinator>,
+    pub reghub_killswitch: ArcSwap<aifina_reghub::FourBarrierKillSwitchCoordinator>,
     /// `RegHub` SEP-1865 opaque capability token store (`sha256`-only).
     pub reghub_capabilities: Option<crate::routes::reghub::CapabilityTokenStore>,
     /// P2.4 server-side authorization runtime (`PersonaRoleRegistry`, `AdaptiveSodEngine`,
@@ -206,25 +206,25 @@ pub struct ApiState {
     /// Production PostgreSQL 3-plane licensing & ControLLM credit store (present on production PG nodes).
     pub entitlement_store: Option<Arc<PgEntitlementStore>>,
     /// Optional single-signer `.axlic` issuer service (present on issuer nodes ONLY).
-    pub axlic_issuer: Option<Arc<licensing::AxlicIssuerService>>,
+    pub axlic_issuer: Option<Arc<aifina_licensing::AxlicIssuerService>>,
     /// Bounded-staleness (`<= 500ms`) partner staff epoch cache + lossless revocation watch (`P2.7`).
-    pub partner_epoch_cache: Arc<partners::staff_epoch_revoker::PartnerStaffEpochCache>,
+    pub partner_epoch_cache: Arc<aifina_partners::staff_epoch_revoker::PartnerStaffEpochCache>,
     /// Control Plane partner epoch repository (`P2.7`).
-    pub partner_epoch_repo: Option<Arc<store_pg::PgPartnerEpochRepository>>,
+    pub partner_epoch_repo: Option<Arc<aifina_store_pg::PgPartnerEpochRepository>>,
     /// Control Plane zero-fan-out partner radar repository (`P2.7`).
-    pub partner_radar_repo: Option<Arc<store_pg::PgPartnerRadarRepository>>,
+    pub partner_radar_repo: Option<Arc<aifina_store_pg::PgPartnerRadarRepository>>,
     /// Control Plane + Pod TX2 partner handover repository (`P2.7`).
-    pub partner_handover_repo: Option<Arc<store_pg::PgPartnerHandoverRepository>>,
+    pub partner_handover_repo: Option<Arc<aifina_store_pg::PgPartnerHandoverRepository>>,
     /// Control Plane partner white-label brand repository (`P2.7`).
-    pub partner_brand_repo: Option<Arc<store_pg::PgPartnerBrandRepository>>,
+    pub partner_brand_repo: Option<Arc<aifina_store_pg::PgPartnerBrandRepository>>,
     /// Dedicated PureEdDSA Ed25519 signer for partner context-switch assertions (`P2.7`).
-    pub partner_assertion_signer: Option<Arc<partners::assertion::PartnerAssertionSigner>>,
+    pub partner_assertion_signer: Option<Arc<aifina_partners::assertion::PartnerAssertionSigner>>,
     /// Trusted verifying key ring for partner context-switch assertions (`P2.7`).
     pub partner_assertion_verifier:
-        Arc<tokio::sync::RwLock<partners::assertion::PartnerAssertionVerifier>>,
+        Arc<tokio::sync::RwLock<aifina_partners::assertion::PartnerAssertionVerifier>>,
     /// Tariffler snapshot provider for direct `.axlic` issuance during Client Handover (`P2.7`).
     pub partner_handover_snapshot_provider:
-        Option<Arc<dyn partners::client_handover::HandoverTarifflerSnapshotProvider>>,
+        Option<Arc<dyn aifina_partners::client_handover::HandoverTarifflerSnapshotProvider>>,
     /// Fault/disconnect switch for cross-replica PG `NOTIFY` partner invalidation delivery (`P2.7 §4.5`).
     pub partner_signal_delivery_paused: Arc<AtomicBool>,
     /// When `true` (production PG nodes), unverified orgs & readiness fail closed (`ReadOnlyDeterministic` / `503`).

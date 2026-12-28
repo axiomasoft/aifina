@@ -11,15 +11,15 @@ pub use pg_hydrate::hydrate_authz_from_pg;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use authz::{
+use aifina_authz::{
     AbacContext, AdaptiveSodEngine, AuditReadTx, CanonicalDecisionTrace, DecisionEffect,
     JournalLineRow, McpToolDescriptor, McpToolRegistry, PayrollAccrualInput, Pdp, PersonaId,
     PersonaRoleRegistry, PiiScrubber, ReadAuditEntry, SodAuditRecord, SodAuditSink,
     SodGovernanceMode, StickyPayrollRouter, SubjectSnapshot, TrustedMfaEvidence,
     UserRoleAssignment, ZeroTtlSnapshotCache, resolve_effective_principal,
 };
-use kernel::{ActorId, ActorKind, OrgId, ProblemDetails, SessionId, TenantCtx};
-use ports::HumanActorProof;
+use aifina_core::{ActorId, ActorKind, OrgId, ProblemDetails, SessionId, TenantCtx};
+use aifina_ports::HumanActorProof;
 use serde_json::{Value, json};
 
 /// Transactional audit sink recording into a local staging buffer before commit.

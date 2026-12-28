@@ -9,8 +9,8 @@ use crate::{
     commands::{EffectiveChange, post},
     model::{AssetClass, AssetError},
 };
-use kernel::{BusinessDate, Money, MoneyError, RationalRate};
-use ledger::domain::month_close::inputs::{BalanceNature, DeferredTaxObjectInput, Pbu18Origin};
+use aifina_core::{BusinessDate, Money, MoneyError, RationalRate};
+use aifina_ledger::domain::month_close::inputs::{BalanceNature, DeferredTaxObjectInput, Pbu18Origin};
 
 const LIABILITY: &str = "76.07";
 const ROU: &str = AssetClass::LeasePpa01_03.account();

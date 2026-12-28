@@ -5,12 +5,12 @@ use super::{
 };
 use crate::standalone_db_opener::{SqliteLifecycleHost, SqliteOpenError};
 use futures_util::FutureExt;
-use ports::QueryPage;
+use aifina_ports::QueryPage;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 #[derive(Deserialize)]
-struct Cursor(#[serde(with = "bridges::finbridge::cursor_wire")] i64);
+struct Cursor(#[serde(with = "aifina_bridges::finbridge::cursor_wire")] i64);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -25,9 +25,9 @@ struct Cutoff {
     effect_version: Option<Cursor>,
     source_fact_ref: Option<String>,
     quarantine_reason: Option<String>,
-    currency: Option<kernel::CurrencyCode>,
-    chart_on: Option<kernel::BusinessDate>,
-    due_on: Option<kernel::BusinessDate>,
+    currency: Option<aifina_core::CurrencyCode>,
+    chart_on: Option<aifina_core::BusinessDate>,
+    due_on: Option<aifina_core::BusinessDate>,
 }
 
 fn validate_reason_filter(reason: &str) -> Result<()> {

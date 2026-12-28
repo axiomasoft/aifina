@@ -58,7 +58,7 @@ fn existing_accounts_survive_register_install() -> Test {
         setup.commit()?;
         for _ in 0..2 {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            store_sqlite::adapters::tax::migrate(&tx)?;
+            aifina_store_sqlite::adapters::tax::migrate(&tx)?;
             tx.commit()?;
         }
         drop(db);
@@ -77,7 +77,7 @@ fn existing_accounts_survive_register_install() -> Test {
     Ok(())
 }
 pub(super) async fn pg_upgrade(pg: &TestPg19, admin: &PgPool, c: &TenantCtx) -> Test {
-    use store_pg::*;
+    use aifina_store_pg::*;
     for (db, rows) in [("prior_bank", true), ("prior_account", false)] {
         sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {db}")))
             .execute(admin)
@@ -94,7 +94,7 @@ pub(super) async fn pg_upgrade(pg: &TestPg19, admin: &PgPool, c: &TenantCtx) -> 
             sqlx::raw_sql(AssertSqlSafe(ddl)).execute(&pool).await?;
         }
         apply_data_plane_p23_migrations(&pool).await?;
-        store_pg::adapters::tax::migrate(&pool).await?;
+        aifina_store_pg::adapters::tax::migrate(&pool).await?;
         pool.close().await;
         let pool = PgPool::connect(&dsn).await?;
         assert_eq!(

@@ -3,7 +3,7 @@
 use std::io::{Cursor, Read};
 use std::path::PathBuf;
 
-use kernel::{OrgId, TaxId, canonicalize_jcs_string};
+use aifina_core::{OrgId, TaxId, canonicalize_jcs_string};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use zip::ZipArchive;
@@ -215,7 +215,7 @@ pub(crate) fn sign_release(
                 .map(|(path, data)| json!({"path":path,"size_bytes":data.len(),"sha256":sha(data)}))
                 .collect(),
         );
-        release.manifest = kernel::canonicalize_jcs_bytes(&manifest).map_err(|e| e.to_string())?;
+        release.manifest = aifina_core::canonicalize_jcs_bytes(&manifest).map_err(|e| e.to_string())?;
         release.parse().map_err(|e| e.to_string())?;
     }
     let wasm = release.module.ok_or("RU release has no companion")?;
@@ -342,8 +342,8 @@ INSERT INTO fin_account_version(id,org_id,account_id,code,created_at,account_cla
         ("K", "2026-04-19", 92),
         ("Q", "2026-04-21", 90),
     ] {
-        let ms = kernel::BusinessDate::parse(date)
-            .and_then(kernel::BusinessDate::to_utc_midnight_ms)
+        let ms = aifina_core::BusinessDate::parse(date)
+            .and_then(aifina_core::BusinessDate::to_utc_midnight_ms)
             .map_err(|e| e.to_string())?;
         let nano = rate * 1_000_000_000;
         sql.push_str(&format!(

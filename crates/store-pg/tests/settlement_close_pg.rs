@@ -1,13 +1,13 @@
 //! Licensed settlement commands under paired FORCE RLS, with a second host after shutdown.
 #![forbid(unsafe_code)]
-use kernel::{ActorKind, TenantCtx};
-use ports::{CommandBus, CommandEnvelope};
+use aifina_core::{ActorKind, TenantCtx};
+use aifina_ports::{CommandBus, CommandEnvelope};
 pub mod support;
 use ed25519_dalek::SigningKey;
 use metadata_database as database;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use store_sqlite::adapters::finbridge::{
+use aifina_store_sqlite::adapters::finbridge::{
     fixtures::{
         Case,
         matrix::{self, Exercise},
@@ -16,7 +16,7 @@ use store_sqlite::adapters::finbridge::{
     service::INGEST,
 };
 use support::metadata_database;
-use testkit::finbridge::SettlementSetup;
+use aifina_testkit::finbridge::SettlementSetup;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const DB: &str = "settle";
 #[path = "support/finbridge_host.rs"]
@@ -85,10 +85,10 @@ async fn checkpoint_close() -> TestResult {
 }
 
 async fn isolation(host: &Host) -> TestResult {
-    use store_pg::{TenantPrologueCtx, begin_read_tx, begin_write_tx};
+    use aifina_store_pg::{TenantPrologueCtx, begin_read_tx, begin_write_tx};
     let c = &host.ctx;
     let sibling = TenantCtx {
-        org_id: kernel::OrgId::generate(),
+        org_id: aifina_core::OrgId::generate(),
         ..c.clone()
     };
     let foreign = journal_host::ctx();
@@ -175,15 +175,15 @@ async fn isolation(host: &Host) -> TestResult {
 // Hold the same transaction lock used by both application paths until two
 // distinct PG backends are queued. No scheduling assumptions or sleeps.
 async fn contend(host: &Host) -> TestResult {
-    use store_pg::{TenantPrologueCtx, begin_write_tx};
-    use store_sqlite::adapters::finbridge::{fixtures::facts::*, service::SignedCheckpoint};
+    use aifina_store_pg::{TenantPrologueCtx, begin_write_tx};
+    use aifina_store_sqlite::adapters::finbridge::{fixtures::facts::*, service::SignedCheckpoint};
     use tokio::{
         sync::Barrier,
         time::{Duration, timeout},
     };
     let c = TenantCtx {
         actor_kind: ActorKind::Service,
-        correlation_id: kernel::CommandReceiptId::generate(),
+        correlation_id: aifina_core::CommandReceiptId::generate(),
         ..host.ctx.clone()
     };
     let signer = SigningKey::from_bytes(&[13; 32]);

@@ -11,15 +11,15 @@ use crate::{
     },
     model::AssetKey,
 };
-use kernel::{
+use aifina_core::{
     AssetId, BusinessDate, PrefixedUlid, ProblemDetails, RationalRate, TenantCtx,
     canonicalize_jcs_value,
 };
 use persistence::Repository;
-use ports::{DualDbSqlTx, QueryPage, SqlRow};
+use aifina_ports::{DualDbSqlTx, QueryPage, SqlRow};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use treasury::adapters::sql::acquiring_journal::AcquiringJournal;
+use aifina_treasury::adapters::sql::acquiring_journal::AcquiringJournal;
 
 /// Registered command keys use the same permission as the asset register.
 pub fn command_ability(key: &str) -> Option<&'static str> {

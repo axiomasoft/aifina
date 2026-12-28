@@ -36,8 +36,8 @@ impl Inventory<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ports::XsdValidator;
-    use xml_xsd::Libxml2XsdValidator;
+    use aifina_ports::XsdValidator;
+    use aifina_xml_xsd::Libxml2XsdValidator;
 
     #[test]
     fn inventory_xml_emits_cp1251_and_validates_against_xsd() {

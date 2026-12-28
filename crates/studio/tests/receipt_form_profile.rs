@@ -2,12 +2,12 @@
 #![forbid(unsafe_code)]
 #![cfg(test)]
 
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, CurrencyCode, Money, OrgId, PrefixedUlid, QtyScaled11,
     SessionId, TenantCtx, TenantId,
 };
 use serde_json::{Value, json};
-use studio::adapters::{
+use aifina_studio::adapters::{
     OrderedEditAck, OrderedEditChange, OrderedEditQueue, SubmitStatus,
     receipt_profile::{
         FormProfileKind, ProfileRegistry, RECEIPT_FORM_PROFILE_JSON, RECEIPT_POST_COMMAND,

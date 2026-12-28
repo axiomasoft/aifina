@@ -31,19 +31,19 @@ use std::time::{Duration, Instant};
 
 use ed25519_dalek::{Signer, SigningKey};
 use jiff::{SignedDuration, Timestamp};
-use kernel::canonicalize_jcs_bytes;
-use launcher::slot_ab_coordinator::{
+use aifina_core::canonicalize_jcs_bytes;
+use aifina_launcher::slot_ab_coordinator::{
     LauncherError, LauncherUpdateMode, SlotAbCoordinator, SlotId, commit_slot_state_atomic,
     detect_update_mode, load_slot_state, read_current_pointer_slot, switch_current_pointer_atomic,
 };
-use launcher::tuf_aup_bundle_verifier::{
+use aifina_launcher::tuf_aup_bundle_verifier::{
     MAX_ONLINE_TIMESTAMP_TTL_SECS, TufClockMode, TufTrustStore, TufVerifyError,
     validate_tuf_root_policy, verify_and_fetch_aup,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use store_sqlite::standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection};
-use store_sqlite::storage_safety_gate::StorageSafetyGate;
+use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection};
+use aifina_store_sqlite::storage_safety_gate::StorageSafetyGate;
 use url::Url;
 use zeroize::Zeroizing;
 use zip::write::SimpleFileOptions;

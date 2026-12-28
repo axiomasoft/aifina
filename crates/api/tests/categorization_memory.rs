@@ -17,16 +17,16 @@ use axum::{body::Body, http::Request};
 use fixture::*;
 use http_body_util::BodyExt;
 use journal_host::*;
-use kernel::{OrgId, TenantCtx, canonicalize_jcs_bytes, canonicalize_jcs_string};
+use aifina_core::{OrgId, TenantCtx, canonicalize_jcs_bytes, canonicalize_jcs_string};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::OnceLock;
-use store_pg::{
+use aifina_store_pg::{
     PgPool, TenantPrologueCtx, TenantTx, apply_data_plane_p23_migrations, begin_write_tx,
     metadata_database as database,
 };
-use store_sqlite::adapters::scenario;
-use testkit::TestPg19;
+use aifina_store_sqlite::adapters::scenario;
+use aifina_testkit::TestPg19;
 use tower::ServiceExt;
 
 const DB: &str = "categorization";

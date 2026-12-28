@@ -1,7 +1,7 @@
 //! Maintenance, poll observability, and exact-cursor reconciliation for one admitted subscription.
 use super::*;
 use serde_json::json;
-use store_sqlite::adapters::finbridge::service::{RECOGNIZE, REPLAY, SignedCheckpoint};
+use aifina_store_sqlite::adapters::finbridge::service::{RECOGNIZE, REPLAY, SignedCheckpoint};
 
 /// Outcome of one subscription poll cycle for status reporting and logs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -187,7 +187,7 @@ impl Subscription {
         let now = crate::middleware::current_epoch_secs(state)
             .checked_mul(1000)
             .ok_or_else(|| invalid("clock out of range"))?;
-        let date = kernel::BusinessDate::from_utc_ms(now).map_err(invalid)?;
+        let date = aifina_core::BusinessDate::from_utc_ms(now).map_err(invalid)?;
         let debt = self
             .service
             .inspect(
@@ -366,8 +366,8 @@ mod tests {
     use super::*;
     use crate::ApiConfig;
     use ed25519_dalek::SigningKey;
-    use kernel::{CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
-    use ports::{
+    use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
+    use aifina_ports::{
         BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, EgressPort, EgressRequest,
         EgressResponse, QueryPage, QueryRequest, SemanticQuery,
     };
@@ -375,7 +375,7 @@ mod tests {
         Mutex,
         atomic::{AtomicI64, AtomicU8, Ordering},
     };
-    use store_sqlite::adapters::finbridge::fixtures::{
+    use aifina_store_sqlite::adapters::finbridge::fixtures::{
         facts::{signed_fact, signed_payload},
         service,
     };
@@ -481,7 +481,7 @@ mod tests {
                             .map(|c| {
                                 let signed = signed_fact(&self.donor_key, 0, 0, |f| {
                                     f["cursorSeq"] = json!(c.to_string());
-                                    store_sqlite::adapters::finbridge::fixtures::facts::change_identity(
+                                    aifina_store_sqlite::adapters::finbridge::fixtures::facts::change_identity(
                                         f,
                                         &format!("pay_01JEF901A2B3C4D5E6F7G8{c:04}"),
                                     );
@@ -543,11 +543,11 @@ mod tests {
         let donor_key = SigningKey::from_bytes(&[19; 32]);
         let processed = Arc::new(AtomicI64::new(40));
         let mut ctx = TenantCtx {
-            tenant_id: kernel::TenantId::parse("ten_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
-            org_id: kernel::OrgId::parse("org_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
-            actor_id: kernel::ActorId::from_parts(1_700_000_000_000, 0, 1),
-            actor_kind: kernel::ActorKind::Service,
-            session_id: kernel::SessionId::from_parts(1_700_000_000_000, 0, 1),
+            tenant_id: aifina_core::TenantId::parse("ten_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
+            org_id: aifina_core::OrgId::parse("org_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
+            actor_id: aifina_core::ActorId::from_parts(1_700_000_000_000, 0, 1),
+            actor_kind: aifina_core::ActorKind::Service,
+            session_id: aifina_core::SessionId::from_parts(1_700_000_000_000, 0, 1),
             active_role_id: "chief_accountant".to_owned(),
             policy_epoch: 1,
             staff_epoch: 1,

@@ -100,7 +100,7 @@ pub(super) fn load(state: &Path, sha: &str, hash: &str) -> Result<Attempt> {
 mod tests {
     use super::*;
     use crate::{BENCH_PATH, digest, publish, review::verify};
-    use kernel::canonicalize_jcs_bytes;
+    use aifina_core::canonicalize_jcs_bytes;
     use serde_json::{Value, json};
     use std::{collections::BTreeMap, path::PathBuf};
     use tempfile::TempDir;
@@ -147,7 +147,7 @@ mod tests {
             )?;
             publish(&root.path().join(BENCH_PATH), &bench)?;
             let mut rules = BTreeMap::new();
-            let hits: Vec<_> = ci::ALL_CANONICAL_RULES
+            let hits: Vec<_> = aifina_ci::ALL_CANONICAL_RULES
                 .into_iter()
                 .chain(["T13"])
                 .map(|rule| {

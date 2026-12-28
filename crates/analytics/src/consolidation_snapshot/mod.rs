@@ -23,12 +23,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as BASE64};
 use hmac::{Hmac, Mac};
-use kernel::{
+use aifina_core::{
     AccountId, ActorId, CurrencyCode, DateRange, Money, OrgId, PrefixedUlid, TaxId, WireMoney,
     canonicalize_jcs_bytes, jcs_sha256_hex,
 };
-use ledger::domain::coa::BookScope;
-use ports::cqrs::QueryRequest;
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ports::cqrs::QueryRequest;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::Sha256;

@@ -6,8 +6,8 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN;
 use axum::http::{HeaderMap, Response};
-use kernel::{ProblemDetails, TenantCtx};
-use reghub::{FourBarrierKillSwitchCoordinator, InFlightGuard};
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_reghub::{FourBarrierKillSwitchCoordinator, InFlightGuard};
 use serde_json::Value;
 
 use crate::mcp::McpJsonRpcRequest;
@@ -176,13 +176,13 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU8, AtomicU32};
 
-    use authz::{McpToolDescriptor, PersonaId, SodGovernanceMode, UserRoleAssignment};
+    use aifina_authz::{McpToolDescriptor, PersonaId, SodGovernanceMode, UserRoleAssignment};
     use axum::Router;
     use axum::body::Body;
     use axum::http::{HeaderMap, Request, StatusCode};
     use http_body_util::BodyExt;
-    use kernel::{ActorId, ActorKind, OrgId, SessionId, TenantId};
-    use reghub::{FLAG_ACTIVE, FourBarrierKillSwitchCoordinator, KillReason, PluginSlotState};
+    use aifina_core::{ActorId, ActorKind, OrgId, SessionId, TenantId};
+    use aifina_reghub::{FLAG_ACTIVE, FourBarrierKillSwitchCoordinator, KillReason, PluginSlotState};
     use serde_json::{Value, json};
     use tokio_util::sync::CancellationToken;
     use tower::ServiceExt;
@@ -226,7 +226,7 @@ mod tests {
     async fn http_replay_before_killswitch_mcp_cut_and_capability_mint()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut state = ApiState::new(ApiConfig::default(), CancellationToken::new());
-        let mut admin = testkit::human_ctx("org_admin");
+        let mut admin = aifina_testkit::human_ctx("org_admin");
         admin.org_id = OrgId::from_parts(1, 0, 1);
         admin.tenant_id = TenantId::from_parts(1, 0, 1);
         let (_dir, host) = crate::routes::reghub::fixture::fixture(&admin).await?;

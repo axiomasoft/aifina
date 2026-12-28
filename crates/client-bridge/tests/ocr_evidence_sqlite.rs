@@ -1,11 +1,11 @@
 //! Encrypted custody and rejection journal across writer shutdown.
 #![forbid(unsafe_code)]
-use client_bridge::api::*;
-use kernel::{OrgId, canonicalize_jcs_string};
-use store_sqlite::engines::edo_commands::{Change, EdoWorkStore};
-use testkit::document_scenario::Call;
-use testkit::primary_posting_scenario::stock;
-use testkit::{edo_delivery_scenario::Res, ocr_attachment_scenario::*, ocr_evidence_scenario::*};
+use aifina_client_bridge::api::*;
+use aifina_core::{OrgId, canonicalize_jcs_string};
+use aifina_store_sqlite::engines::edo_commands::{Change, EdoWorkStore};
+use aifina_testkit::document_scenario::Call;
+use aifina_testkit::primary_posting_scenario::stock;
+use aifina_testkit::{edo_delivery_scenario::Res, ocr_attachment_scenario::*, ocr_evidence_scenario::*};
 use tokio::sync::Barrier;
 #[expect(dead_code, reason = "Use the fixed organization constructor")]
 #[macro_use]
@@ -36,7 +36,7 @@ async fn encrypted_evidence() -> Res {
 }
 
 async fn exercise(scan_first: bool) -> Res {
-    let mount = store_sqlite::engines::ocr::receipt_root()?;
+    let mount = aifina_store_sqlite::engines::ocr::receipt_root()?;
     let (_tmp, dir, seal, _, init) = initialize_for(OrgId::parse(ORG)?).await?;
     let core = init.core;
     let ctx = core.settlement_ports().3?;
@@ -58,7 +58,7 @@ async fn exercise(scan_first: bool) -> Res {
             let draft_id = original.data["aggregateId"].as_str().ok_or("draft")?;
             for _ in 0..2 {
                 let tx = host.begin_immediate_write().await?;
-                store_sqlite::adapters::apply_data_plane_migrations(tx.conn()?)?;
+                aifina_store_sqlite::adapters::apply_data_plane_migrations(tx.conn()?)?;
                 assert_eq!(schema(tx.conn()?)?, clean);
                 tx.commit()?;
                 assert_eq!(
@@ -193,9 +193,9 @@ async fn exercise(scan_first: bool) -> Res {
     assert_eq!(replay.cmd_receipt_id, receipt);
     held(&q, &ctx, replay.data["aggregateId"].as_str().ok_or("id")?).await?;
     if scan_first {
-        use testkit::license::{signed_license, test_signing_key};
-        for tenant_id in [ctx.tenant_id.clone(), kernel::TenantId::generate()] {
-            let other = kernel::TenantCtx {
+        use aifina_testkit::license::{signed_license, test_signing_key};
+        for tenant_id in [ctx.tenant_id.clone(), aifina_core::TenantId::generate()] {
+            let other = aifina_core::TenantCtx {
                 tenant_id,
                 org_id: OrgId::generate(),
                 ..ctx.clone()
@@ -274,10 +274,10 @@ async fn exercise(scan_first: bool) -> Res {
 }
 
 async fn check_foreign(
-    q: &dyn ports::SemanticQuery,
-    ctx: &kernel::TenantCtx,
-    own: &ports::CommandReceipt,
-    foreign: &ports::CommandReceipt,
+    q: &dyn aifina_ports::SemanticQuery,
+    ctx: &aifina_core::TenantCtx,
+    own: &aifina_ports::CommandReceipt,
+    foreign: &aifina_ports::CommandReceipt,
 ) -> Res {
     let id = own.data["aggregateId"].as_str().ok_or("own")?;
     let projection = draft(q, ctx, id).await?;
@@ -296,7 +296,7 @@ async fn check_foreign(
     Ok(())
 }
 
-fn schema(db: &store_sqlite::rusqlite::Connection) -> Res<Vec<String>> {
+fn schema(db: &aifina_store_sqlite::rusqlite::Connection) -> Res<Vec<String>> {
     let keys=db.prepare("SELECT [from]||'>'||[to] FROM pragma_foreign_key_list('doc_primary_line') WHERE [table]='doc_primary_header' ORDER BY seq")?.query_map([],|r|r.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?;
     assert_eq!(keys, ["org_id>org_id", "document_id>id"]);
     Ok(db.prepare("SELECT sql FROM sqlite_schema WHERE tbl_name='doc_primary_dedup_idx' AND sql IS NOT NULL ORDER BY name")?.query_map([],|r|r.get(0))?.collect::<Result<Vec<_>,_>>()?)

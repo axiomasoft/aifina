@@ -19,9 +19,9 @@ mod scenario;
 #[path = "treasury_commitments_pg/transport.rs"]
 mod transport;
 use journal_host::*;
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
 use licensed_bus::*;
-use ports::{CommandBus, CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
+use aifina_ports::{CommandBus, CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
 use role_tx::role_tx;
 use scenario::*;
 use serde_json::{Value, json};
@@ -30,14 +30,14 @@ use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
-use store_pg::{
+use aifina_store_pg::{
     PgPool, PgPreCommitGuard, PgSemanticQuery, PgStoreError, PgTx2Hook,
     metadata_database as database, with_pg_pre_commit_guard, with_pg_tx_hook,
 };
-use store_sqlite::engines::bank::treasury_requests::{
+use aifina_store_sqlite::engines::bank::treasury_requests::{
     AUTHORIZATION, BINDING, CALENDAR, LIMITS, PREFLIGHT_DIR,
 };
-use testkit::{TestPg19, document_scenario::Call};
+use aifina_testkit::{TestPg19, document_scenario::Call};
 use transport::post;
 type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const DB: &str = "treasury_commitments";
@@ -297,8 +297,8 @@ async fn approval_contention_isolation_and_cold_replay() -> Check {
         ..c.to_owned()
     };
     // The contention case has forty-two independent finance principals.
-    let license = testkit::license::signed_license_for_slots(
-        &testkit::license::test_signing_key(),
+    let license = aifina_testkit::license::signed_license_for_slots(
+        &aifina_testkit::license::test_signing_key(),
         c.tenant_id.as_str(),
         1,
         "2029-12-31T23:59:59Z",
@@ -361,7 +361,7 @@ async fn approval_contention_isolation_and_cold_replay() -> Check {
             drop((bus, q, app));
             pool.close().await;
             web.close().await;
-            store_pg::adapters::tax::migrate(&admin).await?;
+            aifina_store_pg::adapters::tax::migrate(&admin).await?;
             let base;
             (pool, base, q) = open(pg, &contexts).await?;
             bus = pg_session::SessionBus::new(base, placement(&pool, &contexts))?;

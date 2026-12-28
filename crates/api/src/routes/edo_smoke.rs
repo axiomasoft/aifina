@@ -1,9 +1,9 @@
 //! Exercise both operator feeds against the same encrypted standalone writer and CAS.
 use super::*;
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use std::sync::Mutex;
-use store_sqlite::engines::edo_sync_worker::EdoRuntime;
-use store_sqlite::{edo_repo::SqliteEdoStore, local_vault_cas_adapter::LocalVaultCasAdapter};
+use aifina_store_sqlite::engines::edo_sync_worker::EdoRuntime;
+use aifina_store_sqlite::{edo_repo::SqliteEdoStore, local_vault_cas_adapter::LocalVaultCasAdapter};
 
 #[derive(Default)]
 struct Operator(Mutex<Vec<EgressRequest>>);
@@ -43,7 +43,7 @@ async fn edo_mailbox_custody_and_quarantine() -> Result<(), Error> {
     f.state.register_bearer_session("operator", session);
     let initial = json!({"dateTimeFromUtc":"2026-01-01T00:00:00Z","lastDocumentId":"","lastEventId":"","ourOrg":{"inn":"7701234567","kpp":"770101001","branchCode":""}});
     let gateway = Arc::new(Operator::default());
-    let mut validator = xml_xsd::Libxml2XsdValidator::new();
+    let mut validator = aifina_xml_xsd::Libxml2XsdValidator::new();
     validator.register_schema("ON_UNIVSOOB_1_997_00_05_01_01",r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="УниверсальноеСообщение" type="xs:anyType"/></xs:schema>"#.as_bytes().to_vec());
     let boxes=[("SABY",initial.clone()),("DIADOC",json!({"afterIndexKey":""}))].map(|(op,c)|json!({"orgId":f.org,"mailbox":{"boxId":"box","operatorCode":op},"endpoint":"https://operator.test","pin":"11".repeat(32),"initialCursor":c.to_string()}));
     let runtime = EdoRuntime {
@@ -165,8 +165,8 @@ async fn edo_mailbox_custody_and_quarantine() -> Result<(), Error> {
 #[tokio::test]
 async fn ukep_http_proof_and_prepared_custody_bytes() -> Result<(), Error> {
     use crate::routes::ukep::device::Devices;
-    use store_sqlite::engines::ukep::Runtime;
-    use testkit::signature_claims_scenario::{DIGEST, ORIGINAL, Services, VAULT};
+    use aifina_store_sqlite::engines::ukep::Runtime;
+    use aifina_testkit::signature_claims_scenario::{DIGEST, ORIGINAL, Services, VAULT};
     const ORIGIN: &str = "https://sign.test";
     let mut f = setup_schema(true, true).await?;
     let session = treasury::persona_session(&f, PersonaId::ChiefAccountant)?;
@@ -207,7 +207,7 @@ async fn ukep_http_proof_and_prepared_custody_bytes() -> Result<(), Error> {
         });
         f.state.authz.register_verified_mfa(
             token,
-            authz::TrustedMfaEvidence {
+            aifina_authz::TrustedMfaEvidence {
                 actor_user_id: current.actor_id.clone(),
                 session_id: current.session_id.clone(),
                 factor_kind: "webauthn_passkey".into(),
@@ -234,11 +234,11 @@ async fn ukep_http_proof_and_prepared_custody_bytes() -> Result<(), Error> {
         )
         .await?
         .blob_ref;
-    let id = kernel::DocumentId::generate();
+    let id = aifina_core::DocumentId::generate();
     let tx = f.host.begin_immediate_write().await?;
     tx.conn()?.execute("INSERT INTO hr_pii_vault(org_id,id,subject_id,snils_hmac_sha256_hex,statutory_archive_ciphertext,updated_at) VALUES(?1,?2,?2,?3,X'01',1)",(f.org.as_str(),VAULT,"aa".repeat(32)))?;
     tx.conn()?.execute("INSERT INTO doc_edo_envelope(org_id,id,operator_code,box_id,counterparty_participant_id,message_id,entity_id) VALUES(?1,?2,'DIADOC','box','party','message','entity')",(f.org.as_str(),id.as_str()))?;
-    tx.conn()?.execute("INSERT INTO doc_edo_artifact(org_id,id,edo_state,custody_refs_jcs) VALUES(?1,?2,'IN_RECEIVED_RAW',?3)",(f.org.as_str(),id.as_str(),kernel::canonicalize_jcs_string(&[blob])?))?;
+    tx.conn()?.execute("INSERT INTO doc_edo_artifact(org_id,id,edo_state,custody_refs_jcs) VALUES(?1,?2,'IN_RECEIVED_RAW',?3)",(f.org.as_str(),id.as_str(),aifina_core::canonicalize_jcs_string(&[blob])?))?;
     tx.commit()?;
     f.app = Router::new();
     let state = Arc::get_mut(&mut f.state).ok_or("state shared")?;

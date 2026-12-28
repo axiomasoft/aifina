@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{
+use aifina_core::{
     ActorId, BusinessDate, Money, OrgId, PaymentId, PrefixedUlid, ProblemDetails, jcs_sha256_hex,
 };
 use serde::{Deserialize, Serialize};

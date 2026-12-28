@@ -66,7 +66,7 @@ pub(super) async fn seed_journal(
             true,
         ),
     ] {
-        let mut fixture = testkit::journal_fixture::JournalFixture::new(
+        let mut fixture = aifina_testkit::journal_fixture::JournalFixture::new(
             org_s,
             actor_owner.as_str(),
             entry,

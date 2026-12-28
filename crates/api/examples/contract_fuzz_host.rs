@@ -19,11 +19,11 @@ use std::sync::Arc;
 
 #[path = "../tests/support/jwt_harness.rs"]
 mod jwt_harness;
-use api::{ApiConfig, ApiState, BearerSession};
-use authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
-use kernel::{ActorId, ActorKind, OrgId, SessionId, TenantId};
-use store_pg::metadata_database::{apply_dp_ddl, seed_pg_org_and_accounts};
-use store_pg::{
+use aifina_api::{ApiConfig, ApiState, BearerSession};
+use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
+use aifina_core::{ActorId, ActorKind, OrgId, SessionId, TenantId};
+use aifina_store_pg::metadata_database::{apply_dp_ddl, seed_pg_org_and_accounts};
+use aifina_store_pg::{
     PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, PlacementFreezeState,
     PlacementRouter, PodRoute, PodTierKind,
 };

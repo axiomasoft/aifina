@@ -1,15 +1,15 @@
 //! One process-local enrollment for interactive submission tests.
 use super::{TestResult, journal_host::envelope};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use client_bridge::api::{CommandEnvelopeDto, HumanActorProofDto};
-use kernel::{OrgId, canonicalize_jcs_bytes};
+use aifina_client_bridge::api::{CommandEnvelopeDto, HumanActorProofDto};
+use aifina_core::{OrgId, canonicalize_jcs_bytes};
 use ring::{
     rand::SystemRandom,
     signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use testkit::document_scenario::Call;
+use aifina_testkit::document_scenario::Call;
 pub(super) fn isolated(test: &str) -> TestResult<bool> {
     // Give this process its own enrollment file without changing global environment
     // variables in the multithreaded Rust test harness.

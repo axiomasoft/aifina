@@ -7,7 +7,7 @@
 //! - Single-document sealed manifest (`doc_archive_manifest`) — one primary document + signature.
 //! - F14 report export (`reports.osv`) — filtered analytical projection only.
 
-use kernel::{ProblemDetails, canonicalize_jcs_bytes, scan_json_strict};
+use aifina_core::{ProblemDetails, canonicalize_jcs_bytes, scan_json_strict};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};

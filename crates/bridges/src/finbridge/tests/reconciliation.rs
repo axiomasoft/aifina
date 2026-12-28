@@ -1,5 +1,5 @@
 use super::{snapshot::*, *};
-use kernel::{CurrencyCode, MoneyError, OrgId, TenantId, WireMoney};
+use aifina_core::{CurrencyCode, MoneyError, OrgId, TenantId, WireMoney};
 
 fn checkpoint(scope: &AccountingScope, ar: i64, cash: i64) -> BalanceCheckpoint {
     BalanceCheckpoint {

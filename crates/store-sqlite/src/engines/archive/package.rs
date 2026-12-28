@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Request {
-    demand_id: kernel::TaxId,
+    demand_id: aifina_core::TaxId,
     file_id: String,
     sender: Sender,
     authority_name: String,
@@ -49,7 +49,7 @@ fn scan_files(
     form: &mut String,
     files: &mut Vec<File>,
 ) -> Result<(), ProblemDetails> {
-    use render::art93_scan_normalizer::{GrayPage, MAX_VOLUME_BYTES, split_volumes};
+    use aifina_render::art93_scan_normalizer::{GrayPage, MAX_VOLUME_BYTES, split_volumes};
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Scan {
@@ -266,9 +266,9 @@ pub(super) async fn build(
         &validator,
         limit,
     )?;
-    let id = kernel::TaxId::generate();
+    let id = aifina_core::TaxId::generate();
     let digest = hex::encode(Sha256::digest(&bytes));
-    let signed_digest = hex::encode(crypto_gost::streebog_256(&bytes));
+    let signed_digest = hex::encode(aifina_crypto_gost::streebog_256(&bytes));
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).map_err(invalid)?;
     let mut inventory_sha = Sha256::new();
     std::io::copy(

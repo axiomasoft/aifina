@@ -3,9 +3,9 @@ use crate::{
     axf_compiler::{AxfCompiler, ShellPersona},
     chief_workbench_schema,
 };
-use authz::PersonaId;
-use kernel::{BusinessDate, ProblemDetails, TenantCtx};
-use ports::{QueryRequest, SemanticQuery};
+use aifina_authz::PersonaId;
+use aifina_core::{BusinessDate, ProblemDetails, TenantCtx};
+use aifina_ports::{QueryRequest, SemanticQuery};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -79,7 +79,7 @@ pub async fn resolve(
         if !permits(ability) {
             return Err(denied());
         }
-        let bytes: Vec<u8> = build(kernel::CustomRecordId::from_parts(1, 0, revision))?;
+        let bytes: Vec<u8> = build(aifina_core::CustomRecordId::from_parts(1, 0, revision))?;
         let schema: Value = serde_json::from_slice(&bytes).map_err(|e| {
             ProblemDetails::from_code("aifina.studio.invalid_schema", e.to_string())
         })?;
@@ -397,10 +397,10 @@ fn admin_section_page(
         }
     });
     super::ux::validate(&schema, d.nav_sections, false, &[])?;
-    let document = ports::UiSchemaDocument {
+    let document = aifina_ports::UiSchemaDocument {
         form_key: d.screen_key.into(),
         version: 1,
-        schema_sha256: kernel::jcs_sha256_hex(&schema).map_err(crate::domain::invalid)?,
+        schema_sha256: aifina_core::jcs_sha256_hex(&schema).map_err(crate::domain::invalid)?,
         schema_json: schema,
     };
     crate::domain::catalog_guard::CatalogGuard::from_schema()
@@ -493,8 +493,8 @@ async fn primary_accountant_page(
             obj.insert("title".into(), json!(d.title));
         }
         super::ux::validate(schema, d.nav_sections, false, &[])?;
-        let sha = kernel::jcs_sha256_hex(schema).map_err(crate::domain::invalid)?;
-        let doc_val = ports::UiSchemaDocument {
+        let sha = aifina_core::jcs_sha256_hex(schema).map_err(crate::domain::invalid)?;
+        let doc_val = aifina_ports::UiSchemaDocument {
             form_key: d.screen_key.into(),
             version: 1,
             schema_sha256: sha,
@@ -554,10 +554,10 @@ pub(super) fn section_page(d: &Destination) -> Result<PersonaPage, ProblemDetail
     let schema = json!({"schemaVersion":"aifina.ui/v2","schemaId":key,"title":d.title,
             "root":{"component":"AfPage","id":"page_root","children":sections}});
     super::ux::validate(&schema, d.nav_sections, false, &[])?;
-    let document = ports::UiSchemaDocument {
+    let document = aifina_ports::UiSchemaDocument {
         form_key: key.into(),
         version: 1,
-        schema_sha256: kernel::jcs_sha256_hex(&schema).map_err(crate::domain::invalid)?,
+        schema_sha256: aifina_core::jcs_sha256_hex(&schema).map_err(crate::domain::invalid)?,
         schema_json: schema,
     };
     crate::domain::catalog_guard::CatalogGuard::from_schema()

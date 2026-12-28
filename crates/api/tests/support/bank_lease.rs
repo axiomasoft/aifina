@@ -1,14 +1,14 @@
 //! Shared historical fixtures and literal gateway journal expectations.
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
-use ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
+use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
-use store_sqlite::engines::bank::{proxyma::Proxyma, storage::QR};
-use testkit::document_scenario::Call;
-use treasury::sync_worker::*;
+use aifina_store_sqlite::engines::bank::{proxyma::Proxyma, storage::QR};
+use aifina_testkit::document_scenario::Call;
+use aifina_treasury::sync_worker::*;
 
 pub(super) type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 pub(super) const CONN: &str = "pay_01J00000000000000000000052";

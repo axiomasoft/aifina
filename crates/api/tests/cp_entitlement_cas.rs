@@ -4,13 +4,13 @@ mod fix;
 #[path = "support/seat.rs"]
 mod seat;
 use fix::*;
-use licensing::axlic_issuer::sign_payload_value_as_axlic as sign_ax;
-use licensing::{PlaneAState, TrustedKeyRing, VerifiedAxlicEnvelope as Env};
-use ports::CommandEnvelope;
+use aifina_licensing::axlic_issuer::sign_payload_value_as_axlic as sign_ax;
+use aifina_licensing::{PlaneAState, TrustedKeyRing, VerifiedAxlicEnvelope as Env};
+use aifina_ports::CommandEnvelope;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use store_pg::metadata_database::seed_pg_org_and_accounts;
-use store_pg::{CP_TABLE_OWNERSHIP_MATRIX as M, licensing::state_cp::*, *};
+use aifina_store_pg::metadata_database::seed_pg_org_and_accounts;
+use aifina_store_pg::{CP_TABLE_OWNERSHIP_MATRIX as M, licensing::state_cp::*, *};
 const KID: &str = "axioma-lic-ed25519-2026-q4";
 const NOW: i64 = 1_776_100_000;
 type Acct = (i64, String, String, Option<String>, i64);
@@ -152,9 +152,9 @@ async fn cp_cas_21_table_matrix_xid8_reconciler_and_org_placement_guard() -> Res
             idempotency_key: k.into(),
             payload: json!({}),
         };
-        licensing::seat_lease_repo::with_seat_grant(Some(grant), prod.command_bus.dispatch(&ctx, c))
+        aifina_licensing::seat_lease_repo::with_seat_grant(Some(grant), prod.command_bus.dispatch(&ctx, c))
     };
-    let is_f = |r: Result<_, kernel::ProblemDetails>| {
+    let is_f = |r: Result<_, aifina_core::ProblemDetails>| {
         r.is_err_and(|e| e.status == 409 && e.code == "aifina.sys.placement_fenced")
     };
     let is_rf = |r: Result<_, PgStoreError>| matches!(r, Err(PgStoreError::PlacementFenced(_)));

@@ -4,7 +4,7 @@ pub(super) struct NativeTaxHost;
 impl PackHost for NativeTaxHost {
     type Runner = Self;
     fn archive(&self, req: &InstallRequest) -> Result<Archive, ProblemDetails> {
-        tax_host::CountryPackHost.archive(req)
+        aifina_tax_host::CountryPackHost.archive(req)
     }
     fn validate(&self, name: &str, xsd: &str, xml: &[u8]) -> Result<(), ProblemDetails> {
         validate_xml_offline(name, xsd.as_bytes(), xml).map(|_| ())

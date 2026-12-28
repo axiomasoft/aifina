@@ -4,11 +4,11 @@ use super::{
     tax_piggy_bank::ScheduledOutflow,
 };
 use crate::bdds_guard::invalid;
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid, ProblemDetails, TenantCtx, WireMoney,
     canonicalize_jcs_bytes,
 };
-use ports::{BoxFuture, QueryRequest};
+use aifina_ports::{BoxFuture, QueryRequest};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

@@ -1,10 +1,10 @@
 //! Contended commits on two resources in opposite input order.
 use super::{DB, command, ctx, open, query};
-use kernel::{PrefixedUlid, TenantCtx};
+use aifina_core::{PrefixedUlid, TenantCtx};
 use serde_json::json;
 use std::sync::Arc;
-use store_pg::PgPool;
-use testkit::{
+use aifina_store_pg::PgPool;
+use aifina_testkit::{
     TestPg19,
     number_scenario::{post, prepare},
 };

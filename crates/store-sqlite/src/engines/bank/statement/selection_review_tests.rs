@@ -9,11 +9,11 @@ use crate::engines::bank::{
     statement::{Account, merge},
     storage,
 };
-use kernel::{
+use aifina_core::{
     ActorId, BusinessDate, CommandReceiptId, CurrencyCode, DateRange, Money, OrgId, PaymentId,
     PrefixedUlid, SessionId, TenantCtx,
 };
-use ports::{BankStatementEntryStatus, RawBankStatementBatch, RawBankStatementEntry};
+use aifina_ports::{BankStatementEntryStatus, RawBankStatementBatch, RawBankStatementEntry};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde_json::json;
 
@@ -59,8 +59,8 @@ async fn setup_statement_50() -> Result<
     let tenant = "ten_01J00000000000000000000001";
 
     let tx = conn.transaction()?;
-    for spec in schema_gen::baseline_table_specs() {
-        tx.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+    for spec in aifina_schema_gen::baseline_table_specs() {
+        tx.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
             &spec,
         )?)?;
     }

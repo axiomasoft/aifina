@@ -1,13 +1,13 @@
 //! PostgreSQL report planning and execution on a routed TenantTx.
 use crate::{PgStoreError, PlacementRouter, TenantPrologueCtx, TenantTx, begin_write_tx};
-pub use analytics::turnover::VIEW;
-use analytics::turnover::{COST, Group, cost_error};
-use authz::{ReadAuditEntry, SensitivityLevel};
-use kernel::{PrefixedUlid, ProblemDetails, TenantCtx};
-use ports::{QueryPage, QueryRequest};
+pub use aifina_analytics::turnover::VIEW;
+use aifina_analytics::turnover::{COST, Group, cost_error};
+use aifina_authz::{ReadAuditEntry, SensitivityLevel};
+use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ports::{QueryPage, QueryRequest};
 use serde_json::Value;
 use sqlx::{Arguments, AssertSqlSafe, Row, postgres::PgArguments};
-use store_sqlite::adapters::journal::analytics::LedgerRead;
+use aifina_store_sqlite::adapters::journal::analytics::LedgerRead;
 
 const ROLLUP: &str = include_str!("../../../sql/universal_journal/queries/analytics_turnover.sql");
 fn statement(cube: bool) -> String {
@@ -234,7 +234,7 @@ pub async fn compact(
                 .conn
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .map_err(super::migration::backend)?;
-            store_sqlite::adapters::journal::analytics::compact_placed(&tx, &org, epoch)
+            aifina_store_sqlite::adapters::journal::analytics::compact_placed(&tx, &org, epoch)
                 .map_err(PgStoreError::Metadata)?;
             tx.commit().map_err(super::migration::backend)
         })

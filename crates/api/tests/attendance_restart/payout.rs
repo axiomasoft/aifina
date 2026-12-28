@@ -1,8 +1,8 @@
 use super::*;
 use ed25519_dalek::Signer;
-use kernel::{PrefixedUlid, jcs_sha256_hex};
+use aifina_core::{PrefixedUlid, jcs_sha256_hex};
 use std::fmt::Write;
-use testkit::month_close_fixtures::seed_weekday_production_calendar_sql;
+use aifina_testkit::month_close_fixtures::seed_weekday_production_calendar_sql;
 
 const EXPECT: [(&str, &str, &str); 24] = [
     ("01-22", "21/01", "01-28"),

@@ -4,7 +4,7 @@ use crate::{
     depreciation_engine::share,
     model::{AssetClass, AssetError, AssetKey},
 };
-use kernel::{CurrencyCode, Money, PrefixedUlid};
+use aifina_core::{CurrencyCode, Money, PrefixedUlid};
 
 /// Capitalized expenditure attributed to one asset under construction.
 #[derive(Clone, Debug)]

@@ -1,5 +1,5 @@
 use super::*;
-use kernel::CurrencyCode;
+use aifina_core::CurrencyCode;
 
 fn date(day: i8) -> BusinessDate {
     BusinessDate::new(2026, 1, day).unwrap()

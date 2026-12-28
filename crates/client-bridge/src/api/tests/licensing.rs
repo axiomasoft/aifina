@@ -206,7 +206,7 @@ async fn license_activation_and_clock_rollback_survive_native_restart() -> Resul
 
     // 4. Simulated clock rollback > 300s in SQLite lic_clock_anchor -> 403 TAMPER_FAIL_CLOSED
     //    surviving shutdown_graceful + open_local_core!
-    let now_s = store_sqlite::licensing::SqliteEntitlementStore::now_epoch_secs();
+    let now_s = aifina_store_sqlite::licensing::SqliteEntitlementStore::now_epoch_secs();
     init.core
         .engine
         .test_set_clock_anchor_hwm(now_s + 600)

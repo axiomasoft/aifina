@@ -5,12 +5,12 @@
 
 #![forbid(unsafe_code)]
 
-use authz::{
+use aifina_authz::{
     AdaptiveSodEngine, BatchSignItem, InMemorySodAuditSink, PersonaRoleRegistry, RoleAbilityGrant,
     SOD_RULES, SodExecutionContext, SodGovernanceMode, UserRoleAssignment,
     resolve_effective_principal,
 };
-use kernel::OrgId;
+use aifina_core::OrgId;
 
 fn org1() -> OrgId {
     OrgId::parse("org_01J00000000000000000000001").unwrap_or_else(|_| unreachable!())
@@ -241,7 +241,7 @@ fn payroll_registry_sod03_blocks_self_sign_under_second_role() -> Result<(), Str
     let mut audit = InMemorySodAuditSink::default();
 
     // Verify calculator mask cannot sign/push signed or unsigned registries directly.
-    let hr_keys: std::collections::BTreeSet<&str> = authz::PersonaId::HrPayroll
+    let hr_keys: std::collections::BTreeSet<&str> = aifina_authz::PersonaId::HrPayroll
         .spec()
         .ability_mask
         .to_sorted_keys()

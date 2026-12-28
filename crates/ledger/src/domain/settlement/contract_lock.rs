@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use kernel::{OrgId, PartyId, PrefixedUlid};
+use aifina_core::{OrgId, PartyId, PrefixedUlid};
 use serde::{Deserialize, Serialize};
 
 /// Scoped contract lock coordinate `(org_id, party_id, contract_id)`.

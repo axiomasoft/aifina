@@ -29,8 +29,8 @@ use validation::validate_input;
 
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use jiff::civil::Date;
-use kernel::{OrgId, canonicalize_jcs_bytes, canonicalize_jcs_string};
-use ports::{
+use aifina_core::{OrgId, canonicalize_jcs_bytes, canonicalize_jcs_string};
+use aifina_ports::{
     CustodyBlobRef, CustodyHoldMode, DocumentRenderPort, FileCustodyPort, StatutoryFormTemplate,
     StatutoryPdfRenderRequest,
 };

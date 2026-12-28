@@ -1,15 +1,15 @@
 //! Process configuration loader and pinned-HTTPS egress adapter for FinBridge subscriptions.
-use api::ApiState;
-use api::pii_vault_runtime::load_or_init_external_signing_key;
-use api::workers::finbridge::{
+use aifina_api::ApiState;
+use aifina_api::pii_vault_runtime::load_or_init_external_signing_key;
+use aifina_api::workers::finbridge::{
     ProducerContractSpec, Subscription, SubscriptionSpec, build_subscription,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::VerifyingKey;
-use kernel::{
+use aifina_core::{
     ActorId, BusinessDate, CurrencyCode, OrgId, ProblemDetails, TenantId, scan_json_strict,
 };
-use ports::{BoxFuture, EgressHttpMethod, EgressPort, EgressRequest, EgressResponse};
+use aifina_ports::{BoxFuture, EgressHttpMethod, EgressPort, EgressRequest, EgressResponse};
 use reqwest::{Certificate, Client, Url, tls::Version};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};

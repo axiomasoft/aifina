@@ -24,16 +24,16 @@ pub(super) async fn upgrade(
     let admin = PgPool::connect(&dsn).await?;
     for ddl in [
         include_str!("../../../../infra/pg19/init/00_cluster_roles_and_extensions.sql"),
-        store_pg::PG19_8GUC_AND_PAIRED_RLS_DDL_SQL,
+        aifina_store_pg::PG19_8GUC_AND_PAIRED_RLS_DDL_SQL,
     ] {
         sqlx::raw_sql(ddl).execute(&admin).await?;
     }
     for name in ["imp_batch", "imp_row", "imp_migration_run"] {
-        let table = schema_gen::baseline_table_specs()
+        let table = aifina_schema_gen::baseline_table_specs()
             .into_iter()
             .find(|t| t.name == name)
             .ok_or("missing predecessor")?;
-        sqlx::raw_sql(AssertSqlSafe(schema_gen::DualDbDdlCompiler::compile_pg19(
+        sqlx::raw_sql(AssertSqlSafe(aifina_schema_gen::DualDbDdlCompiler::compile_pg19(
             &table,
         )?))
         .execute(&admin)
@@ -119,7 +119,7 @@ pub(super) async fn isolation(pool: &PgPool, c: &TenantCtx, others: [&TenantCtx;
         tenant_id: others[1].tenant_id.clone(),
         ..c.clone()
     };
-    let mut scoped = store_pg::begin_read_tx(pool, &prologue(&wrong_tenant)?).await?;
+    let mut scoped = aifina_store_pg::begin_read_tx(pool, &prologue(&wrong_tenant)?).await?;
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM imp_doc_sync_state WHERE org_id=$1")
         .bind(org)
         .fetch_one(scoped.conn())

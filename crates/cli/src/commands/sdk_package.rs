@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use kernel::{CurrencyCode, ProblemDetails, WireMoney, canonicalize_jcs_string};
+use aifina_core::{CurrencyCode, ProblemDetails, WireMoney, canonicalize_jcs_string};
 use semver::Version;
 use serde_json::{Value, json};
 
@@ -86,7 +86,7 @@ fn resolve(explicit: Option<String>, openapi: &Path, rel: &str) -> PathBuf {
 }
 
 fn strict_json(raw: &str, label: &str) -> Result<Value, ProblemDetails> {
-    kernel::scan_json_strict(raw.as_bytes())
+    aifina_core::scan_json_strict(raw.as_bytes())
         .map_err(|e| err422("aifina.sdk.invalid_json", format!("{label}: {e}")))?;
     serde_json::from_str(raw)
         .map_err(|e| err422("aifina.sdk.invalid_json", format!("{label}: {e}")))

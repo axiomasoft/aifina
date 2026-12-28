@@ -27,7 +27,7 @@ pub(super) fn derecognize(
 #[derive(serde::Serialize)]
 pub(crate) struct DeferredBalance {
     kind: String,
-    id: kernel::PrefixedUlid,
+    id: aifina_core::PrefixedUlid,
     difference: Money,
     tax: Money,
 }

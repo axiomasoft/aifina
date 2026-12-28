@@ -1,11 +1,11 @@
 //! Typed inputs for asset commands and queries, and effects for the caller's transaction.
 
-use kernel::{
+use aifina_core::{
     AssetId, BusinessDate, JcsError, Money, PrefixedUlid, ProblemDetails, RationalRate, TenantCtx,
     canonicalize_jcs_value, domain::temporal::TemporalSlice,
 };
-use ledger::domain::month_close::inputs::AssetScheduleInput;
-use ports::{OutboxEvent, ports::temporal::TemporalRepository};
+use aifina_ledger::domain::month_close::inputs::AssetScheduleInput;
+use aifina_ports::{OutboxEvent, ports::temporal::TemporalRepository};
 
 use crate::model::{
     AssetClass, AssetDepreciationEntry, AssetDisposedEvent, AssetRevision, BookEstimate,

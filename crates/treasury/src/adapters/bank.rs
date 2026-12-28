@@ -1,7 +1,7 @@
 //! Banking CQRS admission and cross-dialect period checks for native and remote hosts.
 use super::sql::{forecast, treasury_requests};
-use kernel::{ProblemDetails, TenantCtx};
-use ports::DualDbSqlTx;
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::DualDbSqlTx;
 
 pub mod model;
 
@@ -160,7 +160,7 @@ pub fn full_scope(ctx: &TenantCtx) -> Result<(), ProblemDetails> {
 pub async fn check_close(
     db: &mut impl DualDbSqlTx,
     ctx: &TenantCtx,
-    date: kernel::BusinessDate,
+    date: aifina_core::BusinessDate,
 ) -> Result<(), ProblemDetails> {
     let month = format!("{:04}-{:02}", date.inner().year(), date.inner().month());
     let rows = db

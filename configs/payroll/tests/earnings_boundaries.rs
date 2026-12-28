@@ -2,10 +2,10 @@
 #![cfg(test)]
 #![forbid(unsafe_code)]
 use aifina_config_payroll::application::earnings::*;
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DateRange, Money, PrefixedUlid, RationalRate, RoundingMode,
 };
-use ports::ports::payroll::adjustment::CatalogAttributes;
+use aifina_ports::ports::payroll::adjustment::CatalogAttributes;
 #[path = "../../../crates/testkit/fixtures/payroll/earnings.rs"]
 mod fixture;
 

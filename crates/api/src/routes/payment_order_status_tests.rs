@@ -4,17 +4,17 @@
 
 use super::*;
 use crate::routes::bank_payment_orders::handoff::ApprovedOrderVersion;
-use kernel::{BusinessDate, CurrencyCode, Money, PartyId, PrefixedUlid, ProblemDetails};
+use aifina_core::{BusinessDate, CurrencyCode, Money, PartyId, PrefixedUlid, ProblemDetails};
 use std::collections::VecDeque;
 use std::sync::{
     Mutex,
     atomic::{AtomicUsize, Ordering},
 };
 use std::time::Instant;
-use store_sqlite::engines::bank::{
+use aifina_store_sqlite::engines::bank::{
     order_58n_builder::PaymentHeader, order_58n_loader::PaymentRules,
 };
-use treasury::{
+use aifina_treasury::{
     bdds_guard::LimitPolicy,
     budget_limits::{BudgetKind, BudgetLimitPool},
     execution_limit_guard::ExecutionLimitGuard,
@@ -229,9 +229,9 @@ fn build_state_for_host(
     operator: Option<BearerSession>,
 ) -> Result<ApiState, Error> {
     let mut state = ApiState::new(ApiConfig::default(), Default::default());
-    let mut keys = licensing::TrustedKeyRing::empty();
+    let mut keys = aifina_licensing::TrustedKeyRing::empty();
     keys.insert("tochka", sk.verifying_key());
-    let mut issuers = licensing::TrustedKeyRing::empty();
+    let mut issuers = aifina_licensing::TrustedKeyRing::empty();
     issuers.insert("operator-mfa", sk.verifying_key());
     state.bank = Some(Arc::new(BankRuntime {
         payment_mfa_keys: issuers,
@@ -273,7 +273,7 @@ fn build_state_for_host(
 
 fn sign_mfa(
     f: &BankFixture,
-    ctx: &kernel::TenantCtx,
+    ctx: &aifina_core::TenantCtx,
     order_id: &PaymentId,
     amount: Money,
     payee_account20: &str,
@@ -303,7 +303,7 @@ async fn save_order_and_preflight(
     number: &str,
     amount_minor: i64,
     now: i64,
-) -> Result<(PaymentId, PartyId, ports::ValidatedPaymentOrder58n), Error> {
+) -> Result<(PaymentId, PartyId, aifina_ports::ValidatedPaymentOrder58n), Error> {
     let id = PaymentId::generate();
     let payee = PartyId::generate();
     let form = PaymentRules::bundled()?.build_enp(PaymentHeader {
@@ -404,7 +404,7 @@ async fn call_as_bearer(
 fn seed_z134_signal(
     f: &BankFixture,
     order_id: &PaymentId,
-    form: &ports::ValidatedPaymentOrder58n,
+    form: &aifina_ports::ValidatedPaymentOrder58n,
 ) -> Result<String, Error> {
     let guard_key = format!("{}:bdds", f.org);
     let mut pool = BudgetLimitPool::new(

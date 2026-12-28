@@ -1,10 +1,10 @@
 //! Immutable scanner inputs, failure evidence and catalog expectations shared by both stores.
 use crate::{document_scenario::Call, edo_delivery_scenario::Res, ocr_attachment_scenario::*};
-use kernel::{
+use aifina_core::{
     CommandReceiptId, DocumentId, OrgId, ProblemDetails, TenantCtx, TenantId,
     canonicalize_jcs_bytes, jcs_sha256_hex,
 };
-use ports::{
+use aifina_ports::{
     CommandBus, CommandEnvelope, CommandReceipt, CustodyBlobRef, FileCustodyPort, SemanticQuery,
 };
 use serde_json::{Value, json};

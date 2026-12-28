@@ -3,21 +3,21 @@
 
 use std::sync::Arc;
 
-use api::{ApiConfig, ApiState, BearerSession};
-use authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_api::{ApiConfig, ApiState, BearerSession};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use axum::{
     body::Body,
     http::{Request, StatusCode},
 };
 use http_body_util::BodyExt;
-use kernel::{ActorId, PrefixedUlid, SessionId, TenantCtx, canonicalize_jcs_string};
+use aifina_core::{ActorId, PrefixedUlid, SessionId, TenantCtx, canonicalize_jcs_string};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
-use store_pg::{
+use aifina_store_pg::{
     PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, TenantPrologueCtx, TenantTx,
     TenantTxPrologue, apply_settlement_migration,
 };
-use testkit::{
+use aifina_testkit::{
     TestPg19,
     settlement_scenario::fx::{FxScenarioState, seed_fx_reference_sql},
 };
@@ -93,7 +93,7 @@ pub(super) async fn verify_contract_rule_lock(
     c: &TenantCtx,
     contract: &str,
 ) -> Result<(), String> {
-    use store_pg::adapters::settlement::dispatch;
+    use aifina_store_pg::adapters::settlement::dispatch;
 
     let payload = json!({"rule": {"contractId":contract,"clauseMode":"FIXED_RATE","fixedRateNano":89_000_000_000_i64,"validFrom":"2027-01-01"}});
     let now = jiff::Timestamp::now().as_millisecond();

@@ -1,8 +1,8 @@
 //! Unit boundaries for scaling, totals, document numbers and identities.
-use kernel::{
+use aifina_core::{
     CurrencyCode, Money, QtyMicro, QtyScaled11, RationalRate, RoundingMode, apply_rational_rate,
 };
-use ledger::{
+use aifina_ledger::{
     application::totals,
     domain::{
         balance::{SLOT_COUNT, distribute, exact_micro},

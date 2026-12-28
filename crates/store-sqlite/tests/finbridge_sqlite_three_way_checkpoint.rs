@@ -4,20 +4,20 @@
 //! and post-commit reopen durability.
 #![forbid(unsafe_code)]
 
-use bridges::finbridge::{
+use aifina_bridges::finbridge::{
     AccountingScope, BalanceCheckpoint, DonorExposureBasis, ExposureKind, Reconciliation,
     ReconciliationRuleVersion, ThreeWayStatus,
 };
 use ed25519_dalek::SigningKey;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, OrgId, PrefixedUlid,
     SessionId, TenantCtx, TenantId, WireMoney, canonicalize_jcs_string, jcs_sha256_hex,
 };
-use ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
+use aifina_ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
 use rusqlite::{Connection, params};
 use serde_json::json;
 use std::{path::Path, sync::Arc};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{
         apply_data_plane_migrations,
         finbridge::{
@@ -32,7 +32,7 @@ use store_sqlite::{
     },
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
 };
-use testkit::journal_fixture::JournalFixture;
+use aifina_testkit::journal_fixture::JournalFixture;
 use zeroize::Zeroizing;
 
 type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -183,7 +183,7 @@ fn seed_sealed_fact(conn: &Connection, ctx: &TenantCtx, spec: SealedFactSpec<'_>
     };
     let debit_ver = ver(debit_code)?;
     let credit_ver = ver(credit_code)?;
-    let entry_id = kernel::JournalEntryId::generate();
+    let entry_id = aifina_core::JournalEntryId::generate();
     let mut fixture = JournalFixture::new(
         org,
         ctx.actor_id.as_str(),
@@ -255,7 +255,7 @@ impl SemanticQuery for SqliteQuery {
         &'a self,
         ctx: &'a TenantCtx,
         req: QueryRequest,
-    ) -> BoxFuture<'a, Result<QueryPage, kernel::ProblemDetails>> {
+    ) -> BoxFuture<'a, Result<QueryPage, aifina_core::ProblemDetails>> {
         Box::pin(async move { read_local(&self.0, ctx, req.filters).await })
     }
 }

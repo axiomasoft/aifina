@@ -6,18 +6,18 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::release_compatibility::StartupPreflight;
-use kernel::PrefixedUlid;
-use launcher::slot_ab_coordinator::{
+use aifina_core::PrefixedUlid;
+use aifina_launcher::slot_ab_coordinator::{
     LauncherError, SlotAbCoordinator, SlotState, UpdateCommitOutcome, commit_slot_state_atomic,
     load_slot_state, read_current_pointer_slot, switch_current_pointer_atomic,
 };
-use launcher::tuf_aup_bundle_verifier::VerifiedAupBundle;
-use store_sqlite::encrypted_vacuum_backup::create_encrypted_vacuum_snapshot;
-use store_sqlite::rusqlite::Connection;
-use store_sqlite::standalone_db_opener::{
+use aifina_launcher::tuf_aup_bundle_verifier::VerifiedAupBundle;
+use aifina_store_sqlite::encrypted_vacuum_backup::create_encrypted_vacuum_snapshot;
+use aifina_store_sqlite::rusqlite::Connection;
+use aifina_store_sqlite::standalone_db_opener::{
     DeviceProfile, SyncProfile, checkpoint_wal_truncate_with_lock, open_hardened_connection,
 };
-use store_sqlite::storage_safety_gate::{StorageSafetyError, StorageSafetyGate};
+use aifina_store_sqlite::storage_safety_gate::{StorageSafetyError, StorageSafetyGate};
 use zeroize::Zeroizing;
 
 const JOURNAL: &str = "migration_in_progress.json";

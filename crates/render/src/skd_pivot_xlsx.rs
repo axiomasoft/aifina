@@ -3,12 +3,12 @@ use crate::{
     DocKind, PdfaProfile, RenderError, RenderTypstPdfaRequest, StampMode, TypstTemplateBundle,
     XlsxCell,
 };
-use kernel::Money;
+use aifina_core::Money;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-type Column<'a> = (&'a str, Option<kernel::CurrencyCode>);
+type Column<'a> = (&'a str, Option<aifina_core::CurrencyCode>);
 
 fn columns(rows: &[Value]) -> Result<Vec<Column<'_>>, RenderError> {
     let mut cols = BTreeSet::new();
@@ -34,7 +34,7 @@ fn columns(rows: &[Value]) -> Result<Vec<Column<'_>>, RenderError> {
     }
     Ok(cols.into_iter().collect())
 }
-fn cell(value: &Value, c: Option<kernel::CurrencyCode>) -> XlsxCell {
+fn cell(value: &Value, c: Option<aifina_core::CurrencyCode>) -> XlsxCell {
     if let Some(currency) = c {
         return Money::deserialize(value)
             .ok()
@@ -125,7 +125,7 @@ pub fn render_report(
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
-    let inputs = kernel::canonicalize_jcs_bytes(
+    let inputs = aifina_core::canonicalize_jcs_bytes(
         &json!({"title":title,"watermark":watermark,"headers":headers,"rows":display}),
     )
     .map_err(|e| RenderError::InvalidJcsInput(e.to_string()))?;

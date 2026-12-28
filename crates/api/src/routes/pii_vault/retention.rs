@@ -299,7 +299,7 @@ pub(super) async fn handle_register_retention_mandate(
             )
             .await
             {
-                if !kernel::is_problem_code(&prob.code, "aifina.sys.placement_fenced")
+                if !aifina_core::is_problem_code(&prob.code, "aifina.sys.placement_fenced")
                     && bridge.take_committed().is_none()
                 {
                     let _ = router

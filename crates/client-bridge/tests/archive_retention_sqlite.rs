@@ -7,17 +7,17 @@ mod archive_subject;
 mod journal_host;
 #[path = "archive_retention_sqlite/recovery.rs"]
 mod recovery;
-use client_bridge::api::*;
+use aifina_client_bridge::api::*;
 use flutter_rust_bridge::RustOpaqueNom;
 use journal_host::*;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,
 };
-use ports::{CustodyBlobRef, FileCustodyPort};
+use aifina_ports::{CustodyBlobRef, FileCustodyPort};
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{apply_data_plane_migrations, tax},
     local_vault_cas_adapter::LocalVaultCasAdapter,
     pii_vault_sqlite::SqlitePiiVaultStore,
@@ -27,7 +27,7 @@ use store_sqlite::{
     },
     three_slot_keystore::ThreeSlotKeystoreFile,
 };
-use testkit::{archive_retention_scenario::*, document_scenario::Call};
+use aifina_testkit::{archive_retention_scenario::*, document_scenario::Call};
 use zeroize::Zeroizing;
 const PASSWORD: &str = "StoreTesting#2026!";
 type Handle = RustOpaqueNom<AifinaLocalCore>;

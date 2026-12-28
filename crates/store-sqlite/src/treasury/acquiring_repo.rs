@@ -3,10 +3,10 @@ use crate::adapters::{
     coa::SqliteCoaRepository, journal::Repository, tax::transaction::Transaction,
 };
 use crate::engines::bank::acquiring::{AcquiringJournal, JournalMapping, group};
-use kernel::{BusinessDate, JournalEntryId, ProblemDetails, TenantCtx, jcs_sha256_hex};
-use ledger::application::posting_pipeline::PostingPipeline;
-use tax::adapters::storage::failure;
-use treasury::acquiring::posting_service::Posting;
+use aifina_core::{BusinessDate, JournalEntryId, ProblemDetails, TenantCtx, jcs_sha256_hex};
+use aifina_ledger::application::posting_pipeline::PostingPipeline;
+use aifina_tax::adapters::storage::failure;
+use aifina_treasury::acquiring::posting_service::Posting;
 impl AcquiringJournal for Transaction<'_> {
     fn post(
         &mut self,

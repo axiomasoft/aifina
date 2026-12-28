@@ -1,6 +1,6 @@
 //! Admissible transitions evaluated against facts read under the period lock.
 use crate::domain::settlement::PeriodLockState;
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 
 fn invalid_transition(detail: &str) -> ProblemDetails {
     ProblemDetails::from_code("aifina.ledger.invalid_period_transition", detail).with_status(409)

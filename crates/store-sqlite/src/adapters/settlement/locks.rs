@@ -1,6 +1,6 @@
 //! SQLite single-writer lock verification (`BEGIN IMMEDIATE` + configured busy_timeout).
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use rusqlite::{Connection, TransactionState};
 
 use super::db_err;

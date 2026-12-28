@@ -1,7 +1,7 @@
 use super::{LocalCoreEngine, problem_from_core};
 use crate::api::{IntentEvent, ProblemDetailsDto};
 use crate::frb_generated::StreamSink;
-use kernel::{CommandReceiptId, ProblemDetails, canonicalize_jcs_string, scan_json_strict};
+use aifina_core::{CommandReceiptId, ProblemDetails, canonicalize_jcs_string, scan_json_strict};
 use tokio_util::sync::CancellationToken;
 
 impl LocalCoreEngine {
@@ -10,7 +10,7 @@ impl LocalCoreEngine {
         key: String,
         filters: &str,
     ) -> Result<String, ProblemDetailsDto> {
-        use ports::SemanticQuery;
+        use aifina_ports::SemanticQuery;
         if key == "/mcp/v1" {
             return self.mcp_loopback(filters).await;
         }
@@ -64,7 +64,7 @@ impl LocalCoreEngine {
         .map_err(problem_from_core)?;
         let export = matches!(key.as_str(), "reports.osv.pdf" | "reports.osv.xlsx");
         let (view, shape) = ResponseShape::split(if export { "reports.osv" } else { &key });
-        let report = store_sqlite::adapters::reports::registered(view);
+        let report = aifina_store_sqlite::adapters::reports::registered(view);
         let query = crate::adapters::native_request(view.to_owned(), &filters, report)
             .map_err(|e| invalid(e.to_string()))?;
         let page = crate::adapters::NativeSemanticQuery(self.host.clone())
@@ -89,7 +89,7 @@ impl LocalCoreEngine {
             } else {
                 ctx.org_id.as_str()
             };
-            let bytes = render::skd_pivot_xlsx::render_report(
+            let bytes = aifina_render::skd_pivot_xlsx::render_report(
                 "Trial balance",
                 mark,
                 rows,
@@ -131,9 +131,9 @@ impl LocalCoreEngine {
             return Ok(screen);
         }
         if schema_id == "ledger.manual_memo" {
-            use ports::UiSchemaProvider;
+            use aifina_ports::UiSchemaProvider;
             let ctx = self.local_tenant_context(CommandReceiptId::generate())?;
-            let doc = studio::adapters::AccountCard
+            let doc = aifina_studio::adapters::AccountCard
                 .get_ui_schema(&ctx, schema_id)
                 .await
                 .map_err(problem_from_core)?;

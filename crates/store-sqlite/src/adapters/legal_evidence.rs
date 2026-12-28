@@ -1,14 +1,14 @@
 //! Dated legal reads and tenant-scoped counterparty checks on the active transaction.
 use super::hitl::{denied, invalid};
 use crate::engines::art54_1_ru_registries::dossier::{Completed, Deal};
-pub use docs::adapters::legal_evidence::*;
+pub use aifina_docs::adapters::legal_evidence::*;
 use futures_util::FutureExt;
-use kernel::{
+use aifina_core::{
     BusinessDate, PartyId, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
 };
-use ports::{QueryPage, QueryRequest};
+use aifina_ports::{QueryPage, QueryRequest};
 use serde_json::{Value, json};
-use tax::{
+use aifina_tax::{
     adapters::dispatch::{authorize, verify_org},
     ports::TaxStorePort,
 };
@@ -20,7 +20,7 @@ pub(super) async fn green(
     ctx: &TenantCtx,
     party: &PartyId,
     date: BusinessDate,
-    amount: kernel::Money,
+    amount: aifina_core::Money,
     prepayment: bool,
 ) -> Result<bool, ProblemDetails> {
     let rows=db.rows("SELECT disposition,fresh_through,deal_jcs FROM pty_due_diligence_check WHERE org_id=$1 AND party_id=$2 AND checked_on<=$3 ORDER BY checked_on DESC,id DESC LIMIT 1",vec![ctx.org_id.as_str().into(),party.as_str().into(),date.to_string().into()]).await?;
@@ -88,10 +88,10 @@ pub fn sqlite(
 
 /// Resume a completed request before egress. Only evidence collected by the host reaches the writer.
 pub async fn prepare(
-    query: &dyn ports::SemanticQuery,
-    custody: &dyn ports::FileCustodyPort,
+    query: &dyn aifina_ports::SemanticQuery,
+    custody: &dyn aifina_ports::FileCustodyPort,
     ctx: &TenantCtx,
-    cmd: &ports::CommandEnvelope,
+    cmd: &aifina_ports::CommandEnvelope,
     payload: &Value,
     host: impl FnOnce() -> Result<
         std::sync::Arc<crate::engines::art54_1_ru_registries::RegistryHost>,

@@ -1,6 +1,6 @@
 //! Pure domain calculators for Stages 6V (Art. 170 VAT), 8 (Current Profit Tax), and 11 (Reformation).
 
-use kernel::{
+use aifina_core::{
     CurrencyCode, Money, MoneyAllocation, ProblemDetails, RationalRate, apply_rational_rate,
 };
 use serde::{Deserialize, Serialize};

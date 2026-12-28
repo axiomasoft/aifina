@@ -1,6 +1,6 @@
 use super::*;
 use Cursor::*;
-use ports::CustodyPutReceipt;
+use aifina_ports::CustodyPutReceipt;
 use profiles::{amount, field, line, sheet_lines, source_json};
 
 const WB: &str = "https://finance-api.wildberries.ru/api/finance/v1/sales-reports";
@@ -58,7 +58,7 @@ impl Intake<'_> {
             Ok((data, stored))
         };
         let stage = async |lines: Vec<ReportLine>, next: Cursor, stored: CustodyPutReceipt| {
-            let key = kernel::jcs_sha256_hex(&cursor).map_err(invalid)?;
+            let key = aifina_core::jcs_sha256_hex(&cursor).map_err(invalid)?;
             let resume = if let Rows(id, _) = &next {
                 Some(id.as_str())
             } else {
@@ -223,7 +223,7 @@ pub(super) fn normalize_row(report: &Report, mut row: Value) -> Result<Value> {
         "buyerPaid reward servicesBeforeDiscount servicesAfterDiscount redeemedPoints";
     for key in MONEY.split_whitespace() {
         if let Some(raw) = row.get(key).and_then(Value::as_str) {
-            row[key] = json!(kernel::Money::try_from(amount(raw, ccy)?).map_err(invalid)?);
+            row[key] = json!(aifina_core::Money::try_from(amount(raw, ccy)?).map_err(invalid)?);
         }
     }
     let buyout = report.default_segment.as_deref() == Some("EAEU_BUYOUT_MP")

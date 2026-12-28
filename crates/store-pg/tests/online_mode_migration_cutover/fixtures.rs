@@ -5,23 +5,23 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 
-use api::{ApiConfig, ApiState, BearerSession};
+use aifina_api::{ApiConfig, ApiState, BearerSession};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
-use kernel::{ActorId, ActorKind, OrgId, PrefixedUlid, SessionId, TenantId};
-use ports::{CommandBus, SemanticQuery};
+use aifina_core::{ActorId, ActorKind, OrgId, PrefixedUlid, SessionId, TenantId};
+use aifina_ports::{CommandBus, SemanticQuery};
 use serde_json::{Value, json};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{AssertSqlSafe, PgPool};
-use store_pg::{
+use aifina_store_pg::{
     PerOrgTokenBucket, PgCommandBus, PgSemanticQuery, PlacementRouter,
     apply_control_plane_migrations,
 };
-use store_sqlite::migration_cdc::seed_sqlite_org_authority_and_epoch;
-use store_sqlite::standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection};
-use store_sqlite::{SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL, adapters};
+use aifina_store_sqlite::migration_cdc::seed_sqlite_org_authority_and_epoch;
+use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection};
+use aifina_store_sqlite::{SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL, adapters};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
@@ -60,10 +60,10 @@ impl TestDatabases {
     pub(crate) async fn pool(
         &self,
         db: &str,
-        profile: store_pg::PoolProfile,
+        profile: aifina_store_pg::PoolProfile,
         max_connections: u32,
     ) -> Result<PgPool, String> {
-        use store_pg::{DataPlanePoolFactory, PoolFactoryConfig, PoolProfile};
+        use aifina_store_pg::{DataPlanePoolFactory, PoolFactoryConfig, PoolProfile};
         let password = match profile {
             PoolProfile::HttpOltp | PoolProfile::ReadOnlyStandby => "aifina_rt_pw",
             PoolProfile::BackgroundWorker => "aifina_wrk_pw",
@@ -73,7 +73,7 @@ impl TestDatabases {
         DataPlanePoolFactory::connect(&PoolFactoryConfig {
             dsn: self.dsn(
                 db,
-                store_pg::pool_factory::aifina_pg_roles().expected_role(profile),
+                aifina_store_pg::pool_factory::aifina_pg_roles().expected_role(profile),
                 password,
             ),
             profile,
@@ -143,10 +143,10 @@ pub(crate) async fn seed_pg_10k_or_n_rows(
              FROM UNNEST($2::text[]) AS d ON CONFLICT DO NOTHING",
         ).bind(org_id).bind(chunk).execute(&mut *tx).await.map_err(|e| e.to_string())?;
     }
-    use testkit::journal_fixture::{
+    use aifina_testkit::journal_fixture::{
         CASH_VERSION, JournalFixture, RECEIVABLE_VERSION, cash_and_receivable_accounts,
     };
-    let entry = kernel::JournalEntryId::generate();
+    let entry = aifina_core::JournalEntryId::generate();
     let mut fixture = JournalFixture::new(
         org_id,
         actor_id,
@@ -204,7 +204,7 @@ pub(crate) fn init_sqlite_p23_conn(
     )
     .map_err(|e| e.to_string())?;
     if !write_fenced {
-        conn.execute_batch(&testkit::journal_fixture::cash_and_receivable_accounts(
+        conn.execute_batch(&aifina_testkit::journal_fixture::cash_and_receivable_accounts(
             org_id, "USD",
         ))
         .map_err(|e| format!("seed SQLite accounts: {e}"))?;
@@ -337,14 +337,14 @@ pub(crate) async fn start_live_http_multi(
         query,
         token.clone(),
     );
-    state.set_cas_store(Arc::new(store_pg::ResumableCasStore::new(cas_root)?));
+    state.set_cas_store(Arc::new(aifina_store_pg::ResumableCasStore::new(cas_root)?));
     let mut bearers = Vec::with_capacity(sessions.len());
     for (ten_id, org_id, act_id) in sessions {
         let bearer = format!("tok_{}", org_id.as_str());
         state
             .authz
             .grant_role(
-                authz::UserRoleAssignment {
+                aifina_authz::UserRoleAssignment {
                     id: format!("asn_mig_{}", org_id.as_str()),
                     org_id: org_id.clone(),
                     user_id: act_id.to_string(),
@@ -354,7 +354,7 @@ pub(crate) async fn start_live_http_multi(
                     granted_by: "usr_root".to_owned(),
                     grant_reason: "cutover_e2e".to_owned(),
                 },
-                authz::SodGovernanceMode::SoloFasttrack,
+                aifina_authz::SodGovernanceMode::SoloFasttrack,
             )
             .map_err(|e| e.to_string())?;
         crate::jwt_harness::on(&state).reg(

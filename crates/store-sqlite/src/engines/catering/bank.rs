@@ -1,12 +1,12 @@
 //! Match fiscal references against the organization's imported settlement registries.
 use super::posting::reconcile;
 use crate::engines::bad_pack;
-use bridges::shift_close::Shift;
-use kernel::{Money, ProblemDetails, TenantCtx};
-use ports::{AcquiringSlip, AcquiringSlipRegistry};
+use aifina_bridges::shift_close::Shift;
+use aifina_core::{Money, ProblemDetails, TenantCtx};
+use aifina_ports::{AcquiringSlip, AcquiringSlipRegistry};
 use std::collections::BTreeMap;
-use tax::ports::TaxStorePort;
-use treasury::{
+use aifina_tax::ports::TaxStorePort;
+use aifina_treasury::{
     acquiring::reconciliation_engine::{MatchReferences, RegistryEvidence},
     dedup::StatementScope,
 };

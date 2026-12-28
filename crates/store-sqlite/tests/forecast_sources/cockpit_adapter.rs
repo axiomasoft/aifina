@@ -1,6 +1,6 @@
 //! Real encrypted SQLite3MC end-to-end checks for L08c cockpit adapter through `tax::query` / `cockpit::read`.
 use super::*;
-use treasury::adapters::sql::forecast::cockpit::{DAY_COMPOSITION_VIEW, VIEW as COCKPIT_VIEW};
+use aifina_treasury::adapters::sql::forecast::cockpit::{DAY_COMPOSITION_VIEW, VIEW as COCKPIT_VIEW};
 
 const D14: &str = "2026-12-14";
 const D21: &str = "2026-12-21";

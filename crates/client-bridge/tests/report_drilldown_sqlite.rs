@@ -3,16 +3,16 @@
 #[expect(dead_code, unused_macros, reason = "Fixed owner and native receipts")]
 #[path = "support/journal_host.rs"]
 mod journal_host;
-use client_bridge::api::*;
+use aifina_client_bridge::api::*;
 use journal_host::{envelope, initialize_for};
-use kernel::{OrgId, TenantCtx, TenantId, canonicalize_jcs_bytes};
-use ports::{QueryRequest, SemanticQuery};
-use store_sqlite::{
+use aifina_core::{OrgId, TenantCtx, TenantId, canonicalize_jcs_bytes};
+use aifina_ports::{QueryRequest, SemanticQuery};
+use aifina_store_sqlite::{
     adapters::{self, journal},
     rusqlite::Connection,
     standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection},
 };
-use testkit::{
+use aifina_testkit::{
     document_scenario::Call,
     journal_compaction_scenario::{Check, Issued, LEGACY, OWNER, replay},
     journal_history,
@@ -81,7 +81,7 @@ fn legacy_journal_keeps_report_membership() -> Check {
             db.query_row(journal_history::RECOVERED, [], |r| r.get::<_, i64>(0))?,
             1
         );
-        use testkit::journal_compaction_scenario::{DELTAS, DIRECT, Fact, HISTORY, recovered};
+        use aifina_testkit::journal_compaction_scenario::{DELTAS, DIRECT, Fact, HISTORY, recovered};
         let facts = |sql: &str| -> Check<Vec<Fact>> {
             Ok(db
                 .prepare(sql)?

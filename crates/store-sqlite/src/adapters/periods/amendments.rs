@@ -1,7 +1,7 @@
 //! SQLite persistence for amendment deltas, snapshot links, buyer consent, VAT register and lot lineage.
 use super::{admission::prepare_permission, db_err};
-use kernel::{BusinessDate, DocumentId, PrefixedUlid, ProblemDetails, QtyMicro, TenantCtx};
-use ledger::domain::periods::{
+use aifina_core::{BusinessDate, DocumentId, PrefixedUlid, ProblemDetails, QtyMicro, TenantCtx};
+use aifina_ledger::domain::periods::{
     statutory_policy::AmendedTaxDeltaRecord,
     vat_lineage_types::{
         BuyerConsentRecord, LotLineageGraph, LotLineageRecord, LotRetainedSink, OwnedLotTransfer,

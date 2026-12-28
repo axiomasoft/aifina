@@ -1,5 +1,5 @@
 use crate::PgStoreError;
-use schema_gen::{DualDbDdlCompiler, SchemaGenError, finbridge_tables};
+use aifina_schema_gen::{DualDbDdlCompiler, SchemaGenError, finbridge_tables};
 use sqlx::{AssertSqlSafe, PgPool};
 
 fn forward_sql() -> Result<String, SchemaGenError> {

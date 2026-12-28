@@ -2,9 +2,9 @@
 //! validated authorization & placement context + live Art. 86 NK RF (`SOD-08` / MChD 003) gate.
 
 use axum::http::Method;
-use kernel::{OrgId, ProblemDetails, TenantCtx};
+use aifina_core::{OrgId, ProblemDetails, TenantCtx};
 use serde_json::Value;
-use store_pg::{PgStoreError, TenantPrologueCtx, TenantTxPrologue, canonicalize_active_persona};
+use aifina_store_pg::{PgStoreError, TenantPrologueCtx, TenantTxPrologue, canonicalize_active_persona};
 
 use crate::router::ApiState;
 use crate::tenancy::{
@@ -243,7 +243,7 @@ pub async fn enforce_tax_hygiene_art86_barrier(
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .ok_or_else(|| {
-                            kernel::problem_from_code("aifina.auth.mchd_required",
+                            aifina_core::problem_from_code("aifina.auth.mchd_required",
                                 "partner_l0_gateway requires non-empty `partnerFirmId` and active MChD 003",
                             )
                         })?

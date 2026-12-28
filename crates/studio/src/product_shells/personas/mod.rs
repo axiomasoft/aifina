@@ -7,9 +7,9 @@ pub use owner_cockpit_schema::owner_cockpit_schema;
 
 use crate::axf_compiler::{ShellPersona, invalid};
 use chief_workbench_schema::WorkbenchKeyboard;
-use kernel::{PrefixedUlid, ProblemDetails};
+use aifina_core::{PrefixedUlid, ProblemDetails};
 use owner_cockpit_schema::{AxfNarrativeData, AxfSignalData};
-use ports::UiSchemaDocument;
+use aifina_ports::UiSchemaDocument;
 use serde::Serialize;
 use serde_json::{Value, json};
 

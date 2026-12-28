@@ -59,7 +59,7 @@ fn render(rows: Vec<Row>) -> Result<String, ProblemDetails> {
         if money.currency.scale().decimals() != 2 {
             return Err(invalid("unsupported EnterpriseData scale"));
         }
-        let amount = render::format_minor_kopecks(money.minor);
+        let amount = aifina_render::format_minor_kopecks(money.minor);
         w.create_element("Document.Operation")
             .write_inner_content(|w| {
                 for (field, val) in [
@@ -97,7 +97,7 @@ fn quarter_projection_preserves_kopecks_dates_and_references()
         xml,
         r#"<Message FormatVersion="1.20"><Body><Document.Operation><Ref>doc_01J00000000000000000000422</Ref><Date>2026-03-31</Date><Currency>USD</Currency><Amount>9000000000000.01</Amount></Document.Operation></Body></Message>"#
     );
-    let summary = xml_xsd::enterprise_data_stream::stream_enterprise_data(
+    let summary = aifina_xml_xsd::enterprise_data_stream::stream_enterprise_data(
         xml.as_bytes(),
         CurrencyCode::RUB,
         |r| {

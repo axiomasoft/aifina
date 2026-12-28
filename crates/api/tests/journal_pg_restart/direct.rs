@@ -1,6 +1,6 @@
 //! Exercise seal constraints through the same SQL used by the store on a real connection.
 use serde_json::Value;
-use testkit::journal_probe::{Probe, omitted_tax_line, snapshot};
+use aifina_testkit::journal_probe::{Probe, omitted_tax_line, snapshot};
 macro_rules! query {
     ($name:literal) => {
         include_str!(concat!(
@@ -10,9 +10,9 @@ macro_rules! query {
         ))
     };
 }
-use kernel::TenantCtx;
+use aifina_core::TenantCtx;
 use sqlx::AssertSqlSafe;
-use store_pg::{PgPool, TenantTx};
+use aifina_store_pg::{PgPool, TenantTx};
 pub(super) async fn exercise(
     pool: &PgPool,
     c: &TenantCtx,

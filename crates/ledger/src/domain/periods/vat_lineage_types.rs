@@ -1,6 +1,6 @@
 //! Persisted VAT consent, append-only VAT register and stock lot lineage records.
 use crate::domain::settlement::VatSheetKind;
-use kernel::{
+use aifina_core::{
     BusinessDate, DocumentId, JournalEntryId, Money, PartyId, PrefixedUlid, QtyMicro, RationalRate,
 };
 use serde::{Deserialize, Serialize};

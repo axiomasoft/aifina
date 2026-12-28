@@ -4,8 +4,8 @@ use crate::{
     licensing::{SqliteEntitlementStore, state::SqliteLicenseReject},
     standalone_db_opener::{LocalImmediateTx, SqliteLifecycleHost},
 };
-use kernel::{PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use ports::{
+use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_ports::{
     BoxFuture,
     ports::payroll::{
         Efs1DeliveryClaim, Efs1DeliveryClaims, Efs1DeliveryConfirmation, PayrollCommandHandler,
@@ -37,7 +37,7 @@ impl<'a> SqliteDeliveryClaims<'a> {
             .begin_immediate_write()
             .await
             .map_err(super::db_err)?;
-        ports::DualDbSqlTx::verify_org(&mut tx, self.ctx).await?;
+        aifina_ports::DualDbSqlTx::verify_org(&mut tx, self.ctx).await?;
         Ok(tx)
     }
 
@@ -166,7 +166,7 @@ impl Efs1DeliveryClaims for SqliteDeliveryClaims<'_> {
 mod tenant_tests {
     use super::*;
     use crate::adapters::payroll::calendar_smoke::{Error, fixture, hire};
-    use kernel::TenantId;
+    use aifina_core::TenantId;
 
     #[tokio::test]
     async fn delivery_claims_verify_tenant_on_claim_and_acknowledge() -> Result<(), Error> {

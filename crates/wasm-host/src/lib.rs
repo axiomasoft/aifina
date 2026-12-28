@@ -1,9 +1,9 @@
-//! Thin product facade over [`axioma_wasm_host`] (WASI 0.2 Component Model sandbox on
+//! Thin product facade over [`erp_sdk_wasm_host`] (WASI 0.2 Component Model sandbox on
 //! `Wasmtime =51.0.1` with deterministic pooling & local HMAC `.cwasm` cache).
 
 #![forbid(unsafe_code)]
 
-pub use axioma_wasm_host::{
+pub use erp_sdk_wasm_host::{
     ALLOWED_WASI_INTERFACES, AotCacheKey, AotError, BANNED_HTTP_CRATE, BATCH_EPOCH_DEADLINE_TICKS,
     BATCH_FUEL_BUDGET, BATCH_MAX_MEMORY_BYTES, DeploymentProfile, DeterministicMonotonicClock,
     EPOCH_TICK_MS, ExecutionProfile, FixedWallClock, HOOK_EPOCH_DEADLINE_TICKS, HOOK_FUEL_BUDGET,
@@ -22,29 +22,29 @@ pub use axioma_wasm_host::{
 };
 
 #[cfg(target_os = "linux")]
-pub use axioma_wasm_host::load_verified_cwasm_sealed_memfd;
+pub use erp_sdk_wasm_host::load_verified_cwasm_sealed_memfd;
 
 /// Crate identifier.
-pub const CRATE_NAME: &str = "wasm-host";
+pub const CRATE_NAME: &str = "aifina-wasm-host";
 /// Single canonical Wave-1 WIT world for synchronous document posting hooks.
 pub const CANONICAL_POSTING_HOOK_WORLD: &str = "aifina:docs/doc-posting-hook@1.0.0";
 /// RFC 9457 machine code emitted when `wasmparser` rejects `f32`/`f64` opcodes (`422`).
 pub const WASM_FLOAT_FORBIDDEN_CODE: &str = "WASM_FLOAT_FORBIDDEN";
 
-/// Maps a static [`PolicyViolation`] into a canonical RFC 9457 [`kernel::ProblemDetails`].
+/// Maps a static [`PolicyViolation`] into a canonical RFC 9457 [`aifina_core::ProblemDetails`].
 #[must_use]
-pub fn map_policy_violation_to_problem(v: &PolicyViolation) -> kernel::ProblemDetails {
+pub fn map_policy_violation_to_problem(v: &PolicyViolation) -> aifina_core::ProblemDetails {
     use PolicyViolation::{FloatOpcodeForbidden, FloatTypeForbidden};
     let code = if matches!(v, FloatOpcodeForbidden { .. } | FloatTypeForbidden { .. }) {
         WASM_FLOAT_FORBIDDEN_CODE
     } else {
         "aifina.wasm.policy_violation"
     };
-    kernel::ProblemDetails::from_code(code, v.to_string()).with_status(422)
+    aifina_core::ProblemDetails::from_code(code, v.to_string()).with_status(422)
 }
 
 /// Validates raw `.wasm`/component bytes under micro-hook 0-float policy (`422 WASM_FLOAT_FORBIDDEN`).
-pub fn validate_posting_hook_module(bytes: &[u8]) -> Result<(), kernel::ProblemDetails> {
+pub fn validate_posting_hook_module(bytes: &[u8]) -> Result<(), aifina_core::ProblemDetails> {
     validate_wasm_policy(bytes, MAX_HOOK_WASM_BYTES, true)
         .map_err(|e| map_policy_violation_to_problem(&e))
 }

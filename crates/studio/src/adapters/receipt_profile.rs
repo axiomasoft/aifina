@@ -6,8 +6,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::{ProblemDetails, TenantCtx, jcs_sha256_hex};
-use ports::{UiSchemaDocument, UiSchemaProvider};
+use aifina_core::{ProblemDetails, TenantCtx, jcs_sha256_hex};
+use aifina_ports::{UiSchemaDocument, UiSchemaProvider};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -25,16 +25,16 @@ pub const SUPPORTED_CONTRACT_VERSION: &str = "2.0";
 /// Canonical form key for primary goods receipts.
 pub const RECEIPT_FORM_KEY: &str = "docs.goods_receipt";
 
-/// Registered posting command constant matching `docs::storage::POST`.
+/// Registered posting command constant matching `aifina_docs::storage::POST`.
 pub const RECEIPT_POST_COMMAND: &str = "docs.post_primary";
 
-/// Registered HTTP route recipient matching `api::routes::primary_docs::POST`.
+/// Registered HTTP route recipient matching `aifina_api::routes::primary_docs::POST`.
 pub const RECEIPT_POST_RECIPIENT: &str = "POST /api/v1/docs/primary/{docId}/post";
 
-/// Required read permission matching `docs::storage::query_ability`.
+/// Required read permission matching `aifina_docs::storage::query_ability`.
 pub const RECEIPT_READ_PERMISSION: &str = "doc.primary.read";
 
-/// Required post permission matching `docs::storage::command_ability`.
+/// Required post permission matching `aifina_docs::storage::command_ability`.
 pub const RECEIPT_POST_PERMISSION: &str = "doc.primary.post";
 
 /// Required structural nodes for `docs.goods_receipt`, enforced independently of candidate JSON.

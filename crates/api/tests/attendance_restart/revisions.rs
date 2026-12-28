@@ -241,9 +241,9 @@ async fn register(host: &Host, sensitive: bool) -> Check {
 async fn local_isolation(host: &Host) -> Check {
     use adapters::sibling::attendance::{Admission, RAW, local_write};
     let mut foreign = context()?;
-    foreign.tenant_id = kernel::TenantId::generate();
+    foreign.tenant_id = aifina_core::TenantId::generate();
     let mut sibling = context()?;
-    sibling.org_id = kernel::OrgId::parse(OTHER)?;
+    sibling.org_id = aifina_core::OrgId::parse(OTHER)?;
     let mut restricted = context()?;
     restricted.read_sensitive = false;
     for (c, status, code) in [
@@ -274,7 +274,7 @@ async fn local_isolation(host: &Host) -> Check {
 
 async fn isolation(server: &Server) -> Check {
     let mut sibling = context()?;
-    sibling.org_id = kernel::OrgId::parse(OTHER)?;
+    sibling.org_id = aifina_core::OrgId::parse(OTHER)?;
     let mut stranger = journal_host::ctx();
     database::seed_pg_org_and_accounts(
         &server.admin,

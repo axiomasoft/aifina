@@ -1,6 +1,6 @@
 use super::fixtures::{TestDatabases, bootstrap_source, seed_pg_org_and_accounts};
 use std::time::Duration;
-use store_pg::{
+use aifina_store_pg::{
     MigrationEndpoint, PoolProfile, TenantPrologueCtx, begin_write_tx, enable_cdc_capture_drained,
 };
 

@@ -2,11 +2,11 @@
 //! The caller selects the offline schema from the pack's trusted catalog.
 use std::borrow::Cow;
 
-use kernel::ProblemDetails;
-use ports::{XsdValidator, edo::UniversalMessageCode};
+use aifina_core::ProblemDetails;
+use aifina_ports::{XsdValidator, edo::UniversalMessageCode};
 use quick_xml::{Reader, events::Event};
 use serde::{Deserialize, Serialize};
-use xml_xsd::transcode_cp1251_xml;
+use aifina_xml_xsd::transcode_cp1251_xml;
 
 use crate::engines::upd_503_ukd_502::{encode as encode_cp1251, invalid};
 
@@ -107,7 +107,7 @@ impl UniversalMessage {
 mod tests {
     use super::*;
     use UniversalMessageCode::*;
-    use xml_xsd::Libxml2XsdValidator;
+    use aifina_xml_xsd::Libxml2XsdValidator;
 
     #[test]
     fn edo_port_and_us_codec_roundtrip() {

@@ -6,19 +6,19 @@ pub mod tier3_nine_gates_evaluator;
 
 #[test]
 fn scenario_runner_tier3_nine_gates_table_and_vat_math() -> Result<(), Box<dyn std::error::Error>> {
-    use authz::{TrustedMfaEvidence, xpia::FrozenPlanBounds};
-    use kernel::{
+    use aifina_authz::{TrustedMfaEvidence, xpia::FrozenPlanBounds};
+    use aifina_core::{
         ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, Money, OrgId, PartyId,
         PrefixedUlid, RationalRate, RoundingMode, SessionId, TenantCtx, TenantId,
         canonicalize_jcs_bytes,
     };
-    use ledger::domain::settlement::PeriodLockState;
-    use ports::{
+    use aifina_ledger::domain::settlement::PeriodLockState;
+    use aifina_ports::{
         BankStatementEntryStatus, HumanActorProof, Proposal, RawBankStatementEntry,
         StructuredDiffPreview, scenario::*,
     };
     use tier3_nine_gates_evaluator::*;
-    use treasury::dedup::{StatementRow, StatementScope};
+    use aifina_treasury::dedup::{StatementRow, StatementScope};
     let ctx = TenantCtx {
         org_id: OrgId::generate(),
         tenant_id: TenantId::generate(),

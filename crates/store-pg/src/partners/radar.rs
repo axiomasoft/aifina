@@ -1,12 +1,12 @@
 //! PostgreSQL Control Plane repository for `PartnerRadarRepository` (`0` pod SQL).
 
-use partners::PartnerError;
-use partners::conveyor::ConveyorRole;
-use partners::radar_projector::{
+use aifina_partners::PartnerError;
+use aifina_partners::conveyor::ConveyorRole;
+use aifina_partners::radar_projector::{
     OrgRadarSignalV1, PartnerRadarRepository, PartnerRadarRow, PrecloseLight, RADAR_MAX_LIMIT,
     RadarUpsertOutcome,
 };
-use ports::BoxFuture;
+use aifina_ports::BoxFuture;
 use sqlx::{PgPool, Row};
 
 /// Real PostgreSQL Control Plane implementation of [`PartnerRadarRepository`].

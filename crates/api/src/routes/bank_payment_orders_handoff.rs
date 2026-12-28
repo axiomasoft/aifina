@@ -5,16 +5,16 @@ use super::status::{
     BankResponseEvent, BankResponseKind, BankStatusJournal, BankStatusPollResult,
     BankStatusReconcileResult, EventDisposition, ExpectedHandoffBinding, OrgStatusJournalSnapshot,
 };
-use kernel::{
+use aifina_core::{
     ActorKind, Money, OrgId, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx,
     canonicalize_jcs_bytes, canonicalize_jcs_string,
 };
-use ports::{BankStatementEntryStatus, ValidatedPaymentOrder58n};
+use aifina_ports::{BankStatementEntryStatus, ValidatedPaymentOrder58n};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use treasury::execution_limit_guard::{
+use aifina_treasury::execution_limit_guard::{
     ExecutionLimitGuard, HandoffOutcome, HandoffRecord, HandoffRequest, SettlementReceipt,
 };
 
@@ -88,7 +88,7 @@ pub(crate) struct OrderBudgetBalancesView {
     pub execution_limit: Money,
     pub execution_reserved: Money,
     pub executed: Money,
-    pub execution_policy: treasury::bdds_guard::LimitPolicy,
+    pub execution_policy: aifina_treasury::bdds_guard::LimitPolicy,
     pub order_amount: Money,
     pub overrun: Money,
     pub paid: Money,
@@ -359,7 +359,7 @@ impl DraftHandoffCoordinator {
         order: &ValidatedPaymentOrder58n,
         attempt_key: &str,
         requested_version: Option<i64>,
-        existing_job: Option<&treasury::sync_worker::DraftJobRef>,
+        existing_job: Option<&aifina_treasury::sync_worker::DraftJobRef>,
         now_ms: i64,
     ) -> Result<PreEnqueueDecision, ProblemDetails> {
         let order_key = (

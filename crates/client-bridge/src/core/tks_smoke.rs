@@ -1,18 +1,18 @@
 //! Fast encrypted SQLite smoke from production generation through signed queue and receipt replay.
 use super::journal_host;
 use crate::api::*;
-use authz::TrustedMfaEvidence;
+use aifina_authz::TrustedMfaEvidence;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use journal_host::envelope;
-use kernel::{CommandReceiptId, TaxId, canonicalize_jcs_string};
-use ports::{CommandEnvelope, HumanActorProof};
+use aifina_core::{CommandReceiptId, TaxId, canonicalize_jcs_string};
+use aifina_ports::{CommandEnvelope, HumanActorProof};
 use serde_json::{Value, json};
 use sha2::Digest;
-use store_sqlite::adapters::ru_tks::{
+use aifina_store_sqlite::adapters::ru_tks::{
     approval::{ABILITY, Approval},
     submission_orchestrator::SUBMIT,
 };
-use testkit::{document_scenario::Call, vat_scenario::fixtures::seed_ru_vat_sql};
+use aifina_testkit::{document_scenario::Call, vat_scenario::fixtures::seed_ru_vat_sql};
 #[tokio::test]
 async fn tks_smoke_signed_queue_replays_one_receipt() -> Result<(), Box<dyn std::error::Error>> {
     let (_root, _dir, _seal, org, init) = journal_host::initialize().await?;
@@ -21,12 +21,12 @@ async fn tks_smoke_signed_queue_replays_one_receipt() -> Result<(), Box<dyn std:
     let now = jiff::Timestamp::now().as_second();
     let archive = aifina_pack_ru_pack_builder::release_candidate::prepare_release(
         "2026.9.1",
-        testkit::tax_bundle::country_component()?,
+        aifina_testkit::tax_bundle::country_component()?,
     )?;
     let (manifest, mut data) = archive.parse()?;
     let schema = data.forms["KND1151001"].schema.clone();
     data.schemas.insert(schema, r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="return" type="xs:string"/></xs:schema>"#.into());
-    let pack = testkit::tax_bundle::Release {
+    let pack = aifina_testkit::tax_bundle::Release {
         root: "{}".into(),
         version: manifest.version.to_string(),
         request: Value::Null,
@@ -104,10 +104,10 @@ async fn tks_smoke_signed_queue_replays_one_receipt() -> Result<(), Box<dyn std:
     assert_eq!(rows.as_array().map(Vec::len), Some(1));
     assert_eq!(rows[0]["state"], "QUEUED");
     assert_eq!(rows[0]["snapshot_id"], snap);
-    use store_sqlite::engines::tks::delivery::{Claim, DeliveryStore, Transition};
+    use aifina_store_sqlite::engines::tks::delivery::{Claim, DeliveryStore, Transition};
     let id = TaxId::parse(rows[0]["id"].as_str().ok_or("missing submission")?)?;
     let relay =
-        store_sqlite::adapters::ru_tks::SqliteDeliveryStore(&engine.host, &engine.authority);
+        aifina_store_sqlite::adapters::ru_tks::SqliteDeliveryStore(&engine.host, &engine.authority);
     let reserved = relay
         .transition(&ctx, &id, Transition::Claim("ASTRAL_PLATFORM"), now * 1000)
         .await?;
@@ -118,7 +118,7 @@ async fn tks_smoke_signed_queue_replays_one_receipt() -> Result<(), Box<dyn std:
             .await?,
         Claim::Lookup
     ));
-    let pdo = ports::TksPdoReceipt {
+    let pdo = aifina_ports::TksPdoReceipt {
         submission_id: id.as_prefixed().clone(),
         operator_name: "ASTRAL_PLATFORM".into(),
         docflow_id: "operator-flow-17".into(),

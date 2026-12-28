@@ -1,5 +1,5 @@
 use super::*;
-use kernel::{DocumentId, ExtensionId, Money, OrgId, PrefixedUlid, jcs_sha256_hex};
+use aifina_core::{DocumentId, ExtensionId, Money, OrgId, PrefixedUlid, jcs_sha256_hex};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
@@ -8,7 +8,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
-use studio::application::bundle_service::AxiomaIrBundle;
+use aifina_studio::application::bundle_service::AxiomaIrBundle;
 const WIT: &str = include_str!("../../../contracts/wit/aifina-docs.wit");
 const LOCAL_ARCHIVE_FORMAT: &str = "aifina.local_archive.v1";
 const LOCAL_ARCHIVE_EXT: &str = "local-archive.json";
@@ -207,7 +207,7 @@ fn check() -> Result<Value> {
         let bytes = fs::read(tools::file(name)?).map_err(invalid)?;
         match path.extension().and_then(|e| e.to_str()) {
             Some("yaml") => {
-                use studio::domain::invalid as invalid_form;
+                use aifina_studio::domain::invalid as invalid_form;
                 if path.parent() != Some(Path::new("studio"))
                     || !(name.ends_with(".aifina.yaml") || name.ends_with(".axioma.yaml"))
                 {
@@ -216,7 +216,7 @@ fn check() -> Result<Value> {
                     ));
                 }
                 let content = std::str::from_utf8(&bytes).map_err(invalid_form)?;
-                studio::adapters::yaml_loader::load(content)?;
+                aifina_studio::adapters::yaml_loader::load(content)?;
             }
             Some("wit") => {
                 wit_parser::Resolve::default()
@@ -234,8 +234,8 @@ fn check() -> Result<Value> {
     Ok(json!({"files":entries,"digest":jcs_sha256_hex(&entries).map_err(invalid)?}))
 }
 pub(super) fn replay(id: &str, path: &Path) -> Result<Value> {
-    use docs::posting_sandbox::{PostingEvent, PostingSandbox};
-    use wasm_host::{DeploymentProfile, WasmHostRuntime};
+    use aifina_docs::posting_sandbox::{PostingEvent, PostingSandbox};
+    use aifina_wasm_host::{DeploymentProfile, WasmHostRuntime};
     let document = DocumentId::parse(id).map_err(invalid)?;
     let data =
         parse(&fs::read_to_string(tools::file(&format!("fixtures/{id}.json"))?).map_err(invalid)?)?;
@@ -264,7 +264,7 @@ pub(super) fn replay(id: &str, path: &Path) -> Result<Value> {
 }
 pub(super) async fn test(dual: bool, filter: Option<&str>, scope: &str) -> Result<Value> {
     let report = check()?;
-    store_sqlite::adapters::sdk::check_baseline().map_err(invalid)?;
+    aifina_store_sqlite::adapters::sdk::check_baseline().map_err(invalid)?;
     let mut runs = Vec::new();
     let paths = files()?;
     if matches!(scope, "wasm" | "all") {
@@ -289,7 +289,7 @@ pub(super) async fn test(dual: bool, filter: Option<&str>, scope: &str) -> Resul
     if dual {
         let url = std::env::var("AIFINA_SDK_PG_URL")
             .map_err(|_| invalid("AIFINA_SDK_PG_URL must connect as axioma_app"))?;
-        if !store_pg::adapters::sdk::check_role(&url)
+        if !aifina_store_pg::adapters::sdk::check_role(&url)
             .await
             .map_err(invalid)?
         {
@@ -461,7 +461,7 @@ pub(super) async fn command(argv: &[String]) -> Result<Value> {
             loop {
                 let report = check().or_else(|p| serde_json::to_value(p).map_err(invalid))?;
                 let raw = canonicalize_jcs_string(&report).map_err(invalid)?;
-                store_sqlite::adapters::sdk::record_inspection(&raw).map_err(invalid)?;
+                aifina_store_sqlite::adapters::sdk::record_inspection(&raw).map_err(invalid)?;
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             }
         }

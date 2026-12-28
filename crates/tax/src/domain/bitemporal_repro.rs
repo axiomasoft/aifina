@@ -1,6 +1,6 @@
 //! Bitemporal dual-knowledge reproduction explaining rule-amendment deltas on identical inputs.
 
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, ProblemDetails, RationalRate, apply_rational_rate,
 };
 use serde::{Deserialize, Serialize};

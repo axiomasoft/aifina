@@ -1,6 +1,6 @@
 //! Unit and contract tests for Standard Webhooks 1.0 sibling session revocation (`C36d`, `Z281`).
 
-use bridges::sibling::revocation::{
+use aifina_bridges::sibling::revocation::{
     DEFAULT_REVOCATION_ENDPOINT_PROFILE, GrantScopeKey, GrantVersionState, RevocationLedger,
     RevocationStatus, RevocationVerifierPolicy, SESSION_REVOKED_EVENT_TYPE,
     SESSION_REVOKED_SCHEMA_VERSION, SharedRevocationState, WebhookHeaders, sign_webhook_body,
@@ -166,7 +166,7 @@ fn verifies_signed_webhook_and_rejects_untrusted_source_tampering_and_zero_epoch
         403
     );
 
-    // Zero epoch -> 401 (axioma_integrations::sibling::invalid)
+    // Zero epoch -> 401 (erp_sdk_integrations::sibling::invalid)
     let mut zero_ep = event_json(eid, "role_revoked");
     zero_ep["min_valid_role_epoch"] = json!(0);
     let z_body = serde_json::to_vec(&zero_ep).unwrap();
@@ -188,7 +188,7 @@ fn verifies_signed_webhook_and_rejects_untrusted_source_tampering_and_zero_epoch
         401
     );
 
-    // Unknown field injection -> 401 (axioma_integrations::sibling::invalid)
+    // Unknown field injection -> 401 (erp_sdk_integrations::sibling::invalid)
     let mut injected = event_json(eid, "role_revoked");
     injected["command"] = json!("post_entry");
     let inj_body = serde_json::to_vec(&injected).unwrap();

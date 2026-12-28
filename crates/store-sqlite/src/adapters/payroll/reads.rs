@@ -3,9 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use authz::{PayrollAccrualInput, StickyPayrollRouter};
-use kernel::{CurrencyCode, PrefixedUlid, ProblemDetails, TenantCtx};
-use ports::QueryPage;
+use aifina_authz::{PayrollAccrualInput, StickyPayrollRouter};
+use aifina_core::{CurrencyCode, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ports::QueryPage;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
@@ -72,7 +72,7 @@ fn load_org_currency(conn: &Connection, org: &str) -> Result<CurrencyCode, Probl
     CurrencyCode::parse(&s).map_err(db_err)
 }
 
-pub use ports::ports::payroll::query_ability;
+pub use aifina_ports::ports::payroll::query_ability;
 
 fn dir_allowed(ctx: &TenantCtx, dir: Option<&str>) -> bool {
     if ctx.visible_direction_ids == "*" {

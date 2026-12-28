@@ -3,11 +3,11 @@ use super::{
     donor::{RUN, money},
     projection::Check,
 };
-use kernel::PrefixedUlid;
-use migration::opening::{DIFF, REPORT, SYNC};
+use aifina_core::PrefixedUlid;
+use aifina_migration::opening::{DIFF, REPORT, SYNC};
 use serde_json::{Value, json};
 use std::{process::Command, time::Duration};
-use testkit::document_scenario::Call;
+use aifina_testkit::document_scenario::Call;
 pub(super) const WORKER: &str = "OPENING_WORKER_STOP";
 pub(super) const ISOLATED: &str = "doc_01J00000000000000000000090";
 

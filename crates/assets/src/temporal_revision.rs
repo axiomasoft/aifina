@@ -6,7 +6,7 @@ use crate::{
         AssetClass, AssetDisposedEvent, AssetError, AssetRevision, BookEstimate, OverlapViolation,
     },
 };
-use kernel::{Money, RoundingMode, apply_rational_rate};
+use aifina_core::{Money, RoundingMode, apply_rational_rate};
 
 /// Replacement facts to append atomically with the predecessor's supersession marker.
 #[derive(Clone, Debug)]

@@ -1,7 +1,7 @@
 //! Native bootstrap and atomic upgrade use the host's immediate write transaction.
 use crate::standalone_db_opener::SqliteOpenError;
 use rusqlite::{Connection, OptionalExtension};
-use schema_gen::{DualDbDdlCompiler, baseline_table_specs};
+use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs};
 fn backend(e: impl ToString) -> SqliteOpenError {
     SqliteOpenError::Backend(e.to_string())
 }
@@ -36,7 +36,7 @@ pub fn apply_metadata_migration(conn: &Connection) -> Result<(), SqliteOpenError
             .map_err(backend)?;
         if !ready {
             for table in baseline_table_specs().into_iter().filter(|t| {
-                schema_gen::reghub_tables::REGHUB_TABLES.contains(&t.name)
+                aifina_schema_gen::reghub_tables::REGHUB_TABLES.contains(&t.name)
                     || t.name.starts_with("studio_")
                     || t.name.starts_with("cst_")
                     || matches!(
@@ -48,7 +48,7 @@ pub fn apply_metadata_migration(conn: &Connection) -> Result<(), SqliteOpenError
                 conn.execute_batch(&ddl).map_err(backend)?;
             }
         }
-        conn.execute_batch(&schema_gen::reghub_tables::read_only_guards(false))
+        conn.execute_batch(&aifina_schema_gen::reghub_tables::read_only_guards(false))
             .map_err(backend)?;
         return Ok(());
     }
@@ -132,7 +132,7 @@ pub fn apply_metadata_migration(conn: &Connection) -> Result<(), SqliteOpenError
             .map_err(backend)?;
         for row in rows {
             let (id, org, kind, number) = row.map_err(backend)?;
-            if let Some(series) = ledger::domain::sequence::recover_series(&number)
+            if let Some(series) = aifina_ledger::domain::sequence::recover_series(&number)
                 .map_err(|e| backend(format!("{id}: {e}")))?
                 && conn
                     .execute(
@@ -156,9 +156,9 @@ pub fn apply_metadata_migration(conn: &Connection) -> Result<(), SqliteOpenError
             }
         }
     }
-    conn.execute_batch(&schema_gen::reghub_tables::read_only_guards(false))
+    conn.execute_batch(&aifina_schema_gen::reghub_tables::read_only_guards(false))
         .map_err(backend)?;
-    conn.execute_batch(schema_gen::METADATA_SQLITE_GUARDS)
+    conn.execute_batch(aifina_schema_gen::METADATA_SQLITE_GUARDS)
         .map_err(backend)?;
     Ok(())
 }

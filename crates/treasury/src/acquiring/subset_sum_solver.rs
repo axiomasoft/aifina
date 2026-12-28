@@ -1,12 +1,12 @@
-//! Bounded exact integer subset-sum solver delegated to [`axioma_banking`].
-pub use axioma_banking::acquiring::subset_sum_solver::{
+//! Bounded exact integer subset-sum solver delegated to [`erp_sdk_banking`].
+pub use erp_sdk_banking::acquiring::subset_sum_solver::{
     ShiftCandidate, SubsetMatch, SubsetSumShiftSolver,
 };
 
 #[test]
 fn acquiring_solver_latency() -> Result<(), Box<dyn std::error::Error>> {
     use crate::dedup::StatementScope;
-    use kernel::{BusinessDate, CurrencyCode, OrgId, PrefixedUlid, WireMoney};
+    use aifina_core::{BusinessDate, CurrencyCode, OrgId, PrefixedUlid, WireMoney};
     use std::time::{Duration, Instant};
     let date = BusinessDate::parse("2026-04-13")?;
     let scope = StatementScope {

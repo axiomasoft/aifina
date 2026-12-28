@@ -1,12 +1,12 @@
 //! Exercise the real metadata posting command, savepoint, ledger writer and outbox.
 use crate::adapters::metadata::dispatch;
-use kernel::*;
+use aifina_core::*;
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde_json::{Value, json};
-use testkit::journal_fixture::{
+use aifina_testkit::journal_fixture::{
     CASH_VERSION, JournalFixture, RECEIVABLE_VERSION, cash_and_receivable_accounts,
 };
-use testkit::posting_guest;
+use aifina_testkit::posting_guest;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[test]

@@ -4,16 +4,16 @@ use std::sync::Arc;
 
 use ed25519_dalek::SigningKey;
 use jiff::ToSpan;
-use kernel::{ActorKind, OrgId, PrefixedUlid};
-use org::pii_vault::retention::utc_date_from_epoch_secs;
-use org::pii_vault::{
+use aifina_core::{ActorKind, OrgId, PrefixedUlid};
+use aifina_org::pii_vault::retention::utc_date_from_epoch_secs;
+use aifina_org::pii_vault::{
     ArchiveReadRequest, BlindIndexFieldKind, CipherSlot, CrashBoundary, CreateSubjectInput,
     DestructionReasonCode, DestructionSlot, HoldBasis, InMemoryExternalRetentionKeyring,
     OperationalReadRequest, PiiVaultError, PiiVaultService, PiiVaultStore, RetentionBasis,
     RetentionHoldRecord, StatutoryArchivePurpose, SubjectCategory, VaultStatus,
 };
-use render::TypstDocumentRenderAdapter;
-use store_sqlite::rusqlite::params;
+use aifina_render::TypstDocumentRenderAdapter;
+use aifina_store_sqlite::rusqlite::params;
 use zeroize::Zeroizing;
 
 use crate::pii_vault_hold_helpers::{

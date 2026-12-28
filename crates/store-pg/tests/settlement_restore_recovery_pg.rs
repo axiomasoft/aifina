@@ -19,25 +19,25 @@
 
 #![forbid(unsafe_code)]
 
-use bridges::sibling::settlement_v2::{
+use aifina_bridges::sibling::settlement_v2::{
     SETTLEMENT_SUBSCRIPTION_CHANGES_V1_VIEW, SETTLEMENT_SUBSCRIPTION_SNAPSHOT_V1_VIEW,
 };
 use ed25519_dalek::SigningKey;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, CurrencyCode, DocumentId, OrgId, SessionId, TenantCtx,
     TenantId,
 };
 use serde_json::{Value, json};
 use sqlx::{PgConnection, postgres::PgPoolOptions};
 use std::collections::BTreeMap;
-use store_pg::adapters::settlement::deal_reads::DealReadParams;
-use store_pg::adapters::settlement::subscription::{
+use aifina_store_pg::adapters::settlement::deal_reads::DealReadParams;
+use aifina_store_pg::adapters::settlement::subscription::{
     ConsumerGenerationStamp, SUBSCRIPTION_STREAM_CODE, SourceGenerationStamp, SubscriptionChangeOp,
     SubscriptionRecord, append_change_event, apply_subscription_migration,
     capture_consistent_snapshot_h, execute_subscription_query, read_change_tail_after_h,
     register_subscription,
 };
-use store_pg::{
+use aifina_store_pg::{
     CpRuntimeAuthorityIssuer, PgStoreError, apply_control_plane_migrations,
     generate_lineage_uuid_v4,
 };
@@ -144,7 +144,7 @@ async fn bootstrap_roles_and_dp(conn: &mut PgConnection) -> TestResult {
     )
     .execute(&mut *conn)
     .await?;
-    sqlx::raw_sql(store_pg::PG19_8GUC_AND_PAIRED_RLS_DDL_SQL)
+    sqlx::raw_sql(aifina_store_pg::PG19_8GUC_AND_PAIRED_RLS_DDL_SQL)
         .execute(&mut *conn)
         .await?;
     sqlx::raw_sql(

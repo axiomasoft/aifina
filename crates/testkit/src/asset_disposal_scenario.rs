@@ -4,7 +4,7 @@ use crate::{
     document_scenario::Call,
     month_close_fixtures::{primary_memo_payload, rub_json as rub},
 };
-use kernel::{OrgId, PrefixedUlid, canonicalize_jcs_string, jcs_sha256_hex, scan_json_strict};
+use aifina_core::{OrgId, PrefixedUlid, canonicalize_jcs_string, jcs_sha256_hex, scan_json_strict};
 use serde_json::{Value, json};
 use std::fmt::Write;
 

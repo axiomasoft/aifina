@@ -3,7 +3,7 @@ use crate::{
     standalone_db_opener::{SqliteOpenError, verify_foreign_keys_barrier},
 };
 use rusqlite::Connection;
-use schema_gen::{DualDbDdlCompiler, finbridge_tables};
+use aifina_schema_gen::{DualDbDdlCompiler, finbridge_tables};
 
 fn backend(e: impl ToString) -> SqliteOpenError {
     SqliteOpenError::Backend(e.to_string())

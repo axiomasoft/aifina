@@ -1,5 +1,5 @@
 //! Product UX constraints applied alongside the SDK component and edge catalog.
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use serde_json::Value;
 
 pub(crate) fn validate(

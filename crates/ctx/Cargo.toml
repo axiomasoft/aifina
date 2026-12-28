@@ -1,5 +1,5 @@
 [package]
-name = "ctx"
+name = "aifina-ctx"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-kernel = { workspace = true }
+aifina-core = { workspace = true }
 hex = { workspace = true }
 # Not imported directly: enables `span-locations` so `syn` spans report line numbers.
 proc-macro2 = { workspace = true }

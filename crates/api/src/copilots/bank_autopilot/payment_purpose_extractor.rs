@@ -1,5 +1,5 @@
 //! Literal payment-purpose patterns supplied by an authenticated accounting pack.
-use kernel::{
+use aifina_core::{
     Money, ProblemDetails, RationalRate, RoundingMode, apply_rational_rate, scan_json_strict,
 };
 use serde::Deserialize;

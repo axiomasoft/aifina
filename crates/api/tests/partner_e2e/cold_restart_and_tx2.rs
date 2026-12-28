@@ -1,14 +1,14 @@
 //! §4.5 Cold restart, direct `CommandBus`, prepared dual-control `REVOKED_BY_STAFF_EPOCH`,
 //! background `run_as` (`SuspendedAuthz`), and PG deferred `axioma.authz_valid_until` guard tests.
 
-use api::partner_runtime::revalidate_background_step_live_cp;
-use authz::{AbacContext, BackgroundJobStatus, BackgroundRunAsStep};
+use aifina_api::partner_runtime::revalidate_background_step_live_cp;
+use aifina_authz::{AbacContext, BackgroundJobStatus, BackgroundRunAsStep};
 use hyper::{Method, StatusCode};
-use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
-use ports::CommandEnvelope;
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
+use aifina_ports::CommandEnvelope;
 use serde_json::json;
 use sqlx::Row;
-use store_pg::with_authz_valid_until_ms;
+use aifina_store_pg::with_authz_valid_until_ms;
 
 use super::{
     PgPartnerCluster, http_req, issue_assertion_header, make_ulid, now_secs, register_actor_session,
@@ -338,7 +338,7 @@ async fn cold_restart_revalidates_direct_commands_dual_control_background_jobs_a
     let grant = crate::seat::acquire(rep_a.command_bus.as_ref(), &acct_ctx)
         .await
         .map_err(|e| e.to_string())?;
-    let expired_tx_res = store_pg::licensing::seat_lease_repo::with_seat_grant(Some(grant), with_authz_valid_until_ms(
+    let expired_tx_res = aifina_store_pg::licensing::seat_lease_repo::with_seat_grant(Some(grant), with_authz_valid_until_ms(
         Some(1_000), // expired epoch ms (1970)
         rep_a.command_bus.dispatch(
             &acct_ctx,

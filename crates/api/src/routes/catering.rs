@@ -12,14 +12,14 @@ use axum::{
     routing::{get, post},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use bridges::sibling::{deal::invalid, unavailable};
+use aifina_bridges::sibling::{deal::invalid, unavailable};
 use ed25519_dalek::Signer;
-use kernel::canonicalize_jcs_bytes;
-use ports::{QueryRequest, SemanticQuery};
+use aifina_core::canonicalize_jcs_bytes;
+use aifina_ports::{QueryRequest, SemanticQuery};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use store_sqlite::adapters::catering::{self, Admission};
+use aifina_store_sqlite::adapters::catering::{self, Admission};
 pub(crate) const PREFIX: &str = "/api/v1/seams/catering/";
 pub(crate) fn router() -> Router<Arc<ApiState>> {
     Router::new()
@@ -57,11 +57,11 @@ ingress!(
 );
 async fn execute_catering_query(
     s: &ApiState,
-    ctx: &kernel::TenantCtx,
+    ctx: &aifina_core::TenantCtx,
     view_key: &str,
     filters: Value,
     now: i64,
-) -> Result<Value, kernel::ProblemDetails> {
+) -> Result<Value, aifina_core::ProblemDetails> {
     let q = QueryRequest {
         view_key: view_key.into(),
         filters,
@@ -71,7 +71,7 @@ async fn execute_catering_query(
     let page = if s.placement_router.is_none()
         && let Some((host, _)) = &s.sibling.catering.bindings.local
     {
-        store_sqlite::adapters::sibling::deals::LocalDeals(host, now.saturating_mul(1000))
+        aifina_store_sqlite::adapters::sibling::deals::LocalDeals(host, now.saturating_mul(1000))
             .execute(ctx, q)
             .await?
     } else {

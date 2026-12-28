@@ -1,6 +1,6 @@
 //! Country-pack boundary for deriving balanced settlement entries.
-use kernel::{BusinessDate, Money, ProblemDetails, TenantCtx};
-use ports::AcquiringSlip;
+use aifina_core::{BusinessDate, Money, ProblemDetails, TenantCtx};
+use aifina_ports::AcquiringSlip;
 use serde::Serialize;
 use std::future::Future;
 

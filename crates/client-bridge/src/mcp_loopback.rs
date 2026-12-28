@@ -1,16 +1,16 @@
 //! MCP transport on the unlocked native core. The FRB caller supplies only the RPC envelope.
 use super::{LocalCoreEngine, problem_from_core};
 use crate::{adapters::NativeSemanticQuery, api::ProblemDetailsDto};
-use api::{authz_queries::AuthzSemanticQuery, authz_runtime::AuthzRuntime, mcp::McpServices};
-use authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
-use kernel::{ActorId, ActorKind, CommandReceiptId, ProblemDetails, SessionId, TenantCtx};
+use aifina_api::{authz_queries::AuthzSemanticQuery, authz_runtime::AuthzRuntime, mcp::McpServices};
+use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, ProblemDetails, SessionId, TenantCtx};
 use std::sync::Arc;
 
 /// One PDP and scrubber per unlocked host, shared by its in-process requests.
 pub(super) struct EmbeddedLoopbackMcpHost {
     authz: AuthzRuntime,
     query: AuthzSemanticQuery,
-    assistant: Option<api::copilots::assistant_provider::AssistantHost>,
+    assistant: Option<aifina_api::copilots::assistant_provider::AssistantHost>,
     agent: Option<ActorId>,
     session: SessionId,
 }
@@ -19,7 +19,7 @@ impl EmbeddedLoopbackMcpHost {
     fn new(engine: &LocalCoreEngine, ctx: &TenantCtx) -> Result<Self, ProblemDetails> {
         let authz = AuthzRuntime::default();
         authz.bind_app_store(engine.host.clone())?;
-        use store_sqlite::adapters::hitl::invalid;
+        use aifina_store_sqlite::adapters::hitl::invalid;
         let agent = std::env::var("AIFINA_HITL_AGENT_ACTOR_ID")
             .ok()
             .map(|s| ActorId::parse(&s).map_err(invalid))
@@ -48,7 +48,7 @@ impl EmbeddedLoopbackMcpHost {
         Ok(Self {
             authz,
             query,
-            assistant: api::copilots::assistant_provider::AssistantHost::configured()?,
+            assistant: aifina_api::copilots::assistant_provider::AssistantHost::configured()?,
             agent,
             session,
         })
@@ -95,7 +95,7 @@ impl EmbeddedLoopbackMcpHost {
         mut ctx: TenantCtx,
         raw: &str,
     ) -> Result<String, ProblemDetails> {
-        use store_sqlite::adapters::hitl::{TOOL, denied, invalid};
+        use aifina_store_sqlite::adapters::hitl::{TOOL, denied, invalid};
         let mut rpc: serde_json::Value = serde_json::from_str(raw).map_err(invalid)?;
         let mut encoded = None;
         let mut token = None;
@@ -114,7 +114,7 @@ impl EmbeddedLoopbackMcpHost {
             ctx.actor_kind = ActorKind::Human;
         }
         if app_proof || rpc["method"] == "tools/call" && rpc["params"]["name"] == TOOL {
-            kernel::scan_json_strict(raw.as_bytes()).map_err(invalid)?;
+            aifina_core::scan_json_strict(raw.as_bytes()).map_err(invalid)?;
             if app_proof || rpc["params"]["_meta"]["confirmation"]["action"].is_string() {
                 ctx.actor_kind = ActorKind::Human;
                 if let Some(envelope) = rpc.as_object_mut().and_then(|v| v.remove("nativeApproval"))
@@ -139,7 +139,7 @@ impl EmbeddedLoopbackMcpHost {
                     }
                     self.authz.register_verified_mfa(&proof.proof_token, ev);
                     token = Some(proof.proof_token);
-                    encoded = Some(kernel::canonicalize_jcs_string(&rpc).map_err(invalid)?);
+                    encoded = Some(aifina_core::canonicalize_jcs_string(&rpc).map_err(invalid)?);
                 } else if app_proof
                     || rpc["params"]["_meta"]["confirmation"]["proofToken"].is_string()
                 {
@@ -152,7 +152,7 @@ impl EmbeddedLoopbackMcpHost {
         }
         let now = jiff::Timestamp::now().as_second();
         if self.assistant.is_some() {
-            api::copilots::assistant_provider::recover(&self.services(engine), &ctx).await?;
+            aifina_api::copilots::assistant_provider::recover(&self.services(engine), &ctx).await?;
         }
         let reply = self
             .services(engine)
@@ -169,8 +169,8 @@ impl EmbeddedLoopbackMcpHost {
 mod tests {
     use super::super::journal_host::initialize;
     use crate::api::query_metadata;
-    use kernel::{OrgId, canonicalize_jcs_string};
-    use ports::{CustodyBlobRef, FileCustodyPort};
+    use aifina_core::{OrgId, canonicalize_jcs_string};
+    use aifina_ports::{CustodyBlobRef, FileCustodyPort};
     use serde_json::{Value, json};
     #[tokio::test]
     async fn assistant_metering_native_report_receipt_and_custody()
@@ -188,15 +188,15 @@ mod tests {
         let tx = engine.host.begin_immediate_write().await?;
         tx.conn()?.execute("INSERT INTO core_organization(id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,1,'Company','US','USD','LEGAL_ENTITY',1,'ACTIVE','{}')",[org.as_str()])?;
         tx.commit()?;
-        let ctx = engine.local_tenant_context(kernel::CommandReceiptId::generate())?;
+        let ctx = engine.local_tenant_context(aifina_core::CommandReceiptId::generate())?;
         let mut host = super::EmbeddedLoopbackMcpHost::new(engine, &ctx)?;
         host.authz
             .seed_known_pii_names(&org, vec!["person@example.com".into()]);
         let config = json!({"mode":"cloud","gateway_config":"test","endpoint":"https://provider.invalid","pin":"0".repeat(64),"limits":[1,1,2000,1001,21],"rates":[1,1,1,1,1]});
         host.assistant = Some(
-            api::copilots::assistant_provider::AssistantHost::from_config(
+            aifina_api::copilots::assistant_provider::AssistantHost::from_config(
                 config.to_string().as_bytes(),
-                |_| Ok(Box::new(testkit::payroll_egress::ReceiptJournal::default())),
+                |_| Ok(Box::new(aifina_testkit::payroll_egress::ReceiptJournal::default())),
             )?,
         );
         engine

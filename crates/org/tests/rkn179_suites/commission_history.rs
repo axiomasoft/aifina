@@ -119,7 +119,7 @@ async fn commission_signatures_and_worm_history_recover_after_crash() -> Result<
                 "UPDATE pii_vault_subject SET active_fz402_hold = 0 WHERE id = ?1",
                 params![s_scope],
             )
-            .map_err(|e| org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
+            .map_err(|e| aifina_org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
             Ok(())
         })
         .map_err(|e| e.to_string())?;
@@ -145,7 +145,7 @@ async fn commission_signatures_and_worm_history_recover_after_crash() -> Result<
                 "UPDATE pii_vault_subject SET active_fz402_hold = 1 WHERE id = ?1",
                 params![s_scope],
             )
-            .map_err(|e| org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
+            .map_err(|e| aifina_org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
             Ok(())
         })
         .map_err(|e| e.to_string())?;
@@ -169,7 +169,7 @@ async fn commission_signatures_and_worm_history_recover_after_crash() -> Result<
                 "UPDATE pii_vault_subject SET active_fz402_hold = 0 WHERE id = ?1",
                 params![s_scope],
             )
-            .map_err(|e| org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
+            .map_err(|e| aifina_org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
             Ok(())
         })
         .map_err(|e| e.to_string())?;
@@ -191,7 +191,7 @@ async fn commission_signatures_and_worm_history_recover_after_crash() -> Result<
     );
 
     // Blocker 7: Fabricated placeholder thumbprints (like `CERT-UKEP-...`) MUST be rejected!
-    let fake_signer = vec![org::pii_vault::Rkn179Signer {
+    let fake_signer = vec![aifina_org::pii_vault::Rkn179Signer {
         actor_id: actor.to_owned(),
         position: "Ответственный".to_owned(),
         controlled_pdf_display_name: Some("Имя".to_owned()),
@@ -235,16 +235,16 @@ async fn commission_signatures_and_worm_history_recover_after_crash() -> Result<
 
     // Blocker 6: Write-ahead external WORM history ordering invariant!
     // 1) If external WORM sink fails BEFORE Phase 4 DB commit, DB MUST NOT commit destruction!
-    use org::pii_vault::{PiiVaultStore as _, VaultStatus};
+    use aifina_org::pii_vault::{PiiVaultStore as _, VaultStatus};
     struct FailingWormSink;
-    impl org::pii_vault::WormDestructionHistorySink for FailingWormSink {
+    impl aifina_org::pii_vault::WormDestructionHistorySink for FailingWormSink {
         fn append_and_fsync_act(
             &self,
-            _act: &org::pii_vault::DestructionActRecord,
+            _act: &aifina_org::pii_vault::DestructionActRecord,
             _journal_payload_jcs: &str,
             _verified_through_utc_ms: i64,
-        ) -> Result<(), org::pii_vault::PiiVaultError> {
-            Err(org::pii_vault::PiiVaultError::WormHistoryUnverifiable(
+        ) -> Result<(), aifina_org::pii_vault::PiiVaultError> {
+            Err(aifina_org::pii_vault::PiiVaultError::WormHistoryUnverifiable(
                 "injected WORM fsync failure".to_owned(),
             ))
         }
@@ -297,20 +297,20 @@ async fn commission_signatures_and_worm_history_recover_after_crash() -> Result<
     // 2) Crash AFTER write-ahead WORM append+fsync (Phase 3.5) and BEFORE Phase 4 DB commit:
     //    external WORM history ALREADY has the signed act, and replay at cutoff=0 finishes DB destruction!
     let worm_recorded: Arc<
-        std::sync::Mutex<Vec<(org::pii_vault::DestructionActRecord, String, i64)>>,
+        std::sync::Mutex<Vec<(aifina_org::pii_vault::DestructionActRecord, String, i64)>>,
     > = Arc::new(std::sync::Mutex::new(Vec::new()));
     struct RecordingWormSink(
-        Arc<std::sync::Mutex<Vec<(org::pii_vault::DestructionActRecord, String, i64)>>>,
+        Arc<std::sync::Mutex<Vec<(aifina_org::pii_vault::DestructionActRecord, String, i64)>>>,
     );
-    impl org::pii_vault::WormDestructionHistorySink for RecordingWormSink {
+    impl aifina_org::pii_vault::WormDestructionHistorySink for RecordingWormSink {
         fn append_and_fsync_act(
             &self,
-            act: &org::pii_vault::DestructionActRecord,
+            act: &aifina_org::pii_vault::DestructionActRecord,
             journal_payload_jcs: &str,
             verified_through_utc_ms: i64,
-        ) -> Result<(), org::pii_vault::PiiVaultError> {
+        ) -> Result<(), aifina_org::pii_vault::PiiVaultError> {
             let mut g = self.0.lock().map_err(|_| {
-                org::pii_vault::PiiVaultError::Storage("recording lock poisoned".to_owned())
+                aifina_org::pii_vault::PiiVaultError::Storage("recording lock poisoned".to_owned())
             })?;
             g.push((
                 act.clone(),
@@ -354,7 +354,7 @@ async fn commission_signatures_and_worm_history_recover_after_crash() -> Result<
         1,
         "Blocker 6: external WORM history MUST contain the act before DB commit"
     );
-    let mut all_acts: Vec<(org::pii_vault::DestructionActRecord, String)> = store
+    let mut all_acts: Vec<(aifina_org::pii_vault::DestructionActRecord, String)> = store
         .list_committed_destruction_acts(org_id.as_str())
         .await
         .map_err(|e| e.to_string())?
@@ -364,9 +364,9 @@ async fn commission_signatures_and_worm_history_recover_after_crash() -> Result<
     let max_ts = recorded_entries[0].2;
     all_acts.push((recorded_entries[0].0.clone(), recorded_entries[0].1.clone()));
     let signed_history =
-        org::pii_vault::SignedWormActHistory::build_signed(max_ts, &all_acts, &signing_key)
+        aifina_org::pii_vault::SignedWormActHistory::build_signed(max_ts, &all_acts, &signing_key)
             .map_err(|e| e.to_string())?;
-    let rep = org::pii_vault::reapply_post_cutoff_destruction_acts(
+    let rep = aifina_org::pii_vault::reapply_post_cutoff_destruction_acts(
         store.as_ref(),
         ctrl_keyring.as_ref(),
         org_id.as_str(),

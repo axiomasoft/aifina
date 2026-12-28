@@ -1,10 +1,10 @@
 //! Emit one balanced group using the active chart at the settlement date.
 use crate::acquiring::posting_service::Posting;
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, JournalEntryId, Money, PaymentId, ProblemDetails, QtyMicro,
     TenantCtx, domain::temporal::TemporalSlice,
 };
-use ledger::{
+use aifina_ledger::{
     domain::{
         coa::{BookScope, LegInput, LegSide},
         dimensions::HotDimensionSlots,
@@ -12,7 +12,7 @@ use ledger::{
     },
     ports::coa::CoaRepository,
 };
-use ports::DualDbSqlTx;
+use aifina_ports::DualDbSqlTx;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 

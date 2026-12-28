@@ -17,13 +17,13 @@ mod journal_host;
 #[path = "support/transaction_inspection.rs"]
 mod transaction_inspection;
 
-use client_bridge::{api::*, with_client_version};
-use kernel::{ActorId, ActorKind, OrgId, SessionId, TenantCtx, TenantId, canonicalize_jcs_string};
+use aifina_client_bridge::{api::*, with_client_version};
+use aifina_core::{ActorId, ActorKind, OrgId, SessionId, TenantCtx, TenantId, canonicalize_jcs_string};
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc, time::Instant};
-use store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
-use store_sqlite::three_slot_keystore::ThreeSlotKeystoreFile;
-use testkit::{
+use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
+use aifina_store_sqlite::three_slot_keystore::ThreeSlotKeystoreFile;
+use aifina_testkit::{
     document_scenario::Call,
     tks_history::{ORG, TENANT},
     tks_receipts::{ID, filing, signature},

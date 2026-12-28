@@ -3,7 +3,7 @@ use super::{
     DynAsyncPayrollRepo, DynSyncPayrollRepo, PayrollRepoAnswer, PayrollRepoMutation,
     PayrollRepoQuery, PayrollRepoReceipt,
 };
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 
 /// Transaction-bound payroll repository unifying async PG and sync SQLite adapters.
 pub trait PayrollRepo {

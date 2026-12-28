@@ -6,10 +6,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::{ProblemDetails, TenantCtx};
-use ports::QueryPage;
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::QueryPage;
 use serde_json::{Value, json};
-use tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
+use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
 
 /// Semantic view listing warehouse stock balances by lot inside the active scope.
 pub const BALANCES: &str = "inventory.balances";

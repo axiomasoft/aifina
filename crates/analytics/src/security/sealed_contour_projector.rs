@@ -1,5 +1,5 @@
 //! Disclosure of a protected subtotal within one organization, group and currency.
-use kernel::{CurrencyCode, Money, OrgId, PrefixedUlid, ProblemDetails};
+use aifina_core::{CurrencyCode, Money, OrgId, PrefixedUlid, ProblemDetails};
 use std::collections::BTreeMap;
 
 /// Handling of groups containing facts outside the visible detail scope.

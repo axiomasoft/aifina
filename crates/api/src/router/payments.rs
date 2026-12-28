@@ -5,7 +5,7 @@ use crate::wire::jcs_problem_response;
 use axum::body::Body;
 use axum::extract::{Extension, Path as AxumPath, State};
 use axum::http::{HeaderMap, HeaderValue, Response, StatusCode};
-use kernel::{ActorKind, ProblemDetails, canonicalize_jcs_string};
+use aifina_core::{ActorKind, ProblemDetails, canonicalize_jcs_string};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -105,7 +105,7 @@ pub(crate) async fn handle_push_payment_draft(
             .with_correlation_id(correlation_id),
         );
     }
-    let parsed_order_id = match kernel::PaymentId::parse(&order_id) {
+    let parsed_order_id = match aifina_core::PaymentId::parse(&order_id) {
         Ok(id) => id,
         Err(_) => {
             release_pre_dispatch_lease(&state, &pctx).await;
@@ -188,8 +188,8 @@ pub(crate) async fn handle_push_payment_draft(
         .semantic_query
         .execute(
             &pctx.tenant_ctx,
-            ports::QueryRequest {
-                view_key: treasury::adapters::bank::payment_orders::VIEW.into(),
+            aifina_ports::QueryRequest {
+                view_key: aifina_treasury::adapters::bank::payment_orders::VIEW.into(),
                 filters: json!({"orderId": parsed_order_id}),
                 cursor: None,
                 limit: 1,
@@ -203,7 +203,7 @@ pub(crate) async fn handle_push_payment_draft(
             return jcs_problem_response(&prob.with_correlation_id(correlation_id));
         }
     };
-    let saved_order: ports::ValidatedPaymentOrder58n =
+    let saved_order: aifina_ports::ValidatedPaymentOrder58n =
         match serde_json::from_value(saved_page.data["form"].clone()) {
             Ok(order) => order,
             Err(e) => {
@@ -304,7 +304,7 @@ pub(crate) async fn handle_push_payment_draft(
             .authz
             .with_lock(|st| Ok(st.trusted_mfa.get(&proof.proof_token).cloned()))
             .ok()??;
-        Some(store_sqlite::engines::bank::proxyma::Approval {
+        Some(aifina_store_sqlite::engines::bank::proxyma::Approval {
             proof,
             evidence,
             registry_dir: runtime.preflight_dir.clone(),
@@ -312,13 +312,13 @@ pub(crate) async fn handle_push_payment_draft(
     });
     let approval_for_wake = approval.clone();
     let oid_for_fallback = order_id.clone();
-    let mut resp = store_sqlite::engines::bank::proxyma::DRAFT_APPROVAL
+    let mut resp = aifina_store_sqlite::engines::bank::proxyma::DRAFT_APPROVAL
         .scope(
             approval,
             dispatch_idempotent_command(
                 Arc::clone(&state),
                 pctx,
-                treasury::adapters::bank::DRAFT,
+                aifina_treasury::adapters::bank::DRAFT,
                 StatusCode::ACCEPTED,
                 move |_| {
                     json!({
@@ -383,7 +383,7 @@ pub(crate) async fn handle_push_payment_draft(
     match recorded {
         Ok(EnqueueOutcome::Queued) => {
             if !state.bank_shutdown.is_cancelled() {
-                store_sqlite::engines::bank::proxyma::DRAFT_APPROVAL.sync_scope(
+                aifina_store_sqlite::engines::bank::proxyma::DRAFT_APPROVAL.sync_scope(
                     approval_for_wake,
                     || {
                         runtime.wake(
@@ -549,7 +549,7 @@ pub(super) async fn handle_finbridge_wakeup(
         .with_wakeup(dispatch_idempotent_command(
             state,
             pctx,
-            store_sqlite::adapters::finbridge::service::WAKEUP,
+            aifina_store_sqlite::adapters::finbridge::service::WAKEUP,
             StatusCode::ACCEPTED,
             |_| json!({"status":"QUEUED"}),
         ))

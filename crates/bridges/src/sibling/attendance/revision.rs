@@ -1,8 +1,8 @@
 //! Decisions on the transaction's org-scoped inbox reads.
 use super::invalid;
 use super::{AttendanceBatch, AttendanceEnvelope, Mode, Payload};
-use kernel::{BusinessDate, ProblemDetails};
-use ledger::{domain::coa::BookScope, ports::settlement::SettlementRepository};
+use aifina_core::{BusinessDate, ProblemDetails};
+use aifina_ledger::{domain::coa::BookScope, ports::settlement::SettlementRepository};
 
 fn stale() -> ProblemDetails {
     ProblemDetails::from_code(

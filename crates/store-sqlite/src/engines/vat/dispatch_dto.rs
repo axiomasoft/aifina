@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use kernel::{
+use aifina_core::{
     BusinessDate, DocumentId, JournalEntryId, Money, PartyId, PrefixedUlid, ProblemDetails,
     RoundingMode, TaxId,
 };
@@ -76,7 +76,7 @@ pub(crate) struct RegisterReceivedInvoiceInput {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ClaimPurchaseBookCommand {
-    pub(crate) acquiring_batch_ids: Option<Vec<kernel::PaymentId>>,
+    pub(crate) acquiring_batch_ids: Option<Vec<aifina_core::PaymentId>>,
     pub(crate) filing_unit_id: TaxId,
     pub(crate) vat_invoice_id: Option<TaxId>,
     pub(crate) new_invoice: Option<RegisterReceivedInvoiceInput>,
@@ -227,7 +227,7 @@ pub trait RuVatDispatchPort:
         &mut self,
         invoice: &RuVatInvoice,
         source: &CommittedTaxSource,
-        batches: &[kernel::PaymentId],
+        batches: &[aifina_core::PaymentId],
     ) -> Result<(), ProblemDetails>;
     /// Require the verified electronic original for indexed primary purchases.
     async fn require_purchase_original(

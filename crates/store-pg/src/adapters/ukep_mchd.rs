@@ -1,9 +1,9 @@
 //! Commit a previously verified signature on the current fenced writer.
 use super::tax::transaction::Transaction;
-use kernel::{ProblemDetails, TenantCtx};
+use aifina_core::{ProblemDetails, TenantCtx};
 use serde_json::Value;
 use sqlx::PgConnection;
-use store_sqlite::engines::ukep;
+use aifina_store_sqlite::engines::ukep;
 pub(crate) async fn command(
     conn: &mut PgConnection,
     ctx: &TenantCtx,

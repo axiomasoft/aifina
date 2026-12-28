@@ -1,18 +1,18 @@
 //! CoA, DimensionSet, Temporal, and JournalRepository trait impls for `MemSettlementRepo`.
 
-use kernel::{
+use aifina_core::{
     AccountId, JournalEntryId, PrefixedUlid, ProblemDetails, TenantCtx,
     domain::temporal::{TemporalSlice, ValidInterval},
 };
-use ledger::domain::coa::{AccountVersion, BookScope, CoaProfileRecord, NewAccountIdentity};
-use ledger::domain::dimensions::{
+use aifina_ledger::domain::coa::{AccountVersion, BookScope, CoaProfileRecord, NewAccountIdentity};
+use aifina_ledger::domain::dimensions::{
     CanonicalDimensionSet, ExtraDimTypeCode, HotSlotCode, InternedDimensionSet,
 };
-use ledger::domain::journal::sealed::SealedGroup;
-use ledger::ports::coa::CoaRepository;
-use ledger::ports::dimensions::DimensionSetRepository;
-use ledger::ports::journal::JournalRepository;
-use ports::ports::temporal::TemporalRepository;
+use aifina_ledger::domain::journal::sealed::SealedGroup;
+use aifina_ledger::ports::coa::CoaRepository;
+use aifina_ledger::ports::dimensions::DimensionSetRepository;
+use aifina_ledger::ports::journal::JournalRepository;
+use aifina_ports::ports::temporal::TemporalRepository;
 
 use super::MemSettlementRepo;
 
@@ -267,7 +267,7 @@ impl MemSettlementRepo {
         &self,
         book: BookScope,
         code: &str,
-        ccy: kernel::CurrencyCode,
+        ccy: aifina_core::CurrencyCode,
     ) -> (i64, i64, i64) {
         self.account_turnover_filtered(book, code, ccy, None, None)
     }
@@ -276,8 +276,8 @@ impl MemSettlementRepo {
         &self,
         book: BookScope,
         code: &str,
-        ccy: kernel::CurrencyCode,
-        party: &kernel::PartyId,
+        ccy: aifina_core::CurrencyCode,
+        party: &aifina_core::PartyId,
         contract: &PrefixedUlid,
     ) -> (i64, i64, i64) {
         self.account_turnover_filtered(book, code, ccy, Some(party), Some(contract))
@@ -287,8 +287,8 @@ impl MemSettlementRepo {
         &self,
         book: BookScope,
         code: &str,
-        ccy: kernel::CurrencyCode,
-        party: Option<&kernel::PartyId>,
+        ccy: aifina_core::CurrencyCode,
+        party: Option<&aifina_core::PartyId>,
         contract: Option<&PrefixedUlid>,
     ) -> (i64, i64, i64) {
         let Some(ver) = self.accounts_by_code.get(&(book, code.to_owned())) else {
@@ -316,8 +316,8 @@ impl MemSettlementRepo {
                         continue;
                     }
                     match line.leg.side {
-                        ledger::domain::coa::LegSide::Debit => dr += line.leg.amount.minor,
-                        ledger::domain::coa::LegSide::Credit => cr += line.leg.amount.minor,
+                        aifina_ledger::domain::coa::LegSide::Debit => dr += line.leg.amount.minor,
+                        aifina_ledger::domain::coa::LegSide::Credit => cr += line.leg.amount.minor,
                     }
                 }
             }

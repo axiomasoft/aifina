@@ -2,11 +2,11 @@
 
 #![forbid(unsafe_code)]
 
-use kernel::{
+use aifina_core::{
     CurrencyCode, DocumentId, JournalEntryId, Money, OrgId, PartyId, PrefixedUlid, ProblemDetails,
     TaxId,
 };
-use ledger::domain::settlement::TaxPeriodLockState;
+use aifina_ledger::domain::settlement::TaxPeriodLockState;
 
 use crate::engines::ports::{
     RuVatAdvanceLedgerRow, RuVatBookLineRate, RuVatDeductionCap, RuVatInvoice,
@@ -18,7 +18,7 @@ use crate::engines::vat::codec::{
 use crate::engines::vat::dispatch_dto::{RuVatDispatchPort, VatGlPosting};
 use crate::engines::vat::row_codec::{SqlParam, SqlRow, invoice_from_row};
 
-pub(crate) use tax::adapters::sql_repo::SqlArgs as Args;
+pub(crate) use aifina_tax::adapters::sql_repo::SqlArgs as Args;
 
 /// Minimal Dual-DB SQL & ledger driver port implemented by PG 19 (`sqlx`) and SQLite3MC (`rusqlite`).
 #[expect(async_fn_in_trait, reason = "Workspace transaction-bound driver port")]

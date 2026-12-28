@@ -1,11 +1,11 @@
 //! Cutover on a populated encrypted store and a new process after lost acknowledgements.
 #![forbid(unsafe_code)]
-use client_bridge::api::*;
-use kernel::{OrgId, canonicalize_jcs_string};
-use migration::opening::*;
+use aifina_client_bridge::api::*;
+use aifina_core::{OrgId, canonicalize_jcs_string};
+use aifina_migration::opening::*;
 use serde_json::{Value, json};
-use store_sqlite::rusqlite::Connection;
-use testkit::{document_scenario::Call, vat_scenario::fixtures};
+use aifina_store_sqlite::rusqlite::Connection;
+use aifina_testkit::{document_scenario::Call, vat_scenario::fixtures};
 #[macro_use]
 #[path = "support/journal_host.rs"]
 mod journal_host;
@@ -93,7 +93,7 @@ async fn opening(dir: &str, seal: &str, org: &OrgId, core: Core) -> Check {
         db.execute(PRIOR_RUN, binding)?;
         for pass in 0..=2 {
             if pass != 0 {
-                store_sqlite::adapters::apply_data_plane_migrations(db)?;
+                aifina_store_sqlite::adapters::apply_data_plane_migrations(db)?;
                 assert_eq!(schema(db)?, fresh);
             }
             assert_eq!(

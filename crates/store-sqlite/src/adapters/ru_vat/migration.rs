@@ -1,7 +1,7 @@
 //! Idempotent SQLite 3.54+ STRICT migration for the `ru_vat_*` operational tables and guards.
 
 use rusqlite::{Connection, OptionalExtension};
-use schema_gen::ru_vat_tables::{ADVANCE_ORIGINAL_CONSTRAINT, UpgradeTarget, upgrade_sql};
+use aifina_schema_gen::ru_vat_tables::{ADVANCE_ORIGINAL_CONSTRAINT, UpgradeTarget, upgrade_sql};
 
 use crate::adapters::schema_upgrade::table_indexes_and_triggers;
 use crate::migration_cdc::verify_sqlite_foreign_keys;

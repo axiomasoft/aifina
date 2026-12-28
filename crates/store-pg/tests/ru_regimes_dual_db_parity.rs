@@ -26,19 +26,19 @@ mod scenario;
 #[path = "ru_regimes_dual_db_parity/sqlite.rs"]
 mod sqlite;
 
-use client_bridge::api::*;
-use kernel::{OrgId, TaxId, TenantCtx, canonicalize_jcs_string};
+use aifina_client_bridge::api::*;
+use aifina_core::{OrgId, TaxId, TenantCtx, canonicalize_jcs_string};
 use pg_databases::TestDatabases;
-use ports::{CommandBus, CommandEnvelope};
+use aifina_ports::{CommandBus, CommandEnvelope};
 use scenario::{Client, Failure, Receipt, Records};
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgPool};
 use std::sync::Arc;
-use store_pg::{
+use aifina_store_pg::{
     PgSemanticQuery, TenantPrologueCtx, TenantTx, TenantTxPrologue,
     adapters::ru_regimes::{self, PgAusnOutboxRelay},
 };
-use testkit::{
+use aifina_testkit::{
     document_scenario::Call,
     month_close_fixtures::{seed_month_close_tax_pack_sql, seed_weekday_production_calendar_sql},
     tax_bundle::Release,
@@ -200,7 +200,7 @@ async fn upgraded_books_survive_reopen_and_deliver_committed_markup_once() -> Te
     loop {
         let pool = PgPool::connect(&cluster.dsn(DB, "aifina_runtime", "aifina_rt_pw")).await?;
         let router = journal_host::placement(&pool, &[&owner]);
-        let admission = Arc::new(store_pg::PerOrgTokenBucket::new());
+        let admission = Arc::new(aifina_store_pg::PerOrgTokenBucket::new());
         let bus =
             seated_bus::SeatedBus::open(router.clone(), &owner, matches!(step, Step::Install))
                 .await?;

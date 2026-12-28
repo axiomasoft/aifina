@@ -12,14 +12,14 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64_STANDARD;
 use ed25519_dalek::{Signer as _, SigningKey};
 use hyper::{Method, StatusCode};
-use kernel::{TenantId, canonicalize_jcs_bytes};
-use licensing::{
+use aifina_core::{TenantId, canonicalize_jcs_bytes};
+use aifina_licensing::{
     PlaneAState, TrustedKeyRing, compile_axlic_schema_validator, parse_and_verify_axlic,
 };
-use ports::EntitlementPort as _;
+use aifina_ports::EntitlementPort as _;
 use serde_json::{Value, json};
-use store_pg::licensing::state_cp::apply_envelope_to_cp;
-use store_pg::{TenantAccountRecord, TenantPodRepo};
+use aifina_store_pg::licensing::state_cp::apply_envelope_to_cp;
+use aifina_store_pg::{TenantAccountRecord, TenantPodRepo};
 
 use super::fixtures::{
     EntitlementPgHarness, TEST_AXLIC_KEY_ID, TEST_AXLIC_SEED, build_signed_axlic, http_call,
@@ -42,7 +42,7 @@ pub(super) fn build_custom_axlic(
     };
     let payload = json!({
         "schema": "axioma.entitlement.envelope.v1",
-        "productCode": licensing::PRODUCT_CODE,
+        "productCode": aifina_licensing::PRODUCT_CODE,
         "envelopeId": format!("env_01J000000000000000000008{:02}", seq.rem_euclid(90)),
         "envelopeSeq": seq,
         "accountId": account_id,
@@ -291,7 +291,7 @@ async fn license_activation_enforces_account_binding_conflict_quarantine_and_pol
         .ok_or("missing keys")?;
     let ring = TrustedKeyRing::from_json_str(&keys_json).map_err(|e| e.to_string())?;
     let validator =
-        compile_axlic_schema_validator(licensing::AXLIC_SCHEMA_JSON).map_err(|e| e.to_string())?;
+        compile_axlic_schema_validator(aifina_licensing::AXLIC_SCHEMA_JSON).map_err(|e| e.to_string())?;
     let env_4_cp = build_custom_axlic(
         h.ten_id.as_str(),
         4,

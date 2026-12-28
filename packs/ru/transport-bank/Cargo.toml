@@ -13,10 +13,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-authz.workspace = true
-kernel.workspace = true
-ports.workspace = true
-axioma-banking.workspace = true
+aifina-authz.workspace = true
+aifina-core.workspace = true
+aifina-ports.workspace = true
+erp-sdk-banking.workspace = true
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true

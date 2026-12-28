@@ -1,6 +1,6 @@
 //! Recover printed series coordinates without changing historic attribution.
 use super::balance::invalid;
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 /// Coordinates recovered from an existing formatted number.
 pub struct PrintedSeries<'a> {
     /// Printed prefix.

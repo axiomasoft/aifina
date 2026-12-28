@@ -1,5 +1,5 @@
 [package]
-name = "wasm-host"
+name = "aifina-wasm-host"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,8 +9,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-kernel = { workspace = true }
-axioma-wasm-host = { workspace = true }
+aifina-core = { workspace = true }
+erp-sdk-wasm-host = { workspace = true }
 
 [dev-dependencies]
 ed25519-dalek = { workspace = true }

@@ -5,10 +5,10 @@
 //! Never substitutes the currently active `SUCCEEDED` run or live ledger balances when a snapshot
 //! is missing or carries `LEGACY_V1_UNKNOWN` origin. All monetary fields emit `WireMoney`.
 
-use kernel::{CurrencyCode, PrefixedUlid, ProblemDetails, TenantCtx, WireMoney};
-use ledger::domain::coa::BookScope;
-use ledger::domain::month_close::CloseRunStatus;
-use ledger::domain::month_close::consent::{
+use aifina_core::{CurrencyCode, PrefixedUlid, ProblemDetails, TenantCtx, WireMoney};
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::month_close::CloseRunStatus;
+use aifina_ledger::domain::month_close::consent::{
     CloseReceiptV2, LEGACY_CLOSE_SCHEMA_V1, LEGACY_ORIGIN_UNKNOWN,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};

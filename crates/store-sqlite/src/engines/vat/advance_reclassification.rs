@@ -7,8 +7,8 @@ use super::sql_repo::{Args, SqlRuVatRepo, VatSqlDriver};
 use crate::engines::ports::{
     RuVatBookLineRate, RuVatRepository, RuVatSalesBookRow, RuVatSheetKind,
 };
-use kernel::{JournalEntryId, Money, PartyId, ProblemDetails, TaxId};
-use ledger::domain::settlement::{AllocationMode, SettlementBatch, TaxPeriodLockState};
+use aifina_core::{JournalEntryId, Money, PartyId, ProblemDetails, TaxId};
+use aifina_ledger::domain::settlement::{AllocationMode, SettlementBatch, TaxPeriodLockState};
 
 fn invalid(detail: &str) -> ProblemDetails {
     err_pd(409, "aifina.tax.settlement_allocation_mismatch", detail)

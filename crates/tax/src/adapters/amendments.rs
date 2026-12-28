@@ -13,7 +13,7 @@ use crate::{
     },
     ports::{Param, TaxStorePort},
 };
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, Money, ProblemDetails, TaxId, TenantCtx,
     canonicalize_jcs_string, domain::temporal::ValidInterval, jcs_sha256_hex,
 };

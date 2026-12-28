@@ -1,24 +1,24 @@
 //! PostgreSQL 19 RU regimes CQRS adapters, Stage 8 WASM hook, outbox relay, and `0015` migration.
 
-pub use store_sqlite::engines::regimes::{command_ability, query_ability};
+pub use aifina_store_sqlite::engines::regimes::{command_ability, query_ability};
 
-use kernel::{OrgId, PrefixedUlid, ProblemDetails, TenantCtx, TenantId, canonicalize_jcs_string};
-use ledger::domain::month_close::stages_tax::CurrentProfitTaxPlan;
-use ports::sql::DualDbSqlTx;
-use ports::{OutboxEvent, QueryPage};
+use aifina_core::{OrgId, PrefixedUlid, ProblemDetails, TenantCtx, TenantId, canonicalize_jcs_string};
+use aifina_ledger::domain::month_close::stages_tax::CurrentProfitTaxPlan;
+use aifina_ports::sql::DualDbSqlTx;
+use aifina_ports::{OutboxEvent, QueryPage};
 use serde_json::Value;
 use sqlx::{AssertSqlSafe, PgConnection, PgPool};
-use store_sqlite::engines::regimes::{
+use aifina_store_sqlite::engines::regimes::{
     AusnOutboxRelayStore, RuRegimesDriver, map_regime_wasm_err,
     osno_close_adapter::{Stage8CloseInput, resolve_stage_8_osno_plan},
     outbox_from_tuple,
 };
-use store_sqlite::engines::vat::{
+use aifina_store_sqlite::engines::vat::{
     codec::map_db_error,
     row_codec::{SqlParam, SqlRow},
     sql_repo::VatSqlDriver,
 };
-use tax_host::tax_pack_host::TaxPackHost;
+use aifina_tax_host::tax_pack_host::TaxPackHost;
 
 use crate::adapters::ru_vat::driver::PgVatDriver;
 use crate::{PgStoreError, placement_router::PlacementRouter, token_bucket::PerOrgTokenBucket};
@@ -34,7 +34,7 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
         .execute(&mut *tx)
         .await
         .map_err(pg_be)?;
-    let ddl = schema_gen::ru_regimes_tables::upgrade_sql(true).map_err(pg_be)?;
+    let ddl = aifina_schema_gen::ru_regimes_tables::upgrade_sql(true).map_err(pg_be)?;
     sqlx::raw_sql(AssertSqlSafe(ddl))
         .execute(&mut *tx)
         .await
@@ -107,7 +107,7 @@ pub async fn command(
     let Some(ab) = command_ability(key) else {
         return Ok(None);
     };
-    tax::adapters::dispatch::authorize(ctx, Some(ab), false)?;
+    aifina_tax::adapters::dispatch::authorize(ctx, Some(ab), false)?;
     crate::adapters::tax::verify_org(conn, ctx)
         .await
         .map_err(|e| e.to_problem_details())?;
@@ -123,7 +123,7 @@ pub async fn command(
             .await?;
     }
     let raw = canonicalize_jcs_string(payload).map_err(map_db_error)?;
-    store_sqlite::engines::regimes::dispatch(
+    aifina_store_sqlite::engines::regimes::dispatch(
         &mut PgRegimesDriver { conn, ctx },
         key,
         &raw,
@@ -140,12 +140,12 @@ pub async fn query(
     key: &str,
     filters: &Value,
 ) -> Result<QueryPage, ProblemDetails> {
-    tax::adapters::dispatch::authorize(ctx, query_ability(key), false)?;
+    aifina_tax::adapters::dispatch::authorize(ctx, query_ability(key), false)?;
     crate::adapters::tax::verify_org(conn, ctx)
         .await
         .map_err(|e| e.to_problem_details())?;
     let data =
-        store_sqlite::engines::regimes::query(&mut PgRegimesDriver { conn, ctx }, key, filters)
+        aifina_store_sqlite::engines::regimes::query(&mut PgRegimesDriver { conn, ctx }, key, filters)
             .await?;
     Ok(QueryPage {
         data,

@@ -12,49 +12,49 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
-use kernel::domain::temporal::ValidInterval;
-use kernel::{
+use aifina_core::domain::temporal::ValidInterval;
+use aifina_core::{
     AccountId, ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, DocumentId,
     JournalEntryId, Money, OrgId, PrefixedUlid, ProblemDetails, RationalRate, RoundingMode,
     SessionId, TenantCtx, TenantId, WireMoney,
 };
-use ledger::adapters::periods::{
+use aifina_ledger::adapters::periods::{
     ability, authorize_late_posting, dispatch_late_posting_by_decision, dispatch_routing,
     late_posting_by_decision_ability, routing_ability,
 };
-use ledger::application::periods::late_posting_by_decision::{
+use aifina_ledger::application::periods::late_posting_by_decision::{
     LateDocumentPostingOutcome, PostLateDocumentByDecisionCommand,
     post_late_document_with_decision, read_late_posting_by_external_part,
 };
-use ledger::application::periods::statutory_posting::{
+use aifina_ledger::application::periods::statutory_posting::{
     PostLateDocumentCommand, post_late_document,
 };
-use ledger::domain::coa::{
+use aifina_ledger::domain::coa::{
     AccountClass, AccountKind, AccountVersion, BookScope, FxRevalMode, LegSide, ReportingRole,
 };
-use ledger::domain::dimensions::{HotDimensionSlots, SubkontoSchema};
-use ledger::domain::journal::{ReconBridgeCode, sealed::SealedGroup};
-use ledger::domain::periods::late_date_decision::{
+use aifina_ledger::domain::dimensions::{HotDimensionSlots, SubkontoSchema};
+use aifina_ledger::domain::journal::{ReconBridgeCode, sealed::SealedGroup};
+use aifina_ledger::domain::periods::late_date_decision::{
     LATE_DATE_DECISION_SCHEMA_V2, LATE_DOC_POST_BY_DECISION_CMD, LateDateDecisionOutcome,
     LateDateDecisionPermissions, LateDateResolution, LateDocumentDateDecisionCommand,
     LateDocumentDateDecisionReceipt, LateDocumentPostByDecisionCommand, evaluate_date_decision,
     lookup_decision_for_comparison,
 };
-use ledger::domain::periods::late_document_router::CorrectionOrigin;
-use ledger::domain::periods::late_posting_receipt::LateDocumentPostingByDecisionReceipt;
-use ledger::domain::periods::period_lock_state_machine::{
+use aifina_ledger::domain::periods::late_document_router::CorrectionOrigin;
+use aifina_ledger::domain::periods::late_posting_receipt::LateDocumentPostingByDecisionReceipt;
+use aifina_ledger::domain::periods::period_lock_state_machine::{
     PeriodLockStateMachine, PeriodTransition,
 };
-use ledger::domain::periods::statutory_policy::{
+use aifina_ledger::domain::periods::statutory_policy::{
     AmendedTaxDeltaRecord, FiscalYearTaxState, PinnedStatutoryPolicy, PinnedTaxRate,
     StatutoryAccountRoles, TaxPeriodLockSnapshot,
 };
-use ledger::domain::periods::vat_lineage_types::{
+use aifina_ledger::domain::periods::vat_lineage_types::{
     BuyerConsentRecord, LotLineageGraph, LotLineageRecord, VatRegisterRecord,
 };
-use ledger::domain::settlement::{PeriodLockState, TaxPeriodLockState};
-use ledger::ports::journal::JournalRepository;
-use ledger::ports::periods::{
+use aifina_ledger::domain::settlement::{PeriodLockState, TaxPeriodLockState};
+use aifina_ledger::ports::journal::JournalRepository;
+use aifina_ledger::ports::periods::{
     LateDocumentDecisionRepository, LockCommand, PeriodRoutingRepository, PinnedPolicyRepository,
 };
 
@@ -422,7 +422,7 @@ impl PeriodRoutingRepository for InMemoryLateDecisionRepo {
         Ok(LotLineageGraph {
             lot_id: lot_id.clone(),
             root_node: "wh_root".to_owned(),
-            initial_qty: kernel::QtyMicro(0),
+            initial_qty: aifina_core::QtyMicro(0),
             transfers: Vec::new(),
             retained: Vec::new(),
         })

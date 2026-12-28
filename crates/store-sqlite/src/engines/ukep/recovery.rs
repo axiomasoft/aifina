@@ -1,6 +1,6 @@
 //! Reverify the persisted signature without reissuing a signing challenge or calling a signer.
 use super::*;
-use ports::{CadesLevel, CmsSignature, CryptoProvider, QueryRequest, SemanticQuery};
+use aifina_ports::{CadesLevel, CmsSignature, CryptoProvider, QueryRequest, SemanticQuery};
 
 pub(super) const WORK: &str = "edo.signature.enhancement_source";
 // The native reader runs on a blocking thread without the caller's task locals.
@@ -147,7 +147,7 @@ impl Work {
         binding: Option<&str>,
     ) -> Result<(CmsSignature, i64), ProblemDetails> {
         let inspection: Value = serde_json::from_str(&self.inspection).map_err(invalid)?;
-        let digest = crypto_gost::streebog_256(payload);
+        let digest = aifina_crypto_gost::streebog_256(payload);
         // Pre-challenge installations retained the vault and principal in inspection only.
         if inspection
             .get("signerBinding")
@@ -169,7 +169,7 @@ impl Work {
         let original = crypto.inspect_cms_metadata(&bes)?;
         let expected = match original.digest_oid.as_str() {
             "1.2.643.7.1.1.2.2" => self.digest.clone(),
-            "1.2.643.7.1.1.2.3" => hex::encode(crypto_gost::streebog_512(payload)),
+            "1.2.643.7.1.1.2.3" => hex::encode(aifina_crypto_gost::streebog_512(payload)),
             _ => return Err(denied()),
         };
         if !verified.valid

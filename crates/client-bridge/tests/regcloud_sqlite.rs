@@ -1,9 +1,9 @@
 //! Native signed import, writer contention, rollback and lost-ack recovery.
-use client_bridge::api::*;
-use kernel::{OrgId, canonicalize_jcs_string};
+use aifina_client_bridge::api::*;
+use aifina_core::{OrgId, canonicalize_jcs_string};
 use std::time::Duration;
-use store_sqlite::rusqlite::{self, Connection};
-use testkit::{
+use aifina_store_sqlite::rusqlite::{self, Connection};
+use aifina_testkit::{
     document_scenario::Call,
     regcloud::{fault, filing::*, projections},
     tax_scenario::SEAL,
@@ -79,12 +79,12 @@ async fn import(credit: bool, publish: bool) -> TestRes {
         .map_err(|e| e.to_string())
     };
     let series = if publish {
-        let cas = store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter::new(
+        let cas = aifina_store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter::new(
             root.path().join("vault"),
             zeroize::Zeroizing::new([42; 32]),
         )?;
         Some(
-            Box::pin(testkit::regcloud_import::Series::issue(
+            Box::pin(aifina_testkit::regcloud_import::Series::issue(
                 &org,
                 root.path(),
                 &cas,

@@ -1,6 +1,6 @@
 //! Advance VAT coordination for a settlement and its default pinned-basis implementation.
 
-use kernel::{BusinessDate, Money, ProblemDetails, RoundingMode};
+use aifina_core::{BusinessDate, Money, ProblemDetails, RoundingMode};
 
 use crate::domain::settlement::{
     AdvanceVatBasis, AdvanceVatPostingPlan, BatchVatClearingRecipient, OpenItem,

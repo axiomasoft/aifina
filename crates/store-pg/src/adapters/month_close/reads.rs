@@ -1,11 +1,11 @@
 //! PostgreSQL 19 named-column `SemanticQuery` readers for month-close preflight, runs, VAT 170, and PBU 18.
 //! All external monetary fields strictly emit L0 wire objects `{ "currency": "...", "minor": "..." }`.
 
-use kernel::{ProblemDetails, TenantCtx, WireMoney};
-use ledger::adapters::month_close::MonthCloseQuery;
-use ledger::domain::month_close::period_end_date;
-use ledger::domain::month_close::precheck::PrecheckAuditEngine;
-use ledger::ports::month_close::MonthCloseInputs;
+use aifina_core::{ProblemDetails, TenantCtx, WireMoney};
+use aifina_ledger::adapters::month_close::MonthCloseQuery;
+use aifina_ledger::domain::month_close::period_end_date;
+use aifina_ledger::domain::month_close::precheck::PrecheckAuditEngine;
+use aifina_ledger::ports::month_close::MonthCloseInputs;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
 
@@ -23,7 +23,7 @@ pub async fn query(
     let org = ctx.org_id.as_str();
     let copilot = matches!(q, MonthCloseQuery::Copilot { .. });
     if copilot && (ctx.visible_direction_ids != "*" || !ctx.read_sensitive) {
-        return Err(analytics::adapters::reports::partial_error());
+        return Err(aifina_analytics::adapters::reports::partial_error());
     }
     let cur = load_org_currency(conn, org).await?;
     match q {
@@ -80,7 +80,7 @@ pub async fn query(
             )
             .await?;
             let Some(pol) = policy else {
-                use analytics::adapters::month_close as copilot;
+                use aifina_analytics::adapters::month_close as copilot;
                 let digest = copilot::schedule(&sd)?.pack_sha256.as_str();
                 let bytes: Option<Vec<u8>> = sqlx::query_scalar(copilot::PACK_SQL)
                     .bind(org)
@@ -99,7 +99,7 @@ pub async fn query(
                     sd,
                     live,
                     bytes.as_deref(),
-                    |archive| tax_host::atcp_archive::read_pack(archive).map(|pack| pack.files),
+                    |archive| aifina_tax_host::atcp_archive::read_pack(archive).map(|pack| pack.files),
                 )?;
                 return serde_json::to_value(report).map_err(|e| {
                     ProblemDetails::from_code(
@@ -189,7 +189,7 @@ pub async fn query(
                             let budget_cur = r
                                 .try_get::<Option<String>, _>("currency_code")
                                 .map_err(db_err)?
-                                .map(|c| kernel::CurrencyCode::parse(&c))
+                                .map(|c| aifina_core::CurrencyCode::parse(&c))
                                 .transpose()
                                 .map_err(db_err)?
                                 .unwrap_or(cur);

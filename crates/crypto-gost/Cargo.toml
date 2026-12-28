@@ -1,5 +1,5 @@
 [package]
-name = "crypto-gost"
+name = "aifina-crypto-gost"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -22,8 +22,8 @@ memmap2 = "0.9"
 tempfile = { workspace = true }
 base64.workspace = true
 ed25519-dalek.workspace = true
-kernel = { workspace = true }
-ports = { workspace = true }
+aifina-core = { workspace = true }
+aifina-ports = { workspace = true }
 cryptoki = { workspace = true, optional = true }
 streebog = { workspace = true }
 cms = { workspace = true }

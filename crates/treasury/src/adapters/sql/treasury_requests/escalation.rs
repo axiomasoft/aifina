@@ -7,9 +7,9 @@ use crate::{
     },
     payment_request::PaymentRequestState,
 };
-use authz::SodAuditRecord;
-use kernel::{Money, PartyId, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex};
-use ports::DualDbSqlTx;
+use aifina_authz::SodAuditRecord;
+use aifina_core::{Money, PartyId, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex};
+use aifina_ports::DualDbSqlTx;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -107,7 +107,7 @@ fn check_attempt_replay(
 async fn record_audit(
     db: &mut impl DualDbSqlTx,
     ctx: &TenantCtx,
-    principal: &kernel::ActorId,
+    principal: &aifina_core::ActorId,
     action: &str,
     object_id: &str,
     receipt: &Value,
@@ -205,7 +205,7 @@ pub(super) async fn apply(
 async fn reject(
     db: &mut impl TreasurySqlHost,
     ctx: &TenantCtx,
-    principal: &kernel::ActorId,
+    principal: &aifina_core::ActorId,
     raw: &str,
     now: i64,
 ) -> Result<String, ProblemDetails> {
@@ -294,7 +294,7 @@ async fn reject(
 async fn re_review(
     db: &mut impl TreasurySqlHost,
     ctx: &TenantCtx,
-    principal: &kernel::ActorId,
+    principal: &aifina_core::ActorId,
     raw: &str,
     now: i64,
 ) -> Result<String, ProblemDetails> {
@@ -442,7 +442,7 @@ async fn re_review(
 async fn cancel_replace(
     db: &mut impl TreasurySqlHost,
     ctx: &TenantCtx,
-    principal: &kernel::ActorId,
+    principal: &aifina_core::ActorId,
     raw: &str,
     now: i64,
 ) -> Result<String, ProblemDetails> {

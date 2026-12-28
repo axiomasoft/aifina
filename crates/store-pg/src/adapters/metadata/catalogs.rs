@@ -1,15 +1,15 @@
 use super::{Repository, db, invalid};
-use kernel::ProblemDetails;
-use kernel::{PartyId, PrefixedUlid};
-use org::{RefDirection, ports::CatalogRepository};
-use parties::{domain::Party, ports::PartyRepository};
-use studio::{
+use aifina_core::ProblemDetails;
+use aifina_core::{PartyId, PrefixedUlid};
+use aifina_org::{RefDirection, ports::CatalogRepository};
+use aifina_parties::{domain::Party, ports::PartyRepository};
+use aifina_studio::{
     domain::metadata_kernel::{CustomRecord, Endpoint, ModuleLink},
     ports::StudioRepository,
 };
 impl PartyRepository for Repository<'_> {
     async fn create_party(&mut self, p: &Party) -> Result<(), ProblemDetails> {
-        let name = parties::adapters::catalog_name(p)?;
+        let name = aifina_parties::adapters::catalog_name(p)?;
         if sqlx::query(include_str!(
             "../../../sql/queries/metadata/create_party.sql"
         ))
@@ -115,7 +115,7 @@ impl StudioRepository for Repository<'_> {
         .bind(self.ctx.org_id.as_str())
         .bind(r.id.as_str())
         .bind(r.entity_key.as_str())
-        .bind(kernel::canonicalize_jcs_string(&r.data).map_err(invalid)?)
+        .bind(aifina_core::canonicalize_jcs_string(&r.data).map_err(invalid)?)
         .bind(self.now)
         .bind(self.sandbox)
         .execute(&mut *self.conn)
@@ -145,7 +145,7 @@ impl StudioRepository for Repository<'_> {
     }
 }
 impl CatalogRepository for Repository<'_> {
-    async fn insert_article(&mut self, a: &org::domain::Article) -> Result<(), ProblemDetails> {
+    async fn insert_article(&mut self, a: &aifina_org::domain::Article) -> Result<(), ProblemDetails> {
         sqlx::query(include_str!(
             "../../../sql/queries/metadata/create_article.sql"
         ))

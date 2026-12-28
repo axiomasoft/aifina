@@ -1,14 +1,14 @@
 use super::*;
 use crate::adapters::{coa::PgCoaRepository, tax::transaction::Transaction};
-use ledger::domain::journal::sealed::SealedGroup;
-use store_sqlite::adapters::finbridge::{
+use aifina_ledger::domain::journal::sealed::SealedGroup;
+use aifina_store_sqlite::adapters::finbridge::{
     AdvanceRegister, JournalEvent, JournalTx, SettlementRegister,
 };
-use store_sqlite::engines::vat::rounded_advance::RegisteredAdvance;
+use aifina_store_sqlite::engines::vat::rounded_advance::RegisteredAdvance;
 
 impl JournalTx for Transaction<'_> {
     const BANK_LEDGER_ACCOUNT: &'static str =
-        <Self as store_sqlite::engines::bank::statement::StatementStore>::BANK_LEDGER_ACCOUNT;
+        <Self as aifina_store_sqlite::engines::bank::statement::StatementStore>::BANK_LEDGER_ACCOUNT;
     const SHARE_ROW_LOCK: &'static str = " FOR SHARE OF l";
     async fn serialize(&mut self, keys: &[String]) -> Result<(), ProblemDetails> {
         crate::adapters::settlement::locks::acquire_contract_advisory_locks(self.0, keys).await
@@ -16,11 +16,11 @@ impl JournalTx for Transaction<'_> {
     async fn reclassify_vat(
         &mut self,
         ctx: &TenantCtx,
-        batch: &ledger::domain::settlement::SettlementBatch,
+        batch: &aifina_ledger::domain::settlement::SettlementBatch,
         key: &str,
     ) -> Result<(), ProblemDetails> {
         let driver = crate::adapters::ru_vat::PgVatDriver::with_ctx(self.0, ctx, key);
-        store_sqlite::engines::vat::sql_repo::SqlRuVatRepo(driver)
+        aifina_store_sqlite::engines::vat::sql_repo::SqlRuVatRepo(driver)
             .project_settlement_vat(batch)
             .await
     }
@@ -29,7 +29,7 @@ impl JournalTx for Transaction<'_> {
         ctx: &TenantCtx,
         register: &SettlementRegister<'_>,
         now: i64,
-    ) -> std::result::Result<(), kernel::ProblemDetails> {
+    ) -> std::result::Result<(), aifina_core::ProblemDetails> {
         let driver =
             crate::adapters::ru_vat::PgVatDriver::with_ctx(self.0, ctx, register.reference());
         register.write(driver, ctx, now).await
@@ -37,21 +37,21 @@ impl JournalTx for Transaction<'_> {
     async fn reverse(
         &mut self,
         ctx: &TenantCtx,
-        cmd: ledger::application::red_storno_service::ReverseCommand,
+        cmd: aifina_ledger::application::red_storno_service::ReverseCommand,
         key: &str,
         now: i64,
-    ) -> std::result::Result<SealedGroup, kernel::ProblemDetails> {
+    ) -> std::result::Result<SealedGroup, aifina_core::ProblemDetails> {
         let mut repo = crate::adapters::journal::Repository {
             conn: self.0,
             ctx,
             now,
             soft_override: false,
-            request_hash: kernel::jcs_sha256_hex(&cmd).map_err(|e| {
-                kernel::ProblemDetails::from_code("aifina.finbridge.storage", e.to_string())
+            request_hash: aifina_core::jcs_sha256_hex(&cmd).map_err(|e| {
+                aifina_core::ProblemDetails::from_code("aifina.finbridge.storage", e.to_string())
             })?,
             key,
         };
-        ledger::application::red_storno_service::RedStornoService::reverse(&mut repo, cmd, now)
+        aifina_ledger::application::red_storno_service::RedStornoService::reverse(&mut repo, cmd, now)
             .await
     }
     const STANDALONE: bool = false;
@@ -98,7 +98,7 @@ pub async fn verify_tx_owner(
     ctx: &TenantCtx,
     key: &str,
 ) -> Result<(), ProblemDetails> {
-    use store_sqlite::adapters::finbridge::service;
+    use aifina_store_sqlite::adapters::finbridge::service;
     if !service::mutation(key) {
         return Ok(());
     }
@@ -123,7 +123,7 @@ pub(crate) async fn write(
     admit_storage(tx)
         .await
         .map_err(crate::PgStoreError::Metadata)?;
-    let raw = kernel::canonicalize_jcs_string(body)
+    let raw = aifina_core::canonicalize_jcs_string(body)
         .map_err(|e| crate::PgStoreError::Backend(e.to_string()))?;
     FinBridgeStore::bind(Transaction(tx.conn()), ctx)
         .await

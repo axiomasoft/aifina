@@ -5,11 +5,11 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Mutex;
 
-use axioma_integrations::sibling::{denied, invalid, unavailable, uuid_v7};
+use erp_sdk_integrations::sibling::{denied, invalid, unavailable, uuid_v7};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use hmac::{Hmac, Mac};
-use kernel::{ProblemDetails, scan_json_strict};
+use aifina_core::{ProblemDetails, scan_json_strict};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;

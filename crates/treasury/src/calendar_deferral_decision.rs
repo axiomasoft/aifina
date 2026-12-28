@@ -6,7 +6,7 @@
 //! Preserves paid portion `R` and prior dates in immutable history.
 #![forbid(unsafe_code)]
 
-use kernel::{ActorId, BusinessDate, Money, OrgId, PrefixedUlid, ProblemDetails};
+use aifina_core::{ActorId, BusinessDate, Money, OrgId, PrefixedUlid, ProblemDetails};
 
 use crate::bdds_guard::invalid;
 use crate::calendar_deferral::{

@@ -1,18 +1,18 @@
 //! Measure OCI with the annual statement mapper over the actual sealed journal.
 use super::*;
-use assets::{
+use aifina_assets::{
     commands::{EffectiveChange, ReviseAsset, TaxDestination, Valuation},
     model::*,
     temporal_revision::supersede,
 };
-use kernel::{BusinessDate, CurrencyCode, Money, RationalRate, domain::temporal::ValidInterval};
+use aifina_core::{BusinessDate, CurrencyCode, Money, RationalRate, domain::temporal::ValidInterval};
 use std::collections::BTreeMap;
-use testkit::{
+use aifina_testkit::{
     month_close_fixtures::{primary_memo_payload, rub_json},
     statement_seal_scenario,
 };
 
-fn revaluation(c: &TenantCtx) -> Result<Vec<assets::commands::JournalEffect>, AssetError> {
+fn revaluation(c: &TenantCtx) -> Result<Vec<aifina_assets::commands::JournalEffect>, AssetError> {
     let rub = |minor| Money::new(minor, CurrencyCode::RUB);
     let start = BusinessDate::parse("2026-01-01")?;
     let r = AssetRevision {

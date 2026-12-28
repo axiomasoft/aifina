@@ -1,10 +1,10 @@
 //! HTTP boundary tests for `POST /api/v1/ui/command-palette/search` (`L76d`, `Z242`, `Z243`).
 use super::*;
 use crate::router::ApiConfig;
-use authz::{PersonaId, UserRoleAssignment};
+use aifina_authz::{PersonaId, UserRoleAssignment};
 use axum::body::to_bytes;
-use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
-use ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
+use aifina_ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
 use serde_json::{Value, json};
 use std::sync::{
     Arc, Mutex,
@@ -67,7 +67,7 @@ impl SemanticQuery for LabeledApiTargetsStub {
             {
                 st.set_clock_override_epoch_secs(Some(EXPIRY_T));
             }
-            // Match live `store_sqlite::adapters::tax::query` contract: JSON payload lives in `filters["id"]`.
+            // Match live `aifina_store_sqlite::adapters::tax::query` contract: JSON payload lives in `filters["id"]`.
             let raw_id = req.filters["id"]
                 .as_str()
                 .expect("filters[\"id\"] must carry serialized TargetSearchRequest JSON");

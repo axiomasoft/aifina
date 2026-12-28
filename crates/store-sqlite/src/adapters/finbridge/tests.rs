@@ -1,10 +1,10 @@
 use super::*;
-use bridges::finbridge::{
+use aifina_bridges::finbridge::{
     AppliedReceipt, BalanceCheckpoint, Reconciliation, ScheduleReduction, VatRule,
 };
-use kernel::*;
+use aifina_core::*;
 use rusqlite::params;
-use testkit::journal_fixture::cash_and_receivable_accounts;
+use aifina_testkit::journal_fixture::cash_and_receivable_accounts;
 pub(super) type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 mod fixtures;
 mod lineage;

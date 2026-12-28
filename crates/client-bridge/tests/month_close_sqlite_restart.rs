@@ -10,23 +10,23 @@ use std::sync::Arc;
 
 use aifina_config_payroll::application::egress_verify::issue_efs1_step_up_proof;
 use aifina_config_payroll::application::hr::HrVaultKeys;
-use client_bridge::api::*;
-use client_bridge::with_local_egress_port;
+use aifina_client_bridge::api::*;
+use aifina_client_bridge::with_local_egress_port;
 use guards_and_upgrade::{
     assert_restricted_direction_payroll_summary, assert_sqlite_guards_and_fk,
     assert_zero_raw_pii_outside_vault, capture_rollback_snap, verify_p36_sqlite_upgrade,
 };
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, PrefixedUlid, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,
 };
 use serde_json::{Value, json};
-use store_sqlite::rusqlite::params;
-use testkit::document_scenario::Call;
-use testkit::month_close_fixtures::{
+use aifina_store_sqlite::rusqlite::params;
+use aifina_testkit::document_scenario::Call;
+use aifina_testkit::month_close_fixtures::{
     march_stage_data, rub_json, seed_weekday_production_calendar_sql, valid_snils,
 };
-use testkit::month_close_scenario::{
+use aifina_testkit::month_close_scenario::{
     exercise_month_close_and_payroll, seed_month_close_tax_pack_sql,
 };
 
@@ -75,7 +75,7 @@ async fn verify_payroll_replay_role(
     ctx: &TenantCtx,
     confirmed: &Call,
 ) -> Result<(), String> {
-    use store_sqlite::{
+    use aifina_store_sqlite::{
         adapters::payroll::delivery::SqliteDeliveryClaims,
         standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
         three_slot_keystore::ThreeSlotKeystoreFile,
@@ -178,7 +178,7 @@ async fn month_close_pbu18_and_hr_lite_survive_encrypted_sqlite_restart() -> Res
     let efs_id = PrefixedUlid::parse(&scenario.first_efs1_id).map_err(|e| e.to_string())?;
     let proof = issue_efs1_step_up_proof(&keys, &ctx, &efs_id, "sfr-vault-001", now_s - 2, 300)
         .map_err(|e| e.detail)?;
-    let egress = Arc::new(testkit::payroll_egress::ReceiptJournal::default());
+    let egress = Arc::new(aifina_testkit::payroll_egress::ReceiptJournal::default());
     // Without egress bound, EFS-1 submit fails closed (503).
     assert!(
         dispatch_command(
@@ -197,7 +197,7 @@ async fn month_close_pbu18_and_hr_lite_survive_encrypted_sqlite_restart() -> Res
     );
     let confirmed = with_local_egress_port(
         egress.clone(),
-        testkit::payroll_egress::exercise(
+        aifina_testkit::payroll_egress::exercise(
             &scenario,
             serde_json::to_value(proof).map_err(|e| e.to_string())?,
             callbacks!(dispatch, core, org),

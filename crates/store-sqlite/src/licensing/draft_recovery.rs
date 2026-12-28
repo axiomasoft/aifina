@@ -42,7 +42,7 @@ async fn soft_eviction_drafts_survive_reopen_and_replay_once() -> Result<(), Err
             })?;
     assert_eq!(fk, "core_organization");
     let mut other = c.clone();
-    other.tenant_id = kernel::TenantId::generate();
+    other.tenant_id = aifina_core::TenantId::generate();
     assert_eq!(replay(&tx, &other, "edit", 901)?, None);
     assert_eq!(
         replay(&tx, &c, "edit", 901)?.as_deref(),

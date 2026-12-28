@@ -11,7 +11,7 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use migration::opening;
+use aifina_migration::opening;
 use std::sync::Arc;
 pub(crate) const SCREEN: &str = "/api/v1/ui/screens/migration.wizard";
 pub(crate) const CONFIRM: &str = "/api/v1/migration/confirm";
@@ -69,7 +69,7 @@ pub(crate) async fn diff(
 pub(crate) async fn screen() -> Response {
     match serde_json::from_str::<serde_json::Value>(opening::WIZARD) {
         Ok(value) => crate::wire::jcs_json_response(StatusCode::OK, &value, &[]),
-        Err(e) => crate::wire::jcs_problem_response(&kernel::ProblemDetails::from_code(
+        Err(e) => crate::wire::jcs_problem_response(&aifina_core::ProblemDetails::from_code(
             "aifina.studio.invalid_schema",
             e.to_string(),
         )),

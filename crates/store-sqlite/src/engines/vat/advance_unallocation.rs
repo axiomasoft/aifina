@@ -1,7 +1,7 @@
 //! Reverse a booked settlement allocation from its immutable leg and sealed VAT storno.
 
-use kernel::{JournalEntryId, PrefixedUlid, ProblemDetails, TaxId};
-use ledger::domain::settlement::{TaxPeriodLockState, VatSheetKind};
+use aifina_core::{JournalEntryId, PrefixedUlid, ProblemDetails, TaxId};
+use aifina_ledger::domain::settlement::{TaxPeriodLockState, VatSheetKind};
 
 use super::codec::{err_pd, map_db_error};
 use super::sql_repo::{Args, SqlRuVatRepo, VatSqlDriver};

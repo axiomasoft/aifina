@@ -2,10 +2,10 @@
 //! attestations are external. Ed25519 covers only the released normalized event.
 #![forbid(unsafe_code)]
 use aifina_pack_ru_transport_bank::{RuBankProfile as Bank, webhook_ingress::*};
-use axioma_banking::BankWebhookNotice;
+use erp_sdk_banking::BankWebhookNotice;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::{OrgId, PaymentId, canonicalize_jcs_bytes};
+use aifina_core::{OrgId, PaymentId, canonicalize_jcs_bytes};
 
 #[test]
 fn authenticated_profiles_rotate_independently_of_envelope_signing()
@@ -77,7 +77,7 @@ fn authenticated_profiles_rotate_independently_of_envelope_signing()
             },
         };
         let denied = |result: Result<BankWebhookNotice, _>| {
-            let e: kernel::ProblemDetails = result.expect_err("rejected native evidence");
+            let e: aifina_core::ProblemDetails = result.expect_err("rejected native evidence");
             assert_eq!(
                 (e.status, e.code.as_str()),
                 (401, "axioma.auth.unauthenticated")

@@ -6,11 +6,11 @@ mod sdk_adapter;
 #[cfg(any(test, feature = "legacy-ocr-prep"))]
 use super::hsv_stamp_filter::hsv_stamp_filter;
 use crate::ports::{OcrAuditPort, OcrDecoderPort, OcrFileCustodyPort};
-use authz::bank_memo::UntrustedData;
-use kernel::ProblemDetails;
-use ports::{OcrExtractionRequest, OcrExtractionResult, OcrPort};
+use aifina_authz::bank_memo::UntrustedData;
+use aifina_core::ProblemDetails;
+use aifina_ports::{OcrExtractionRequest, OcrExtractionResult, OcrPort};
 #[cfg(any(test, feature = "legacy-ocr-prep"))]
-use ports::{OcrSecurityFlag, SandboxQuota};
+use aifina_ports::{OcrSecurityFlag, SandboxQuota};
 #[cfg(any(test, feature = "legacy-ocr-prep"))]
 use std::collections::BTreeMap;
 
@@ -112,9 +112,9 @@ pub(crate) async fn stage_ocr_document_legacy(
 
 /// Freeze draft-only authority before reading the attested byte range from tenant custody.
 pub async fn read_clean_blob(
-    custody: &dyn ports::FileCustodyPort,
-    org: &kernel::OrgId,
-    blob: &ports::CustodyBlobRef,
+    custody: &dyn aifina_ports::FileCustodyPort,
+    org: &aifina_core::OrgId,
+    blob: &aifina_ports::CustodyBlobRef,
     size: u64,
 ) -> Result<UntrustedData<Vec<u8>>, ProblemDetails> {
     #[cfg(feature = "legacy-ocr-prep")]
@@ -129,9 +129,9 @@ pub async fn read_clean_blob(
 
 #[cfg(any(test, feature = "legacy-ocr-prep"))]
 pub(crate) async fn read_clean_blob_legacy(
-    custody: &dyn ports::FileCustodyPort,
-    org: &kernel::OrgId,
-    blob: &ports::CustodyBlobRef,
+    custody: &dyn aifina_ports::FileCustodyPort,
+    org: &aifina_core::OrgId,
+    blob: &aifina_ports::CustodyBlobRef,
     size: u64,
 ) -> Result<UntrustedData<Vec<u8>>, ProblemDetails> {
     SandboxQuota::check_document_size(size, 0)?;
@@ -239,8 +239,8 @@ pub(crate) async fn extract_clean_document_legacy(
 mod h11_tests {
     use super::*;
     use crate::ocr::pdf_hidden_span_sanitizer::{DecodedPage, PdfSpan, Rect};
-    use kernel::OrgId;
-    use ports::{
+    use aifina_core::OrgId;
+    use aifina_ports::{
         BoxFuture, CustodyBlobRef, CustodyHoldMode, CustodyHoldReceipt, CustodyIntegrityVerdict,
         CustodyPutReceipt, FileCustodyPort, OcrCellBox, OcrExtractedCell, OcrSecurityFlag,
         SandboxQuota,
@@ -464,7 +464,7 @@ mod h11_tests {
                     })
                     .collect();
                 let raw_text_hash_sha256 =
-                    kernel::jcs_sha256_hex(&texts).map_err(crate::invalid)?;
+                    aifina_core::jcs_sha256_hex(&texts).map_err(crate::invalid)?;
                 Ok(PreparedOcrExtraction {
                     cells,
                     security_flags: Default::default(),

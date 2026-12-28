@@ -14,11 +14,11 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use kernel::{PaymentId, ProblemDetails};
+use aifina_core::{PaymentId, ProblemDetails};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use treasury::{
+use aifina_treasury::{
     adapters::bank::{command_ability, query_ability},
     statement_import::{
         ACCEPT_COMMAND, ClientChannel, INTERACTIVE_IMPORT_VERSION, ImportContractPolicy,

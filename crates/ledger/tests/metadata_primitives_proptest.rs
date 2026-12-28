@@ -1,9 +1,9 @@
 //! Randomized conservation, checkpoint parity and bitemporal reproduce-at properties.
-use kernel::{
+use aifina_core::{
     BusinessDate,
     domain::temporal::{TemporalSlice, ValidInterval},
 };
-use ledger::domain::{
+use aifina_ledger::domain::{
     balance::{SLOT_COUNT, distribute},
     registers::{Checkpoint, balance_as_of},
 };

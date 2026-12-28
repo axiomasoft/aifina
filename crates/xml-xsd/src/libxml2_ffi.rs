@@ -1,6 +1,6 @@
 //! Thin (`<= 200 LOC`) hardened FFI wrapper over the configured `libxml2` build.
 
-use ports::XsdViolation;
+use aifina_ports::XsdViolation;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::{cell::RefCell, ptr, sync::Once};
 

@@ -1,6 +1,6 @@
 //! Preserve the original materialized rows, not just the delta backfill.
 use super::*;
-use store_pg as pg;
+use aifina_store_pg as pg;
 
 async fn catalog(pool: &PgPool) -> Check<Vec<String>> {
     let keys=sqlx::query_scalar::<_,String>("WITH t AS (SELECT oid,relname FROM pg_class

@@ -1,8 +1,8 @@
 //! Fast deterministic domain tests for multi-mode FX revaluation, UE clauses, and USN spreads.
 
-use kernel::{BusinessDate, CurrencyCode, Money, PrefixedUlid, RoundingMode, div_rounded};
-use ledger::domain::coa::{BookScope, FxRevalMode, LegSide};
-use ledger::domain::fx::{
+use aifina_core::{BusinessDate, CurrencyCode, Money, PrefixedUlid, RoundingMode, div_rounded};
+use aifina_ledger::domain::coa::{BookScope, FxRevalMode, LegSide};
+use aifina_ledger::domain::fx::{
     ContractFxRule, ContractUeCalculator, ConversionSide, ExchangeQuote, FxClauseMode,
     FxPolicySnapshot, FxRateResolver, MAX_GL_MINOR, MultimodeFxValuation, PositionNature,
     TaxSystemKind, UsnFxSpreadCalculator,

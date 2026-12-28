@@ -1,8 +1,8 @@
 //! Crash-safe `ControLLM` AI credit ledger (`HELD -> DISPATCHING -> SETTLED`) on SQLite 3.54,
 //! scoped per `(org_id, period_ym, operation_key_uuid)` with mandatory TX1 lease binding.
 
-use kernel::{PrefixedUlid, ProblemDetails, TenantCtx};
-use licensing::{
+use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_licensing::{
     CreditReserveRequest, CreditSettleRequest, extract_period_ym_from_epoch_secs, parse_period_ym,
 };
 use rusqlite::{Connection, OptionalExtension, params};

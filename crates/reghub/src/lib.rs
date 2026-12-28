@@ -1,7 +1,7 @@
-//! `RegHub` marketplace facade over [`axioma_marketplace`].
+//! `RegHub` marketplace facade over [`erp_sdk_marketplace`].
 #![forbid(unsafe_code)]
 
-pub use axioma_marketplace::{
+pub use erp_sdk_marketplace::{
     AfpkgManifest, AfpkgModerationPipeline, Apps2bCircuitBreaker, BreakerState,
     CHUNKED_DICT_SHARDS, ChunkedDictionaryIndex, FourBarrierKillSwitchCoordinator, InFlightGuard,
     KillSwitchReconcileError, MoRBillingError, MoROrderRequest, MoROrderSettlement,
@@ -14,18 +14,18 @@ pub use axioma_marketplace::{
     sign_standard_webhook, verify_standard_webhook,
 };
 
-pub use axioma_marketplace::domain::mor_billing::*;
-pub use axioma_marketplace::domain::types::*;
+pub use erp_sdk_marketplace::domain::mor_billing::*;
+pub use erp_sdk_marketplace::domain::types::*;
 
 #[cfg(feature = "tuf")]
-pub use axioma_marketplace::{
+pub use erp_sdk_marketplace::{
     MIN_ROOT_KEY_COUNT, MIN_ROOT_SIGNATURE_THRESHOLD, RegHubTufRepositoryAndVerifier,
     RevocationEntry, RevocationSignature, RevocationsDocument, SignedRevocations, TufVerifyError,
     VerifiedAfpkgRelease, validate_root_policy,
 };
 
 /// Canonical crate identifier.
-pub const CRATE_NAME: &str = "reghub";
+pub const CRATE_NAME: &str = "aifina-reghub";
 
 pub mod delivery;
 pub(crate) mod instance_compat;

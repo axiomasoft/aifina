@@ -1,8 +1,8 @@
-//! Dispatch only a committed 10110 claim via [`axioma_submission::deliver`].
+//! Dispatch only a committed 10110 claim via [`erp_sdk_submission::deliver`].
 
-pub use axioma_submission::{DeliveryClaim as Claim, DeliveryEndpoint, DeliveryStore};
-use kernel::{OrgId, PrefixedUlid, ProblemDetails};
-use ports::EgressPort;
+pub use erp_sdk_submission::{DeliveryClaim as Claim, DeliveryEndpoint, DeliveryStore};
+use aifina_core::{OrgId, PrefixedUlid, ProblemDetails};
+use aifina_ports::EgressPort;
 
 use super::conflict;
 use crate::bad_pack;
@@ -16,7 +16,7 @@ pub async fn deliver(
     egress: &dyn EgressPort,
 ) -> Result<(), ProblemDetails> {
     let bytes =
-        axioma_submission::deliver(store, org, key, "SFR_SEDO", endpoint, egress, None).await?;
+        erp_sdk_submission::deliver(store, org, key, "SFR_SEDO", endpoint, egress, None).await?;
     if bytes.is_empty() {
         return Ok(());
     }

@@ -1,13 +1,13 @@
 //! Native approval against operator-enrolled public credentials, scoped to actor and organization.
 use crate::api::CommandEnvelopeDto;
-use authz::TrustedMfaEvidence;
+use aifina_authz::TrustedMfaEvidence;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use kernel::{PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
-use ports::HumanActorProof;
+use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
+use aifina_ports::HumanActorProof;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use store_sqlite::adapters::ru_tks::approval::{ABILITY, Approval, forbidden};
+use aifina_store_sqlite::adapters::ru_tks::approval::{ABILITY, Approval, forbidden};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -131,7 +131,7 @@ pub(super) fn payment(
     ctx: &TenantCtx,
     env: &CommandEnvelopeDto,
     body: &Value,
-) -> Result<store_sqlite::engines::bank::proxyma::Approval, ProblemDetails> {
+) -> Result<aifina_store_sqlite::engines::bank::proxyma::Approval, ProblemDetails> {
     let deny = || {
         ProblemDetails::from_code(
             "aifina.auth.ai_execution_forbidden",
@@ -150,7 +150,7 @@ pub(super) fn payment(
         .as_str()
         .and_then(|s| s.parse().ok())
         .ok_or_else(deny)?;
-    let amount: kernel::Money =
+    let amount: aifina_core::Money =
         serde_json::from_value(body["amount"].clone()).map_err(|_| deny())?;
     let account = body["payeeAccount20"].as_str().ok_or_else(deny)?;
     evidence.payment_scope = Some((ctx.org_id.clone(), id));
@@ -162,7 +162,7 @@ pub(super) fn payment(
     let registry_dir = std::env::var_os("AIFINA_BANK_PREFLIGHT_DIR")
         .ok_or_else(deny)?
         .into();
-    Ok(store_sqlite::engines::bank::proxyma::Approval {
+    Ok(aifina_store_sqlite::engines::bank::proxyma::Approval {
         proof,
         evidence,
         registry_dir,
@@ -173,7 +173,7 @@ pub(super) fn payment(
 mod tests {
     use super::*;
     use crate::api::HumanActorProofDto;
-    use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantId};
+    use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantId};
     use ring::rand::SystemRandom;
     use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
 
@@ -326,7 +326,7 @@ mod tests {
         ));
 
         // 6. Outside Approval scope or after policy_epoch bump, command check denies before DB write.
-        assert_403(store_sqlite::adapters::ru_tks::approval::check(
+        assert_403(aifina_store_sqlite::adapters::ru_tks::approval::check(
             "ru.tks.submit",
             &c,
             &body,
@@ -334,12 +334,12 @@ mod tests {
         ));
         Approval::verify(&c, &body, proof, &ev, false, now)?
             .run(async {
-                store_sqlite::adapters::ru_tks::approval::check("ru.tks.submit", &c, &body, now)?;
+                aifina_store_sqlite::adapters::ru_tks::approval::check("ru.tks.submit", &c, &body, now)?;
                 let bumped = TenantCtx {
                     policy_epoch: c.policy_epoch + 1,
                     ..ctx()
                 };
-                assert_403(store_sqlite::adapters::ru_tks::approval::check(
+                assert_403(aifina_store_sqlite::adapters::ru_tks::approval::check(
                     "ru.tks.submit",
                     &bumped,
                     &body,

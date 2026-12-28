@@ -3,8 +3,8 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
-use tax::{adapters::dispatch::PackHost, domain::pack::Archive, ports::CountryTaxPackRunner};
-use tax_host::{CountryPackHost, TaxPackRunner, atcp_archive::read_pack};
+use aifina_tax::{adapters::dispatch::PackHost, domain::pack::Archive, ports::CountryTaxPackRunner};
+use aifina_tax_host::{CountryPackHost, TaxPackRunner, atcp_archive::read_pack};
 
 fn bad(e: impl ToString) -> ProblemDetails {
     invalid(e).with_status(422)
@@ -80,7 +80,7 @@ impl Calculator {
         } else {
             // TUF installations retain the verified successor state and the exact ZIP hash,
             // not the delegated publisher key. A root signing key cannot substitute for it.
-            use tax::application::trust::TrustState;
+            use aifina_tax::application::trust::TrustState;
             let anchor = publisher["trustedRootJcs"]
                 .as_str()
                 .ok_or_else(|| bad("missing publisher evidence"))?;

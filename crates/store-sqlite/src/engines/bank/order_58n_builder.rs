@@ -1,6 +1,6 @@
 //! Build and validate budget drafts before projecting them onto the bank port.
-use kernel::{BusinessDate, Money, PaymentId, ProblemDetails};
-use ports::ValidatedPaymentOrder58n;
+use aifina_core::{BusinessDate, Money, PaymentId, ProblemDetails};
+use aifina_ports::ValidatedPaymentOrder58n;
 use serde::{Deserialize, Serialize};
 
 use crate::engines::bank::{
@@ -103,9 +103,9 @@ mod tests {
         bic_key_515::{valid_inn, valid_uin},
         ru_preflight_checks::{Destination, RegistryEvidence},
     };
-    use kernel::{CurrencyCode, OrgId, PartyId, canonicalize_jcs_bytes};
+    use aifina_core::{CurrencyCode, OrgId, PartyId, canonicalize_jcs_bytes};
     use serde_json::json;
-    use treasury::payments::commands::preflight_draft;
+    use aifina_treasury::payments::commands::preflight_draft;
 
     #[test]
     fn payment_order_smoke_58n_builder_and_vzs() -> Result<(), Box<dyn std::error::Error>> {

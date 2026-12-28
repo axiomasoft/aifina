@@ -1,8 +1,8 @@
 //! Pinned document and reporting amounts for statutory postings and subsequent deductions.
 
-use kernel::{BusinessDate, DocumentId, Money, ProblemDetails, TaxId};
-use ledger::domain::settlement::TelescopicVatAllocator;
-use tax::{adapters::events::read_committed_quote, domain::quote::total};
+use aifina_core::{BusinessDate, DocumentId, Money, ProblemDetails, TaxId};
+use aifina_ledger::domain::settlement::TelescopicVatAllocator;
+use aifina_tax::{adapters::events::read_committed_quote, domain::quote::total};
 
 use super::{
     codec::{derive_committed_amounts, err_pd, map_db_error},
@@ -85,12 +85,12 @@ impl CommittedTaxSource {
     pub(super) fn verify_rounded_quote(
         &self,
         row: &SqlRow,
-        pin: &ledger::domain::periods::statutory_policy::PinnedTaxRate,
+        pin: &aifina_ledger::domain::periods::statutory_policy::PinnedTaxRate,
         reporting_gross: i64,
     ) -> Result<(), ProblemDetails> {
         use serde::de::IgnoredAny;
         use std::collections::BTreeMap;
-        use tax::domain::{
+        use aifina_tax::domain::{
             entry_kind::EntryKind,
             quote::{Quote, Rule, rule_hash},
         };

@@ -3,7 +3,7 @@
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let dir = std::env::var("AXIOMA_HOST_DIR")?;
-    let router = host_deployer::router(
+    let router = aifina_host_deployer::router(
         std::path::Path::new(&dir),
         &std::env::var("AXIOMA_HOST_CP_DSN")?,
     )

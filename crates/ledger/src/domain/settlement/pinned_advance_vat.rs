@@ -7,7 +7,7 @@
 //!   `open_vat` via [`TelescopicVatAllocator`], never re-multiplying by current tax rates.
 //! - Builds concrete GL delta plans and tracks cleared `advance_vat_invoice_id` references.
 
-use kernel::{BusinessDate, Money, ProblemDetails, RationalRate, RoundingMode};
+use aifina_core::{BusinessDate, Money, ProblemDetails, RationalRate, RoundingMode};
 
 use crate::domain::coa::AccountPolicyValidator;
 
@@ -86,7 +86,7 @@ impl PinnedAdvanceVatCoordinator {
         let num = advance.vat_rate_num.ok_or_else(missing)?;
         let den = advance.vat_rate_den.ok_or_else(missing)?;
         let rounding = advance.vat_rounding_mode.ok_or_else(missing)?;
-        let rate = kernel::RationalRate::new(num, den).map_err(|e| {
+        let rate = aifina_core::RationalRate::new(num, den).map_err(|e| {
             invalid_settlement("aifina.ledger.invalid_advance_vat_basis", e.to_string())
         })?;
         let original_base_vat =

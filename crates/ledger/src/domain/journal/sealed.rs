@@ -1,6 +1,6 @@
 //! Immutable posting and its database identities.
 use super::{PostingGroup, storno::Reversal};
-use kernel::{JournalEntryId, PrefixedUlid};
+use aifina_core::{JournalEntryId, PrefixedUlid};
 use serde::{Deserialize, Serialize};
 
 /// Persisted journal entry classification (`fin_journal_entry.entry_kind`).

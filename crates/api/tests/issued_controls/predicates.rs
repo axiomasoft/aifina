@@ -1,6 +1,6 @@
 use super::*;
-use ledger::domain::month_close::precheck::PrecheckSeverity;
-use ledger::domain::month_close::precheck::PrecheckSeverity::{Blocking, Warning};
+use aifina_ledger::domain::month_close::precheck::PrecheckSeverity;
+use aifina_ledger::domain::month_close::precheck::PrecheckSeverity::{Blocking, Warning};
 
 const PERIOD: &str = "2026-03";
 const TAX: &str = "settlement";

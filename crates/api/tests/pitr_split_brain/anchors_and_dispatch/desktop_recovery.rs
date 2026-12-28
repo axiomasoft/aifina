@@ -90,7 +90,7 @@ pub(super) async fn verify_clone_recovery(
         reconciled_effect_seq: String,
         recovery_nonce: &'a str,
     }
-    let rsig_bytes = kernel::canonicalize_jcs_bytes(&RecSig {
+    let rsig_bytes = aifina_core::canonicalize_jcs_bytes(&RecSig {
         org_id: org.as_str(),
         origin_lineage_id: lin1,
         proposed_active_lineage_id: &lin2,

@@ -51,7 +51,7 @@ impl ServerHandler for Dev {
             Ok(()) => tools::invoke(&req.name, &args).await,
             Err(e) => Err(invalid(e)),
         };
-        let content = |raw: std::result::Result<String, kernel::JcsError>| {
+        let content = |raw: std::result::Result<String, aifina_core::JcsError>| {
             raw.map(|s| vec![ContentBlock::text(s)])
                 .map_err(|e| ErrorData::internal_error(e.to_string(), None))
         };

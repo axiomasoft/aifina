@@ -1,9 +1,9 @@
 use super::*;
-use client_bridge::api::*;
+use aifina_client_bridge::api::*;
 use encrypted_connection::with_encrypted_conn;
 use local_host::envelope;
 use rusqlite::Connection;
-use store_pg::migration::table_io_sqlite::fetch_sqlite_row_by_pk;
+use aifina_store_pg::migration::table_io_sqlite::fetch_sqlite_row_by_pk;
 
 fn doc(n: u64) -> DocumentId {
     DocumentId::from_parts(5, 0, n)

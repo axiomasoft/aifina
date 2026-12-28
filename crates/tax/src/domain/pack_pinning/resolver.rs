@@ -1,6 +1,6 @@
 //! Deterministic resolution algorithm for [`PackPinResolver`].
 
-use kernel::BusinessDate;
+use aifina_core::BusinessDate;
 
 use super::{
     ImmutablePackAuditStamp, PackPinRecord, PeriodPinStatus, PinResolutionError,

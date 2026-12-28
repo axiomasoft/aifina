@@ -16,7 +16,7 @@ pub(super) struct ExternalWormHistoryConfig {
 }
 
 /// Write-ahead external WORM destruction history sink invoked strictly BEFORE Phase 4 DB commit
-/// inside [`org::pii_vault::PiiDestructionOrchestrator`] (`Blocker 6`).
+/// inside [`aifina_org::pii_vault::PiiDestructionOrchestrator`] (`Blocker 6`).
 pub(super) struct FileWormDestructionHistorySink {
     pub(super) config: Arc<Mutex<Option<ExternalWormHistoryConfig>>>,
 }
@@ -177,7 +177,7 @@ fn initialize_signing_key(path: &Path) -> Result<(), PiiVaultError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use org::pii_vault::{
+    use aifina_org::pii_vault::{
         CANONICAL_DESTRUCTION_METHOD, DestructionReasonCode, DestructionSlot, ISPDN_IDENTIFIER,
     };
 

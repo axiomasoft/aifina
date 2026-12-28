@@ -1,8 +1,8 @@
 //! Keyset pagination contract of the settlement lists, shared by the PostgreSQL and SQLite hosts:
 //! walking `pageSize` pages by cursor returns exactly the unpaged list, in the same order.
 
-use ledger::adapters::settlement_queries::{CreatedCursor, OpenItemCursor};
-use ledger::domain::settlement::{OpenItem, SettlementBatchWithLegs};
+use aifina_ledger::adapters::settlement_queries::{CreatedCursor, OpenItemCursor};
+use aifina_ledger::domain::settlement::{OpenItem, SettlementBatchWithLegs};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 

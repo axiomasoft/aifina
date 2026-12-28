@@ -1,8 +1,8 @@
 use super::*;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
-use kernel::{ActorId, OrgId, PrefixedUlid, canonicalize_jcs_bytes};
-use ports::{DetachedCadesBesSignature, EdoEnvelopeRef, OneTimeSignChallenge};
+use aifina_core::{ActorId, OrgId, PrefixedUlid, canonicalize_jcs_bytes};
+use aifina_ports::{DetachedCadesBesSignature, EdoEnvelopeRef, OneTimeSignChallenge};
 
 /// Server-resolved identity and document selected for an interactive signature.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -126,7 +126,7 @@ pub fn submit_signature(
     }
     verify_mfa(s.proof)?;
     if s.session_org != &s.target.org || s.session_inn != s.target.principal_inn {
-        return Err(kernel::problem_from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.auth.tax_hygiene_cross_inn_ban",
             "Signing session belongs to another legal entity",
         ));

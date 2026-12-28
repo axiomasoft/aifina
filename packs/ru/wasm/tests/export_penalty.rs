@@ -1,6 +1,6 @@
 //! Independent segment rounding and coverage oracles.
 use aifina_pack_ru_wasm::dispatch_procedure;
-use kernel::{canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_core::{canonicalize_jcs_string, jcs_sha256_hex};
 use serde_json::{Value, json};
 
 const CODE: &str = "ru.vat.export_penalty";

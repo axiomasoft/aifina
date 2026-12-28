@@ -1,12 +1,12 @@
 //! Encrypted standalone upgrade, single-writer races and native restart.
-use client_bridge::api::*;
-use kernel::{
+use aifina_client_bridge::api::*;
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,
 };
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::tax,
     rusqlite::{self, Connection, ffi},
     standalone_db_opener::{
@@ -14,7 +14,7 @@ use store_sqlite::{
     },
     three_slot_keystore::ThreeSlotKeystoreFile,
 };
-use testkit::tks_history::*;
+use aifina_testkit::tks_history::*;
 use tokio::{sync::Barrier, time::timeout};
 #[path = "support/encrypted_connection.rs"]
 mod encrypted_connection;

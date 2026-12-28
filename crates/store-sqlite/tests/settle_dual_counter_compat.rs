@@ -1,15 +1,15 @@
 //! Real file-backed SQLite tests verifying B42B-01:
 //! `treasury.payment_request.settle` works both WITHOUT forward migration `0018`
 //! (compatible mode) and WITH `0018` (atomic dual-counter update + idempotent replay).
-use kernel::{
+use aifina_core::{
     AccountId, ActorId, CommandReceiptId, OrgId, PartyId, PaymentId, PrefixedUlid, SessionId,
     TenantCtx,
 };
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
-use schema_gen::{DualDbDdlCompiler, baseline_table_specs, budget_version_tables};
+use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs, budget_version_tables};
 use serde_json::{Value, json};
 use std::path::Path;
-use store_sqlite::{adapters::tax, engines::bank::treasury_requests::SETTLE};
+use aifina_store_sqlite::{adapters::tax, engines::bank::treasury_requests::SETTLE};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -156,7 +156,7 @@ fn seed_db(
          ) VALUES(?1,?2,?3,?4,'COMMERCIAL','1',?5,18000000,'RUB','EXPORTED_FOR_HUMAN_SIGN_IN_BANK','ext-rent-r','https://bank.example/sign/ext-rent-r','Rent December 2026',?6,'044525225',NULL,NULL,NULL,NULL,NULL,NULL,?7)",
         params![org.as_str(), req_id.as_str(), acc_id.as_str(), payee_id.as_str(), DAY, PAYEE_ACC20, form],
     )?;
-    let fp = kernel::jcs_sha256_hex(&("ext-rent-r", 7_000_000_i64, "Rent December 2026"))?;
+    let fp = aifina_core::jcs_sha256_hex(&("ext-rent-r", 7_000_000_i64, "Rent December 2026"))?;
     tx.execute(
         "INSERT INTO bnk_statement_tx(
             org_id,id,account_id,import_id,booking_date,amount_minor,currency_code,is_credit,
@@ -185,15 +185,15 @@ fn run_settle(
     req_id: &PaymentId,
     tx_id: &PrefixedUlid,
     idem: &str,
-) -> Result<String, kernel::ProblemDetails> {
+) -> Result<String, aifina_core::ProblemDetails> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| kernel::ProblemDetails::from_code("db.err", e.to_string()))?;
+        .map_err(|e| aifina_core::ProblemDetails::from_code("db.err", e.to_string()))?;
     let payload = json!({"operation": "settle", "id": req_id, "statementId": tx_id});
     let res = tax::command(&tx, ctx, SETTLE, &payload, idem, 1_766_300_000);
     if res.is_ok() {
         tx.commit()
-            .map_err(|e| kernel::ProblemDetails::from_code("db.err", e.to_string()))?;
+            .map_err(|e| aifina_core::ProblemDetails::from_code("db.err", e.to_string()))?;
     }
     res
 }

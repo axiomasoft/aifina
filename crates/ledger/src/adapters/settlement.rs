@@ -1,6 +1,6 @@
 //! Typed CQRS command adapter for settlement operations (`#![forbid(unsafe_code)]`, 0 `serde_json::Value`).
 
-use kernel::{ProblemDetails, canonicalize_jcs_string, scan_json_strict};
+use aifina_core::{ProblemDetails, canonicalize_jcs_string, scan_json_strict};
 
 use crate::adapters::fx;
 use crate::application::settlement_allocation_engine::SettlementAllocationEngine;

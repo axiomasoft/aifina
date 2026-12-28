@@ -4,7 +4,7 @@ use rusqlite::{
     Connection, OptionalExtension,
     hooks::{AuthAction, AuthContext, Authorization},
 };
-use schema_gen::{DualDbDdlCompiler, universal_journal_tables};
+use aifina_schema_gen::{DualDbDdlCompiler, universal_journal_tables};
 pub(super) fn backend(e: impl ToString) -> SqliteOpenError {
     SqliteOpenError::Backend(e.to_string())
 }
@@ -83,7 +83,7 @@ pub fn apply_journal_migration(conn: &Connection) -> Result<(), SqliteOpenError>
         drop(objects);
         conn.execute_batch("CREATE TABLE period_upgrade_filing AS SELECT * FROM fin_tax_period_lock; DROP TABLE fin_tax_period_lock;").map_err(backend)?;
     }
-    for spec in schema_gen::baseline_table_specs()
+    for spec in aifina_schema_gen::baseline_table_specs()
         .into_iter()
         .filter(|s| s.name.starts_with("rpt_rollup_"))
     {
@@ -103,7 +103,7 @@ pub fn apply_journal_migration(conn: &Connection) -> Result<(), SqliteOpenError>
         .into_iter()
         .filter(|s| !s.name.starts_with("rpt_rollup_"))
         .chain(
-            schema_gen::baseline_table_specs()
+            aifina_schema_gen::baseline_table_specs()
                 .into_iter()
                 .filter(|s| s.name.starts_with("rpt_")),
         )
@@ -125,7 +125,7 @@ pub fn apply_journal_migration(conn: &Connection) -> Result<(), SqliteOpenError>
         "../../../sql/universal_journal/queries/backfill_deltas.sql"
     ))
     .map_err(backend)?;
-    for table in schema_gen::period_tables::new_tables() {
+    for table in aifina_schema_gen::period_tables::new_tables() {
         conn.execute_batch(&DualDbDdlCompiler::compile_sqlite_strict(&table).map_err(backend)?)
             .map_err(backend)?;
     }

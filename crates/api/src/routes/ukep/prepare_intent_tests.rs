@@ -3,12 +3,12 @@
 use super::*;
 use crate::routes::ukep::device::Devices;
 use std::time::Instant;
-use store_sqlite::{engines::ukep::Runtime, local_vault_cas_adapter::LocalVaultCasAdapter};
+use aifina_store_sqlite::{engines::ukep::Runtime, local_vault_cas_adapter::LocalVaultCasAdapter};
 
 #[tokio::test]
 async fn prepare_intent_binds_revision_amount_and_supports_clean_browser_and_recovery_z151_z152()
 -> Result<(), Error> {
-    use testkit::signature_claims_scenario::{DIGEST, ORIGINAL, Services, VAULT};
+    use aifina_testkit::signature_claims_scenario::{DIGEST, ORIGINAL, Services, VAULT};
 
     const ORIGIN: &str = "https://sign.test";
     const DENY: &str = "aifina.authz.access_denied";
@@ -60,7 +60,7 @@ async fn prepare_intent_binds_revision_amount_and_supports_clean_browser_and_rec
     });
     f.state.authz.register_verified_mfa(
         "signer",
-        authz::TrustedMfaEvidence {
+        aifina_authz::TrustedMfaEvidence {
             actor_user_id: session.actor_id.clone(),
             session_id: session.session_id.clone(),
             factor_kind: "webauthn_passkey".into(),
@@ -87,7 +87,7 @@ async fn prepare_intent_binds_revision_amount_and_supports_clean_browser_and_rec
         )
         .await?
         .blob_ref;
-    let id = kernel::DocumentId::generate();
+    let id = aifina_core::DocumentId::generate();
     {
         let tx = f.host.begin_immediate_write().await?;
         tx.conn()?.execute(
@@ -100,7 +100,7 @@ async fn prepare_intent_binds_revision_amount_and_supports_clean_browser_and_rec
         )?;
         tx.conn()?.execute(
             "INSERT INTO doc_edo_artifact(org_id,id,edo_state,custody_refs_jcs) VALUES(?1,?2,'IN_RECEIVED_RAW',?3)",
-            (f.org.as_str(), id.as_str(), kernel::canonicalize_jcs_string(&[blob])?),
+            (f.org.as_str(), id.as_str(), aifina_core::canonicalize_jcs_string(&[blob])?),
         )?;
         tx.commit()?;
     }

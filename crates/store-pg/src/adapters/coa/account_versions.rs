@@ -1,12 +1,12 @@
 //! PostgreSQL 19 [`TemporalRepository<AccountId, AccountVersion>`] implementation (reusing P3.1 port).
 
-use kernel::{
+use aifina_core::{
     AccountId, PrefixedUlid, ProblemDetails, TenantCtx,
     domain::temporal::{TemporalSlice, ValidInterval},
 };
-use ledger::domain::coa::AccountVersion;
-use ledger::ports::coa::CoaRepository;
-use ports::ports::temporal::TemporalRepository;
+use aifina_ledger::domain::coa::AccountVersion;
+use aifina_ledger::ports::coa::CoaRepository;
+use aifina_ports::ports::temporal::TemporalRepository;
 
 use super::profiles::decode_account_version_row;
 use super::{PgCoaRepository, db_err, invalid};

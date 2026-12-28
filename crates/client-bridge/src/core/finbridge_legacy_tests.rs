@@ -1,9 +1,9 @@
 use super::*;
-pub(super) use store_sqlite::adapters::finbridge::QuarantineIdentity;
-use store_sqlite::adapters::finbridge::{self, Delivery, Quarantine, StreamBinding};
+pub(super) use aifina_store_sqlite::adapters::finbridge::QuarantineIdentity;
+use aifina_store_sqlite::adapters::finbridge::{self, Delivery, Quarantine, StreamBinding};
 
 pub(in crate::core::finbridge_smoke) async fn restore_opening(
-    tx: &store_sqlite::standalone_db_opener::LocalImmediateTx,
+    tx: &aifina_store_sqlite::standalone_db_opener::LocalImmediateTx,
     ctx: &TenantCtx,
     svc: &Service,
     f: &Value,

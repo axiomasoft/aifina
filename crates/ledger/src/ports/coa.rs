@@ -2,8 +2,8 @@
 //!
 //! Zero SQL, zero drivers, zero runtime types; re-exports P3.1 [`TemporalRepository`].
 
-use kernel::{AccountId, PrefixedUlid, ProblemDetails, TenantCtx, domain::temporal::TemporalSlice};
-pub use ports::ports::temporal::TemporalRepository;
+use aifina_core::{AccountId, PrefixedUlid, ProblemDetails, TenantCtx, domain::temporal::TemporalSlice};
+pub use aifina_ports::ports::temporal::TemporalRepository;
 
 use crate::domain::coa::{AccountVersion, BookScope, CoaProfileRecord, NewAccountIdentity};
 use crate::domain::dimensions::HotSlotCode;

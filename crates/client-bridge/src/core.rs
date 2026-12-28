@@ -8,7 +8,7 @@
 //!   (`OsVault` | `MasterPassword` | `RecoveryMnemonic`), verifies external Ed25519 `seal.jcs`
 //!   STRICTLY via a read-only SQLite inspection BEFORE any write connection or transaction, and
 //!   transitions stale/cloned databases into `CLONED_INSTANCE_READ_ONLY` (HTTP `423` on all writes).
-//! - 100% of offline writes route through [`SqliteLocalCommandBus`] implementing `ports::CommandBus`
+//! - 100% of offline writes route through [`SqliteLocalCommandBus`] implementing `aifina_ports::CommandBus`
 //!   with persistent SQLite idempotency replay across restarts and HTTP `409` on payload conflict.
 
 #![forbid(unsafe_code)]
@@ -72,20 +72,20 @@ mod treasury_smoke;
 
 use crate::api::ProblemDetailsDto;
 use ed25519_dalek::SigningKey;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
 };
-use ports::CommandBus;
+use aifina_ports::CommandBus;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
-use store_sqlite::local_authority_anchor::LocalAuthorityAnchor;
-use store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter;
-use store_sqlite::os_secret_store::{
+use aifina_store_sqlite::local_authority_anchor::LocalAuthorityAnchor;
+use aifina_store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter;
+use aifina_store_sqlite::os_secret_store::{
     InMemoryOsSecretStore, NativeOsSecretStore, OsSecretStorePort,
 };
-use store_sqlite::standalone_db_opener::SqliteLifecycleHost;
+use aifina_store_sqlite::standalone_db_opener::SqliteLifecycleHost;
 use zeroize::Zeroizing;
 
 /// Minimum byte length required for user-supplied master passwords on keystore initialization.
@@ -141,7 +141,7 @@ fn validate_master_password(password: &[u8]) -> Result<(), ProblemDetailsDto> {
 
 pub(crate) fn problem_from_core(mut p: ProblemDetails) -> ProblemDetailsDto {
     if p.status == 500 {
-        api::wire::redact_internal_detail(&mut p);
+        aifina_api::wire::redact_internal_detail(&mut p);
     }
     ProblemDetailsDto {
         r#type: p.problem_type,
@@ -173,22 +173,22 @@ pub(crate) fn problem_from_core(mut p: ProblemDetails) -> ProblemDetailsDto {
 ///   `idempotency_replayed: true`, or HTTP `409` on payload/command conflict).
 /// - Atomic monotonic `effect_seq` advancement in SQLite + Ed25519 re-signing of external `seal.jcs`.
 pub(crate) struct SqliteLocalCommandBus {
-    migration_keyring: Arc<store_sqlite::three_slot_keystore::FileExternalRetentionKeyring>,
+    migration_keyring: Arc<aifina_store_sqlite::three_slot_keystore::FileExternalRetentionKeyring>,
     cas: Arc<LocalVaultCasAdapter>,
     host: Arc<SqliteLifecycleHost>,
     authority: Arc<RwLock<LocalAuthorityAnchor>>,
     authority_signing_key: Option<SigningKey>,
-    entitlement_store: Option<Arc<store_sqlite::licensing::SqliteEntitlementStore>>,
+    entitlement_store: Option<Arc<aifina_store_sqlite::licensing::SqliteEntitlementStore>>,
 }
 
 impl SqliteLocalCommandBus {
     pub(crate) fn new(
-        migration_keyring: store_sqlite::three_slot_keystore::FileExternalRetentionKeyring,
+        migration_keyring: aifina_store_sqlite::three_slot_keystore::FileExternalRetentionKeyring,
         cas: Arc<LocalVaultCasAdapter>,
         host: Arc<SqliteLifecycleHost>,
         authority: Arc<RwLock<LocalAuthorityAnchor>>,
         authority_signing_key: Option<SigningKey>,
-        entitlement_store: Option<Arc<store_sqlite::licensing::SqliteEntitlementStore>>,
+        entitlement_store: Option<Arc<aifina_store_sqlite::licensing::SqliteEntitlementStore>>,
     ) -> Self {
         Self {
             migration_keyring: Arc::new(migration_keyring),
@@ -219,7 +219,7 @@ pub(crate) struct LocalCoreEngine {
     host: Arc<SqliteLifecycleHost>,
     authority: Arc<RwLock<LocalAuthorityAnchor>>,
     command_bus: Arc<dyn CommandBus>,
-    session_keys: Arc<dyn ports::ExternalRetentionKeyringPort>,
+    session_keys: Arc<dyn aifina_ports::ExternalRetentionKeyringPort>,
     cas: Arc<LocalVaultCasAdapter>,
     palette_db_guard: palette_search::LocalDbSearchGuard,
     basis_authority: Arc<RwLock<persona::LocalBasisAuthority>>,
@@ -293,7 +293,7 @@ impl LocalCoreEngine {
             let conn = tx.conn().map_err(|e| e.to_string())?;
             conn.execute(
                 "UPDATE lic_clock_anchor SET hwm_epoch_secs = ?1",
-                store_sqlite::rusqlite::params![hwm_secs],
+                aifina_store_sqlite::rusqlite::params![hwm_secs],
             )
             .map_err(|e| e.to_string())?;
         }
@@ -307,13 +307,13 @@ fn write_problem(error: impl std::fmt::Display) -> ProblemDetails {
 }
 
 fn apply_local_schema(
-    conn: &store_sqlite::rusqlite::Connection,
-) -> Result<(), store_sqlite::standalone_db_opener::SqliteOpenError> {
-    use store_sqlite::{adapters, licensing, standalone_db_opener::SqliteOpenError};
+    conn: &aifina_store_sqlite::rusqlite::Connection,
+) -> Result<(), aifina_store_sqlite::standalone_db_opener::SqliteOpenError> {
+    use aifina_store_sqlite::{adapters, licensing, standalone_db_opener::SqliteOpenError};
     adapters::apply_data_plane_migrations(conn)?;
-    conn.execute_batch(&schema_gen::onboarding_tables::ddl(false))
+    conn.execute_batch(&aifina_schema_gen::onboarding_tables::ddl(false))
         .map_err(|e| SqliteOpenError::Backend(e.to_string()))?;
-    conn.execute_batch(store_sqlite::pii_vault_sqlite::SQLITE_PII_AUDIT_DDL)
+    conn.execute_batch(aifina_store_sqlite::pii_vault_sqlite::SQLITE_PII_AUDIT_DDL)
         .map_err(|e| SqliteOpenError::Backend(e.to_string()))?;
     licensing::apply_sqlite_licensing_migrations(conn)
         .map_err(|p| SqliteOpenError::Backend(p.detail))
@@ -325,11 +325,11 @@ mod law_watch;
 impl LocalCoreEngine {
     async fn deliver_edo(
         &self,
-        ctx: &kernel::TenantCtx,
+        ctx: &aifina_core::TenantCtx,
         key: &str,
-    ) -> Result<(), kernel::ProblemDetails> {
-        use kernel::ProblemDetails;
-        use store_sqlite::edo_repo::SqliteEdoStore;
+    ) -> Result<(), aifina_core::ProblemDetails> {
+        use aifina_core::ProblemDetails;
+        use aifina_store_sqlite::edo_repo::SqliteEdoStore;
         let relay = crate::EDO_CONNECTOR.try_with(Arc::clone).map_err(|_| {
             ProblemDetails::from_code("aifina.edo.unavailable", "native EDO unavailable")
                 .with_status(503)
@@ -347,10 +347,10 @@ mod ukep_smoke;
 impl LocalCoreEngine {
     pub(crate) async fn grid_window(
         &self,
-        session: &studio::adapters::WindowSession,
-        request: studio::adapters::grid_window::WindowRequest,
-    ) -> Result<studio::domain::grid_window::GridWindowDto, ProblemDetailsDto> {
-        let ctx = self.local_tenant_context(kernel::CommandReceiptId::generate())?;
+        session: &aifina_studio::adapters::WindowSession,
+        request: aifina_studio::adapters::grid_window::WindowRequest,
+    ) -> Result<aifina_studio::domain::grid_window::GridWindowDto, ProblemDetailsDto> {
+        let ctx = self.local_tenant_context(aifina_core::CommandReceiptId::generate())?;
         session
             .fetch(
                 &crate::adapters::NativeSemanticQuery(self.host.clone()),
@@ -405,7 +405,7 @@ impl crate::api::AifinaLocalCore {
             && expected != ctx.org_id.as_str()
         {
             return Err(problem_from_core(
-                kernel::ProblemDetails::from_code(
+                aifina_core::ProblemDetails::from_code(
                     "aifina.authz.tenant_mismatch",
                     "opened local database does not match expected organization",
                 )
@@ -414,7 +414,7 @@ impl crate::api::AifinaLocalCore {
         }
         let filters: serde_json::Value = serde_json::from_str(filters_jcs).map_err(|e| {
             problem_from_core(
-                kernel::ProblemDetails::from_code(
+                aifina_core::ProblemDetails::from_code(
                     "aifina.validation.invalid_payload",
                     e.to_string(),
                 )
@@ -422,10 +422,10 @@ impl crate::api::AifinaLocalCore {
             )
         })?;
         let reads = crate::adapters::NativeSemanticQuery(self.engine.host.clone());
-        let page = ports::SemanticQuery::execute(
+        let page = aifina_ports::SemanticQuery::execute(
             &reads,
             &ctx,
-            ports::QueryRequest {
+            aifina_ports::QueryRequest {
                 view_key: "ru.tks.history".into(),
                 filters,
                 limit: 100,
@@ -482,8 +482,8 @@ impl crate::api::AifinaLocalCore {
                 serde_json::json!(last_confirmed_at_ms),
             );
         }
-        kernel::canonicalize_jcs_string(&data).map_err(|e| {
-            problem_from_core(kernel::ProblemDetails::from_code(
+        aifina_core::canonicalize_jcs_string(&data).map_err(|e| {
+            problem_from_core(aifina_core::ProblemDetails::from_code(
                 "aifina.tax.invalid_input",
                 e.to_string(),
             ))
@@ -493,9 +493,9 @@ impl crate::api::AifinaLocalCore {
     /// Rust host only. Inbound polling only — never sends queued outbound declarations.
     pub async fn poll_tks(
         &self,
-        operators: &store_sqlite::engines::tks::delivery::Operators,
-        egress: &dyn ports::EgressPort,
-    ) -> Result<ports::TksDocflowDelta, ProblemDetailsDto> {
+        operators: &aifina_store_sqlite::engines::tks::delivery::Operators,
+        egress: &dyn aifina_ports::EgressPort,
+    ) -> Result<aifina_ports::TksDocflowDelta, ProblemDetailsDto> {
         let ctx = self
             .engine
             .local_tenant_context(CommandReceiptId::generate())?;
@@ -511,15 +511,15 @@ impl crate::api::AifinaLocalCore {
     /// outbound calls so callers can guide the user to operator settings without losing the queue.
     pub async fn resume_tks_outbox(
         &self,
-        operators: Option<&store_sqlite::engines::tks::delivery::Operators>,
-        egress: &dyn ports::EgressPort,
-        custody: &dyn ports::FileCustodyPort,
+        operators: Option<&aifina_store_sqlite::engines::tks::delivery::Operators>,
+        egress: &dyn aifina_ports::EgressPort,
+        custody: &dyn aifina_ports::FileCustodyPort,
         page_size: u32,
         now_ms: i64,
     ) -> Result<TksLocalResumeReport, ProblemDetailsDto> {
         let Some(operators) = operators else {
             return Err(problem_from_core(
-                kernel::ProblemDetails::from_code(
+                aifina_core::ProblemDetails::from_code(
                     "aifina.tks.operator_unconfigured",
                     "operator gateway is not configured; open Settings -> TKS Operator to enable outbound delivery",
                 )
@@ -530,7 +530,7 @@ impl crate::api::AifinaLocalCore {
             .engine
             .local_tenant_context(CommandReceiptId::generate())?;
         let reads = crate::adapters::NativeSemanticQuery(self.engine.host.clone());
-        let store = store_sqlite::adapters::ru_tks::SqliteDeliveryStore(
+        let store = aifina_store_sqlite::adapters::ru_tks::SqliteDeliveryStore(
             self.engine.host.as_ref(),
             self.engine.authority.as_ref(),
         );
@@ -550,7 +550,7 @@ impl crate::api::AifinaLocalCore {
         }
         #[derive(serde::Deserialize)]
         struct Row {
-            id: kernel::TaxId,
+            id: aifina_core::TaxId,
             state: String,
         }
 
@@ -559,10 +559,10 @@ impl crate::api::AifinaLocalCore {
             if let Some(cur) = &after_id {
                 filters["afterId"] = serde_json::Value::String(cur.clone());
             }
-            let res = ports::SemanticQuery::execute(
+            let res = aifina_ports::SemanticQuery::execute(
                 &reads,
                 &ctx,
-                ports::QueryRequest {
+                aifina_ports::QueryRequest {
                     view_key: "ru.tks.outbox.page".into(),
                     filters,
                     limit: page_size,
@@ -572,7 +572,7 @@ impl crate::api::AifinaLocalCore {
             .await
             .map_err(problem_from_core)?;
             let page: Page = serde_json::from_value(res.data).map_err(|_| {
-                problem_from_core(kernel::ProblemDetails::from_code(
+                problem_from_core(aifina_core::ProblemDetails::from_code(
                     "aifina.tks.store",
                     "invalid outbox page projection",
                 ))
@@ -586,7 +586,7 @@ impl crate::api::AifinaLocalCore {
                 items_inspected += 1;
                 if matches!(row.state.as_str(), "QUEUED" | "SENT") {
                     attempted_count += 1;
-                    if store_sqlite::engines::tks::delivery::deliver(
+                    if aifina_store_sqlite::engines::tks::delivery::deliver(
                         &store, &ctx, &row.id, operators, egress, custody, now_ms,
                     )
                     .await
@@ -608,13 +608,13 @@ impl crate::api::AifinaLocalCore {
                 });
             }
             let Some(next) = page.next_cursor else {
-                return Err(problem_from_core(kernel::ProblemDetails::from_code(
+                return Err(problem_from_core(aifina_core::ProblemDetails::from_code(
                     "aifina.tks.incomplete_page",
                     "outbox reported hasMore without nextCursor",
                 )));
             };
             if after_id.as_deref() == Some(next.as_str()) || next.trim().is_empty() {
-                return Err(problem_from_core(kernel::ProblemDetails::from_code(
+                return Err(problem_from_core(aifina_core::ProblemDetails::from_code(
                     "aifina.tks.cursor_stalled",
                     "outbox pagination cursor did not advance",
                 )));
@@ -628,8 +628,8 @@ impl crate::api::AifinaLocalCore {
 impl crate::api::AifinaLocalCore {
     /// Resume a pending mailbox command with the actual native writer and verified seal.
     #[doc(hidden)]
-    pub fn edo_store(&self) -> store_sqlite::edo_repo::SqliteEdoStore {
-        store_sqlite::edo_repo::SqliteEdoStore(
+    pub fn edo_store(&self) -> aifina_store_sqlite::edo_repo::SqliteEdoStore {
+        aifina_store_sqlite::edo_repo::SqliteEdoStore(
             self.engine.host.clone(),
             self.engine.authority.clone(),
         )
@@ -641,7 +641,7 @@ impl crate::api::AifinaLocalCore {
     ) -> (
         &SqliteLifecycleHost,
         &dyn CommandBus,
-        impl ports::SemanticQuery + use<>,
+        impl aifina_ports::SemanticQuery + use<>,
         Result<TenantCtx, ProblemDetailsDto>,
     ) {
         let engine = &self.engine;

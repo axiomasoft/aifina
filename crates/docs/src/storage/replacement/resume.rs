@@ -5,9 +5,9 @@ use super::{
     recover_f16_storno_group, verify_compensation_reconciled,
 };
 use crate::{invalid, storage::compensation::find_compensation_for_original};
-use kernel::{ProblemDetails, TenantCtx};
-use ports::QueryPage;
-use tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::QueryPage;
+use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
 
 /// K18/K19 Step 1: Recover original + storno groups, F17c stock compensation, and any already-committed
 /// replacement by F16 storno idempotency key (or F17a replacement key).

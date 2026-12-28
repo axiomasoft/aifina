@@ -9,50 +9,50 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
 use std::time::Instant;
 
-use authz::PiiScrubber;
-use authz::bank_memo::{FrozenPlanBounds, SpotlightingEncoder, TaintSource, UntrustedData};
+use aifina_authz::PiiScrubber;
+use aifina_authz::bank_memo::{FrozenPlanBounds, SpotlightingEncoder, TaintSource, UntrustedData};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use bridges::finbridge::{
+use aifina_bridges::finbridge::{
     AccountingScope, AppliedReceipt, FactValidator, FinBridgeProducerProfile, OriginalEffect,
     Period, PostingDimensions, PostingReadPort, PostingState, ProjectionDecision, ProjectionError,
     QuarantineReason, SettledAdvance, TrustedSource, ValidatedFact, VatRule, project_envelope,
 };
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DateRange, DocumentId, Money, OrgId, PartyId, PrefixedUlid,
     ProblemDetails, QtyMicro, RationalRate, RoundingMode, SessionId, TenantId, UnitOfWork,
     canonicalize_jcs_bytes, jcs_sha256_hex,
 };
-use ledger::domain::coa::{AccountClass, LegSide};
-use ledger::domain::periods::period_lock_state_machine::{
+use aifina_ledger::domain::coa::{AccountClass, LegSide};
+use aifina_ledger::domain::periods::period_lock_state_machine::{
     PeriodLockStateMachine, PeriodTransition,
 };
-use ledger::domain::periods::statutory_policy::PinnedTaxRate;
-use ledger::domain::settlement::PeriodLockState;
-use migration::mapper::ai_coa_mapper::{AiCoaMapper, EconomicClass};
-use migration::normalize::party_inn_kpp_dedup::{ArchiveVat, DonorBalance};
-use migration::posting::dual_000_opening_poster::{OpeningPlan, OpeningPosition};
-use migration::posting::seven_subledgers_seeder::Subledger;
-use migration::reconcile::three_gate_service::reconcile_opening;
-use migration::{OpenItemRow, OsvBalanceRow};
-use parser_sandbox::bwrap_runner::{BWRAP_MANDATORY_ARGS, assert_bwrap_argv_hardened};
+use aifina_ledger::domain::periods::statutory_policy::PinnedTaxRate;
+use aifina_ledger::domain::settlement::PeriodLockState;
+use aifina_migration::mapper::ai_coa_mapper::{AiCoaMapper, EconomicClass};
+use aifina_migration::normalize::party_inn_kpp_dedup::{ArchiveVat, DonorBalance};
+use aifina_migration::posting::dual_000_opening_poster::{OpeningPlan, OpeningPosition};
+use aifina_migration::posting::seven_subledgers_seeder::Subledger;
+use aifina_migration::reconcile::three_gate_service::reconcile_opening;
+use aifina_migration::{OpenItemRow, OsvBalanceRow};
+use aifina_parser_sandbox::bwrap_runner::{BWRAP_MANDATORY_ARGS, assert_bwrap_argv_hardened};
 use serde_json::{Value, json};
-use store_pg::migration::digest_verifier::{
+use aifina_store_pg::migration::digest_verifier::{
     TableMerkleVerifier, hash_canonical_row_blake3, ulid_bucket_key,
 };
-use store_pg::migration::mode_migration_orchestrator::check_cutover_deadline;
-use store_pg::placement_router::{PlacementFreezeState, PlacementRouter, normalize_pg19_wal_lsn};
+use aifina_store_pg::migration::mode_migration_orchestrator::check_cutover_deadline;
+use aifina_store_pg::placement_router::{PlacementFreezeState, PlacementRouter, normalize_pg19_wal_lsn};
 use wasm_encoder::{
     BlockType, CodeSection, ComponentBuilder, ComponentExportKind, ComponentValType, ExportKind,
     ExportSection, Function, FunctionSection, Instruction, MemorySection, MemoryType, Module,
     PrimitiveValType, TypeSection, ValType,
 };
-use wasm_host::{
+use aifina_wasm_host::{
     DeploymentProfile, PluginRuntimeState, WasmHostRuntime, WorkloadClass, create_sandboxed_store,
     run_preinstantiated_blocking, validate_wasm_policy,
 };
 use wasmtime::component::Component;
-use xml_xsd::{DEFAULT_MAX_UNPACKED_BYTES, XmlXsdError, ZipGuardPolicy, stream_zip_reader};
+use aifina_xml_xsd::{DEFAULT_MAX_UNPACKED_BYTES, XmlXsdError, ZipGuardPolicy, stream_zip_reader};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 

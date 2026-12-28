@@ -6,7 +6,7 @@ use crate::{
     router::{ApiState, dispatch_idempotent_command},
     wire::{jcs_json_response, jcs_problem_response},
 };
-use authz::human_actor_proof::{HumanActorProofVerifier, OperationProofBinding};
+use aifina_authz::human_actor_proof::{HumanActorProofVerifier, OperationProofBinding};
 use axum::{
     Router,
     extract::{Extension, Path as AxumPath, State},
@@ -14,14 +14,14 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use kernel::{ActorKind, BusinessDate, ProblemDetails};
+use aifina_core::{ActorKind, BusinessDate, ProblemDetails};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, atomic::Ordering},
 };
-use store_pg::edo_repo::PgEdoStore;
-use store_sqlite::engines::{
+use aifina_store_pg::edo_repo::PgEdoStore;
+use aifina_store_sqlite::engines::{
     edo_commands as commands,
     edo_sync_worker::{EdoRuntime, MailboxConfig},
 };
@@ -92,7 +92,7 @@ pub(crate) async fn history(
         Some(doc_id) => json!({"documentId": doc_id}),
         None => json!({}),
     };
-    super::personas::execute_query_view(s, c, store_sqlite::engines::edo_history::HISTORY, filters)
+    super::personas::execute_query_view(s, c, aifina_store_sqlite::engines::edo_history::HISTORY, filters)
         .await
 }
 #[utoipa::path(get,path="/api/v1/edo/deliveries/{deliveryKey}",tag="edo",params(("deliveryKey"=String,Path)),responses((status=200,description="Read single delivery job by deliveryKey without resending content"),(status=404,description="Delivery job not found")))]
@@ -103,7 +103,7 @@ pub(crate) async fn delivery(
 ) -> Response {
     let org_id = c.tenant_ctx.org_id.to_string();
     let last_exchange = last_exchange_at(&s, &org_id);
-    let q = ports::QueryRequest {
+    let q = aifina_ports::QueryRequest {
         view_key: commands::DELIVERIES.into(),
         filters: json!({"deliveryKey": delivery_key}),
         cursor: None,
@@ -232,7 +232,7 @@ async fn validate_reply_preflight(
             .semantic_query
             .execute(
                 &c.tenant_ctx,
-                ports::QueryRequest {
+                aifina_ports::QueryRequest {
                     view_key: commands::ENVELOPES.into(),
                     filters: json!({}),
                     cursor: None,
@@ -342,7 +342,7 @@ async fn enqueue(s: Arc<ApiState>, c: PipelineRequestContext, command: &str) -> 
             let (runtime, store) = relay.as_ref();
             let now = jiff::Timestamp::now();
             let work = runtime.deliver(&ctx, &key, store.as_ref(), state.custody.as_ref(), now);
-            match store_pg::with_pg_custody_context(ctx.clone(), false, work).await {
+            match aifina_store_pg::with_pg_custody_context(ctx.clone(), false, work).await {
                 Ok(()) => record_last_exchange(&state, ctx.org_id.as_str(), now),
                 Err(e) => {
                     tracing::warn!(org=%ctx.org_id,code=%e.code,"EDO delivery pending")
@@ -373,12 +373,12 @@ pub(crate) fn open(
     let mut config: Config =
         serde_json::from_slice(&std::fs::read(path).map_err(|_| bad())?).map_err(|_| bad())?;
     let dir = path.parent().unwrap_or(Path::new("."));
-    let worker = parser_sandbox::resolve_parser_worker_binary().ok_or_else(bad)?;
+    let worker = aifina_parser_sandbox::resolve_parser_worker_binary().ok_or_else(bad)?;
     let schema_dir = dir
         .join(config.schema_dir)
         .canonicalize()
         .map_err(|_| bad())?;
-    let validator = parser_sandbox::SandboxedParserHost::new(worker, Some(schema_dir));
+    let validator = aifina_parser_sandbox::SandboxedParserHost::new(worker, Some(schema_dir));
     let gateway = PayrollGateway::open(&dir.join(config.gateway_config))?;
     for mailbox in &mut config.mailboxes {
         mailbox.attachment_upload = upload;

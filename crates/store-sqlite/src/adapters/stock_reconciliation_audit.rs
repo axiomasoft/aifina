@@ -4,10 +4,10 @@ use super::{
     hitl::invalid, stock::Execution, stock_reconciliation_rows::Result, stock_storage::new_id,
 };
 use aifina_config_trade::stocktake::*;
-use kernel::*;
+use aifina_core::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 
 pub(super) const REVISED_FROM: &str = "inventory.stocktake.revised_from";
 pub(super) const SUPERSEDED: &str = "inventory.stocktake.superseded";

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{PartyId, PrefixedUlid, ProblemDetails};
+use aifina_core::{PartyId, PrefixedUlid, ProblemDetails};
 
 use crate::application::intern_dimension_set::{Blake3DimensionSetService, DimensionSetConfig};
 use crate::application::posting_pipeline::PostingPipeline;
@@ -345,7 +345,7 @@ impl<R: crate::ports::fx::FxValuationRepository, V: AdvanceVatCoordinatorPort>
         for adv in prior_advs {
             if adv.economic_date <= cmd.economic_date && rem > 0 {
                 let take = rem.min(adv.open_amount.minor);
-                let take_m = kernel::Money::new(take, cmd.amount.currency).map_err(|e| {
+                let take_m = aifina_core::Money::new(take, cmd.amount.currency).map_err(|e| {
                     invalid_settlement("aifina.ledger.amount_overflow", e.to_string())
                 })?;
                 hist_bu += TelescopicVatAllocator::allocate_measure_slice(
@@ -379,7 +379,7 @@ impl<R: crate::ports::fx::FxValuationRepository, V: AdvanceVatCoordinatorPort>
             .await?;
         let uncov = if rem > 0 {
             crate::domain::fx::FxRateResolver::convert_money_to_base(
-                kernel::Money::new(rem, cmd.amount.currency).map_err(|e| {
+                aifina_core::Money::new(rem, cmd.amount.currency).map_err(|e| {
                     invalid_settlement("aifina.ledger.amount_overflow", e.to_string())
                 })?,
                 &quote,
@@ -389,9 +389,9 @@ impl<R: crate::ports::fx::FxValuationRepository, V: AdvanceVatCoordinatorPort>
         } else {
             0
         };
-        cmd.bu_base = kernel::Money::new(hist_bu + uncov, cmd.functional_currency)
+        cmd.bu_base = aifina_core::Money::new(hist_bu + uncov, cmd.functional_currency)
             .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))?;
-        cmd.nu_base = kernel::Money::new(hist_nu + uncov, cmd.functional_currency)
+        cmd.nu_base = aifina_core::Money::new(hist_nu + uncov, cmd.functional_currency)
             .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))?;
         self.post_invoice_inner(cmd, Some(accounts), now_ms).await
     }

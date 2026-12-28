@@ -12,7 +12,7 @@ pub mod trade_traceability;
 
 pub use gateways::{RuGovGatewayConfig, RuGovGatewayPlugin, register_ru_gov_gateways};
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 
 pub(crate) fn invalid(detail: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code("aifina.tax.invalid_input", detail.to_string()).with_status(422)

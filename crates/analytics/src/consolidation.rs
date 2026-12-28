@@ -3,9 +3,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::{AccountId, ActorId, CurrencyCode, Money, OrgId, TaxId};
-use ledger::domain::coa::BookScope;
-use ports::cqrs::QueryRequest;
+use aifina_core::{AccountId, ActorId, CurrencyCode, Money, OrgId, TaxId};
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ports::cqrs::QueryRequest;
 
 use crate::{
     drilldown::uri_codec::{DrilldownScope, DrilldownToken},
@@ -224,8 +224,8 @@ impl ConsolidatedSemanticQueryFacade {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel::{BusinessDate, DateRange, PrefixedUlid};
-    use ledger::domain::coa::{AccountKind, LegSide};
+    use aifina_core::{BusinessDate, DateRange, PrefixedUlid};
+    use aifina_ledger::domain::coa::{AccountKind, LegSide};
 
     type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
     fn usd(m: i64) -> Res<Money> {

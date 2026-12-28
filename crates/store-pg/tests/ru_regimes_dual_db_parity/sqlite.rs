@@ -2,7 +2,7 @@
 use super::{OrgId, PASSWORD, PREDECESSOR, Records, Release, TestResult, evidence};
 use rusqlite::Connection;
 use std::{collections::BTreeMap, path::Path};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{
         apply_data_plane_migrations,
         ru_regimes::{self, SqliteAusnOutboxRelay},

@@ -12,11 +12,11 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use kernel::{ProblemDetails, TaxId};
+use aifina_core::{ProblemDetails, TaxId};
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
-use store_pg::adapters::ru_tks::{
+use aifina_store_pg::adapters::ru_tks::{
     approval::{Approval, forbidden},
     submission_orchestrator::{PACKAGE, SUBMIT},
 };
@@ -26,7 +26,7 @@ pub(crate) const COMPILE_COMMAND: &str = "tax.compile_return";
 
 pub(crate) fn authorize_compile(
     state: &ApiState,
-    ctx: &kernel::TenantCtx,
+    ctx: &aifina_core::TenantCtx,
     now: i64,
 ) -> Result<(), ProblemDetails> {
     let (_, denial) = state.authz.evaluate_and_record_trace(
@@ -170,7 +170,7 @@ pub(crate) async fn submit(
         s.custody.as_ref(),
         s.ukep.as_deref(),
     );
-    let approval = match store_pg::with_pg_custody_context(ctx.clone(), false, check).await {
+    let approval = match aifina_store_pg::with_pg_custody_context(ctx.clone(), false, check).await {
         Ok(a) => a,
         Err(e) => return jcs_problem_response(&e),
     };
@@ -198,7 +198,7 @@ pub(crate) async fn build_package(
         return jcs_problem_response(&e);
     }
     let key = if c.parsed_body.get("fileId").is_some() {
-        store_sqlite::engines::archive::PACKAGE
+        aifina_store_sqlite::engines::archive::PACKAGE
     } else {
         PACKAGE
     };
@@ -294,7 +294,7 @@ pub(crate) async fn generate_bfo(
     dispatch_idempotent_command(
         s,
         c,
-        store_sqlite::engines::bfo::GENERATE,
+        aifina_store_sqlite::engines::bfo::GENERATE,
         StatusCode::CREATED,
         |_| json!({}),
     )
@@ -312,7 +312,7 @@ pub(crate) async fn seal_bfo(
     dispatch_idempotent_command(
         s,
         c,
-        store_sqlite::engines::bfo::SEAL,
+        aifina_store_sqlite::engines::bfo::SEAL,
         StatusCode::OK,
         |_| json!({}),
     )

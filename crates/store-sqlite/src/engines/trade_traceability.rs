@@ -1,9 +1,9 @@
 //! Organization shipping profiles, authority confirmations and report classification.
 use aifina_config_trade::{gs1::parse_kiz, marking::Channel};
-use authz::{HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence};
+use aifina_authz::{HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence};
 use ed25519_dalek::{Signature, VerifyingKey};
-use kernel::*;
-use ports::HumanActorProof;
+use aifina_core::*;
+use aifina_ports::HumanActorProof;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -282,7 +282,7 @@ impl WithdrawalTask {
 /// Required scan was absent or did not match the accepted unit.
 pub fn scan_required() -> ProblemDetails {
     let code = "aifina.marking.fbs_kiz_scan_required";
-    kernel::problem_from_code(code, "full accepted unit scan required").with_status(422)
+    aifina_core::problem_from_code(code, "full accepted unit scan required").with_status(422)
 }
 /// Match distinct GS1 identities to a warehouse quantity.
 pub fn scans(e: &Evidence, qty: i64) -> Result<BTreeMap<String, &str>> {

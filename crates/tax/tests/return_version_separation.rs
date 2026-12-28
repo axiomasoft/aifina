@@ -4,22 +4,22 @@
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
 
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, OrgId, PrefixedUlid,
     ProblemDetails, RoundingMode, SessionId, TaxId, TenantCtx, TenantId, WireMoney,
     canonicalize_jcs_string,
 };
-use ports::sql::{DualDbSqlTx, SqlParam, SqlRow};
+use aifina_ports::sql::{DualDbSqlTx, SqlParam, SqlRow};
 use sha2::{Digest, Sha256};
-use tax::adapters::returns::{
+use aifina_tax::adapters::returns::{
     compile_bound, compile_bound_with_gate, read_control_protocol, read_stored_snapshot,
 };
-use tax::domain::pack_pinning::ReplayPolicy;
-use tax::ports::contracts::{
+use aifina_tax::domain::pack_pinning::ReplayPolicy;
+use aifina_tax::ports::contracts::{
     AppliedRuleRef, ConstituentMonthInput, PackInputPin, RETURN_INPUTS_SCHEMA_V2,
     ReturnInputBundleV2, ReturnOperationKind, ReturnOutcomeKind, SourcePositionRef,
 };
-use tax::ports::{CountryTaxPackRunner, Param, TaxStorePort};
+use aifina_tax::ports::{CountryTaxPackRunner, Param, TaxStorePort};
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
 type Row = BTreeMap<String, String>;

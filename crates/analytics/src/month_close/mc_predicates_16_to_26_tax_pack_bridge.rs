@@ -1,12 +1,12 @@
 //! Evaluate the complete tax control group from a signed ATCP inventory.
 use cel::Value;
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
-use tax::domain::cel::{Aggregates, Predicate, RuleError};
+use aifina_tax::domain::cel::{Aggregates, Predicate, RuleError};
 
 /// Signed ATCP inventory entry containing the period controls.
 pub const RULE_FILE: &str = "rules/month_close_mc16_mc26_cel.json";

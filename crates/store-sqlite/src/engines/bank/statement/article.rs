@@ -6,16 +6,16 @@
 //! creating a side-effect accounting draft (Z116 / Z118).
 use super::{StatementStore, dispute, rows};
 use crate::engines::bank::storage::{encode, invalid, optional_row};
-use kernel::{ActorId, OrgId, PaymentId, ProblemDetails, TenantCtx};
+use aifina_core::{ActorId, OrgId, PaymentId, ProblemDetails, TenantCtx};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 
 const RECORD_KIND: &str = "STATEMENT_ARTICLE_REVISIONS";
 const KEY_PREFIX: &str = "tx_art:";
 
-pub(crate) use treasury::adapters::bank::statement::ARTICLE_REVISE as REVISE_COMMAND;
+pub(crate) use aifina_treasury::adapters::bank::statement::ARTICLE_REVISE as REVISE_COMMAND;
 
 /// One persisted human-authored article revision (`BankArticleRevision` on wire).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

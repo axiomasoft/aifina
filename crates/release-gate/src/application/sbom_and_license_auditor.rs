@@ -3,8 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ci::corpus_and_writeset::BANNED_CRATES;
-use kernel::{canonicalize_jcs_string, jcs_sha256_hex, scan_json_strict};
+use aifina_ci::corpus_and_writeset::BANNED_CRATES;
+use aifina_core::{canonicalize_jcs_string, jcs_sha256_hex, scan_json_strict};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -109,7 +109,7 @@ fn tstrs(v: &toml::Value, k: &str) -> impl Iterator<Item = String> {
 }
 
 impl DenyPolicy {
-    /// Parses `deny.toml` and merges `ci::corpus_and_writeset::BANNED_CRATES`.
+    /// Parses `deny.toml` and merges `aifina_ci::corpus_and_writeset::BANNED_CRATES`.
     pub fn from_deny_toml(toml_str: &str) -> Result<Self, ReleaseGateError> {
         let root: toml::Value = toml::from_str(toml_str).map_err(|e| sbom_err(e.to_string()))?;
         let arr = |a: &str, b: &str| {

@@ -1,5 +1,5 @@
 //! Execute the shared dispatcher on the connection borrowed from TenantTx.
-pub(super) use store_sqlite::adapters::metadata::posting_hooks::post;
+pub(super) use aifina_store_sqlite::adapters::metadata::posting_hooks::post;
 
 #[cfg(test)]
 mod tests {

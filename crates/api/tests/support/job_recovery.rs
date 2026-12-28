@@ -1,14 +1,14 @@
 //! Same QR attempt schedule after the pending refresh has been resolved on either engine.
 use super::{CONN, Check, KEY};
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
-use ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
+use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering::SeqCst},
 };
-use store_sqlite::engines::bank::proxyma::Proxyma;
-use treasury::sync_worker::*;
+use aifina_store_sqlite::engines::bank::proxyma::Proxyma;
+use aifina_treasury::sync_worker::*;
 
 #[derive(Default)]
 struct Journal(AtomicUsize);

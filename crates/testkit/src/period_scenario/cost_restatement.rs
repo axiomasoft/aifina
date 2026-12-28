@@ -1,7 +1,7 @@
 //! Mixed prior-year allocations keep the strongest reconciliation reason in either traversal order.
 use super::{statutory_flows::money, vat_and_cost_flows::VatAndCostContext};
 use crate::document_scenario::Call;
-use kernel::{DocumentId, PrefixedUlid};
+use aifina_core::{DocumentId, PrefixedUlid};
 use serde_json::{Value, json};
 
 pub(super) async fn verify(

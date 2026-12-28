@@ -1,12 +1,12 @@
 //! HTTP router tests for `GET /api/v1/ui/shell` contract, error statuses, retry, and legacy parity.
 use super::*;
 use crate::router::{ApiConfig, BearerSession, PartnerSessionBinding, build_router};
-use authz::{PersonaId, UserRoleAssignment};
+use aifina_authz::{PersonaId, UserRoleAssignment};
 use axum::{
     body::{Body, to_bytes},
     http::{Request, header::CONTENT_TYPE},
 };
-use kernel::{ActorId, ActorKind, OrgId, SessionId, TenantId, canonicalize_jcs_bytes};
+use aifina_core::{ActorId, ActorKind, OrgId, SessionId, TenantId, canonicalize_jcs_bytes};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
@@ -232,7 +232,7 @@ async fn ui_shell_http_lifecycle_nullable_active_errors_and_retry() {
 
     // 6. Real `shell` handler with an active role that has no UI destination -> 200 with explicit
     //    `"active": null` JSON key and empty `destinations` array.
-    let unmapped_ctx = kernel::TenantCtx {
+    let unmapped_ctx = aifina_core::TenantCtx {
         tenant_id: TenantId::from_parts(1, 0, 1),
         org_id: org_b.clone(),
         actor_id: actor_unmapped,
@@ -241,7 +241,7 @@ async fn ui_shell_http_lifecycle_nullable_active_errors_and_retry() {
         active_role_id: "standalone_owner".to_owned(),
         policy_epoch: 1,
         staff_epoch: 1,
-        correlation_id: kernel::CommandReceiptId::from_parts(1, 0, 99),
+        correlation_id: aifina_core::CommandReceiptId::from_parts(1, 0, 99),
         visible_direction_ids: "*".to_owned(),
         read_sensitive: false,
         operational_unit_id: None,

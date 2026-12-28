@@ -72,7 +72,7 @@ pub async fn count_cdc_lag(
             let org = org_id.to_owned();
             tokio::task::spawn_blocking(move || {
                 let conn = open_sqlite_migrator_ro(&path, dek_c.as_ref())?;
-                store_sqlite::migration_cdc::count_sqlite_cdc_lag(&conn, &org)
+                aifina_store_sqlite::migration_cdc::count_sqlite_cdc_lag(&conn, &org)
                     .map_err(PgStoreError::Backend)
             })
             .await
@@ -260,7 +260,7 @@ fn update_verifier_delta(
 mod tests {
     use super::*;
     use crate::migration::precompute_table_buckets;
-    use store_sqlite::migration_cdc::read_sqlite_table_canonical_rows;
+    use aifina_store_sqlite::migration_cdc::read_sqlite_table_canonical_rows;
 
     #[tokio::test]
     async fn dirty_buckets_refresh_selected_rows_and_clear_empty_buckets()

@@ -10,7 +10,7 @@ use std::io::Cursor;
 use std::path::PathBuf;
 
 use calamine::{Data, Reader, Xlsx};
-use render::{
+use aifina_render::{
     AIFINA_RS_ERR_XLSX_LIMIT_EXCEEDED, MAX_SAFE_EXCEL_MINOR, RenderError, XlsxCell,
     assert_disk_backed_tmpdir, format_minor_kopecks, sanitize_formula_text,
     write_xlsx_constant_memory,

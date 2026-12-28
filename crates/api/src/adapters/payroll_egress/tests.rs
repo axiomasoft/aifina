@@ -5,8 +5,8 @@ use axum::body::Body;
 use http_body_util::BodyExt;
 use hyper::{Request, Response, body::Incoming, server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
-use kernel::{ActorId, OrgId, PrefixedUlid};
-use ports::EgressHttpMethod;
+use aifina_core::{ActorId, OrgId, PrefixedUlid};
+use aifina_ports::EgressHttpMethod;
 use rcgen::{
     BasicConstraints, Certificate, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa,
     Issuer, KeyPair,

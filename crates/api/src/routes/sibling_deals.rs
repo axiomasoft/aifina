@@ -14,15 +14,15 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use bridges::sibling::{
+use aifina_bridges::sibling::{
     DELEGATED_READ_PROFILE_V1, deal, delegated_read_operation, denied, uuid_v7,
 };
-use kernel::{ProblemDetails, TenantCtx};
-use ports::{CommandBus, CommandEnvelope, QueryPage, QueryRequest, SemanticQuery};
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::{CommandBus, CommandEnvelope, QueryPage, QueryRequest, SemanticQuery};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use store_sqlite::adapters::sibling::deals::{LocalCommand, LocalDeals};
+use aifina_store_sqlite::adapters::sibling::deals::{LocalCommand, LocalDeals};
 #[derive(Clone)]
 pub(crate) struct LocalReceipt {
     pub key: String,
@@ -186,9 +186,9 @@ fn validate_form_preview_body(
 fn build_validated_invoice_screen(
     ctx: &TenantCtx,
 ) -> Result<deal::InvoiceScreenV2, ProblemDetails> {
-    use kernel::jcs_sha256_hex;
-    use ports::UiSchemaDocument;
-    use studio::domain::catalog_guard::CatalogGuard;
+    use aifina_core::jcs_sha256_hex;
+    use aifina_ports::UiSchemaDocument;
+    use aifina_studio::domain::catalog_guard::CatalogGuard;
 
     let schema_json = json!({
         "schemaVersion": deal::UI_SCHEMA_V2,
@@ -309,7 +309,7 @@ async fn execute_deal_query(
     } else if state.placement_router.is_some() {
         state.semantic_query.execute(ctx, request).await
     } else {
-        Err(bridges::sibling::unavailable("missing deal store"))
+        Err(aifina_bridges::sibling::unavailable("missing deal store"))
     }
 }
 
@@ -335,7 +335,7 @@ fn has_link_admin_ability(state: &ApiState, ctx: &TenantCtx, now: i64) -> bool {
     let Ok(snapshot) = state.authz.compile_snapshot_for_ctx(ctx, now) else {
         return false;
     };
-    authz::lookup_ability(LINK_ADMIN_ABILITY)
+    aifina_authz::lookup_ability(LINK_ADMIN_ABILITY)
         .is_some_and(|spec| snapshot.effective_mask.contains_bit(spec.bit_index))
 }
 #[expect(
@@ -451,7 +451,7 @@ pub(super) async fn admit(
         let _invoices = segments.next().ok_or_else(deal::hidden)?;
         let deal_id = segments.next().ok_or_else(deal::hidden)?;
         uuid_v7(deal_id).map_err(|_| deal::hidden())?;
-        kernel::DocumentId::parse(invoice_id).map_err(|_| deal::hidden())?;
+        aifina_core::DocumentId::parse(invoice_id).map_err(|_| deal::hidden())?;
         return Ok(());
     }
     if template != PATH {
@@ -652,7 +652,7 @@ pub(crate) async fn create(
     f1: Option<Extension<VerifiedF1Read>>,
     local: Option<Extension<LocalReceipt>>,
     write_admission: Option<Extension<crate::production::WriteAdmissionRequest>>,
-    seat_grant: Option<Extension<ports::licensing::seat_lease::SeatLeaseGrant>>,
+    seat_grant: Option<Extension<aifina_ports::licensing::seat_lease::SeatLeaseGrant>>,
 ) -> Response {
     use crate::production::sibling_write_guard::{
         missing_admission_refusal, parse_seat_grant_header, parse_write_admission_header,
@@ -820,7 +820,7 @@ pub(crate) async fn form_preview(
 #[path = "sibling_deals_v2.rs"]
 pub(crate) mod v2;
 
-pub(crate) fn receipt_response(ctx: &TenantCtx, mut receipt: ports::CommandReceipt) -> Response {
+pub(crate) fn receipt_response(ctx: &TenantCtx, mut receipt: aifina_ports::CommandReceipt) -> Response {
     if let Some(version) = receipt.data.get("schemaVersion") {
         if version.as_str() != Some(v2::RECEIPT_SCHEMA_V2) {
             return jcs_problem_response(&deal::unsupported_schema_version(format!(
@@ -834,14 +834,14 @@ pub(crate) fn receipt_response(ctx: &TenantCtx, mut receipt: ports::CommandRecei
         return emit_command_response(ctx, receipt, true);
     }
     let invoice =
-        match serde_json::from_value::<kernel::DocumentId>(receipt.data["invoiceId"].clone()) {
+        match serde_json::from_value::<aifina_core::DocumentId>(receipt.data["invoiceId"].clone()) {
             Ok(id) => id,
-            Err(e) => return jcs_problem_response(&bridges::sibling::unavailable(e)),
+            Err(e) => return jcs_problem_response(&aifina_bridges::sibling::unavailable(e)),
         };
     receipt.data = json!({"invoiceId":invoice});
     emit_command_response(ctx, receipt, false)
 }
-pub(crate) fn command_response(ctx: &TenantCtx, mut receipt: ports::CommandReceipt) -> Response {
+pub(crate) fn command_response(ctx: &TenantCtx, mut receipt: aifina_ports::CommandReceipt) -> Response {
     let is_v2 = receipt
         .data
         .get("schemaVersion")
@@ -852,7 +852,7 @@ pub(crate) fn command_response(ctx: &TenantCtx, mut receipt: ports::CommandRecei
     }
     emit_command_response(ctx, receipt, is_v2)
 }
-fn emit_command_response(ctx: &TenantCtx, receipt: ports::CommandReceipt, is_v2: bool) -> Response {
+fn emit_command_response(ctx: &TenantCtx, receipt: aifina_ports::CommandReceipt, is_v2: bool) -> Response {
     let status =
         StatusCode::from_u16(receipt.status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let meta_replayed = if is_v2 {

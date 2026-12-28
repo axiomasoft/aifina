@@ -3,10 +3,10 @@ pub mod atcp_archive;
 pub mod localization_pack_host;
 pub mod tax_pack_host;
 
-use kernel::ProblemDetails;
-use tax::adapters::dispatch::{InstallRequest, PackHost};
-use tax::domain::pack::Archive;
-use tax::ports::CountryTaxPackRunner;
+use aifina_core::ProblemDetails;
+use aifina_tax::adapters::dispatch::{InstallRequest, PackHost};
+use aifina_tax::domain::pack::Archive;
+use aifina_tax::ports::CountryTaxPackRunner;
 pub use tax_pack_host::{LedgerDelta, ReturnOutput, TagAggregate, TaxPackHost, component_failed};
 
 /// A verified country-pack component serving the tax runner port.
@@ -40,7 +40,7 @@ impl PackHost for CountryPackHost {
             module,
         } = crate::atcp_archive::decode_archive(&req.archive, req.module.as_deref())?;
         if let Some(module) = &module {
-            wasm_host::validate_wasm_policy(module, 16 << 20, true).map_err(component_failed)?;
+            aifina_wasm_host::validate_wasm_policy(module, 16 << 20, true).map_err(component_failed)?;
         }
         Ok(Archive {
             bytes,

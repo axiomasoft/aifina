@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::{ActorKind, OrgId, ProblemDetails, ulid::generate_id};
+use aifina_core::{ActorKind, OrgId, ProblemDetails, ulid::generate_id};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::ability_catalog::SensitivityLevel;

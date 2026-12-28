@@ -1,5 +1,5 @@
 //! RU EDO transport plugins (`DiadocV8Plugin`, `Saby4TuplePlugin`, `GisEpdPlugin`) and
-//! `.atcp`-driven [`RuUsCutoffPolicy`] implementing [`axioma_edo`] SPI traits.
+//! `.atcp`-driven [`RuUsCutoffPolicy`] implementing [`erp_sdk_edo`] SPI traits.
 
 #![forbid(unsafe_code)]
 
@@ -13,7 +13,7 @@ mod tests;
 
 use std::sync::Arc;
 
-use axioma_edo::EdoOperatorRegistry;
+use erp_sdk_edo::EdoOperatorRegistry;
 
 pub use diadoc_v8::DiadocV8Plugin;
 pub use gis_epd::GisEpdPlugin;

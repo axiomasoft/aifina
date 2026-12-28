@@ -1,18 +1,18 @@
 //! Controlled Proxyma transport. The local deployment supplies the HTTPS route and TLS pin.
 use crate::engines::bank::{BankProfile, QrRegistration};
-use authz::{HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence};
-use kernel::{
+use aifina_authz::{HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence};
+use aifina_core::{
     BusinessDate, DateRange, Money, OrgId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes,
     scan_json_strict,
 };
-use ports::{
+use aifina_ports::{
     AcquiringSlipRegistry, BankConnectionId, BankConnectorPort, BankDraftUploadReceipt, BoxFuture,
     EgressHttpMethod, EgressPort, EgressRequest, EgressResponse, HumanActorProof,
     RawBankStatementBatch, SbpDynamicQrTicket, ValidatedPaymentOrder58n,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use std::sync::Arc;
-use treasury::sync_worker::*;
+use aifina_treasury::sync_worker::*;
 
 /// Trusted interactive evidence scoped to one admitted draft and its post-commit upload.
 #[derive(Clone)]
@@ -65,8 +65,8 @@ pub async fn reconcile_draft(
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Confirmation {
-        order_id: kernel::PaymentId,
-        connection_id: kernel::PaymentId,
+        order_id: aifina_core::PaymentId,
+        connection_id: aifina_core::PaymentId,
         receipt: BankDraftUploadReceipt,
     }
     let ack: Confirmation = decode(&response)?;
@@ -119,7 +119,7 @@ fn verify_order(
     order: &ValidatedPaymentOrder58n,
     now: i64,
 ) -> Result<(), ProblemDetails> {
-    if ctx.actor_kind != kernel::ActorKind::Human {
+    if ctx.actor_kind != aifina_core::ActorKind::Human {
         return Err(ProblemDetails::from_code(
             "aifina.auth.ai_execution_forbidden",
             "interactive bank draft required",

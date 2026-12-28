@@ -5,9 +5,9 @@ use crate::{
     reports::{Snapshot, trial_balance_osv::OsvRow},
 };
 use hmac::{Hmac, Mac};
-use kernel::{AccountId, CurrencyCode, DateRange, PrefixedUlid, ProblemDetails, TenantCtx};
-use ledger::domain::coa::BookScope;
-use ports::QueryPage;
+use aifina_core::{AccountId, CurrencyCode, DateRange, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ports::QueryPage;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -123,7 +123,7 @@ pub(super) fn osv_scope_tag(
 ) -> Result<String, ProblemDetails> {
     let key = session_key(ctx)?;
     let mut mac = Hmac::<Sha256>::new_from_slice(&key).map_err(backend)?;
-    let payload = kernel::canonicalize_jcs_bytes(&OsvScopePayload {
+    let payload = aifina_core::canonicalize_jcs_bytes(&OsvScopePayload {
         version: "reports.osv.v2",
         tenant_id: ctx.tenant_id.as_str(),
         org_id: ctx.org_id.as_str(),

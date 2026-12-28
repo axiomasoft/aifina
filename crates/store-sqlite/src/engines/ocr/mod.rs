@@ -6,10 +6,10 @@ pub mod pair_resolution;
 pub mod storage;
 pub mod verified_fields;
 
-use authz::bank_memo::UntrustedData;
-use docs::ocr::xpia_orchestrator::{StagedDocument, extract_clean_document};
-use kernel::{DocumentId, Money, PartyId, ProblemDetails, TenantCtx};
-use ports::{
+use aifina_authz::bank_memo::UntrustedData;
+use aifina_docs::ocr::xpia_orchestrator::{StagedDocument, extract_clean_document};
+use aifina_core::{DocumentId, Money, PartyId, ProblemDetails, TenantCtx};
+use aifina_ports::{
     CustodyBlobRef, FileCustodyPort, OcrExtractionRequest, TabularInputFormat, TabularParserPort,
 };
 use serde::{Deserialize, Serialize};
@@ -117,8 +117,8 @@ pub struct Facts {
 #[serde(rename_all = "camelCase")]
 enum Evidence {
     Qr(String),
-    Ocr(ports::OcrExtractionResult),
-    Sheets(Vec<ports::ParsedTabularSheet>),
+    Ocr(aifina_ports::OcrExtractionResult),
+    Sheets(Vec<aifina_ports::ParsedTabularSheet>),
 }
 
 /// Resolve the scanner-owned receipt mount. Only the scanner has write access.
@@ -137,10 +137,10 @@ pub async fn prepare(
     ctx: &TenantCtx,
     payload: &str,
 ) -> Result<Facts, ProblemDetails> {
-    kernel::scan_json_strict(payload.as_bytes()).map_err(|_| invalid("invalid OCR request"))?;
+    aifina_core::scan_json_strict(payload.as_bytes()).map_err(|_| invalid("invalid OCR request"))?;
     let request: serde_json::Value =
         serde_json::from_str(payload).map_err(|_| invalid("invalid OCR request"))?;
-    let request_hash = kernel::jcs_sha256_hex(&request).map_err(invalid)?;
+    let request_hash = aifina_core::jcs_sha256_hex(&request).map_err(invalid)?;
     let intake: Intake =
         serde_json::from_value(request).map_err(|_| invalid("invalid OCR request"))?;
     let calls = Arc::new(docling::Calls::default());
@@ -149,7 +149,7 @@ pub async fn prepare(
         Err(mut error) => {
             // Preparation precedes the business transaction. Keep a content-addressed
             // failure record in the same scoped vault, never on the scanner mount.
-            let evidence = kernel::canonicalize_jcs_bytes(&serde_json::json!({
+            let evidence = aifina_core::canonicalize_jcs_bytes(&serde_json::json!({
                 "action":"OCR_INTAKE_FAILED", "orgId":ctx.org_id, "tenantId":ctx.tenant_id,
                 "correlationId":ctx.correlation_id, "requestSha256":request_hash,
                 "code":error.code, "status":error.status, "calls":calls.counts(),
@@ -195,7 +195,7 @@ async fn verified(
         .join(ctx.org_id.as_str())
         .join(format!("{digest}.json"));
     let raw = std::fs::read(path).map_err(|_| invalid("missing trusted scan receipt"))?;
-    kernel::scan_json_strict(&raw).map_err(invalid)?;
+    aifina_core::scan_json_strict(&raw).map_err(invalid)?;
     let receipt: ScanReceipt = serde_json::from_slice(&raw).map_err(invalid)?;
     if receipt.engine != "ClamAV"
         || receipt.version < [1, 5, 5]
@@ -210,7 +210,7 @@ async fn verified(
     let scanner = receipt.version;
     let worker = calls.clone();
     let result = async {
-        let bytes = docs::ocr::xpia_orchestrator::read_clean_blob(
+        let bytes = aifina_docs::ocr::xpia_orchestrator::read_clean_blob(
             custody,
             &ctx.org_id,
             &intake.blob_ref,
@@ -254,7 +254,7 @@ async fn verified(
     result
 }
 async fn extract(
-    org: kernel::OrgId,
+    org: aifina_core::OrgId,
     intake: Intake,
     receipt: ScanReceipt,
     bytes: UntrustedData<Vec<u8>>,
@@ -265,9 +265,9 @@ async fn extract(
     let mut bic = None;
     let runtime = &Docling::tracked(&receipt.mime_type, calls);
     let evidence = if let Some(format) = workbook(&receipt.mime_type) {
-        let bin = parser_sandbox::resolve_parser_worker_binary()
+        let bin = aifina_parser_sandbox::resolve_parser_worker_binary()
             .ok_or_else(|| unavailable("parser worker missing"))?;
-        let host = parser_sandbox::SandboxedParserHost::new(bin, None);
+        let host = aifina_parser_sandbox::SandboxedParserHost::new(bin, None);
         Evidence::Sheets(host.parse_document(format, bytes.data())?)
     } else {
         let request = OcrExtractionRequest {
@@ -281,7 +281,7 @@ async fn extract(
             StagedDocument::Qr(qr) => {
                 let (minor, account, bank) = qr_fields(qr)?;
                 amount = Some(
-                    Money::new(minor, kernel::CurrencyCode::parse("RUB").map_err(invalid)?)
+                    Money::new(minor, aifina_core::CurrencyCode::parse("RUB").map_err(invalid)?)
                         .map_err(invalid)?,
                 );
                 payee_account = account;
@@ -383,7 +383,7 @@ tokio::task_local! {
 /// Run intake to completion, then commit only minimal rejection evidence under a
 /// separate lease. No input bytes, parser diagnostics or account numbers are copied.
 pub async fn audited<T>(
-    bus: &dyn ports::CommandBus,
+    bus: &dyn aifina_ports::CommandBus,
     ctx: &TenantCtx,
     work: impl Future<Output = T>,
 ) -> Result<T, ProblemDetails> {
@@ -393,7 +393,7 @@ pub async fn audited<T>(
             if REJECTION.with(std::cell::Cell::get).is_some() {
                 bus.dispatch(
                     ctx,
-                    ports::CommandEnvelope {
+                    aifina_ports::CommandEnvelope {
                         command_key: REJECT.into(),
                         idempotency_key: format!("ocr-rejected-{}", ctx.correlation_id),
                         payload: serde_json::json!({"correlationId":ctx.correlation_id}),
@@ -407,20 +407,20 @@ pub async fn audited<T>(
 }
 
 async fn reconcile(
-    db: &mut impl tax::ports::TaxStorePort,
+    db: &mut impl aifina_tax::ports::TaxStorePort,
     ctx: &TenantCtx,
     facts: &Facts,
     confirmation: &Confirmation,
 ) -> Result<(), ProblemDetails> {
-    use docs::ocr::arithmetic_integrity::{ArithmeticIntegrityChecker, InvoiceOrigin};
-    let page = docs::storage::query(
+    use aifina_docs::ocr::arithmetic_integrity::{ArithmeticIntegrityChecker, InvoiceOrigin};
+    let page = aifina_docs::storage::query(
         db,
         ctx,
-        docs::commands::GET,
+        aifina_docs::commands::GET,
         Some(confirmation.document_id.as_str()),
     )
     .await?;
-    let doc: docs::model::PrimaryDocument = serde_json::from_value(page.data).map_err(invalid)?;
+    let doc: aifina_docs::model::PrimaryDocument = serde_json::from_value(page.data).map_err(invalid)?;
     let mismatch = || invalid("ARITHMETIC_MISMATCH");
     ArithmeticIntegrityChecker::check(&doc, InvoiceOrigin::Current).map_err(|e| {
         if e.detail.starts_with("INV-DOC-01") {
@@ -434,7 +434,7 @@ async fn reconcile(
         (None, Some(a)) if a != gross => Err(mismatch()),
         (None, _) => Ok(()),
         (Some(review), Some(a))
-            if ctx.actor_kind == kernel::ActorKind::Human
+            if ctx.actor_kind == aifina_core::ActorKind::Human
                 && review.adjustment.minor.unsigned_abs() == 1
                 && a.checked_add(review.adjustment) == Ok(gross) =>
         {
@@ -447,7 +447,7 @@ async fn reconcile(
 // Only confirmed links may constrain a supplier's payments. A raw upload
 // cannot freeze a party, and a later signature does not verify bank details.
 pub(crate) async fn check_destination(
-    db: &mut impl tax::ports::TaxStorePort,
+    db: &mut impl aifina_tax::ports::TaxStorePort,
     ctx: &TenantCtx,
     party: &str,
     account: &str,

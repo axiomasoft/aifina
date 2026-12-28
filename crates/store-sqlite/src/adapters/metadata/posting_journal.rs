@@ -1,14 +1,14 @@
 //! Materialize additive lines using the workspace's historical account and journal rules.
 use super::invalid;
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, Money, PrefixedUlid, ProblemDetails, QtyMicro,
 };
-use ledger::domain::{
+use aifina_ledger::domain::{
     coa::{LegInput, LegSide},
     journal::{JournalEntry, JournalLine, JournalPair, PostingGroup, ReconBridgeCode},
 };
 use std::collections::{BTreeMap, VecDeque};
-use studio::hooks::lifecycle_runner::{HookFailure, PostingLine};
+use aifina_studio::hooks::lifecycle_runner::{HookFailure, PostingLine};
 
 pub(super) fn augment(
     id: &DocumentId,

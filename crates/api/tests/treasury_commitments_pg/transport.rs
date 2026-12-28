@@ -1,10 +1,10 @@
 //! Verified finance sessions and leased approval responses through Axum.
 use super::*;
 use authenticated_http::{http_post_as, open_http_host};
-use authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use axum::{Router, body::Body, http::Request};
 use http_body_util::BodyExt;
-use ports::HumanActorProof;
+use aifina_ports::HumanActorProof;
 use tower::ServiceExt;
 
 tokio::task_local! {
@@ -13,19 +13,19 @@ tokio::task_local! {
 
 // AuthzCommandBus scopes its own guard over TX2, shadowing the HTTP caller's guard.
 // Run the real authorization check first, then inject the same fault inside that scope.
-struct ApprovalBus(store_pg::PgCommandBus);
+struct ApprovalBus(aifina_store_pg::PgCommandBus);
 
 impl CommandBus for ApprovalBus {
     fn dispatch<'a>(
         &'a self,
         ctx: &'a TenantCtx,
         cmd: CommandEnvelope,
-    ) -> ports::BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
+    ) -> aifina_ports::BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
         let dispatch = self.0.dispatch(ctx, cmd);
         let Ok(fault) = APPROVAL_FAULT.try_with(Arc::clone) else {
             return dispatch;
         };
-        let Some(authorize) = store_pg::current_pg_pre_commit_guard() else {
+        let Some(authorize) = aifina_store_pg::current_pg_pre_commit_guard() else {
             return dispatch;
         };
         let guard: PgPreCommitGuard = Arc::new(move || {
@@ -51,13 +51,13 @@ pub(super) async fn seats(pool: &PgPool, c: &TenantCtx) -> Check<Grants> {
         }
         let actor = TenantCtx {
             actor_id: auth(n).principal,
-            session_id: kernel::SessionId::from_parts(9, 0, n),
+            session_id: aifina_core::SessionId::from_parts(9, 0, n),
             ..c.clone()
         };
         let grant = seat_client::connect(placement(pool, &[c]), &actor).await?;
         headers.insert(
             format!("Bearer user-{n}"),
-            kernel::canonicalize_jcs_string(&grant)?.parse()?,
+            aifina_core::canonicalize_jcs_string(&grant)?.parse()?,
         );
     }
     Ok(headers)
@@ -76,10 +76,10 @@ pub(super) async fn host(pg: &TestPg19, c: &TenantCtx, grants: &Grants) -> Check
             let setup = || -> Check {
                 let session =
                     authenticated_http::jwt_harness::lookup(state, "finance").ok_or("finance")?;
-                let grant = |n: u64, role: authz::PersonaId| -> Check<_> {
+                let grant = |n: u64, role: aifina_authz::PersonaId| -> Check<_> {
                     let mut s = session.clone();
                     s.actor_id = auth(n).principal;
-                    s.session_id = kernel::SessionId::from_parts(9, 0, n);
+                    s.session_id = aifina_core::SessionId::from_parts(9, 0, n);
                     s.active_role_id = role.as_str().into();
                     state.authz.grant_role(
                         UserRoleAssignment {
@@ -97,7 +97,7 @@ pub(super) async fn host(pg: &TestPg19, c: &TenantCtx, grants: &Grants) -> Check
                     Ok(s)
                 };
                 // The authentication barrier derives sensitivity from live persona grants.
-                let limited = grant(90, authz::PersonaId::BankTreasuryOperator)?;
+                let limited = grant(90, aifina_authz::PersonaId::BankTreasuryOperator)?;
                 for (name, dir, sensitive, _) in READERS {
                     let mut s = if sensitive {
                         session.clone()
@@ -111,7 +111,7 @@ pub(super) async fn host(pg: &TestPg19, c: &TenantCtx, grants: &Grants) -> Check
                     let s = if n == AUDIT {
                         session.clone()
                     } else {
-                        grant(n, authz::PersonaId::Cfo)?
+                        grant(n, aifina_authz::PersonaId::Cfo)?
                     };
                     state.register_human_actor_proof(HumanActorProof {
                         actor_user_id: s.actor_id.to_owned(),

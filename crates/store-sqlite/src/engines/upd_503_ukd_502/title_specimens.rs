@@ -1,7 +1,7 @@
 use super::{SellerTitle, Title};
 use aifina_pack_ru_wasm::edo::upd_503_ukd_502::Title as WasmTitle;
-use docs::model::{PrimaryDocument, PrimaryKind};
-use kernel::BusinessDate;
+use aifina_docs::model::{PrimaryDocument, PrimaryKind};
+use aifina_core::BusinessDate;
 use std::collections::BTreeMap;
 use std::io::Read as _;
 

@@ -2,7 +2,7 @@
 use super::{adapters, hash};
 use crate::finbridge::{AccountingScope, BalanceCheckpoint, FactError, SubscriptionSource};
 use ed25519_dalek::VerifyingKey;
-use kernel::{CurrencyCode, WireMoney, canonicalize_jcs_bytes};
+use aifina_core::{CurrencyCode, WireMoney, canonicalize_jcs_bytes};
 use serde::{Deserialize, Serialize};
 
 /// Independently provisioned outbound credential and endpoint for one local owner.
@@ -10,7 +10,7 @@ pub struct CheckpointRoute {
     /// Signed opening cursor and effects version required for a partial restore.
     pub opening: Option<(i64, i64)>,
     /// First supported posting date.
-    pub earliest_date: kernel::BusinessDate,
+    pub earliest_date: aifina_core::BusinessDate,
     /// Independently configured checkpoint currencies.
     pub currencies: std::collections::BTreeSet<CurrencyCode>,
     /// Allowlisted HTTPS origin.
@@ -181,7 +181,7 @@ mod tests {
     use crate::finbridge::{TrustedSource, billium::BilliumRouteProfile};
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use ed25519_dalek::{Signer, SigningKey};
-    use kernel::{OrgId, TenantId};
+    use aifina_core::{OrgId, TenantId};
     use serde_json::json;
 
     fn sign(key: &SigningKey, kid: &str, value: &serde_json::Value) -> (String, String) {

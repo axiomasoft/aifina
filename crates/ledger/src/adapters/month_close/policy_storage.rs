@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::{BusinessDate, ProblemDetails, RationalRate, RoundingMode, jcs_sha256_hex};
+use aifina_core::{BusinessDate, ProblemDetails, RationalRate, RoundingMode, jcs_sha256_hex};
 use serde_json::Value;
 
 use crate::domain::month_close::stages_tax::combine_rates;

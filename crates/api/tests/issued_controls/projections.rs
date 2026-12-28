@@ -1,12 +1,12 @@
 use super::TestResult;
-use api::copilots::{
+use aifina_api::copilots::{
     cfo_whatif::whatif_shocks_and_tax_matrix::{
         HireStaffShock, LeaseCapexShock, PriceVolumeShock, RegimeRate, TaxRegimeMatrix,
         TaxRegimeShock,
     },
     month_close::osv_before_after_simulator::{TrialBalance, TrialBalanceRow, simulate},
 };
-use kernel::{CurrencyCode, MoneyError, RationalRate, RoundingMode, WireMoney};
+use aifina_core::{CurrencyCode, MoneyError, RationalRate, RoundingMode, WireMoney};
 use std::collections::BTreeMap;
 
 fn money(minor: i64) -> WireMoney {

@@ -4,10 +4,10 @@
 mod fixtures;
 
 use fixtures::{cash, inputs, query};
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, PrefixedUlid, ProblemDetails, RoundingMode, WireMoney,
 };
-use treasury::{
+use aifina_treasury::{
     forecast::{
         CashGapForecastEngine, CashGapForecastQuery, ForecastInputs,
         ar_bayesian_scorer::{ArBayesianCollectionScorer, Receivable},

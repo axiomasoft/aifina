@@ -5,8 +5,8 @@ mod party;
 pub use balances::{CamtStatement, parse_camt_with_balances};
 
 use crate::{XmlXsdError, libxml2_ffi::precheck_xml_safety};
-use kernel::{BusinessDate, CurrencyCode, DateRange, Money, PaymentId};
-use ports::{BankStatementEntryStatus, RawBankStatementBatch, RawBankStatementEntry};
+use aifina_core::{BusinessDate, CurrencyCode, DateRange, Money, PaymentId};
+use aifina_ports::{BankStatementEntryStatus, RawBankStatementBatch, RawBankStatementEntry};
 use quick_xml::{events::Event, name::ResolveResult, reader::NsReader};
 use serde::Deserialize;
 
@@ -336,7 +336,7 @@ mod tests {
     use crate::encoding_1c::{
         AccountImport, DetectedEncoding, import_client_bank_accounts, parse_client_bank_1c,
     };
-    use kernel::canonicalize_jcs_string;
+    use aifina_core::canonicalize_jcs_string;
     use std::collections::BTreeMap;
 
     #[test]

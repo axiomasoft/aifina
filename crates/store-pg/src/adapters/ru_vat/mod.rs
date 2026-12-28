@@ -5,16 +5,16 @@ mod migration;
 pub(crate) mod stage_6v;
 
 pub use migration::migrate;
-pub use store_sqlite::engines::vat::dispatch::{command_ability, query_ability};
+pub use aifina_store_sqlite::engines::vat::dispatch::{command_ability, query_ability};
 
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use ports::QueryPage;
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_ports::QueryPage;
 use serde_json::Value;
 use sqlx::PgConnection;
-use store_sqlite::engines::vat::RuAdvanceVat76Coordinator;
-use store_sqlite::engines::vat::codec::map_db_error;
-use store_sqlite::engines::vat::row_codec::query_view;
-use store_sqlite::engines::vat::sql_repo::SqlRuVatRepo;
+use aifina_store_sqlite::engines::vat::RuAdvanceVat76Coordinator;
+use aifina_store_sqlite::engines::vat::codec::map_db_error;
+use aifina_store_sqlite::engines::vat::row_codec::query_view;
+use aifina_store_sqlite::engines::vat::sql_repo::SqlRuVatRepo;
 
 pub(crate) use driver::PgVatDriver;
 
@@ -30,13 +30,13 @@ pub async fn command(
     let Some(ability) = command_ability(key) else {
         return Ok(None);
     };
-    tax::adapters::dispatch::authorize(ctx, Some(ability), false)?;
+    aifina_tax::adapters::dispatch::authorize(ctx, Some(ability), false)?;
     crate::adapters::tax::verify_org(conn, ctx)
         .await
         .map_err(|e| e.to_problem_details())?;
     if key == "ru.vat.advance.clear"
         && let Some(doc) = payload["sourceDocId"].as_str()
-        && sqlx::query_scalar::<_, bool>(store_sqlite::adapters::finbridge::ISSUED_SHIPMENT)
+        && sqlx::query_scalar::<_, bool>(aifina_store_sqlite::adapters::finbridge::ISSUED_SHIPMENT)
             .bind(ctx.tenant_id.as_str())
             .bind(ctx.org_id.as_str())
             .bind(doc)
@@ -44,11 +44,11 @@ pub async fn command(
             .await
             .map_err(map_db_error)?
     {
-        return Err(store_sqlite::adapters::finbridge::issued_shipment_conflict());
+        return Err(aifina_store_sqlite::adapters::finbridge::issued_shipment_conflict());
     }
     let raw = canonicalize_jcs_string(payload).map_err(map_db_error)?;
     let mut repo = SqlRuVatRepo(PgVatDriver::with_ctx(conn, ctx, idempotency));
-    store_sqlite::engines::vat::dispatch::dispatch(
+    aifina_store_sqlite::engines::vat::dispatch::dispatch(
         &mut repo,
         &ctx.org_id,
         key,
@@ -66,7 +66,7 @@ pub async fn query(
     key: &str,
     filters: &Value,
 ) -> Result<QueryPage, ProblemDetails> {
-    tax::adapters::dispatch::authorize(ctx, query_ability(key), false)?;
+    aifina_tax::adapters::dispatch::authorize(ctx, query_ability(key), false)?;
     crate::adapters::tax::verify_org(conn, ctx)
         .await
         .map_err(|e| e.to_problem_details())?;
@@ -88,7 +88,7 @@ pub(crate) async fn load_optional_ru_coordinator(
     }
 }
 
-impl store_sqlite::engines::usn::UsnStore for super::tax::transaction::Transaction<'_> {
+impl aifina_store_sqlite::engines::usn::UsnStore for super::tax::transaction::Transaction<'_> {
     async fn purchase_claim(
         &mut self,
         ctx: &TenantCtx,
@@ -97,7 +97,7 @@ impl store_sqlite::engines::usn::UsnStore for super::tax::transaction::Transacti
         now: i64,
     ) -> Result<(), ProblemDetails> {
         let mut repo = SqlRuVatRepo(PgVatDriver::with_ctx(self.0, ctx, key));
-        let claim = store_sqlite::engines::vat::dispatch::dispatch(
+        let claim = aifina_store_sqlite::engines::vat::dispatch::dispatch(
             &mut repo,
             &ctx.org_id,
             "ru.vat.purchase_book.claim",

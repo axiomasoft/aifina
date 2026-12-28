@@ -1,5 +1,5 @@
 [package]
-name = "parser-worker"
+name = "aifina-parser-worker"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,10 +15,10 @@ name = "aifina-parser-worker"
 path = "src/bin/aifina-parser-worker.rs"
 
 [dependencies]
-kernel = { workspace = true }
-ports = { workspace = true }
-parser-sandbox = { workspace = true }
-migration = { workspace = true }
+aifina-core = { workspace = true }
+aifina-ports = { workspace = true }
+aifina-parser-sandbox = { workspace = true }
+aifina-migration = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -26,7 +26,7 @@ hex = { workspace = true }
 tokio = { workspace = true }
 
 [dev-dependencies]
-testkit = { workspace = true, features = ["migration-archive"] }
+aifina-testkit = { workspace = true, features = ["migration-archive"] }
 
 [lints]
 workspace = true

@@ -5,12 +5,12 @@
 
 #![forbid(unsafe_code)]
 
-use kernel::{BusinessDate, Money, ProblemDetails, RoundingMode, canonicalize_jcs_string};
-use ledger::domain::settlement::{
+use aifina_core::{BusinessDate, Money, ProblemDetails, RoundingMode, canonicalize_jcs_string};
+use aifina_ledger::domain::settlement::{
     AdvanceVatBasis, AdvanceVatPostingPlan, OpenItem, PinnedAdvanceVatCoordinator,
     SettlementAccountMap, SettlementSide, VatSheetKind,
 };
-use ledger::ports::settlement::{AdvanceVatCoordinatorPort, BatchVatClearingRecipient};
+use aifina_ledger::ports::settlement::{AdvanceVatCoordinatorPort, BatchVatClearingRecipient};
 
 use crate::engines::ports::{AdvanceSfLink, RuVatPackConfig};
 

@@ -3,25 +3,25 @@
 //! (34050/34050 and 10000+2000=12000 without demo-17), idempotent replay, and resource conflicts.
 #![forbid(unsafe_code)]
 
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,
 };
-use ports::{CommandBus, CommandEnvelope};
+use aifina_ports::{CommandBus, CommandEnvelope};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::{Arc, OnceLock};
-use store_pg::{
+use aifina_store_pg::{
     PgPool, PlacementFreezeState, PlacementRouter, PodRoute, PodTierKind, TenantPrologueCtx,
     adapters::metadata::apply_metadata_migration as pg_mig, begin_read_tx, begin_write_tx,
     metadata_database,
 };
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{apply_data_plane_migrations, tax},
     rusqlite::Connection,
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
 };
-use testkit::TestPg19;
+use aifina_testkit::TestPg19;
 use zeroize::Zeroizing;
 
 #[path = "../../api/tests/support/journal_command.rs"]
@@ -527,7 +527,7 @@ async fn pg_dispatch(
     key: &str,
     idem: &str,
     payload: Value,
-) -> Result<ports::CommandReceipt, ProblemDetails> {
+) -> Result<aifina_ports::CommandReceipt, ProblemDetails> {
     let mut c = ctx.clone();
     c.correlation_id = CommandReceiptId::generate();
     bus.dispatch(
@@ -555,8 +555,8 @@ async fn pg19_atomic_posting_k9_k10_k11_replay_resource_conflict_and_rls() -> Re
     metadata_database::apply_dp_ddl(&adm).await?;
     pg_mig(&adm).await?;
 
-    let ctx = testkit::human_ctx("chief_accountant");
-    let peer = testkit::human_ctx("chief_accountant");
+    let ctx = aifina_testkit::human_ctx("chief_accountant");
+    let peer = aifina_testkit::human_ctx("chief_accountant");
     let (oa, ta) = (ctx.org_id.as_str(), ctx.tenant_id.as_str());
     metadata_database::seed_pg_org_and_accounts(&adm, ta, oa, 1, "ACTIVE", false).await?;
     metadata_database::seed_pg_org_and_accounts(

@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn borrowed_fingerprint_keeps_the_canonical_digest() -> Result<(), kernel::JcsError> {
+fn borrowed_fingerprint_keeps_the_canonical_digest() -> Result<(), aifina_core::JcsError> {
     for payload in [
         json!(null),
         json!({"memo":"υπέρ / оплатить 🧾","money":{"minor":"999999999999999","currency":"EUR"},"nested":[true,null,"line\nbreak"]}),

@@ -1,7 +1,7 @@
 //! Common tenant-scoped staging projection. Custody bytes stay with the caller.
-use kernel::{CurrencyCode, Money, PrefixedUlid, canonicalize_jcs_bytes, jcs_sha256_hex};
+use aifina_core::{CurrencyCode, Money, PrefixedUlid, canonicalize_jcs_bytes, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
-use xml_xsd::{XmlXsdError, enterprise_data_stream::EnterpriseRecord};
+use aifina_xml_xsd::{XmlXsdError, enterprise_data_stream::EnterpriseRecord};
 
 use crate::OsvBalanceRow;
 

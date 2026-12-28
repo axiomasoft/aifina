@@ -1,11 +1,11 @@
 //! Translate stored estimates and the public schedule into the domain revision.
 use super::helpers::{Result, conflict, invalid, text};
 use crate::model::*;
-use kernel::{
+use aifina_core::{
     AssetId, BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid, ProblemDetails,
     domain::temporal::ValidInterval,
 };
-use ports::{DualDbSqlTx, SqlRow};
+use aifina_ports::{DualDbSqlTx, SqlRow};
 use serde::Deserialize;
 
 #[derive(Deserialize)]

@@ -6,11 +6,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use kernel::{
+use aifina_core::{
     BusinessDate, CommandReceiptId, OrgId, PrefixedUlid, ProblemDetails, TaxId,
     canonicalize_jcs_string,
 };
-use ports::{EgressHttpMethod, EgressPort, EgressRequest, EgressResponse, OutboxEvent};
+use aifina_ports::{EgressHttpMethod, EgressPort, EgressRequest, EgressResponse, OutboxEvent};
 use serde_json::{Value, json};
 
 use super::{

@@ -1,11 +1,11 @@
 //! Test-only Ed25519 JWT signer & alias middleware (0 `bearer_sessions`).
-use api::{ApiState, BearerSession, build_router, sign_session_jwt};
+use aifina_api::{ApiState, BearerSession, build_router, sign_session_jwt};
 use axum::http::{HeaderValue, header::AUTHORIZATION};
 use axum::{Router, extract::Request, middleware::Next};
 use ed25519_dalek::SigningKey;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
-use store_pg::EpochPair as Ep;
+use aifina_store_pg::EpochPair as Ep;
 type Map = Arc<Mutex<HashMap<String, (String, BearerSession)>>>;
 fn bucket(st: &ApiState) -> Map {
     static R: OnceLock<Mutex<HashMap<usize, Map>>> = OnceLock::new();

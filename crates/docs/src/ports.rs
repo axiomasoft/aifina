@@ -1,10 +1,10 @@
 //! Transaction and OCR boundaries for primary documents.
 use crate::model::PrimaryDocument;
 use crate::ocr::pdf_hidden_span_sanitizer::DecodedPage;
-use authz::bank_memo::UntrustedData;
-use kernel::{DocumentId, PrefixedUlid, ProblemDetails, TenantCtx};
-use ledger::domain::balance::Resource;
-use ports::{
+use aifina_authz::bank_memo::UntrustedData;
+use aifina_core::{DocumentId, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ledger::domain::balance::Resource;
+use aifina_ports::{
     BoxFuture, CommandReceipt, CustodyBlobRef, FileCustodyPort, OcrExtractionRequest,
     OcrSecurityFlag, SandboxQuota,
 };
@@ -52,7 +52,7 @@ pub trait OcrFileCustodyPort: FileCustodyPort {
     /// Return the attested byte length only for a CLEAN blob. Reject unknown or pending status.
     fn clean_size<'a>(
         &'a self,
-        org: &'a kernel::OrgId,
+        org: &'a aifina_core::OrgId,
         source: &'a CustodyBlobRef,
     ) -> BoxFuture<'a, Result<u64, ProblemDetails>>;
 }

@@ -1,6 +1,6 @@
 //! Sibling trust configuration and admission shared by REST and MCP.
 use crate::ApiState;
-use bridges::sibling::{
+use aifina_bridges::sibling::{
     Claim, DelegatedReadBinding, Identity, Placement, SiblingAdmission, VerifiedLaunch, denied,
     revocation::{
         GrantScopeKey, GrantVersionState, RevocationVerifierPolicy, SharedRevocationState,
@@ -8,7 +8,7 @@ use bridges::sibling::{
     unavailable, uuid_v7,
 };
 use ed25519_dalek::VerifyingKey;
-use kernel::{ActorId, CommandReceiptId, ProblemDetails, SessionId, TenantCtx, scan_json_strict};
+use aifina_core::{ActorId, CommandReceiptId, ProblemDetails, SessionId, TenantCtx, scan_json_strict};
 use serde::Deserialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -17,8 +17,8 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use store_pg::adapters::sibling as pg;
-use store_sqlite::{adapters::sibling as sqlite, standalone_db_opener::SqliteLifecycleHost};
+use aifina_store_pg::adapters::sibling as pg;
+use aifina_store_sqlite::{adapters::sibling as sqlite, standalone_db_opener::SqliteLifecycleHost};
 
 /// Active C14 delegated-read grant verified on every F1 read-only sibling request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,7 +83,7 @@ pub(crate) struct ActiveSiblingSession {
 }
 
 pub(crate) struct SiblingHost {
-    pub(crate) policy: bridges::sibling::SiblingPolicy,
+    pub(crate) policy: aifina_bridges::sibling::SiblingPolicy,
     pub(crate) procurement: crate::routes::procurement::Host,
     pub(crate) attendance: crate::routes::attendance::Host,
     pub(crate) catering: super::catering::Host,
@@ -105,7 +105,7 @@ pub(crate) struct SiblingHost {
 impl Default for SiblingHost {
     fn default() -> Self {
         Self {
-            policy: bridges::sibling::SiblingPolicy::default(),
+            policy: aifina_bridges::sibling::SiblingPolicy::default(),
             procurement: crate::routes::procurement::Host::default(),
             attendance: crate::routes::attendance::Host::default(),
             catering: super::catering::Host::default(),
@@ -136,7 +136,7 @@ struct Config {
 }
 
 fn default_issuers() -> Vec<String> {
-    bridges::sibling::SiblingPolicy::default().allowed_issuers
+    aifina_bridges::sibling::SiblingPolicy::default().allowed_issuers
 }
 
 impl ApiState {
@@ -164,7 +164,7 @@ impl ApiState {
 
     pub(super) async fn configure_sibling_pg(
         &mut self,
-        cp: &store_pg::PgPool,
+        cp: &aifina_store_pg::PgPool,
     ) -> Result<(), ProblemDetails> {
         if let Some(path) = std::env::var_os("AIFINA_PROCUREMENT_CONFIG") {
             self.sibling
@@ -193,7 +193,7 @@ impl ApiState {
         validate(&config.placements)?;
         pg::check_registry(cp).await?;
         for (kid, b64) in config.keys {
-            let key = licensing::decode_ed25519_verifying_key_b64(&b64).map_err(unavailable)?;
+            let key = aifina_licensing::decode_ed25519_verifying_key_b64(&b64).map_err(unavailable)?;
             self.sibling_verifying_keys.insert(kid, key);
         }
         self.sibling.policy.allowed_issuers = config.allowed_issuers;
@@ -624,7 +624,7 @@ impl ApiState {
         &self,
         ctx: &TenantCtx,
         f1: &crate::middleware::authentication::wire::VerifiedF1Read,
-        seat_grant: Option<&ports::licensing::seat_lease::SeatLeaseGrant>,
+        seat_grant: Option<&aifina_ports::licensing::seat_lease::SeatLeaseGrant>,
     ) -> Result<(), ProblemDetails> {
         let now_secs = self
             .clock_override_epoch_secs()
@@ -665,7 +665,7 @@ impl ApiState {
         &self,
         ctx: &TenantCtx,
         f1: &crate::middleware::authentication::wire::VerifiedF1Read,
-        seat_grant: Option<&ports::licensing::seat_lease::SeatLeaseGrant>,
+        seat_grant: Option<&aifina_ports::licensing::seat_lease::SeatLeaseGrant>,
         now_secs: i64,
     ) -> Result<(), ProblemDetails> {
         if !self.sibling.f1_read_enabled.load(Ordering::Acquire) {
@@ -891,8 +891,8 @@ impl ApiState {
 
     async fn resolve_live_policy_epoch(
         &self,
-        org_id: &kernel::OrgId,
-        cp: Option<&store_pg::PgPool>,
+        org_id: &aifina_core::OrgId,
+        cp: Option<&aifina_store_pg::PgPool>,
         require_known: bool,
     ) -> Result<(u64, u64), ProblemDetails> {
         let local = self.explicit_policy_epoch(org_id);
@@ -900,12 +900,12 @@ impl ApiState {
             return Err(unavailable("unknown local policy epoch"));
         }
         if let Some(cp) = cp {
-            let cp_pair = store_pg::cp_get_auth_epoch(cp, "policy", org_id.as_str())
+            let cp_pair = aifina_store_pg::cp_get_auth_epoch(cp, "policy", org_id.as_str())
                 .await
                 .map_err(unavailable)?;
             self.auth_epochs
                 .observe_epoch("policy", org_id.as_str(), cp_pair);
-            if require_known && local.is_none() && cp_pair == store_pg::EpochPair::default() {
+            if require_known && local.is_none() && cp_pair == aifina_store_pg::EpochPair::default() {
                 return Err(unavailable("unknown local policy epoch"));
             }
             let effective = local.unwrap_or(1).max(cp_pair.counter);
@@ -921,11 +921,11 @@ impl ApiState {
     async fn resolve_live_staff_epoch(
         &self,
         actor_id: &ActorId,
-        cp: Option<&store_pg::PgPool>,
+        cp: Option<&aifina_store_pg::PgPool>,
     ) -> Result<(u64, u64), ProblemDetails> {
         let local = self.current_staff_epoch(actor_id);
         if let Some(cp) = cp {
-            let cp_pair = store_pg::cp_get_auth_epoch(cp, "staff", actor_id.as_str())
+            let cp_pair = aifina_store_pg::cp_get_auth_epoch(cp, "staff", actor_id.as_str())
                 .await
                 .map_err(unavailable)?;
             self.auth_epochs
@@ -985,7 +985,7 @@ fn validate(placements: &[Placement]) -> Result<(), ProblemDetails> {
         return Err(unavailable("missing sibling placement"));
     }
     for scope in placements {
-        org::ExternalSystemCode::parse(&scope.external_system).map_err(unavailable)?;
+        aifina_org::ExternalSystemCode::parse(&scope.external_system).map_err(unavailable)?;
         uuid_v7(&scope.account_id).map_err(unavailable)?;
         uuid_v7(&scope.company_id).map_err(unavailable)?;
         if !pairs.insert((&scope.account_id, &scope.company_id)) {
@@ -1001,7 +1001,7 @@ impl SiblingAdmission for ApiState {
         launch: VerifiedLaunch,
         now_ms: i64,
         correlation_id: CommandReceiptId,
-    ) -> Result<(TenantCtx, bridges::sibling::saga::Subject), ProblemDetails> {
+    ) -> Result<(TenantCtx, aifina_bridges::sibling::saga::Subject), ProblemDetails> {
         let c = launch.claims();
         let mut scopes = self
             .sibling
@@ -1319,7 +1319,7 @@ impl SiblingAdmission for ApiState {
                 operational_unit_id: None,
                 scope_attrs: Default::default(),
             },
-            bridges::sibling::saga::Subject::admitted(&launch, scope),
+            aifina_bridges::sibling::saga::Subject::admitted(&launch, scope),
         ))
     }
 }
@@ -1328,15 +1328,15 @@ impl SiblingAdmission for ApiState {
 struct SiblingSqliteSemanticQuery {
     host: Arc<SqliteLifecycleHost>,
     clock: Arc<std::sync::atomic::AtomicI64>,
-    inner: Arc<dyn ports::SemanticQuery>,
+    inner: Arc<dyn aifina_ports::SemanticQuery>,
 }
 
-impl ports::SemanticQuery for SiblingSqliteSemanticQuery {
+impl aifina_ports::SemanticQuery for SiblingSqliteSemanticQuery {
     fn execute<'a>(
         &'a self,
         ctx: &'a TenantCtx,
-        query: ports::QueryRequest,
-    ) -> ports::BoxFuture<'a, Result<ports::QueryPage, ProblemDetails>> {
+        query: aifina_ports::QueryRequest,
+    ) -> aifina_ports::BoxFuture<'a, Result<aifina_ports::QueryPage, ProblemDetails>> {
         if query.view_key == crate::routes::sibling_deals::attempt::ATTEMPT_STATUS_VIEW {
             let host = self.host.clone();
             return Box::pin(async move {
@@ -1350,7 +1350,7 @@ impl ports::SemanticQuery for SiblingSqliteSemanticQuery {
         }
         if matches!(
             query.view_key.as_str(),
-            bridges::sibling::deal::GRID_WINDOW_VIEW | bridges::sibling::deal::FORM_PREVIEW_VIEW
+            aifina_bridges::sibling::deal::GRID_WINDOW_VIEW | aifina_bridges::sibling::deal::FORM_PREVIEW_VIEW
         ) {
             let now_secs = {
                 let v = self.clock.load(Ordering::Acquire);
@@ -1362,8 +1362,8 @@ impl ports::SemanticQuery for SiblingSqliteSemanticQuery {
             };
             let host = self.host.clone();
             return Box::pin(async move {
-                ports::SemanticQuery::execute(
-                    &store_sqlite::adapters::sibling::deals::LocalDeals(
+                aifina_ports::SemanticQuery::execute(
+                    &aifina_store_sqlite::adapters::sibling::deals::LocalDeals(
                         host.as_ref(),
                         now_secs.saturating_mul(1000),
                     ),

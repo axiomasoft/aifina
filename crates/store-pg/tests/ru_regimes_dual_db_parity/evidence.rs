@@ -4,13 +4,13 @@ use super::{
     OrgId, TestResult, canonicalize_jcs_string, json,
     scenario::{AUSN, Records},
 };
-use kernel::{CommandReceiptId, ProblemDetails};
-use ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
+use aifina_core::{CommandReceiptId, ProblemDetails};
+use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
-use store_sqlite::engines::regimes::{
+use aifina_store_sqlite::engines::regimes::{
     AusnOutboxRelayStore,
     ausn_bank_markup_outbox::{AUSN_MARKUP_OUTBOX_TOPIC, AusnBankMarkupOutboxDispatcher},
 };
@@ -128,7 +128,7 @@ pub(super) async fn relay(
         None,
     );
     let sent = dispatcher.relay_pending(store, org).await?;
-    assert_eq!(sent, [kernel::PrefixedUlid::parse(id)?]);
+    assert_eq!(sent, [aifina_core::PrefixedUlid::parse(id)?]);
     assert!(dispatcher.relay_pending(store, org).await?.is_empty());
     assert_eq!(bank.calls.load(Ordering::SeqCst), 1);
     Ok(())

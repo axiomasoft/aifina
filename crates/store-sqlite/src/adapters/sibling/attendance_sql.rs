@@ -1,21 +1,21 @@
 //! Dated payroll policy, identity and T-13 projections on the admitted connection.
 use super::{attendance::*, identity};
 use aifina_config_payroll::payroll_attendance::PayrollAccount;
-use bridges::sibling::{
+use aifina_bridges::sibling::{
     Placement,
     attendance::{AttendanceBatch, Payload, Shift},
     deal::invalid,
     denied,
 };
-use docs::storage::batch::value_batches;
-use kernel::{
+use aifina_docs::storage::batch::value_batches;
+use aifina_core::{
     BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string,
     domain::temporal::TemporalSlice,
 };
-use ledger::domain::coa::BookScope;
+use aifina_ledger::domain::coa::BookScope;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use tax::ports::{Param, TaxStorePort};
+use aifina_tax::ports::{Param, TaxStorePort};
 
 fn placement(ctx: &TenantCtx) -> Placement {
     Placement {
@@ -141,7 +141,7 @@ pub async fn deadline(
     let mut found = None;
     for row in rows {
         let raw = &row["pack_data_jcs"];
-        kernel::scan_json_strict(raw.as_bytes()).map_err(invalid)?;
+        aifina_core::scan_json_strict(raw.as_bytes()).map_err(invalid)?;
         let pack: Value = serde_json::from_str(raw).map_err(invalid)?;
         let catalog = &pack["catalog_attrs"];
         let Some(rule) = catalog["payroll_deadlines"].get(&key) else {
@@ -363,5 +363,5 @@ pub(super) async fn timesheet(
     Ok(snapshot)
 }
 fn reference<T>(people: &BTreeMap<String, T>) -> Result<String> {
-    kernel::jcs_sha256_hex(&people.keys().collect::<Vec<_>>()).map_err(invalid)
+    aifina_core::jcs_sha256_hex(&people.keys().collect::<Vec<_>>()).map_err(invalid)
 }

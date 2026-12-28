@@ -8,11 +8,11 @@ use axum::{
     http::Request,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use kernel::{canonicalize_jcs_bytes, canonicalize_jcs_string};
+use aifina_core::{canonicalize_jcs_bytes, canonicalize_jcs_string};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter;
-use testkit::license::test_signing_key;
+use aifina_store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter;
+use aifina_testkit::license::test_signing_key;
 use tower::ServiceExt;
 const FIXTURE: &[u8] = include_bytes!("../../../bridges/fixtures/procurement_award.json");
 const ORG: &str = "org_01J00000000000000000000001";

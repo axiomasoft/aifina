@@ -1,7 +1,7 @@
 use super::{Repository, db, invalid};
-use kernel::ProblemDetails;
-use kernel::{BusinessDate, CurrencyCode, PrefixedUlid};
-use ledger::domain::balance::Resource;
+use aifina_core::ProblemDetails;
+use aifina_core::{BusinessDate, CurrencyCode, PrefixedUlid};
+use aifina_ledger::domain::balance::Resource;
 use serde::Deserialize;
 /// Aggregate the committed prefix of one resource and direction at month end.
 #[derive(Deserialize)]

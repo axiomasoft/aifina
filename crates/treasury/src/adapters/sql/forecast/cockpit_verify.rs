@@ -12,8 +12,8 @@ use crate::forecast::{
 };
 use crate::payment_calendar::AccountRestriction::Earmarked;
 use completeness::SourceKind;
-use kernel::{BusinessDate, CurrencyCode, Money, ProblemDetails, TenantCtx, WireMoney};
-use ports::DualDbSqlTx;
+use aifina_core::{BusinessDate, CurrencyCode, Money, ProblemDetails, TenantCtx, WireMoney};
+use aifina_ports::DualDbSqlTx;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;

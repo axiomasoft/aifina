@@ -1,5 +1,5 @@
 [package]
-name = "schema-gen"
+name = "aifina-schema-gen"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ publish.workspace = true
 test-hooks = []
 
 [dependencies]
-axioma-schema-gen = { workspace = true }
+erp-sdk-schema-gen = { workspace = true }
 
 [dev-dependencies]
 tempfile.workspace = true

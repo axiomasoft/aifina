@@ -4,7 +4,7 @@ use super::{
     invalid,
 };
 use crate::domain::settlement::{TaxPeriodLockState, VatSheetKind};
-use kernel::{BusinessDate, Money, ProblemDetails};
+use aifina_core::{BusinessDate, Money, ProblemDetails};
 
 /// An independent row appended to a VAT register.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]

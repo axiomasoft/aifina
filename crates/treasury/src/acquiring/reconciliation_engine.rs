@@ -1,21 +1,21 @@
 //! Fiscal receipt allocation and statement credit reconciliation delegating to
-//! [`axioma_banking::acquiring::reconciliation_engine`].
+//! [`erp_sdk_banking::acquiring::reconciliation_engine`].
 
 use std::collections::BTreeMap;
 
-use axioma_banking::{
+use erp_sdk_banking::{
     acquiring::reconciliation_engine::{
         AcquiringReconciliationEngine as CoreEngine, RegistryEvidence as CoreRegistryEvidence,
     },
     domain::{AcquiringSlipBatch, AcquiringSlipItem},
 };
-use ports::{AcquiringSlip, AcquiringSlipRegistry};
+use aifina_ports::{AcquiringSlip, AcquiringSlipRegistry};
 
 use crate::dedup::{StatementRow, StatementScope, row_to_normalized};
 
 use super::{AcquiringError, subset_sum_solver::ShiftCandidate};
 
-pub use axioma_banking::acquiring::reconciliation_engine::{
+pub use erp_sdk_banking::acquiring::reconciliation_engine::{
     FiscalReceipt, MatchReferences, MatchRule, ReceiptLink, SettlementMatch,
 };
 
@@ -55,7 +55,7 @@ fn to_batch(registry: &AcquiringSlipRegistry) -> AcquiringSlipBatch {
     }
 }
 
-/// Pure application service delegating to [`axioma_banking::AcquiringReconciliationEngine`].
+/// Pure application service delegating to [`erp_sdk_banking::AcquiringReconciliationEngine`].
 pub struct AcquiringReconciliationEngine;
 
 impl AcquiringReconciliationEngine {
@@ -96,7 +96,7 @@ impl AcquiringReconciliationEngine {
     }
 }
 
-use ports::tabular::{ParsedAcquiringRegistry, SlipEvidence};
+use aifina_ports::tabular::{ParsedAcquiringRegistry, SlipEvidence};
 
 /// Typed fiscal facts by immutable receipt identity. Legacy evidence stays absent.
 pub type ReceiptEvidence = BTreeMap<String, SlipEvidence>;
@@ -225,9 +225,9 @@ pub fn payout(gross: i64, fee: i64, adjustments: [i64; 7]) -> Result<(i64, i64),
     ]
     .into_iter()
     .try_fold(i128::from(gross), i128::checked_add)
-    .ok_or(AcquiringError::Money(kernel::MoneyError::Overflow))?;
+    .ok_or(AcquiringError::Money(aifina_core::MoneyError::Overflow))?;
     let narrow =
-        |n| i64::try_from(n).map_err(|_| AcquiringError::Money(kernel::MoneyError::Overflow));
+        |n| i64::try_from(n).map_err(|_| AcquiringError::Money(aifina_core::MoneyError::Overflow));
     if balance < 0 && outgoing == 0 {
         return Ok((0, narrow(balance)?));
     }

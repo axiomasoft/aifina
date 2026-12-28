@@ -1,10 +1,10 @@
-use kernel::*;
-use store_pg::{
+use aifina_core::*;
+use aifina_store_pg::{
     DATA_PLANE_IDEMPOTENCY_DDL_SQL, ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL,
     ORG_LOCAL_EPOCH_CDC_TRIGGERS_DDL_SQL, PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, TenantPrologueCtx,
     TenantTx, adapters::finbridge::*, begin_write_tx,
 };
-use store_sqlite::adapters::finbridge::fixtures;
+use aifina_store_sqlite::adapters::finbridge::fixtures;
 use evidence::*;
 use finbridge_baseline::Installed;
 use pg_databases::TestDatabases;
@@ -120,7 +120,7 @@ impl Host {
         let app = runtime(&pg).await?;
         let mut tx = writer(&app, &owner).await?;
         sqlx::raw_sql(AssertSqlSafe(
-            testkit::journal_fixture::cash_and_receivable_accounts(
+            aifina_testkit::journal_fixture::cash_and_receivable_accounts(
                 owner.org_id.as_str(),
                 "RUB",
             ),

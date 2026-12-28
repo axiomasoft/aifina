@@ -5,9 +5,9 @@ use super::{
 };
 use crate::adapters::finbridge::service::{INGEST, SignedCollection};
 use ed25519_dalek::SigningKey;
-use kernel::TenantCtx;
-use kernel::jcs_sha256_hex;
-use ports::{CommandBus, SemanticQuery};
+use aifina_core::TenantCtx;
+use aifina_core::jcs_sha256_hex;
+use aifina_ports::{CommandBus, SemanticQuery};
 use serde_json::{Value, json};
 use std::sync::Arc;
 /// Build the cursor bounds for the supplied collection.
@@ -145,7 +145,7 @@ pub fn old_key(
     ctx: &TenantCtx,
     svc: &Service,
     identity: &Value,
-) -> Result<String, kernel::JcsError> {
+) -> Result<String, aifina_core::JcsError> {
     let source = &svc.source;
     let key = jcs_sha256_hex(&(
         INGEST,

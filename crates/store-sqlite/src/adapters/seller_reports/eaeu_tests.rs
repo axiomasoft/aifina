@@ -2,8 +2,8 @@
 use super::*;
 use crate as store;
 use crate::engines::eaeu::submitter::{TOPIC_FTS_STATFORM, TOPIC_KND_1151088};
-use kernel::OrgId;
-use partners::radar_projector::{OrgRadarSignalV1, PrecloseLight};
+use aifina_core::OrgId;
+use aifina_partners::radar_projector::{OrgRadarSignalV1, PrecloseLight};
 use rusqlite::params;
 
 #[path = "../../../tests/support/eaeu.rs"]

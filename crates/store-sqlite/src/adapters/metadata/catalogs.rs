@@ -1,16 +1,16 @@
 use super::{Repository, db, invalid};
-use kernel::ProblemDetails;
-use kernel::{PartyId, PrefixedUlid};
-use org::{RefDirection, ports::CatalogRepository};
-use parties::{domain::Party, ports::PartyRepository};
+use aifina_core::ProblemDetails;
+use aifina_core::{PartyId, PrefixedUlid};
+use aifina_org::{RefDirection, ports::CatalogRepository};
+use aifina_parties::{domain::Party, ports::PartyRepository};
 use rusqlite::OptionalExtension;
-use studio::{
+use aifina_studio::{
     domain::metadata_kernel::{CustomRecord, Endpoint, ModuleLink},
     ports::StudioRepository,
 };
 impl PartyRepository for Repository<'_> {
     async fn create_party(&mut self, p: &Party) -> Result<(), ProblemDetails> {
-        let name = parties::adapters::catalog_name(p)?;
+        let name = aifina_parties::adapters::catalog_name(p)?;
         if self
             .conn
             .execute(
@@ -119,7 +119,7 @@ impl StudioRepository for Repository<'_> {
                     self.ctx.org_id.as_str(),
                     r.id.as_str(),
                     r.entity_key.as_str(),
-                    kernel::canonicalize_jcs_string(&r.data).map_err(invalid)?,
+                    aifina_core::canonicalize_jcs_string(&r.data).map_err(invalid)?,
                     self.now,
                     self.sandbox
                 ],
@@ -148,7 +148,7 @@ impl StudioRepository for Repository<'_> {
     }
 }
 impl CatalogRepository for Repository<'_> {
-    async fn insert_article(&mut self, a: &org::domain::Article) -> Result<(), ProblemDetails> {
+    async fn insert_article(&mut self, a: &aifina_org::domain::Article) -> Result<(), ProblemDetails> {
         self.conn
             .execute(
                 include_str!("../../../sql/queries/metadata/create_article.sql"),
@@ -243,7 +243,7 @@ impl CatalogRepository for Repository<'_> {
 #[test]
 fn person_surrogate_obeys_installed_catalog_trigger() -> Result<(), Box<dyn std::error::Error>> {
     use futures_util::FutureExt;
-    use kernel::*;
+    use aifina_core::*;
     use serde_json::json;
 
     let conn = rusqlite::Connection::open_in_memory()?;
@@ -276,7 +276,7 @@ fn person_surrogate_obeys_installed_catalog_trigger() -> Result<(), Box<dyn std:
     let subject = PrefixedUlid::generate("sub")?;
     let mut input = json!({"id":party,"kind":"person","name":format!("Person #{party}")});
     let mut create = |payload: &str| {
-        parties::adapters::dispatch(
+        aifina_parties::adapters::dispatch(
             &mut repo,
             &ctx,
             &super::PARTY_IDENTIFIER_SCHEMES,

@@ -171,7 +171,7 @@ pub(super) async fn visible(pool: &PgPool, c: &TenantCtx, total: i64) -> Check {
 }
 
 pub(super) async fn histories(pg: &TestPg19, admin: &PgPool, c: &TenantCtx) -> Check {
-    use store_pg::{
+    use aifina_store_pg::{
         DATA_PLANE_IDEMPOTENCY_DDL_SQL, PG19_8GUC_AND_PAIRED_RLS_DDL_SQL,
         PG19_SDK_BASELINE_TABLES_RLS_SQL, apply_data_plane_p23_migrations,
     };
@@ -220,7 +220,7 @@ pub(super) async fn histories(pg: &TestPg19, admin: &PgPool, c: &TenantCtx) -> C
             pool.close().await;
             if pass == 0 {
                 let db = PgPool::connect(&dsn).await?;
-                store_pg::adapters::tax::migrate(&db).await?;
+                aifina_store_pg::adapters::tax::migrate(&db).await?;
                 db.close().await;
             }
         }

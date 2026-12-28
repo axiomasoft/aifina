@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use kernel::{
+use aifina_core::{
     IJSON_MAX_SAFE_INT, IJSON_MIN_SAFE_INT, canonicalize_jcs_value, jcs_sha256_hex,
     scan_json_strict,
 };

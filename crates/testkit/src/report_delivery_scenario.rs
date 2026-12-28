@@ -1,7 +1,7 @@
 //! Shared two-post report oracle for host and native semantic ports.
 use crate::journal_compaction_scenario::Check;
-use kernel::{SessionId, TenantCtx};
-use ports::{QueryRequest, SemanticQuery};
+use aifina_core::{SessionId, TenantCtx};
+use aifina_ports::{QueryRequest, SemanticQuery};
 use serde_json::json;
 use std::time::{Duration, Instant};
 

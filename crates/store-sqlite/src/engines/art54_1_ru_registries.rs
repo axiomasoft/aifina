@@ -1,9 +1,9 @@
 //! Approved registry gateway for the pack's consolidated counterparty extract.
-use kernel::{
+use aifina_core::{
     BusinessDate, Money, OrgId, PartyId, ProblemDetails, WireMoney, canonicalize_jcs_bytes,
 };
-use parties::{domain::radar::*, ports::DueDiligenceRegistryPort};
-use ports::{BoxFuture, EgressHttpMethod, EgressPort, EgressRequest, FileCustodyPort};
+use aifina_parties::{domain::radar::*, ports::DueDiligenceRegistryPort};
+use aifina_ports::{BoxFuture, EgressHttpMethod, EgressPort, EgressRequest, FileCustodyPort};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
@@ -117,7 +117,7 @@ impl DueDiligenceRegistryPort for Registry<'_> {
             if reply.status_code != 200 || reply.body_bytes.len() > 256 * 1024 {
                 return Err(unavailable());
             }
-            kernel::scan_json_strict(&reply.body_bytes).map_err(invalid)?;
+            aifina_core::scan_json_strict(&reply.body_bytes).map_err(invalid)?;
             let x: Extract = serde_json::from_slice(&reply.body_bytes).map_err(invalid)?;
             if &x.org != org || &x.party != party || x.observed_on > x.fresh_through {
                 return Err(unavailable());

@@ -3,11 +3,11 @@
 #[path = "support/month_close_policy.rs"]
 mod close_policy;
 
-use kernel::{CurrencyCode, Money, WireMoney, canonicalize_jcs_string};
-use ledger::domain::month_close::inputs::{AvcoTrueUpInput, Vat170Input};
-use ledger::domain::month_close::stages_ops::plan_stage_1d_avco_true_up;
-use ledger::domain::month_close::stages_tax::plan_stage_6v_vat_proportion;
-use ledger::ports::month_close::MonthCloseInputs;
+use aifina_core::{CurrencyCode, Money, WireMoney, canonicalize_jcs_string};
+use aifina_ledger::domain::month_close::inputs::{AvcoTrueUpInput, Vat170Input};
+use aifina_ledger::domain::month_close::stages_ops::plan_stage_1d_avco_true_up;
+use aifina_ledger::domain::month_close::stages_tax::plan_stage_6v_vat_proportion;
+use aifina_ledger::ports::month_close::MonthCloseInputs;
 use serde_json::json;
 
 #[test]

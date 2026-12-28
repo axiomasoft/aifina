@@ -3,17 +3,17 @@
 use pg_session::client as seat_client;
 #[path = "support/pg_session.rs"]
 mod pg_session;
-use kernel::TenantCtx;
-use ports::CommandBus;
+use aifina_core::TenantCtx;
+use aifina_ports::CommandBus;
 use s::{EDGES, ID, Res as TestRes, TABLES};
 use sqlx::AssertSqlSafe;
 use std::sync::{Arc, OnceLock};
-use store_pg::{
+use aifina_store_pg::{
     PerOrgTokenBucket, PgFileCustody, PgPool, TenantPrologueCtx, metadata_database as database,
     tenant_tx::{begin_read_tx, begin_write_tx},
     with_pg_custody_context,
 };
-use testkit::{TestPg19, statement_seal_scenario as s};
+use aifina_testkit::{TestPg19, statement_seal_scenario as s};
 
 #[path = "support/authenticated_http.rs"]
 mod http;
@@ -64,7 +64,7 @@ async fn upgrade(pg: &TestPg19, admin: &PgPool) -> TestRes {
         if pass > 0 {
             // Frozen journal tables predate columns referenced by current baseline indexes.
             if pass == 1 {
-                store_pg::apply_data_plane_p23_migrations(&pool).await?;
+                aifina_store_pg::apply_data_plane_p23_migrations(&pool).await?;
             }
             database::apply_dp_ddl(&pool).await?;
         }
@@ -145,7 +145,7 @@ async fn terminal_http(pg: &TestPg19, c: &TenantCtx) -> TestRes {
         |bus, _| Ok(bus),
         &[("chief", "chief_accountant")],
         |state| {
-            state.register_human_actor_proof(ports::HumanActorProof {
+            state.register_human_actor_proof(aifina_ports::HumanActorProof {
                 actor_user_id: c.actor_id.clone(),
                 session_id: c.session_id.clone(),
                 proof_token: "annual-approval".into(),
@@ -175,7 +175,7 @@ async fn terminal_http(pg: &TestPg19, c: &TenantCtx) -> TestRes {
         .header("Content-Type", "application/json")
         .header("Idempotency-Key", "terminal-annual-reopen-proven")
         .header("X-Human-Actor-Proof", "annual-approval")
-        .body(axum::body::Body::from(kernel::canonicalize_jcs_string(
+        .body(axum::body::Body::from(aifina_core::canonicalize_jcs_string(
             &s::reopen().body,
         )?))?;
     let response = app.clone().oneshot(req).await?;

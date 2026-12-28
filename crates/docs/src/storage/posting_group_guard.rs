@@ -5,17 +5,17 @@
 #![forbid(unsafe_code)]
 
 use crate::{invalid, model::PrimaryDocument, storage::require_sealed_group};
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, PrefixedUlid, ProblemDetails, QtyMicro, TenantCtx,
 };
-use ledger::domain::{
+use aifina_ledger::domain::{
     coa::{BookScope, LegInput, LegSide},
     journal::{JournalEntry, JournalLine, JournalPair, PostingGroup, ReconBridgeCode},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 
 /// Policy mode governing whether `docs.post_primary` requires a verified sealed journal group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]

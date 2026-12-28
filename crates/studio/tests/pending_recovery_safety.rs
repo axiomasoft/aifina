@@ -7,12 +7,12 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, CurrencyCode, Money, OrgId, PrefixedUlid, SessionId,
     TenantCtx, TenantId,
 };
 use serde_json::json;
-use studio::adapters::{
+use aifina_studio::adapters::{
     form_checkpoint,
     pending_recovery::{
         AttemptOutcome, EmbeddedStateToken, FileRecoveryStore, OpenedRecovery,
@@ -21,7 +21,7 @@ use studio::adapters::{
         TenantPolicyAccessVerifier,
     },
 };
-use studio::domain::form_session::{DirtyConeDag, FormSession};
+use aifina_studio::domain::form_session::{DirtyConeDag, FormSession};
 
 static DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 

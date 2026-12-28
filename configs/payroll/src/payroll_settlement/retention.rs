@@ -2,7 +2,7 @@
 
 use super::{CatalogAttrs, Result, attr};
 use crate::support::invalid;
-use kernel::BusinessDate;
+use aifina_core::BusinessDate;
 
 const G: &str = "payroll_retention";
 const R: &str = "125fz_art22_1";

@@ -1,7 +1,7 @@
 //! Validate the emitted v1 evidence before applying the independent signer policy.
 use super::{BENCH_PATH, Error, Result, TASK_ID, digest, invalid, parse_json, review_inputs};
-use ci::{ALL_CANONICAL_RULES, CanaryManifest};
-use kernel::canonicalize_jcs_bytes;
+use aifina_ci::{ALL_CANONICAL_RULES, CanaryManifest};
+use aifina_core::canonicalize_jcs_bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, fs, path::Path};

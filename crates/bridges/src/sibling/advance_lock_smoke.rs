@@ -1,11 +1,11 @@
 use super::advance_lock::*;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, SigningKey};
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, JournalEntryId, Money, PrefixedUlid, RationalRate,
     RoundingMode, apply_rational_rate, canonicalize_jcs_bytes,
 };
-use ledger::domain::{
+use aifina_ledger::domain::{
     fx::{
         ContractFxRule, ContractUeCalculator, ExchangeQuote, FxClauseMode, FxRateResolver,
         MultimodeFxValuation,

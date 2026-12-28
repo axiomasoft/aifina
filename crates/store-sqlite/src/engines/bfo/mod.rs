@@ -1,18 +1,18 @@
-//! Financial statements adapter over `analytics::statements` with runtime pack assets.
+//! Financial statements adapter over `aifina_analytics::statements` with runtime pack assets.
 
-pub use analytics::statements::{
+pub use aifina_analytics::statements::{
     GENERATE, Generate, Prepared, SEAL, Selection, ability, digest, invalid, projection,
     with_artifacts, with_local_artifacts,
 };
 /// Unpaginated RU statutory BFO source projection.
 pub const VIEW: &str = "ru.bfo.annual_source";
-use analytics::statements::{StatementRenderer, StatementSpec};
-use kernel::{CurrencyCode, ProblemDetails, TaxId, TenantCtx};
-use ports::{FileCustodyPort, QueryPage, SemanticQuery};
+use aifina_analytics::statements::{StatementRenderer, StatementSpec};
+use aifina_core::{CurrencyCode, ProblemDetails, TaxId, TenantCtx};
+use aifina_ports::{FileCustodyPort, QueryPage, SemanticQuery};
 use projection::{Lines, Source};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 
 use crate::engines::bfo_0710099_v511::{XSD_SHA, build};
 use crate::engines::load_pack_asset;
@@ -30,7 +30,7 @@ struct Mapping {
 static MAPPING: LazyLock<Result<Mapping, ProblemDetails>> = LazyLock::new(|| {
     let parse = |path| {
         let bytes = load_pack_asset(path)?;
-        kernel::scan_json_strict(&bytes).map_err(invalid)?;
+        aifina_core::scan_json_strict(&bytes).map_err(invalid)?;
         Ok::<_, ProblemDetails>(bytes)
     };
     let mut m: Mapping =
@@ -107,7 +107,7 @@ impl StatementRenderer for RuRenderer {
         xml_sha: &str,
         inputs_jcs: Vec<u8>,
     ) -> Result<Vec<u8>, ProblemDetails> {
-        render::bfo_fsbu4_print_pdf417::render(snapshot_id, xml_sha, inputs_jcs).map_err(invalid)
+        aifina_render::bfo_fsbu4_print_pdf417::render(snapshot_id, xml_sha, inputs_jcs).map_err(invalid)
     }
 }
 
@@ -117,7 +117,7 @@ pub async fn query(
     ctx: &TenantCtx,
     raw: &str,
 ) -> Result<QueryPage, ProblemDetails> {
-    analytics::statements::query(db, ctx, raw, &ru_spec()?).await
+    aifina_analytics::statements::query(db, ctx, raw, &ru_spec()?).await
 }
 
 /// Build the transaction input from verified semantic facts and custody receipts.
@@ -127,7 +127,7 @@ pub async fn prepare(
     ctx: &TenantCtx,
     body: &str,
 ) -> Result<Prepared, ProblemDetails> {
-    analytics::statements::prepare(read, port, ctx, body, &ru_spec()?, &RuRenderer).await
+    aifina_analytics::statements::prepare(read, port, ctx, body, &ru_spec()?, &RuRenderer).await
 }
 
 /// Commit prepared artifacts only if the authoritative facts still match the semantic read.
@@ -137,7 +137,7 @@ pub async fn persist(
     body: &str,
     now: i64,
 ) -> Result<String, ProblemDetails> {
-    analytics::statements::persist(db, ctx, body, now, &ru_spec()?, XSD_SHA).await
+    aifina_analytics::statements::persist(db, ctx, body, now, &ru_spec()?, XSD_SHA).await
 }
 
 /// Produce the twelve ledger transitions for an authenticated human recording owners' approval.
@@ -146,5 +146,5 @@ pub async fn seal_commands(
     ctx: &TenantCtx,
     raw: &str,
 ) -> Result<(TaxId, Vec<String>), ProblemDetails> {
-    analytics::statements::seal_commands(db, ctx, raw, &ru_spec()?, XSD_SHA).await
+    aifina_analytics::statements::seal_commands(db, ctx, raw, &ru_spec()?, XSD_SHA).await
 }

@@ -6,10 +6,10 @@ use axum::{
     http::StatusCode,
     response::Response,
 };
-use kernel::ProblemDetails;
-use ports::QueryRequest;
+use aifina_core::ProblemDetails;
+use aifina_ports::QueryRequest;
 use std::sync::Arc;
-use treasury::{
+use aifina_treasury::{
     adapters::sql::forecast::DayCompositionQuery, forecast::query::CashGapForecastReadQuery,
 };
 
@@ -85,7 +85,7 @@ pub(crate) async fn generate(
     crate::routes::treasury::command(
         state,
         ctx,
-        treasury::adapters::sql::forecast::GENERATE,
+        aifina_treasury::adapters::sql::forecast::GENERATE,
         StatusCode::CREATED,
     )
     .await

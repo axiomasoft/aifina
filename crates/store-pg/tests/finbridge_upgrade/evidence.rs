@@ -303,7 +303,7 @@ impl Host {
         // Keep the correct org to isolate the tenant predicate.
         let mut wrong_tenant = prologue(&self.owner);
         wrong_tenant.tenant_id = self.stranger.tenant_id.to_string();
-        let mut tx = store_pg::begin_read_tx(&self.app, &wrong_tenant).await?;
+        let mut tx = aifina_store_pg::begin_read_tx(&self.app, &wrong_tenant).await?;
         let hidden: (i64, i64, i64) = sqlx::query_as(
             "SELECT (SELECT count(*) FROM finbridge_inbox_fact),
                     (SELECT count(*) FROM finbridge_quarantine),

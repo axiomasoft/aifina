@@ -1,7 +1,7 @@
 use super::{SqliteLocalCommandBus, write_problem};
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use std::collections::BTreeMap;
-use store_sqlite::standalone_db_opener::LocalImmediateTx;
+use aifina_store_sqlite::standalone_db_opener::LocalImmediateTx;
 
 impl SqliteLocalCommandBus {
     pub(super) fn commit_with_seal(&self, tx: LocalImmediateTx) -> Result<(), ProblemDetails> {

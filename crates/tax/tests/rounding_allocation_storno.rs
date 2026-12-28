@@ -2,11 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{BusinessDate, CurrencyCode, Money, RoundingMode, TaxId};
+use aifina_core::{BusinessDate, CurrencyCode, Money, RoundingMode, TaxId};
 use serde_json::json;
-use tax::adapters::events::read_committed_quote;
-use tax::domain::entry_kind::EntryKind;
-use tax::domain::quote::{Basis, Rule, quote, quote_lines, total, trace_allocation};
+use aifina_tax::adapters::events::read_committed_quote;
+use aifina_tax::domain::entry_kind::EntryKind;
+use aifina_tax::domain::quote::{Basis, Rule, quote, quote_lines, total, trace_allocation};
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

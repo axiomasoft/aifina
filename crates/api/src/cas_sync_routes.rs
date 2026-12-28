@@ -5,11 +5,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use kernel::{ProblemDetails, canonicalize_jcs_string, jcs_sha256_hex};
-use ports::CommandEnvelope;
+use aifina_core::{ProblemDetails, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_ports::CommandEnvelope;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use store_pg::{
+use aifina_store_pg::{
     ClaimDisasterRecoveryWriterCommand, OfflineOutboxPushItem, OfflinePushOutcome, PullCursor,
     TenantPrologueCtx, TenantTx, TenantTxPrologue, assert_offline_push_command_admissible,
     compute_tenant_cas_oid, derive_tenant_cas_salt, pull_tenant_deltas,
@@ -411,7 +411,7 @@ pub(crate) async fn handle_sync_pull_deltas(
     }
     if let Some(raw_sv) = params.get("schemaVersion") {
         let parsed = raw_sv.parse::<u32>().ok();
-        if parsed != Some(store_pg::adapters::tenant_changelog::SYNC_SCHEMA_VERSION_CURRENT) {
+        if parsed != Some(aifina_store_pg::adapters::tenant_changelog::SYNC_SCHEMA_VERSION_CURRENT) {
             return jcs_problem_response(&ProblemDetails::from_code(
                 "aifina.sync.schema_incompatible",
                 "sync cursor schemaVersion is incompatible with this server",
@@ -456,7 +456,7 @@ pub(crate) async fn handle_sync_pull_deltas(
     {
         Ok(p) => p,
         Err(e) => {
-            let sanitized = store_pg::sanitize_sqlx_error_without_sql(&e);
+            let sanitized = aifina_store_pg::sanitize_sqlx_error_without_sql(&e);
             return jcs_problem_response(&sanitized.to_problem_details());
         }
     };
@@ -656,7 +656,7 @@ pub(crate) async fn handle_claim_dr_writer(
         owner_recovery_signature_hex: dto.owner_recovery_signature_hex,
         signed_clearance: dto
             .signed_clearance
-            .map(|c| store_pg::SignedReconciliationClearance {
+            .map(|c| aifina_store_pg::SignedReconciliationClearance {
                 org_id: org_id.clone(),
                 promoted_lineage_id: c.promoted_lineage_id,
                 reconciled_effect_seq: c.reconciled_effect_seq,
@@ -1446,8 +1446,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use axum::body::to_bytes;
-    use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
-    use ports::{BoxFuture, CommandBus, CommandReceipt};
+    use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
+    use aifina_ports::{BoxFuture, CommandBus, CommandReceipt};
     use serde_json::json;
     use tokio_util::sync::CancellationToken;
 

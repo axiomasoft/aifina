@@ -2,15 +2,15 @@
 
 use super::{CONSOLIDATED_PATH, ELIMINATE_PATH, consolidated::close_grand_total_envelope};
 use crate::{ApiConfig, ApiState, BearerSession, build_router};
-use authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
+use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
 use axum::{
     body::{Body, to_bytes},
     http::Request,
 };
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId, jcs_sha256_hex,
 };
-use ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery, UiSchemaDocument};
+use aifina_ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery, UiSchemaDocument};
 use serde_json::{Value, json};
 use std::{
     path::Path,
@@ -20,7 +20,7 @@ use std::{
     },
     time::Instant,
 };
-use studio::{adapters::yaml_loader, domain::catalog_guard::CatalogGuard};
+use aifina_studio::{adapters::yaml_loader, domain::catalog_guard::CatalogGuard};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 

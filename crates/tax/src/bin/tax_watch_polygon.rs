@@ -6,14 +6,14 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 
-use axioma_content_watch::{NormChange, ProfileResult};
-use kernel::{BusinessDate, TaxId, canonicalize_jcs_bytes};
-use parser_sandbox::atcp_archive::decode_archive;
+use erp_sdk_content_watch::{NormChange, ProfileResult};
+use aifina_core::{BusinessDate, TaxId, canonicalize_jcs_bytes};
+use aifina_parser_sandbox::atcp_archive::decode_archive;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use tax::domain::pack::Manifest;
-use tax::domain::quote::{Basis, Leg, Rule, quote};
-use tax::ports::contracts::InstallRequest;
+use aifina_tax::domain::pack::Manifest;
+use aifina_tax::domain::quote::{Basis, Leg, Rule, quote};
+use aifina_tax::ports::contracts::InstallRequest;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -110,7 +110,7 @@ fn main() -> Result<()> {
     std::io::stdin()
         .take(64 * 1024 * 1024)
         .read_to_end(&mut buf)?;
-    kernel::scan_json_strict(&buf)?;
+    aifina_core::scan_json_strict(&buf)?;
     let value: serde_json::Value = serde_json::from_slice(&buf)?;
     let req = Request::deserialize(&value)?;
     let target = decode_archive(&req.bundle.archive, req.bundle.module.as_deref())?;

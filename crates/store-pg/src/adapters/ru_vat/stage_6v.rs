@@ -1,23 +1,23 @@
 //! PostgreSQL 19 Stage 6V Art. 170 WASM execution, Section 3 rounding & `ru_vat_separate_prop` hook.
 
-use kernel::{CurrencyCode, JournalEntryId, PrefixedUlid, ProblemDetails, TenantCtx};
-use ledger::domain::coa::BookScope;
-use ledger::domain::month_close::QuarterVatTurnover;
-use ledger::domain::month_close::inputs::Vat170Input;
-use ledger::domain::month_close::stages_tax::Vat170Plan;
-use ledger::domain::periods::statutory_policy::PinnedMonthClosePolicy;
+use aifina_core::{CurrencyCode, JournalEntryId, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::month_close::QuarterVatTurnover;
+use aifina_ledger::domain::month_close::inputs::Vat170Input;
+use aifina_ledger::domain::month_close::stages_tax::Vat170Plan;
+use aifina_ledger::domain::periods::statutory_policy::PinnedMonthClosePolicy;
 use sqlx::PgConnection;
-use store_sqlite::engines::ports::{RuVatPackConfig, RuVatRepository};
-use store_sqlite::engines::vat::codec::err_pd;
-use store_sqlite::engines::vat::pack_storage::{
+use aifina_store_sqlite::engines::ports::{RuVatPackConfig, RuVatRepository};
+use aifina_store_sqlite::engines::vat::codec::err_pd;
+use aifina_store_sqlite::engines::vat::pack_storage::{
     active_ru_pack_sha256 as sql_pack_sha, load_optional_ru_pack,
     quarter_vat_turnover as load_turnover, resolve_stage_6v_with_runner,
 };
-use store_sqlite::engines::vat::sql_repo::SqlRuVatRepo;
-use store_sqlite::engines::vat::stage_6v_bridge::{
+use aifina_store_sqlite::engines::vat::sql_repo::SqlRuVatRepo;
+use aifina_store_sqlite::engines::vat::stage_6v_bridge::{
     PendingSeparateProp, build_separate_prop_row, map_wasm_art170_err,
 };
-use tax_host::tax_pack_host::TaxPackHost;
+use aifina_tax_host::tax_pack_host::TaxPackHost;
 
 use super::driver::PgVatDriver;
 

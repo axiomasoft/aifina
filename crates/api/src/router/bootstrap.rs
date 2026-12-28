@@ -13,14 +13,14 @@ use crate::tenancy::SessionHygieneTracker;
 use crate::wire::JtiReplayStore;
 use crate::ws::WsIntentHub;
 use arc_swap::ArcSwap;
-use kernel::{OrgId, TenantId};
-use org::pii_vault::PiiLedgerSanitizerMiddleware;
-use ports::{FileCustodyPort, SemanticQuery};
+use aifina_core::{OrgId, TenantId};
+use aifina_org::pii_vault::PiiLedgerSanitizerMiddleware;
+use aifina_ports::{FileCustodyPort, SemanticQuery};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
-use store_pg::{
+use aifina_store_pg::{
     PerOrgTokenBucket, PgEntitlementStore, PgFileCustody, PlacementRouter, ResumableCasStore,
     WorkerPool,
 };
@@ -43,7 +43,7 @@ impl ApiState {
     /// and WORM `FileCustodyPort` implementations.
     #[must_use]
     pub fn new(config: ApiConfig, shutdown_token: CancellationToken) -> Self {
-        kernel::ensure_product_catalog_registered();
+        aifina_core::ensure_product_catalog_registered();
         let ws_hub = Arc::new(WsIntentHub::new(
             config.ws_ring_capacity,
             shutdown_token.clone(),
@@ -77,9 +77,9 @@ impl ApiState {
             draft_handoffs: Default::default(),
             bank_workers: Default::default(),
             bank_shutdown: shutdown_token,
-            edo_registry: Arc::new(axioma_edo::EdoOperatorRegistry::with_builtins()),
-            bank_registry: Arc::new(axioma_banking::BankProviderRegistry::new()),
-            submission_registry: Arc::new(axioma_submission::SubmissionGatewayRegistry::new()),
+            edo_registry: Arc::new(erp_sdk_edo::EdoOperatorRegistry::with_builtins()),
+            bank_registry: Arc::new(erp_sdk_banking::BankProviderRegistry::new()),
+            submission_registry: Arc::new(erp_sdk_submission::SubmissionGatewayRegistry::new()),
             signing_port: None,
             mandate_verifier: None,
             signature_upgrade: None,
@@ -88,7 +88,7 @@ impl ApiState {
             active_tx_count: AtomicU64::new(0),
             kill_switch: ArcSwap::from_pointee(KillSwitchSnapshot::default()),
             reghub_killswitch: ArcSwap::from_pointee(
-                reghub::FourBarrierKillSwitchCoordinator::new(HashMap::new()),
+                aifina_reghub::FourBarrierKillSwitchCoordinator::new(HashMap::new()),
             ),
             reghub_capabilities: None,
             authz,
@@ -118,8 +118,8 @@ impl ApiState {
             entitlement_store: None,
             axlic_issuer: None,
             partner_epoch_cache: Arc::new(
-                partners::staff_epoch_revoker::PartnerStaffEpochCache::new(
-                    partners::staff_epoch_revoker::MAX_CACHE_STALENESS_MS,
+                aifina_partners::staff_epoch_revoker::PartnerStaffEpochCache::new(
+                    aifina_partners::staff_epoch_revoker::MAX_CACHE_STALENESS_MS,
                 ),
             ),
             partner_epoch_repo: None,
@@ -128,7 +128,7 @@ impl ApiState {
             partner_brand_repo: None,
             partner_assertion_signer: None,
             partner_assertion_verifier: Arc::new(tokio::sync::RwLock::new(
-                partners::assertion::PartnerAssertionVerifier::new(),
+                aifina_partners::assertion::PartnerAssertionVerifier::new(),
             )),
             partner_handover_snapshot_provider: None,
             partner_signal_delivery_paused: Arc::new(AtomicBool::new(false)),
@@ -188,11 +188,11 @@ impl ApiState {
         pii_vault: Arc<PiiVaultRuntime>,
         worker_pool: Option<WorkerPool>,
         entitlement_store: Option<Arc<PgEntitlementStore>>,
-        axlic_issuer: Option<Arc<licensing::AxlicIssuerService>>,
+        axlic_issuer: Option<Arc<aifina_licensing::AxlicIssuerService>>,
         production_fail_closed: bool,
         shutdown_token: CancellationToken,
     ) -> Self {
-        kernel::ensure_product_catalog_registered();
+        aifina_core::ensure_product_catalog_registered();
         let ws_hub = Arc::new(WsIntentHub::new(
             config.ws_ring_capacity,
             shutdown_token.clone(),
@@ -240,17 +240,17 @@ impl ApiState {
         let (partner_epoch_repo, partner_radar_repo, partner_handover_repo, partner_brand_repo) =
             if let Some(cp_pool) = placement_router.cp_pool() {
                 (
-                    Some(Arc::new(store_pg::PgPartnerEpochRepository::new(
+                    Some(Arc::new(aifina_store_pg::PgPartnerEpochRepository::new(
                         cp_pool.clone(),
                     ))),
-                    Some(Arc::new(store_pg::PgPartnerRadarRepository::new(
+                    Some(Arc::new(aifina_store_pg::PgPartnerRadarRepository::new(
                         cp_pool.clone(),
                     ))),
-                    Some(Arc::new(store_pg::PgPartnerHandoverRepository::new(
+                    Some(Arc::new(aifina_store_pg::PgPartnerHandoverRepository::new(
                         cp_pool.clone(),
                         Arc::clone(&placement_router),
                     ))),
-                    Some(Arc::new(store_pg::PgPartnerBrandRepository::new(
+                    Some(Arc::new(aifina_store_pg::PgPartnerBrandRepository::new(
                         cp_pool.clone(),
                     ))),
                 )
@@ -258,8 +258,8 @@ impl ApiState {
                 (None, None, None, None)
             };
         let partner_epoch_cache =
-            Arc::new(partners::staff_epoch_revoker::PartnerStaffEpochCache::new(
-                partners::staff_epoch_revoker::MAX_CACHE_STALENESS_MS,
+            Arc::new(aifina_partners::staff_epoch_revoker::PartnerStaffEpochCache::new(
+                aifina_partners::staff_epoch_revoker::MAX_CACHE_STALENESS_MS,
             ));
         let auth_epochs = Arc::new(super::bff_auth::DistributedAuthEpochCache::with_cp_pool(
             cp_p.clone(),
@@ -274,9 +274,9 @@ impl ApiState {
             draft_handoffs: Default::default(),
             bank_workers: Default::default(),
             bank_shutdown: shutdown_token,
-            edo_registry: Arc::new(axioma_edo::EdoOperatorRegistry::with_builtins()),
-            bank_registry: Arc::new(axioma_banking::BankProviderRegistry::new()),
-            submission_registry: Arc::new(axioma_submission::SubmissionGatewayRegistry::new()),
+            edo_registry: Arc::new(erp_sdk_edo::EdoOperatorRegistry::with_builtins()),
+            bank_registry: Arc::new(erp_sdk_banking::BankProviderRegistry::new()),
+            submission_registry: Arc::new(erp_sdk_submission::SubmissionGatewayRegistry::new()),
             signing_port: None,
             mandate_verifier: None,
             signature_upgrade: None,
@@ -285,7 +285,7 @@ impl ApiState {
             active_tx_count: AtomicU64::new(0),
             kill_switch: ArcSwap::from_pointee(KillSwitchSnapshot::default()),
             reghub_killswitch: ArcSwap::from_pointee(
-                reghub::FourBarrierKillSwitchCoordinator::new(HashMap::new()),
+                aifina_reghub::FourBarrierKillSwitchCoordinator::new(HashMap::new()),
             ),
             reghub_capabilities: Some(crate::routes::reghub::CapabilityTokenStore::postgres(
                 placement_router.clone(),
@@ -323,7 +323,7 @@ impl ApiState {
             partner_brand_repo,
             partner_assertion_signer: None,
             partner_assertion_verifier: Arc::new(tokio::sync::RwLock::new(
-                partners::assertion::PartnerAssertionVerifier::new(),
+                aifina_partners::assertion::PartnerAssertionVerifier::new(),
             )),
             partner_handover_snapshot_provider: None,
             partner_signal_delivery_paused: Arc::new(AtomicBool::new(false)),
@@ -432,9 +432,9 @@ impl ApiState {
     #[must_use]
     pub fn with_registries(
         mut self,
-        edo_registry: Arc<axioma_edo::EdoOperatorRegistry>,
-        bank_registry: Arc<axioma_banking::BankProviderRegistry>,
-        submission_registry: Arc<axioma_submission::SubmissionGatewayRegistry>,
+        edo_registry: Arc<erp_sdk_edo::EdoOperatorRegistry>,
+        bank_registry: Arc<erp_sdk_banking::BankProviderRegistry>,
+        submission_registry: Arc<erp_sdk_submission::SubmissionGatewayRegistry>,
     ) -> Self {
         self.edo_registry = edo_registry;
         self.bank_registry = bank_registry;
@@ -446,9 +446,9 @@ impl ApiState {
     #[must_use]
     pub fn with_signing_ports(
         mut self,
-        signing_port: Option<Arc<dyn ports::DocumentSigningPort>>,
-        mandate_verifier: Option<Arc<dyn ports::MandateVerifierPort>>,
-        signature_upgrade: Option<Arc<dyn ports::SignatureUpgradePort>>,
+        signing_port: Option<Arc<dyn aifina_ports::DocumentSigningPort>>,
+        mandate_verifier: Option<Arc<dyn aifina_ports::MandateVerifierPort>>,
+        signature_upgrade: Option<Arc<dyn aifina_ports::SignatureUpgradePort>>,
     ) -> Self {
         self.signing_port = signing_port;
         self.mandate_verifier = mandate_verifier;
@@ -466,4 +466,4 @@ impl ApiState {
         self
     }
 }
-use ports::CommandBus;
+use aifina_ports::CommandBus;

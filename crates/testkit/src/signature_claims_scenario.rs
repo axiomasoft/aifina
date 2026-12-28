@@ -1,7 +1,7 @@
 //! Shared oracles for certified-provider boundaries. No private keys or real identities.
 use crate::document_scenario::Call;
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
-use ports::*;
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
+use aifina_ports::*;
 use serde_json::{Value, json};
 use std::sync::Mutex;
 
@@ -64,7 +64,7 @@ pub async fn provision(
             "parents":[{"guid":"root","allowsSubdelegation":true,"authorityCodes":["DOC"]}]
         }))?,
     )?;
-    Ok(kernel::canonicalize_jcs_string(&[
+    Ok(aifina_core::canonicalize_jcs_string(&[
         put(ORIGINAL, "title").await?,
         put(b"incoming", "signed").await?,
     ])?)
@@ -411,7 +411,7 @@ pub fn evidence(rows: Vec<Evidence>, done: bool, prior: bool) -> Res<(String, St
     assert_eq!(v["profile"], expected.0);
     assert_eq!(v["requiresMandate"], true);
     if done {
-        kernel::PrefixedUlid::parse_with_prefix(
+        aifina_core::PrefixedUlid::parse_with_prefix(
             "req",
             v["mandateRequestId"].as_str().ok_or("missing request")?,
         )?;

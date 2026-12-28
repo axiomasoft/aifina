@@ -1,12 +1,12 @@
 //! Settlement of funds in transit and recognition of commission under 425-ФЗ.
-use kernel::{BusinessDate, CurrencyCode, Money, ProblemDetails, TenantCtx};
-use ports::AcquiringSlip;
-use tax::{
+use aifina_core::{BusinessDate, CurrencyCode, Money, ProblemDetails, TenantCtx};
+use aifina_ports::AcquiringSlip;
+use aifina_tax::{
     application::engine::TaxEngine,
     domain::{entry_kind::EntryKind, quote::Quote},
     ports::contracts::TaxContext,
 };
-use treasury::acquiring::{
+use aifina_treasury::acquiring::{
     posting_service::{AcquiringPostingService, CashBasisSplitEvent, Posting, SettlementPosting},
     slip_net,
 };

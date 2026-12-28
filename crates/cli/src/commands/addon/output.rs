@@ -1,7 +1,7 @@
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-use render::{
+use aifina_render::{
     DocKind, PdfaProfile, RenderTypstPdfaRequest, StampMode, TypstTemplateBundle, TypstWorkerPool,
 };
 use std::io::Write;
@@ -54,7 +54,7 @@ impl PackageProfile {
             )?,
             expected_wasi_world: env_or(
                 "AIFINA_ADDON_TARGET_WORLD",
-                studio::CANONICAL_POSTING_HOOK_WORLD,
+                aifina_studio::CANONICAL_POSTING_HOOK_WORLD,
             )?,
             allowed_public_keys,
         })
@@ -265,7 +265,7 @@ pub(super) fn render(files: &Files) -> Result<Vec<u8>> {
         .as_str()
         .ok_or_else(|| invalid("documentId"))?;
     let fixture_jcs = crate::canonicalize_jcs_string(&fixture).map_err(invalid)?;
-    let input = store_sqlite::adapters::onboarding::render_addon_preview_input(
+    let input = aifina_store_sqlite::adapters::onboarding::render_addon_preview_input(
         include_str!("../../../../../migrations/sqlite/0003_sdk_baseline_tables_strict.sql"),
         id,
         &fixture_jcs,
@@ -340,7 +340,7 @@ mod tests {
             "version": "1.0.0",
             "irVersion": EXPECTED_IR_VERSION,
             "uiSchemaVersion": EXPECTED_UI_SCHEMA_VERSION,
-            "wasiWorld": studio::CANONICAL_POSTING_HOOK_WORLD,
+            "wasiWorld": aifina_studio::CANONICAL_POSTING_HOOK_WORLD,
             "target": EXPECTED_TARGET,
             "tables": ["plg_demo_tours_00000001"]
         })
@@ -354,7 +354,7 @@ mod tests {
             expected_target: EXPECTED_TARGET.to_owned(),
             expected_ir_version: EXPECTED_IR_VERSION.to_owned(),
             expected_ui_schema_version: EXPECTED_UI_SCHEMA_VERSION.to_owned(),
-            expected_wasi_world: studio::CANONICAL_POSTING_HOOK_WORLD.to_owned(),
+            expected_wasi_world: aifina_studio::CANONICAL_POSTING_HOOK_WORLD.to_owned(),
             allowed_public_keys: Some(allowed),
         }
     }
@@ -383,7 +383,7 @@ mod tests {
         assert_eq!(ready["target"]["profile"], "prod-catalog");
         assert_eq!(
             ready["target"]["wasiWorld"],
-            studio::CANONICAL_POSTING_HOOK_WORLD
+            aifina_studio::CANONICAL_POSTING_HOOK_WORLD
         );
         assert_eq!(ready["suitability"]["mode"], "ready_for_submit");
         assert_eq!(ready["suitability"]["submitAllowed"], true);

@@ -11,14 +11,14 @@ use crate::engines::vat::stage_6v_bridge::{
     PendingSeparateProp, build_separate_prop_row, map_wasm_art170_err,
 };
 use futures_util::FutureExt;
-use kernel::{CurrencyCode, JournalEntryId, PrefixedUlid, ProblemDetails, TenantCtx};
-use ledger::domain::coa::BookScope;
-use ledger::domain::month_close::QuarterVatTurnover;
-use ledger::domain::month_close::inputs::Vat170Input;
-use ledger::domain::month_close::stages_tax::Vat170Plan;
-use ledger::domain::periods::statutory_policy::PinnedMonthClosePolicy;
+use aifina_core::{CurrencyCode, JournalEntryId, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::month_close::QuarterVatTurnover;
+use aifina_ledger::domain::month_close::inputs::Vat170Input;
+use aifina_ledger::domain::month_close::stages_tax::Vat170Plan;
+use aifina_ledger::domain::periods::statutory_policy::PinnedMonthClosePolicy;
 use rusqlite::Connection;
-use tax_host::tax_pack_host::TaxPackHost;
+use aifina_tax_host::tax_pack_host::TaxPackHost;
 
 use super::driver::SqliteVatDriver;
 

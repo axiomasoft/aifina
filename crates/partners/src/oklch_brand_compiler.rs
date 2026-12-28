@@ -1,6 +1,6 @@
 //! Preserve the SDK's legacy DTCG fields while publishing the protected Atelier roles.
 use crate::PartnerError;
-use axioma_partners::oklch_brand_compiler as sdk;
+use erp_sdk_partners::oklch_brand_compiler as sdk;
 pub use sdk::{
     CompiledBrandTheme, MIN_DELTA_E_OK, OklchColor, RED_STORNO_HUE_MAX_DEG, RED_STORNO_HUE_MIN_DEG,
     RED_STORNO_OKLCH, STATUS_DANGER_OKLCH, WCAG_AA_MIN_CONTRAST,
@@ -59,7 +59,7 @@ impl OklchBrandCompiler {
         colors["tax"]["urgent"] = token("#944000", "#FFBD73");
         colors["status"]["danger"]["$extensions"] =
             json!({"ax.light":"#C62828","ax.dark":"#FF9892"});
-        compiled.dtcg_brand_tokens_jcs = kernel::canonicalize_jcs_string(&doc)
+        compiled.dtcg_brand_tokens_jcs = aifina_core::canonicalize_jcs_string(&doc)
             .map_err(|e| PartnerError::Backend(e.to_string()))?;
         Ok(compiled)
     }

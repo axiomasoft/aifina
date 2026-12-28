@@ -16,9 +16,9 @@ pub use migration::apply_settlement_migration;
 pub(crate) use reads::query;
 pub(crate) use repository::PgSettlementRepository;
 
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
-use ledger::adapters::settlement;
-use ledger::application::settlement_commands::SettlementConfig;
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_ledger::adapters::settlement;
+use aifina_ledger::application::settlement_commands::SettlementConfig;
 use serde_json::Value;
 
 pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
@@ -82,7 +82,7 @@ fn pg_problem(state: Option<&str>, constraint: Option<&str>, message: &str) -> P
         (_, _, "ERR_STORNO_ANALYTIC_MISMATCH") => ("aifina.ledger.storno_analytic_mismatch", 422),
         _ => ("aifina.ledger.storage_error", 500),
     };
-    kernel::problem_from_code(code, "Settlement database operation failed").with_status(status)
+    aifina_core::problem_from_code(code, "Settlement database operation failed").with_status(status)
 }
 
 /// Dispatches a registered settlement command inside the caller's admitted PostgreSQL TX2.
@@ -107,7 +107,7 @@ pub async fn dispatch(
             | "settlement.invoice.post"
             | "settlement.item.write_off"
     ) {
-        bridges::finbridge::lock_close(
+        aifina_bridges::finbridge::lock_close(
             &mut crate::adapters::tax::transaction::Transaction(conn),
             ctx.org_id.as_str(),
         )

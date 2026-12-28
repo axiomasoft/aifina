@@ -216,7 +216,7 @@ pub fn parse_calamine_bytes(
 
 /// Apply the worker's stricter streaming quotas before materializing any worksheet.
 ///
-/// By default this delegates to `axioma_xml_xsd::spreadsheet_calamine::parse_calamine_bounded`.
+/// By default this delegates to `erp_sdk_xml_xsd::spreadsheet_calamine::parse_calamine_bounded`.
 /// Enable Cargo feature `legacy-spreadsheet-reader` to roll back to the product adapter without
 /// changing the public contract.
 pub fn parse_calamine_bounded(
@@ -425,7 +425,7 @@ pub(crate) fn parse_calamine_to_ndjson_legacy(
     let mut out = String::new();
     for sheet in &parsed.sheets {
         for row in &sheet.rows {
-            let line = kernel::canonicalize_jcs_string(row).map_err(|err| {
+            let line = aifina_core::canonicalize_jcs_string(row).map_err(|err| {
                 XmlXsdError::InvalidInput(format!("failed to serialize row as JCS NDJSON: {err}"))
             })?;
             out.push_str(&line);

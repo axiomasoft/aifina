@@ -1,5 +1,5 @@
 //! Rational tax amounts and signed repartition of a rounded total.
-use kernel::{Money, MoneyError, RationalRate, RoundingMode, apply_rational_rate, div_rounded};
+use aifina_core::{Money, MoneyError, RationalRate, RoundingMode, apply_rational_rate, div_rounded};
 
 /// Apply one rule with a single rounding at the reporting currency's precision.
 pub fn calculate(

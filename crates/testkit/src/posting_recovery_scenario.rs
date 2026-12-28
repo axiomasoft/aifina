@@ -7,11 +7,11 @@ use crate::{
     },
     posting_guest::metered_guest,
 };
-use kernel::{
+use aifina_core::{
     DocumentId, ExtensionId, JournalEntryId, OrgId, TenantCtx, canonicalize_jcs_string,
     jcs_sha256_hex,
 };
-use ports::{CommandBus, SemanticQuery};
+use aifina_ports::{CommandBus, SemanticQuery};
 use serde_json::json;
 use wasm_encoder::{BlockType, Instruction::*, MemArg};
 
@@ -310,8 +310,8 @@ pub const HISTORY: &str = "SELECT d.id||'|'||d.total_minor||'|'||p.id||'|'||p.ma
 
 /// Live predecessor before journal installation. The SQL archive predates
 /// the strict ULID checks emitted for these tables by the SDK.
-pub fn sqlite_predecessor() -> Result<String, schema_gen::SchemaGenError> {
-    use schema_gen::{DualDbDdlCompiler, baseline_table_specs};
+pub fn sqlite_predecessor() -> Result<String, aifina_schema_gen::SchemaGenError> {
+    use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs};
     baseline_table_specs()
         .iter()
         .filter(|t| PRIOR.contains(&t.name))

@@ -1,7 +1,7 @@
 //! Journal storage inside the caller's admitted receipt transaction.
 use crate::domain::coa::AccountVersion;
 use crate::domain::journal::sealed::SealedGroup;
-use kernel::{JournalEntryId, PrefixedUlid, ProblemDetails};
+use aifina_core::{JournalEntryId, PrefixedUlid, ProblemDetails};
 
 /// Historical account versions indexed by the exact journal references.
 pub type AccountVersions = std::collections::BTreeMap<PrefixedUlid, AccountVersion>;

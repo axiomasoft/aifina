@@ -334,26 +334,26 @@ fn compile_world(
 }
 
 #[cfg(not(feature = "legacy-typst-world"))]
-fn map_sdk_render_error(err: axioma_render::RenderError) -> RenderError {
+fn map_sdk_render_error(err: erp_sdk_render::RenderError) -> RenderError {
     match err {
-        axioma_render::RenderError::InvalidJcsInput(m) => RenderError::InvalidJcsInput(m),
-        axioma_render::RenderError::InvalidUtf8(m) => RenderError::InvalidUtf8(m),
-        axioma_render::RenderError::SandboxAccessDenied(m) => RenderError::SandboxAccessDenied(m),
-        axioma_render::RenderError::TypstCompileFailed(m) => RenderError::TypstCompileFailed(m),
-        axioma_render::RenderError::TypstTimeout { timeout_ms } => {
+        erp_sdk_render::RenderError::InvalidJcsInput(m) => RenderError::InvalidJcsInput(m),
+        erp_sdk_render::RenderError::InvalidUtf8(m) => RenderError::InvalidUtf8(m),
+        erp_sdk_render::RenderError::SandboxAccessDenied(m) => RenderError::SandboxAccessDenied(m),
+        erp_sdk_render::RenderError::TypstCompileFailed(m) => RenderError::TypstCompileFailed(m),
+        erp_sdk_render::RenderError::TypstTimeout { timeout_ms } => {
             RenderError::TypstTimeout { timeout_ms }
         }
-        axioma_render::RenderError::TypstPoolExhausted(m) => RenderError::TypstPoolExhausted(m),
-        axioma_render::RenderError::PdfaConformanceFailed(m) => {
+        erp_sdk_render::RenderError::TypstPoolExhausted(m) => RenderError::TypstPoolExhausted(m),
+        erp_sdk_render::RenderError::PdfaConformanceFailed(m) => {
             RenderError::PdfaConformanceFailed(m)
         }
-        axioma_render::RenderError::FacsimileForbiddenOnStatutoryDoc { .. } => {
+        erp_sdk_render::RenderError::FacsimileForbiddenOnStatutoryDoc { .. } => {
             RenderError::PdfaConformanceFailed(err.to_string())
         }
-        axioma_render::RenderError::InvalidStampMetadata(m) => RenderError::InvalidStampMetadata(m),
-        axioma_render::RenderError::InvalidBarcodeInput(m) => RenderError::InvalidBarcodeInput(m),
-        axioma_render::RenderError::XlsxStreamIoFailed(m) => RenderError::XlsxStreamIoFailed(m),
-        axioma_render::RenderError::XlsxLimitExceeded(m) => RenderError::XlsxLimitExceeded(m),
+        erp_sdk_render::RenderError::InvalidStampMetadata(m) => RenderError::InvalidStampMetadata(m),
+        erp_sdk_render::RenderError::InvalidBarcodeInput(m) => RenderError::InvalidBarcodeInput(m),
+        erp_sdk_render::RenderError::XlsxStreamIoFailed(m) => RenderError::XlsxStreamIoFailed(m),
+        erp_sdk_render::RenderError::XlsxLimitExceeded(m) => RenderError::XlsxLimitExceeded(m),
     }
 }
 
@@ -368,22 +368,22 @@ pub(crate) fn compile_world_sdk(
 ) -> Result<PagedDocument, RenderError> {
     let sdk_mode = match data_mode {
         DataInjectionMode::StrictJsonVirtualFile => {
-            axioma_render::DataInjectionMode::StrictJsonVirtualFile
+            erp_sdk_render::DataInjectionMode::StrictJsonVirtualFile
         }
         DataInjectionMode::LegacyCompatInputs => {
-            axioma_render::DataInjectionMode::LegacyCompatInputs
+            erp_sdk_render::DataInjectionMode::LegacyCompatInputs
         }
     };
-    let sdk_fonts_vec: Option<Vec<axioma_render::FontBlob>> = custom_fonts.map(|blobs| {
+    let sdk_fonts_vec: Option<Vec<erp_sdk_render::FontBlob>> = custom_fonts.map(|blobs| {
         blobs
             .iter()
-            .map(|b| axioma_render::FontBlob {
+            .map(|b| erp_sdk_render::FontBlob {
                 name: b.name.clone(),
                 bytes: b.bytes.clone(),
             })
             .collect()
     });
-    let world = axioma_render::AxiomaTypstWorld::with_mode(
+    let world = erp_sdk_render::AxiomaTypstWorld::with_mode(
         main_typ,
         virtual_files,
         inputs_jcs,

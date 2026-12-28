@@ -8,18 +8,18 @@ use super::{
 };
 use ed25519_dalek::{Signature, VerifyingKey};
 pub(super) use items::Response;
-use kernel::{
+use aifina_core::{
     BusinessDate, OrgId, ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_bytes,
     canonicalize_jcs_string, jcs_sha256_hex, scan_json_strict,
 };
-use ports::{
+use aifina_ports::{
     CommandBus, CommandEnvelope, EgressPort, QueryRequest, SemanticQuery, TksDocflowDelta,
     TksDocflowItem, TksDocflowState,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 
 pub(super) fn forbidden() -> ProblemDetails {
     ProblemDetails::from_code(

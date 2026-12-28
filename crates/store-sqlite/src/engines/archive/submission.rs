@@ -1,8 +1,8 @@
 //! Queue an approved prepared inventory and record its files only after operator acknowledgement.
 use super::*;
-use docs::storage::batch::value_batches;
-use kernel::TaxId;
-use ports::MchdAttachment;
+use aifina_docs::storage::batch::value_batches;
+use aifina_core::TaxId;
+use aifina_ports::MchdAttachment;
 
 fn receipt_id(id: &TaxId) -> String {
     id.as_str().replacen("tax_", "evt_", 1)
@@ -17,7 +17,7 @@ fn denied() -> ProblemDetails {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Prepared {
-    prepared_by: kernel::ActorId,
+    prepared_by: aifina_core::ActorId,
     document_ids: Vec<DocumentId>,
     mandate_guid: Option<String>,
     demand_id: TaxId,
@@ -78,7 +78,7 @@ impl Prepared {
     pub(crate) fn for_signing(&self, id: &TaxId) -> Result<String, ProblemDetails> {
         let bytes = STANDARD.decode(&self.package_b64).map_err(invalid)?;
         jcs(
-            &json!({"aggregateId":id,"formKnd":"1184076","xmlB64":self.package_b64,"digestToSign":hex::encode(crypto_gost::streebog_256(&bytes))}),
+            &json!({"aggregateId":id,"formKnd":"1184076","xmlB64":self.package_b64,"digestToSign":hex::encode(aifina_crypto_gost::streebog_256(&bytes))}),
         )
     }
     async fn notification(
@@ -136,7 +136,7 @@ impl Prepared {
         let org = ctx.org_id.as_str();
         db.lock(org, id.as_str()).await?;
         let package = STANDARD.decode(&self.package_b64).map_err(invalid)?;
-        let digest = crypto_gost::streebog_256(&package);
+        let digest = aifina_crypto_gost::streebog_256(&package);
         let rows=db.rows("SELECT s.inspection_jcs,s.mchd_id,m.mchd_guid,m.authority_jcs,c.status,c.request_id FROM doc_ukep_signature s LEFT JOIN doc_mchd_registry m ON m.org_id=s.org_id AND m.id=s.mchd_id AND m.representative_vault_id=s.signer_vault_id AND m.principal_inn=$6 AND m.valid_from_ms<=$5 AND m.valid_to_ms>=$5 AND s.t_sig_ms>=m.valid_from_ms LEFT JOIN doc_mchd_cache c ON c.org_id=m.org_id AND c.mchd_id=m.id AND c.id=(SELECT x.id FROM doc_mchd_cache x WHERE x.org_id=m.org_id AND x.mchd_id=m.id ORDER BY x.received_at_ms DESC,x.id DESC LIMIT 1)
         AND c.received_at_ms BETWEEN s.t_sig_ms AND $5 AND c.consumed_at_ms BETWEEN c.received_at_ms AND $5 AND c.cache_mode='SINGLE_USE' WHERE s.org_id=$1 AND s.actor_id=$2 AND s.cms_der=$3 AND s.payload_streebog256=$4 AND s.cades_level IN ('CADES_X_LONG_TYPE1','CADES_E_A') AND s.t_sig_ms BETWEEN $7 AND $5 LIMIT 2",vec![org.into(),ctx.actor_id.as_str().into(),Param::Bytes(STANDARD.decode(signature).map_err(invalid)?),Param::Bytes(digest.to_vec()),now.into(),self.principal_inn.as_str().into(),now.saturating_sub(300_000).into()]).await?;
         let [row] = rows.as_slice() else {

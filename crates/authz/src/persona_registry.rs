@@ -14,7 +14,7 @@ pub use crate::role_store::{
 /// Maximum delegated expiry window for `external_auditor` (`90` days in seconds).
 pub const EXTERNAL_AUDITOR_MAX_GRANT_SECS: i64 = 90 * 86_400;
 
-pub use axioma_authz::spi::UiDensity;
+pub use erp_sdk_authz::spi::UiDensity;
 
 /// Canonical active persona identifiers (`8` business personas + `2` admin roles outside accounting).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

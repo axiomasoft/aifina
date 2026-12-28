@@ -2,10 +2,10 @@
 //! `bookScope` mismatch rejection on supersede, base currency mismatch rejection, wire `Money`
 //! receipt format on `coa.entry.validate`, and cross-tenant extra-dimension ownership enforcement.
 
-use kernel::{PrefixedUlid, TenantCtx, canonicalize_jcs_string};
-use ledger::domain::coa::AccountVersion;
+use aifina_core::{PrefixedUlid, TenantCtx, canonicalize_jcs_string};
+use aifina_ledger::domain::coa::AccountVersion;
 use serde_json::{Value, json};
-use store_pg::PgSemanticQuery;
+use aifina_store_pg::PgSemanticQuery;
 
 use super::{MGMT_JCS, dispatch, query};
 

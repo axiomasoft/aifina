@@ -1,11 +1,11 @@
 //! Only a digest-pinned ATCP with an externally registered signing key can add global sources.
 use super::*;
-use docs::legal_rag::sources::LegalSources;
-use docs::legal_rag::{LegalPeriod, NormKey};
+use aifina_docs::legal_rag::sources::LegalSources;
+use aifina_docs::legal_rag::{LegalPeriod, NormKey};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use tax::ports::Param;
+use aifina_tax::ports::Param;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,7 +19,7 @@ pub(super) async fn install(
     local: bool,
 ) -> Result<String, ProblemDetails> {
     let request: Import = serde_json::from_value(input.clone()).map_err(invalid)?;
-    let pack = tax_host::atcp_archive::decode_archive(&request.archive_base64, None)?;
+    let pack = aifina_tax_host::atcp_archive::decode_archive(&request.archive_base64, None)?;
     let digest = hex::encode(Sha256::digest(&pack.bytes));
     let rows=db.rows("SELECT id,signature_meta FROM regc_package WHERE pack_kind='legal_evidence' AND manifest_hash=$1",vec![digest.as_str().into()]).await?;
     let package = rows.first().ok_or_else(denied)?;
@@ -168,11 +168,11 @@ async fn insert(
 #[test]
 fn legal_evidence_immutable_revision_including_replace() -> Result<(), Box<dyn std::error::Error>> {
     let db = rusqlite::Connection::open_in_memory()?;
-    let specs = schema_gen::legal_tables::tables();
-    db.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+    let specs = aifina_schema_gen::legal_tables::tables();
+    db.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
         &specs[0],
     )?)?;
-    let rev = kernel::DocumentId::generate();
+    let rev = aifina_core::DocumentId::generate();
     db.execute("INSERT INTO kk_legal_doc_r0(revision,valid_from,published_at,evidence) VALUES(?1,'2026-03-01','2026-02-01','original')",[rev.as_str()])?;
     for sql in [
         "UPDATE kk_legal_doc_r0 SET evidence='changed'",

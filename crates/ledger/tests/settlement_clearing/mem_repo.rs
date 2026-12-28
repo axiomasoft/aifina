@@ -8,18 +8,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
-use kernel::{
+use aifina_core::{
     BusinessDate, JournalEntryId, Money, OrgId, PartyId, PrefixedUlid, ProblemDetails, TenantCtx,
 };
-use ledger::domain::coa::{AccountVersion, BookScope};
-use ledger::domain::dimensions::InternedDimensionSet;
-use ledger::domain::journal::sealed::SealedGroup;
-use ledger::domain::settlement::{
+use aifina_ledger::domain::coa::{AccountVersion, BookScope};
+use aifina_ledger::domain::dimensions::InternedDimensionSet;
+use aifina_ledger::domain::journal::sealed::SealedGroup;
+use aifina_ledger::domain::settlement::{
     AllocationMode, OpenItem, OpenItemStatus, PeriodLockState, SettlementAccountMap,
     SettlementBatch, SettlementBatchKind, SettlementBatchWithLegs, SettlementLeg,
     TaxPeriodLockState, VatSheetKind,
 };
-use ledger::ports::settlement::{SettlementRepository, SettlementScopeFilter};
+use aifina_ledger::ports::settlement::{SettlementRepository, SettlementScopeFilter};
 
 pub(crate) fn block_ready<F: std::future::Future>(f: F) -> F::Output {
     let waker = Waker::noop();

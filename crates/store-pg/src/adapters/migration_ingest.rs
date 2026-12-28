@@ -1,9 +1,9 @@
 //! Stage worker projections on the admitted tenant transaction.
 use crate::TenantTx;
-use kernel::{ProblemDetails, TenantCtx};
-use migration::ingest::staging::{self, Prepared};
-use ports::ExternalRetentionKeyringPort;
-use tax::adapters::storage::failure;
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_migration::ingest::staging::{self, Prepared};
+use aifina_ports::ExternalRetentionKeyringPort;
+use aifina_tax::adapters::storage::failure;
 
 pub(crate) async fn write(
     tx: &mut TenantTx<'_>,

@@ -20,8 +20,8 @@ use sha2::{Digest, Sha256};
 use zip::CompressionMethod;
 use zip::write::{SimpleFileOptions, ZipWriter};
 
-use ports::XsdValidator;
-use xml_xsd::{
+use aifina_ports::XsdValidator;
+use aifina_xml_xsd::{
     AIFINA_RS_ERR_AFMIG_CONTAINER_INVALID, AIFINA_RS_ERR_XML_MALFORMED_OR_ENCODING,
     AIFINA_RS_ERR_ZIP_BOMB_OR_PATH_TRAVERSAL, AfmigUnpackPolicy, CalamineParseOptions, CellValue,
     DetectedEncoding, Libxml2XsdValidator, XmlXsdError, ZipGuardPolicy, decode_client_bank_1c,

@@ -1,15 +1,15 @@
-//! PostgreSQL 19 [`VatSqlDriver`] backing [`store_sqlite::engines::vat::sql_repo::SqlRuVatRepo`].
+//! PostgreSQL 19 [`VatSqlDriver`] backing [`aifina_store_sqlite::engines::vat::sql_repo::SqlRuVatRepo`].
 
 use crate::tenant_tx::dual_db_sql::{bind_sql_params, decode_pg_rows};
-use kernel::{CurrencyCode, DocumentId, JournalEntryId, OrgId, ProblemDetails, TaxId, TenantCtx};
-use ledger::application::posting_pipeline::PostingPipeline;
+use aifina_core::{CurrencyCode, DocumentId, JournalEntryId, OrgId, ProblemDetails, TaxId, TenantCtx};
+use aifina_ledger::application::posting_pipeline::PostingPipeline;
 use sqlx::PgConnection;
-use store_sqlite::engines::vat::codec::{map_db_error as db_err, resolve_vat_posting_group};
-use store_sqlite::engines::vat::dispatch_dto::VatGlPosting;
-use store_sqlite::engines::vat::row_codec::{SqlParam, SqlRow};
-use store_sqlite::engines::vat::sql_repo::VatSqlDriver;
-use tax::adapters::records::TaxContext;
-use tax::ports::TaxStorePort;
+use aifina_store_sqlite::engines::vat::codec::{map_db_error as db_err, resolve_vat_posting_group};
+use aifina_store_sqlite::engines::vat::dispatch_dto::VatGlPosting;
+use aifina_store_sqlite::engines::vat::row_codec::{SqlParam, SqlRow};
+use aifina_store_sqlite::engines::vat::sql_repo::VatSqlDriver;
+use aifina_tax::adapters::records::TaxContext;
+use aifina_tax::ports::TaxStorePort;
 
 use crate::adapters::coa::PgCoaRepository;
 use crate::adapters::journal::Repository as PgJournalRepo;
@@ -101,7 +101,7 @@ impl VatSqlDriver for PgVatDriver<'_> {
             source_doc_id: doc.clone(),
         };
         Ok(
-            tax::adapters::events::commit(&mut tax_tx, ctx, &ctx_in, idem, period, now_ms)
+            aifina_tax::adapters::events::commit(&mut tax_tx, ctx, &ctx_in, idem, period, now_ms)
                 .await?
                 .aggregate_id,
         )

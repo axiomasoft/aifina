@@ -17,18 +17,18 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kernel::PrefixedUlid;
-use partners::PartnerError;
-use partners::client_handover::{HandoverRequest, PartnerHandoverRepository as _};
+use aifina_core::PrefixedUlid;
+use aifina_partners::PartnerError;
+use aifina_partners::client_handover::{HandoverRequest, PartnerHandoverRepository as _};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
-use store_pg::control_plane::apply_control_plane_migrations;
-use store_pg::{
+use aifina_store_pg::control_plane::apply_control_plane_migrations;
+use aifina_store_pg::{
     DATA_PLANE_IDEMPOTENCY_DDL_SQL, DATA_PLANE_P27_PARTNER_TX2_DDL_SQL, HandoverIntentBinding,
     PgPartnerHandoverRepository, PlacementRouter, TenantPrologueCtx, begin_read_tx,
     with_handover_binding,
 };
-use testkit::TestPg19;
+use aifina_testkit::TestPg19;
 
 const CLUSTER_INIT_SQL: &str =
     include_str!("../../../infra/pg19/init/00_cluster_roles_and_extensions.sql");

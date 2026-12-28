@@ -15,9 +15,9 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use kernel::ProblemDetails;
-use ports::QueryRequest;
-use ports::ports::payroll::PayrollCommandHandler;
+use aifina_core::ProblemDetails;
+use aifina_ports::QueryRequest;
+use aifina_ports::ports::payroll::PayrollCommandHandler;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -35,7 +35,7 @@ mod tests;
 #[must_use]
 pub(crate) fn build_payroll_handler(
     host_secret: &[u8; 32],
-    egress: Option<Arc<dyn ports::EgressPort>>,
+    egress: Option<Arc<dyn aifina_ports::EgressPort>>,
 ) -> Arc<dyn PayrollCommandHandler> {
     let handler = PayrollHandler::new(HrVaultKeys::derive_from_host_secret(host_secret));
     match egress {

@@ -7,10 +7,10 @@ mod encrypted_connection;
 mod journal_host;
 #[path = "support/legal_publisher.rs"]
 mod publisher;
-use client_bridge::{api::*, with_local_egress_port};
+use aifina_client_bridge::{api::*, with_local_egress_port};
 use journal_host::*;
-use kernel::{OrgId, PartyId, canonicalize_jcs_string};
-use ports::{CustodyBlobRef, FileCustodyPort};
+use aifina_core::{OrgId, PartyId, canonicalize_jcs_string};
+use aifina_ports::{CustodyBlobRef, FileCustodyPort};
 use publisher::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -18,13 +18,13 @@ use std::{
     path::Path,
     sync::{Arc, atomic::Ordering},
 };
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{apply_data_plane_migrations, legal_evidence::*},
     local_vault_cas_adapter::LocalVaultCasAdapter,
     rusqlite::{Connection, params},
     three_slot_keystore::ThreeSlotKeystoreFile,
 };
-use testkit::document_scenario::Call;
+use aifina_testkit::document_scenario::Call;
 const PASSWORD: &str = "StoreTesting#2026!";
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

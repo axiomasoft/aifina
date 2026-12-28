@@ -1,2 +1,2 @@
-//! Provider profile router delegated to [`axioma_banking`].
-pub use axioma_banking::domain::BankConnectorRouter;
+//! Provider profile router delegated to [`erp_sdk_banking`].
+pub use erp_sdk_banking::domain::BankConnectorRouter;

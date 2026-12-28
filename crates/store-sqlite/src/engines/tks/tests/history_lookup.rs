@@ -7,7 +7,7 @@ use crate::{
         IncomingReceiptEvent, ReceiptSource, ReceiptStage, apply_confirmed_receipt_event,
     },
 };
-use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
@@ -161,7 +161,7 @@ async fn run_query(
     conn: &Connection,
     ctx: &TenantCtx,
     filters: Value,
-) -> Result<Value, kernel::ProblemDetails> {
+) -> Result<Value, aifina_core::ProblemDetails> {
     let raw = query(
         &mut Transaction(conn),
         ctx,

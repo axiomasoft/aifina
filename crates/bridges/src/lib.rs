@@ -12,6 +12,6 @@ pub mod procurement;
 pub mod shift_close;
 pub mod sibling;
 
-pub use axioma_integrations::facts::{
+pub use erp_sdk_integrations::facts::{
     CanonicalFactEnvelope, CanonicalFactPayload, ExternalIdentityRef, FactTopic,
 };

@@ -2,7 +2,7 @@ use super::*;
 use aifina_pack_ru_pack_builder::release_candidate::{prepare_catering_region, prepare_release};
 use seed::{ACCOUNT, receipt, statement};
 use std::io::{Cursor, Write};
-use store_sqlite::engines::bank::acquiring::RECONCILE;
+use aifina_store_sqlite::engines::bank::acquiring::RECONCILE;
 pub(super) const PATH: &str = "/api/v1/seams/catering/shifts";
 const FEE: &str = "doc_00000000000000000000000500";
 
@@ -33,7 +33,7 @@ pub(super) async fn install(h: &Host) -> Test {
         &manifest,
         "RU-30",
         2025,
-        kernel::Money::new(6000000, kernel::CurrencyCode::RUB)?,
+        aifina_core::Money::new(6000000, aifina_core::CurrencyCode::RUB)?,
         "fixture",
     )?;
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -47,7 +47,7 @@ pub(super) async fn install(h: &Host) -> Test {
     }
     release.request["archive"] = json!(STANDARD.encode(zip.finish()?.into_inner()));
     release.request["target"] = json!("packs/ru/catering.atcp");
-    testkit::finbridge::release::configure(&mut release, "HALF_UP", 2)?;
+    aifina_testkit::finbridge::release::configure(&mut release, "HALF_UP", 2)?;
     h.fixture(&format!("INSERT INTO regc_package(id,created_at,version,channel,scope,content_schema_version,signature_meta,manifest_hash,pack_kind)
     SELECT 'pkg_00000000000000000000000022',created_at,'{}',channel,scope,content_schema_version,signature_meta,'{}','regional_overlay' FROM regc_package WHERE manifest_hash='{base}'",release.version,release.digest)).await?;
     h.send("tax.install_pack", "restaurant-region", release.request)
@@ -308,8 +308,8 @@ async fn fiscal_history(h: &Host, app: &Router) -> Test {
 }
 
 async fn deduction(h: &Host) -> Test {
-    use ledger::domain::settlement::TaxPeriodLockState;
-    use store_sqlite::engines::{
+    use aifina_ledger::domain::settlement::TaxPeriodLockState;
+    use aifina_store_sqlite::engines::{
         RuVatPackConfig, RuVatSheetKind,
         vat::vat_books_1137_service::{FourDateCutoffInput, VatBooks1137Service},
     };
@@ -322,7 +322,7 @@ async fn deduction(h: &Host) -> Test {
     )?;
     policy.require_kvo("18")?;
     let books = VatBooks1137Service::new(policy);
-    let midnight = |day: &str| kernel::BusinessDate::parse(day)?.to_utc_midnight_ms();
+    let midnight = |day: &str| aifina_core::BusinessDate::parse(day)?.to_utc_midnight_ms();
     let mut input = FourDateCutoffInput {
         title_transfer_date: "2026-03-30".parse()?,
         physical_receipt_date: "2026-03-31".parse()?,
@@ -369,7 +369,7 @@ async fn exempt(h: &Host) -> Test<Value> {
 // sealed legal source. Exercise that boundary in the other upgraded catalog,
 // without adding a second bank debit to the settlement ledger.
 pub(super) async fn cash_book(root: &Path, db: Option<&TestDatabase>, gross: i64) -> Test {
-    use testkit::journal_fixture::*;
+    use aifina_testkit::journal_fixture::*;
     let h = Host::open(root, "restaurant", db).await?;
     let app = h.app(true).await?;
     install(&h).await?;

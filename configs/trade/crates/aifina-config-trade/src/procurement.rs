@@ -1,13 +1,13 @@
 //! Jurisdiction-neutral procurement coordinates, security roles, and dated advance rate helpers.
 
-use kernel::{
+use aifina_core::{
     BusinessDate, DocumentId, OrgId, PartyId, PrefixedUlid, ProblemDetails, RationalRate,
     RoundingMode, TaxId,
 };
-use ledger::domain::settlement::ContractLockKey;
-use ledger::ports::settlement::SettlementRepository;
+use aifina_ledger::domain::settlement::ContractLockKey;
+use aifina_ledger::ports::settlement::SettlementRepository;
 use serde::Deserialize;
-use tax::domain::pack::PackData;
+use aifina_tax::domain::pack::PackData;
 
 /// Security instrument classification for procurement milestones.
 #[derive(Clone, Copy, Deserialize)]

@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, VerifyingKey};
 use jsonschema::{Draft, Validator};
-use kernel::{OrgId, canonicalize_jcs_bytes, scan_json_strict};
+use aifina_core::{OrgId, canonicalize_jcs_bytes, scan_json_strict};
 use serde::Deserialize;
 use serde_json::Value;
 

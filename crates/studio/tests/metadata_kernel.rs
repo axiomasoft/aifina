@@ -1,5 +1,5 @@
 //! Metadata vocabulary compatibility.
-use studio::domain::metadata_kernel::{PRIMITIVES, Primitive};
+use aifina_studio::domain::metadata_kernel::{PRIMITIVES, Primitive};
 #[test]
 fn six_distinct_primitives_include_the_balance_guard() {
     assert_eq!(PRIMITIVES.len(), 6);

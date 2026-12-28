@@ -2,13 +2,13 @@
 //! scoped per `(account, billing_month, operation_key)` with mandatory TX1 lease verification,
 //! and `maxActiveOrgs` quota checking on PostgreSQL 19.
 
-use kernel::{PrefixedUlid, ProblemDetails, TenantCtx};
-use licensing::{
+use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_licensing::{
     CreditReserveRequest, CreditSettleRequest, extract_period_ym_from_epoch_secs, parse_period_ym,
 };
 use sqlx::Row;
-pub use store_sqlite::licensing::credits::CreditEvent;
-use store_sqlite::licensing::credits::usage::{cap_exceeded, operation_key, tariff};
+pub use aifina_store_sqlite::licensing::credits::CreditEvent;
+use aifina_store_sqlite::licensing::credits::usage::{cap_exceeded, operation_key, tariff};
 
 use super::PgEntitlementStore;
 pub use super::credits_types::{CreditReserveOutcome, CreditSettleOutcome, PgCreditLedgerState};

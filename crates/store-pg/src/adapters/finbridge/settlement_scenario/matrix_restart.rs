@@ -1,8 +1,8 @@
 //! PostgreSQL personas, fault injection and evidence for the shared native scenarios.
 use super::*;
-use kernel::ProblemDetails;
-use ports::{BoxFuture, CommandReceipt};
-use store_sqlite::adapters::finbridge::fixtures::Database;
+use aifina_core::ProblemDetails;
+use aifina_ports::{BoxFuture, CommandReceipt};
+use aifina_store_sqlite::adapters::finbridge::fixtures::Database;
 
 // The native host has a single local owner. On PG only a human with the
 // period-close grant may prepare a close. Keep the signed service unchanged.
@@ -70,7 +70,7 @@ impl CommandBus for MatrixBus<'_> {
                 assert!(
                     entry
                         .as_str()
-                        .is_some_and(|id| kernel::JournalEntryId::parse(id).is_ok())
+                        .is_some_and(|id| aifina_core::JournalEntryId::parse(id).is_ok())
                 );
                 receipt.data["aggregateId"] = entry;
             }

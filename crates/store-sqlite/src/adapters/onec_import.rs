@@ -2,10 +2,10 @@
 use super::{journal::Repository, tax::transaction::Transaction};
 use crate::standalone_db_opener::LocalImmediateTx;
 use futures_util::FutureExt;
-use kernel::{JournalEntryId, ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use migration::opening::{self, OpeningStore, Outcome};
-use ports::{ExternalRetentionKeyringPort, QueryPage};
-use tax::adapters::storage::failure;
+use aifina_core::{JournalEntryId, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_migration::opening::{self, OpeningStore, Outcome};
+use aifina_ports::{ExternalRetentionKeyringPort, QueryPage};
+use aifina_tax::adapters::storage::failure;
 fn immediate<T>(f: impl Future<Output = Result<T, ProblemDetails>>) -> Result<T, ProblemDetails> {
     f.now_or_never()
         .ok_or_else(|| failure("SQLite migration operation yielded"))?
@@ -31,7 +31,7 @@ impl OpeningStore for Transaction<'_> {
                 )),
                 key: idempotency,
             };
-            opening::posted_entry(immediate(ledger::adapters::journal::dispatch(
+            opening::posted_entry(immediate(aifina_ledger::adapters::journal::dispatch(
                 &mut repo, key, &payload, now,
             ))?)
         })())
@@ -41,7 +41,7 @@ impl OpeningStore for Transaction<'_> {
 pub fn write(
     tx: &LocalImmediateTx,
     keys: &dyn ExternalRetentionKeyringPort,
-    cas: &dyn ports::FileCustodyPort,
+    cas: &dyn aifina_ports::FileCustodyPort,
     ctx: &TenantCtx,
     key: &str,
     raw: &str,

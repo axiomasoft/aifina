@@ -1,9 +1,9 @@
 //! Typed command payloads and local effects for the treasury CommandBus handlers.
 use std::collections::BTreeSet;
 
-use authz::adaptive_sod::{AdaptiveSodEngine, BatchSignItem, SodAuditSink, SodExecutionContext};
-use kernel::{ActorId, Money, OrgId, PaymentId, PrefixedUlid, ProblemDetails};
-use ports::CommandEnvelope;
+use aifina_authz::adaptive_sod::{AdaptiveSodEngine, BatchSignItem, SodAuditSink, SodExecutionContext};
+use aifina_core::{ActorId, Money, OrgId, PaymentId, PrefixedUlid, ProblemDetails};
+use aifina_ports::CommandEnvelope;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -128,7 +128,7 @@ impl BatchBuildPaymentOrdersCommand {
             .iter()
             .any(|c| c.request.draft().org_id != ctx.org_id)
         {
-            return Err(kernel::problem_from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.auth.tax_hygiene_cross_inn_ban",
                 "Batch exceeds the authenticated organization",
             ));
@@ -145,7 +145,7 @@ impl BatchBuildPaymentOrdersCommand {
                 return Err(invalid("Missing, duplicate or mismatched batch identity"));
             }
             if c.bec_quarantine_hold || c.request.state() == PaymentRequestState::BecHold {
-                return Err(kernel::problem_from_code(
+                return Err(aifina_core::problem_from_code(
                     "aifina.bank.bec_account_quarantined",
                     "Batch contains a quarantined payment",
                 ));
@@ -181,9 +181,9 @@ mod tests {
         bdds_guard::{BddsBudgetGuard, LimitPolicy, Reservation},
         dedup::{StatementDedupEngine, StatementScope},
     };
-    use authz::adaptive_sod::{InMemorySodAuditSink, SodGovernanceMode};
-    use kernel::{BusinessDate, CurrencyCode, PartyId};
-    use ports::{BankStatementEntryStatus, RawBankStatementEntry};
+    use aifina_authz::adaptive_sod::{InMemorySodAuditSink, SodGovernanceMode};
+    use aifina_core::{BusinessDate, CurrencyCode, PartyId};
+    use aifina_ports::{BankStatementEntryStatus, RawBankStatementEntry};
 
     #[test]
     fn treasury_request_smoke_fsm_and_sod() -> Result<(), Box<dyn std::error::Error>> {
@@ -256,15 +256,15 @@ mod tests {
         assert_eq!(denied(&mut req, &mut engine, &ctx), Some(403));
         engine.confirm_first_successful_payment(&org, &draft.payee_account, maker.as_str(), 41)?;
         assert_eq!(budget.balances(), (cash(20)?, cash(30)?));
-        let session = kernel::SessionId::from_parts(1, 0, 1);
-        let proof = ports::HumanActorProof {
+        let session = aifina_core::SessionId::from_parts(1, 0, 1);
+        let proof = aifina_ports::HumanActorProof {
             actor_user_id: checker.clone(),
             session_id: session.clone(),
             proof_token: "confirmation".into(),
             issued_at_epoch_seconds: 40,
             max_age_seconds: 300,
         };
-        let evidence = authz::TrustedMfaEvidence {
+        let evidence = aifina_authz::TrustedMfaEvidence {
             actor_user_id: checker.clone(),
             session_id: session.clone(),
             factor_kind: "webauthn_passkey".into(),
@@ -275,9 +275,9 @@ mod tests {
             bound_amount_minor: Some(draft.amount.minor),
             bound_account: Some(draft.payee_account.clone()),
         };
-        let mut emergency = authz::BreakGlassInput {
-            active_persona: authz::PersonaId::Owner,
-            actor_kind: kernel::ActorKind::Human,
+        let mut emergency = aifina_authz::BreakGlassInput {
+            active_persona: aifina_authz::PersonaId::Owner,
+            actor_kind: aifina_core::ActorKind::Human,
             actor_user_id: &checker,
             session_id: &session,
             reason: "Emergency disbursement authorization",

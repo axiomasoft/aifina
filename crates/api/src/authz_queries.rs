@@ -8,17 +8,17 @@ mod payroll;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use authz::{
+use aifina_authz::{
     AbacContext, BoundaryFreePayloadValidator, MandatorySecurityRewriter, QuerySecurityMode,
     ReadAuditEntry, SensitivityLevel, execute_fail_closed_audited_read, guard_mcp_payroll_sample,
     requires_audit_read,
 };
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_string, ulid::generate_id};
-use partners::conveyor::ConveyorAction;
-use partners::staff_epoch_revoker::PartnerEpochRepository as _;
-use ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string, ulid::generate_id};
+use aifina_partners::conveyor::ConveyorAction;
+use aifina_partners::staff_epoch_revoker::PartnerEpochRepository as _;
+use aifina_ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
 use serde_json::{Value, json};
-use store_pg::{
+use aifina_store_pg::{
     PgPartnerEpochRepository, PlacementRouter, TenantPrologueCtx, TenantTx, TenantTxPrologue,
     insert_authz_read_audit_in_tx, query_journal_lines_fls_at_in_tx,
 };
@@ -158,7 +158,7 @@ impl SemanticQuery for AuthzSemanticQuery {
                 .with_status(503));
             }
 
-            if let Some(ability) = analytics::adapters::reports::copilot::ability(&query.view_key) {
+            if let Some(ability) = aifina_analytics::adapters::reports::copilot::ability(&query.view_key) {
                 let (_, denial) = self.authz.evaluate_and_record_trace(
                     ctx,
                     ability,
@@ -170,14 +170,14 @@ impl SemanticQuery for AuthzSemanticQuery {
                 }
             }
             if query.view_key == "studio.report"
-                || store_pg::adapters::reports::registered(&query.view_key)
+                || aifina_store_pg::adapters::reports::registered(&query.view_key)
             {
                 let scoped = report_context(&self.authz, ctx, now_secs)?;
                 return self.inner.execute(&scoped, query).await;
             } else if let Some(key) = crate::adapters::metadata::query_ability(&query.view_key) {
                 self.authz.with_lock(|st| {
                     let snap = compile_snapshot_locked(st, ctx, now_secs)?;
-                    if authz::lookup_ability(key)
+                    if aifina_authz::lookup_ability(key)
                         .is_some_and(|s| snap.effective_mask.contains_bit(s.bit_index))
                     {
                         Ok(())

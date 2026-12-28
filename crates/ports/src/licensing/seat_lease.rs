@@ -1,6 +1,6 @@
 //! Transaction-scoped floating seats. The host supplies verified tenant and principal identity.
 use crate::BoxFuture;
-use kernel::{PrefixedUlid, ProblemDetails};
+use aifina_core::{PrefixedUlid, ProblemDetails};
 use serde::{Deserialize, Serialize};
 
 /// Execution surface, independent of the product.

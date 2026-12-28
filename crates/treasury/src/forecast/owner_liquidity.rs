@@ -5,7 +5,7 @@ use super::{
     query::CashGapForecast,
 };
 use crate::bdds_guard::invalid;
-use kernel::{BusinessDate, CurrencyCode, Money, OrgId, ProblemDetails, WireMoney};
+use aifina_core::{BusinessDate, CurrencyCode, Money, OrgId, ProblemDetails, WireMoney};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -270,7 +270,7 @@ mod tests {
         payment_calendar::AccountRestriction,
         payment_request::PaymentRequestState,
     };
-    use kernel::PrefixedUlid;
+    use aifina_core::PrefixedUlid;
 
     fn money(minor: i64) -> Money {
         Money::new(minor, CurrencyCode::RUB).expect("valid money")

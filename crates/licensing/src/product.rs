@@ -1,9 +1,9 @@
-//! Product-scoped `.axlic` verification over the unified `axioma_licensing` (`v1` / `v1.1`) codec.
+//! Product-scoped `.axlic` verification over the unified `erp_sdk_licensing` (`v1` / `v1.1`) codec.
 use crate::{
     AxlicSchemaValidator, AxlicVerifyOptions, TrustedKeyRing, VerifiedAxlicEnvelope,
     parse_and_verify_axlic_with_options,
 };
-use kernel::{ProblemDetails, TenantId};
+use aifina_core::{ProblemDetails, TenantId};
 
 /// Verify the installed product `.axlic` envelope directly (preserving full v1.1 fields and `Option<u32>` quotas).
 pub fn verify_installed_axlic(

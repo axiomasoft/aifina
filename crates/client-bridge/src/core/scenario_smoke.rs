@@ -1,17 +1,17 @@
 use super::journal_host::{envelope, initialize};
 use crate::api::{dispatch_command, query_metadata};
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::{
+use aifina_core::{
     ActorId, CommandReceiptId, CurrencyCode, JournalEntryId, Money, OrgId, PartyId, PrefixedUlid,
     canonicalize_jcs_bytes, canonicalize_jcs_string,
 };
-use ports::{QueryRequest, SemanticQuery, scenario::StandingAuthorization};
+use aifina_ports::{QueryRequest, SemanticQuery, scenario::StandingAuthorization};
 use serde_json::{Value, json};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::scenario,
     rusqlite::{Connection, params},
 };
-use testkit::{
+use aifina_testkit::{
     document_scenario::Call,
     journal_fixture::{
         CASH_VERSION, JournalFixture, RECEIVABLE_VERSION, cash_and_receivable_accounts,
@@ -195,7 +195,7 @@ async fn scenario_runner_post_digest_tombstone_and_resume() -> Result<()> {
     let tx = core.engine.host.begin_immediate_write().await?;
     let db = tx.conn()?;
     let keys=db.prepare("SELECT step_id,direction,idempotency_key,lease_status FROM agt_idempotency_records WHERE org_id=?1 AND scenario_run_id=?2 ORDER BY rowid")?.query_map([org.as_str(),second.as_str()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
-    use ports::scenario::{Direction, receipt_key};
+    use aifina_ports::scenario::{Direction, receipt_key};
     assert_eq!(keys.len(), 3);
     for ((id, dir, key, status), (i, expected_dir, expected)) in keys.iter().zip([
         (1, "execute", "executed"),

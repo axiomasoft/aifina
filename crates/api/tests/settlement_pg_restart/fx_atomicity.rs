@@ -3,10 +3,10 @@
 
 use std::sync::Arc;
 
-use kernel::TenantCtx;
+use aifina_core::TenantCtx;
 use serde_json::json;
-use store_pg::PgPool;
-use testkit::{
+use aifina_store_pg::PgPool;
+use aifina_testkit::{
     TestPg19,
     settlement_scenario::fx::{
         FxScenarioState, assert_money as assert_money_eq, fx_policy_call, target_pay,

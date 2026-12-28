@@ -12,14 +12,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use api::{ApiConfig, ApiState, BearerSession, WS_CLOSE_GOING_AWAY, WS_INTENTS_SUBPROTOCOL};
+use aifina_api::{ApiConfig, ApiState, BearerSession, WS_CLOSE_GOING_AWAY, WS_INTENTS_SUBPROTOCOL};
 use futures_util::StreamExt;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
-use kernel::{ActorId, ActorKind, OrgId, SessionId, TenantId};
-use server::shutdown::{GracefulShutdown, ShutdownPhase};
+use aifina_core::{ActorId, ActorKind, OrgId, SessionId, TenantId};
+use aifina_server::shutdown::{GracefulShutdown, ShutdownPhase};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::Message as WsMsg;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;

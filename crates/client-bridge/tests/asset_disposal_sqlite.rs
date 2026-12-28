@@ -5,16 +5,16 @@ mod archive;
 #[macro_use]
 #[path = "support/journal_host.rs"]
 mod journal_host;
-use client_bridge::api::*;
+use aifina_client_bridge::api::*;
 use flutter_rust_bridge::RustOpaqueNom;
 use journal_host::*;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,
 };
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{apply_data_plane_migrations, tax},
     pii_vault_sqlite::SqlitePiiVaultStore,
     rusqlite::Connection,
@@ -23,7 +23,7 @@ use store_sqlite::{
     },
     three_slot_keystore::ThreeSlotKeystoreFile,
 };
-use testkit::{
+use aifina_testkit::{
     asset_disposal_scenario::*,
     asset_history_scenario::{Host, Reply, Res, register::*, revise},
     document_scenario::Call,

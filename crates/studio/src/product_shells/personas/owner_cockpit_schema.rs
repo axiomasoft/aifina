@@ -4,10 +4,10 @@ mod profile;
 
 use super::{AxfBinding, page};
 use crate::axf_compiler::{AxfCompiler, CompiledShell, ShellCommand, ShellPersona, invalid};
-use kernel::{
+use aifina_core::{
     ActorKind, BusinessDate, CurrencyCode, OrgId, PaymentId, ProblemDetails, TenantCtx, WireMoney,
 };
-use ports::{CommandEnvelope, HumanActorProof};
+use aifina_ports::{CommandEnvelope, HumanActorProof};
 pub use profile::owner_cockpit_for_profile;
 use serde::Serialize;
 use serde_json::json;

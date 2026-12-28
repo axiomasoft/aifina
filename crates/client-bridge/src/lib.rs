@@ -25,12 +25,12 @@ mod offline_license_integrity_tests;
 pub mod registries;
 pub mod runtime;
 
-pub use axioma_client_bridge::{
+pub use erp_sdk_client_bridge::{
     GridSessionError, GridSessionSnapshot, SyncEventBus, SyncEventSink, drive_non_blocking_sink,
 };
 
 /// Crate identifier.
-pub const CRATE_NAME: &str = "client-bridge";
+pub const CRATE_NAME: &str = "aifina-client-bridge";
 
 mod adapters;
 pub use adapters::with_local_egress_port;
@@ -56,25 +56,25 @@ extern crate self as client_bridge;
 
 tokio::task_local! {
     /// A native host binds its configured Proxyma gateway around an online bank command.
-    pub static BANK_CONNECTOR: std::sync::Arc<store_sqlite::engines::bank::proxyma::Proxyma>;
+    pub static BANK_CONNECTOR: std::sync::Arc<aifina_store_sqlite::engines::bank::proxyma::Proxyma>;
 }
 
 tokio::task_local! {
     /// Optional rollback/announcement policy overriding the default interactive v2 bank import contract.
-    pub static BANK_IMPORT_POLICY: treasury::statement_import::ImportContractPolicy;
+    pub static BANK_IMPORT_POLICY: aifina_treasury::statement_import::ImportContractPolicy;
 }
 
 tokio::task_local! {
     /// Native EDO operator configuration for the current host dispatch.
-    pub static EDO_CONNECTOR: std::sync::Arc<store_sqlite::engines::edo_sync_worker::EdoRuntime>;
+    pub static EDO_CONNECTOR: std::sync::Arc<aifina_store_sqlite::engines::edo_sync_worker::EdoRuntime>;
 }
 
 tokio::task_local! {
     /// Native host's configured SKZI, signing enrollment and registry gateway.
-    pub static UKEP_CONNECTOR: std::sync::Arc<store_sqlite::engines::ukep::Runtime>;
+    pub static UKEP_CONNECTOR: std::sync::Arc<aifina_store_sqlite::engines::ukep::Runtime>;
 }
 
 tokio::task_local! {
     /// Offline subscription installed by the native composition root for a qualified import.
-    pub static FINBRIDGE_ARCHIVE: std::sync::Arc<store_sqlite::adapters::finbridge::service::Service>;
+    pub static FINBRIDGE_ARCHIVE: std::sync::Arc<aifina_store_sqlite::adapters::finbridge::service::Service>;
 }

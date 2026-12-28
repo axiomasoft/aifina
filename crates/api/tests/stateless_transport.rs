@@ -1,7 +1,7 @@
 //! Exercise the HTTP compatibility counter in a dedicated process.
 #[path = "support/jwt_harness.rs"]
 mod jwt_harness;
-use api::{
+use aifina_api::{
     ApiConfig, ApiState, BearerSession,
     mcp::legacy_2025_11_25_shim::mcp_legacy_2025_11_25_calls_total as calls,
 };
@@ -10,8 +10,8 @@ use axum::{
     http::{HeaderMap, Request},
 };
 use http_body_util::BodyExt;
-use kernel::{ActorId, ActorKind, ProblemDetails, SessionId, TenantCtx, canonicalize_jcs_bytes};
-use ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
+use aifina_core::{ActorId, ActorKind, ProblemDetails, SessionId, TenantCtx, canonicalize_jcs_bytes};
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
@@ -49,17 +49,17 @@ async fn mcp_stateless_pipeline() -> Result<(), Box<dyn std::error::Error>> {
     state.set_clock_override_epoch_secs(Some(SUNSET - 1));
     let actor = ActorId::generate();
     state.authz.grant_role(
-        authz::UserRoleAssignment {
+        aifina_authz::UserRoleAssignment {
             id: SessionId::generate().to_string(),
             org_id: state.default_org_id.clone(),
             user_id: actor.to_string(),
-            role_id: authz::PersonaId::Owner.builtin_role_key().into(),
+            role_id: aifina_authz::PersonaId::Owner.builtin_role_key().into(),
             valid_from_secs: 0,
             valid_to_secs: None,
             granted_by: "test-host".into(),
             grant_reason: "MCP admission".into(),
         },
-        authz::SodGovernanceMode::SoloFasttrack,
+        aifina_authz::SodGovernanceMode::SoloFasttrack,
     )?;
     crate::jwt_harness::on(&state).reg(
         "mcp-smoke",
@@ -218,7 +218,7 @@ async fn mcp_stateless_pipeline() -> Result<(), Box<dyn std::error::Error>> {
 
 #[test]
 fn utf16_keyset_includes_cursor_in_the_canonical_limit() -> Result<(), Box<dyn std::error::Error>> {
-    use api::mcp::pagination::{PageError, SafePageBuilder};
+    use aifina_api::mcp::pagination::{PageError, SafePageBuilder};
     let builder = SafePageBuilder::new(&[2; 32], b"authorized")?;
     // Empty payloads, two tuples, envelope and cursor: 50 UTF-8 bytes + 6 key + dot + 43 MAC.
     for size in [786_431, 786_432, 786_433] {

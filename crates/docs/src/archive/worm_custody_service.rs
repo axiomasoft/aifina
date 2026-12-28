@@ -1,6 +1,6 @@
 //! Shared mutation precondition and sealed manifest hashing.
 
-use kernel::{BusinessDate, ProblemDetails, canonicalize_jcs_bytes, scan_json_strict};
+use aifina_core::{BusinessDate, ProblemDetails, canonicalize_jcs_bytes, scan_json_strict};
 
 /// Operations affecting the retained document, including revision pointer changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,7 +20,7 @@ pub fn guard_mutation(
     today: BusinessDate,
 ) -> Result<(), ProblemDetails> {
     if retain_until.is_none_or(|end| today <= end) {
-        return Err(kernel::problem_from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.archive.legal_hold_locked",
             format!("{operation:?} blocked by archive retention"),
         )
@@ -41,11 +41,11 @@ pub fn manifest_blake3(json: &[u8]) -> Result<[u8; 32], ProblemDetails> {
 /// Obtain a new archive timestamp from the SKZI provider. Only a detached
 /// CAdES-E-A that verifies over the same original can become new evidence.
 pub fn restamp_archive(
-    provider: &dyn ports::crypto::ArchiveRestampPort,
+    provider: &dyn aifina_ports::crypto::ArchiveRestampPort,
     original: &[u8],
-    previous: &ports::CmsSignature,
-) -> Result<ports::CmsSignature, ProblemDetails> {
-    use ports::CadesLevel::CadesEA;
+    previous: &aifina_ports::CmsSignature,
+) -> Result<aifina_ports::CmsSignature, ProblemDetails> {
+    use aifina_ports::CadesLevel::CadesEA;
     if original.is_empty() || previous.der_bytes.is_empty() || !previous.detached {
         return Err(crate::invalid(
             "restamping requires original bytes and detached CMS",

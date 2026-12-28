@@ -4,11 +4,11 @@
 
 use std::process::ExitCode;
 
-use ctx::indexer::{
+use aifina_ctx::indexer::{
     build_ast_facts, load_ast_facts, locate_query, slice_module, verify_freshness,
     write_ast_facts_atomic,
 };
-use ctx::{CtxError, discover_repo_root};
+use aifina_ctx::{CtxError, discover_repo_root};
 
 fn main() -> ExitCode {
     match run_cli() {

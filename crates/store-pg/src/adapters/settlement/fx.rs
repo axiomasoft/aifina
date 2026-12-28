@@ -1,17 +1,17 @@
 //! PostgreSQL 19 `FxValuationRepository` implementation and FX audit semantic query.
 
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string,
 };
-use ledger::adapters::settlement_queries::FxRevaluationQueryFilter;
-use ledger::domain::coa::BookScope;
-use ledger::domain::fx::{
+use aifina_ledger::adapters::settlement_queries::FxRevaluationQueryFilter;
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::fx::{
     ContractFxRule, ContractUeCalculator, ExchangeQuote, date_to_epoch_ms, epoch_ms_to_date,
     fx_error, gen_fx_id,
 };
-use ledger::domain::settlement::OpenItem;
-use ledger::ports::coa::CoaRepository;
-use ledger::ports::fx::{
+use aifina_ledger::domain::settlement::OpenItem;
+use aifina_ledger::ports::coa::CoaRepository;
+use aifina_ledger::ports::fx::{
     FxOpenItemBasis, FxRevaluationRecord, FxValuationRepository, KudirSpreadEvent, PinnedFxConfig,
     SpotAccountBalance,
 };
@@ -305,7 +305,7 @@ impl FxValuationRepository for PgSettlementRepository<'_> {
             .execute(&mut *self.conn)
             .await
             .map_err(pg_err)?;
-        bridges::finbridge::advance_fx_version(
+        aifina_bridges::finbridge::advance_fx_version(
             &mut crate::adapters::tax::transaction::Transaction(self.conn),
             self.ctx,
             r.id.as_str(),

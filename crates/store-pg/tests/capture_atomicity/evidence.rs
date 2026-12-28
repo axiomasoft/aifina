@@ -1,7 +1,7 @@
 use super::*;
-use kernel::{BusinessDate, CurrencyCode, Money, RoundingMode, jcs_sha256_hex};
+use aifina_core::{BusinessDate, CurrencyCode, Money, RoundingMode, jcs_sha256_hex};
 use std::collections::BTreeSet;
-use tax::domain::{pack::PackData, quote::rule_hash};
+use aifina_tax::domain::{pack::PackData, quote::rule_hash};
 
 type State = BTreeMap<&'static str, Vec<String>>;
 type Line = (String, String, String);
@@ -324,7 +324,7 @@ impl Capture {
                  AND l.currency_code='RUB' AND l.reporting_tax_minor=$5 AND l.reporting_base_minor=$6))")
             .bind(&self.pack).bind(hash).bind(pin).bind(&id).bind(self.expected.vat)
             .bind(self.expected.gross).fetch_one(&self.host.owner).await?;
-        let (rules, quote) = tax::adapters::events::read_committed_quote(&raw)?;
+        let (rules, quote) = aifina_tax::adapters::events::read_committed_quote(&raw)?;
         let [leg] = quote.legs.as_slice() else {
             return Err("expected one advance leg".into());
         };

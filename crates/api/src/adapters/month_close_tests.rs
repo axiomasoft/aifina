@@ -7,14 +7,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
+use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, OrgId, PrefixedUlid, ProblemDetails, SessionId, TenantCtx, TenantId,
 };
-use ports::{
+use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery,
 };
 use serde_json::{Value, json};

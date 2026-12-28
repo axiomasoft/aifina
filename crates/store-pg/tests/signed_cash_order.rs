@@ -19,12 +19,12 @@ mod signed_setup;
 
 use ed25519_dalek::SigningKey;
 use finbridge_host::{FixtureDb, Host};
-use kernel::{ActorKind, CommandReceiptId, ProblemDetails, TenantCtx};
-use ports::{CommandBus, CommandEnvelope, CommandReceipt};
+use aifina_core::{ActorKind, CommandReceiptId, ProblemDetails, TenantCtx};
+use aifina_ports::{CommandBus, CommandEnvelope, CommandReceipt};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use store_pg::{PgStoreError, PgTx2Hook, with_pg_tx_hook};
-use store_sqlite::adapters::finbridge::{
+use aifina_store_pg::{PgStoreError, PgTx2Hook, with_pg_tx_hook};
+use aifina_store_sqlite::adapters::finbridge::{
     fixtures::{Case, Database, facts::*, service, sql},
     service::{INGEST, Service},
 };

@@ -1,5 +1,5 @@
 use super::*;
-use testkit::journal_fixture::{CASH_VERSION, JournalFixture, RECEIVABLE_VERSION};
+use aifina_testkit::journal_fixture::{CASH_VERSION, JournalFixture, RECEIVABLE_VERSION};
 
 const GROUP: &str = "finbridge_fact_posting_group";
 
@@ -270,7 +270,7 @@ async fn reject_unsealed(
     db: &Connection,
     store: &mut FinBridgeStore<impl TaxStorePort>,
     owner: &TenantCtx,
-    fact: &bridges::finbridge::ValidatedFact,
+    fact: &aifina_bridges::finbridge::ValidatedFact,
 ) -> TestResult {
     let entry = JournalEntryId::generate();
     let sql = JournalFixture::new(

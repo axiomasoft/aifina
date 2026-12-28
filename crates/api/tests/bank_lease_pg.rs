@@ -10,20 +10,20 @@ mod pg_session;
 mod role_tx;
 use bank_lease::*;
 use journal_host::*;
-use kernel::TenantCtx;
+use aifina_core::TenantCtx;
 use licensed_bus::*;
 use role_tx::role_tx;
 use serde_json::json;
 use sqlx::AssertSqlSafe;
 use std::sync::{Arc, OnceLock};
-use store_pg::{
+use aifina_store_pg::{
     PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL, PerOrgTokenBucket, PgPool,
     PgStoreError, adapters::tax, metadata_database as database, treasury::PgBankStore,
     with_pg_pre_commit_guard,
 };
-use store_sqlite::engines::bank::storage::CONNECTIONS;
-use testkit::TestPg19;
-use treasury::sync_worker::*;
+use aifina_store_sqlite::engines::bank::storage::CONNECTIONS;
+use aifina_testkit::TestPg19;
+use aifina_treasury::sync_worker::*;
 
 static PG: OnceLock<Result<TestPg19, String>> = OnceLock::new();
 const DB: &str = "bank_leases";

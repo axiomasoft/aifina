@@ -12,8 +12,8 @@ use crate::forecast::{
     CashGapForecastEngine, CashGapForecastQuery, query::CashGapForecastReadQuery,
     query::WorkCalendar, tax_piggy_bank::ScheduledOutflow,
 };
-use kernel::{BusinessDate, Money, PaymentId, ProblemDetails, TenantCtx, WireMoney};
-use ports::{DualDbSqlTx, QueryRequest};
+use aifina_core::{BusinessDate, Money, PaymentId, ProblemDetails, TenantCtx, WireMoney};
+use aifina_ports::{DualDbSqlTx, QueryRequest};
 use serde_json::{Value, json};
 
 /// Command generating a new immutable treasury snapshot.

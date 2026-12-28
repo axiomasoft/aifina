@@ -1,10 +1,10 @@
 /// Command dispatch shared by journal fixtures and license-only hosts.
 pub(super) async fn command(
-    bus: &impl ports::CommandBus,
-    c: &kernel::TenantCtx,
-    call: testkit::document_scenario::Call,
+    bus: &impl aifina_ports::CommandBus,
+    c: &aifina_core::TenantCtx,
+    call: aifina_testkit::document_scenario::Call,
 ) -> Result<(String, bool), String> {
-    use ports::CommandEnvelope;
+    use aifina_ports::CommandEnvelope;
     use serde_json::Value;
 
     let result = bus

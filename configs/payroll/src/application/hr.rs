@@ -4,12 +4,12 @@ mod calendar;
 #[cfg(test)]
 mod calendar_smoke;
 
-use kernel::{
+use aifina_core::{
     BusinessDate, Money, OrgTimeZone, PrefixedUlid, ProblemDetails, TenantCtx,
     canonicalize_jcs_string,
 };
-use org::pii_vault::BlindIndexFieldKind;
-use ports::HumanActorProof;
+use aifina_org::pii_vault::BlindIndexFieldKind;
+use aifina_ports::HumanActorProof;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 

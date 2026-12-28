@@ -1,18 +1,18 @@
 use super::*;
-use kernel::Money;
+use aifina_core::Money;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
 static BRIDGE_TEST_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-use testkit::license::{signed_license, write_test_axlic_keys};
+use aifina_testkit::license::{signed_license, write_test_axlic_keys};
 
 mod authority;
 mod licensing;
 
 pub(crate) fn direction_payload(name: &str) -> Result<String, String> {
-    let id = kernel::PrefixedUlid::generate("dir").map_err(|e| e.to_string())?;
-    kernel::canonicalize_jcs_string(&serde_json::json!({"id":id,"name":name}))
+    let id = aifina_core::PrefixedUlid::generate("dir").map_err(|e| e.to_string())?;
+    aifina_core::canonicalize_jcs_string(&serde_json::json!({"id":id,"name":name}))
         .map_err(|e| e.to_string())
 }
 
@@ -304,10 +304,10 @@ fn bridge_money_dto_matches_the_shared_wire_dto() -> Result<(), String> {
         minor: "-1250050".to_owned(),
         currency: "AED".to_owned(),
     };
-    let shared = ports::wire::MoneyDto::from(bridge.clone());
+    let shared = aifina_ports::wire::MoneyDto::from(bridge.clone());
     assert_eq!(
-        kernel::canonicalize_jcs_string(&bridge).map_err(|e| e.to_string())?,
-        kernel::canonicalize_jcs_string(&shared).map_err(|e| e.to_string())?
+        aifina_core::canonicalize_jcs_string(&bridge).map_err(|e| e.to_string())?,
+        aifina_core::canonicalize_jcs_string(&shared).map_err(|e| e.to_string())?
     );
     assert_eq!(MoneyDto::from(shared), bridge);
     Ok(())

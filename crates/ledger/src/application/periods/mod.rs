@@ -11,7 +11,7 @@ use crate::{
     domain::journal::{invalid, sealed::SealedGroup},
     ports::{journal::JournalRepository, periods::SoftPost},
 };
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 
 /// Validate the reason before allocating journal identities.
 pub async fn post_soft_closed<R: JournalRepository>(

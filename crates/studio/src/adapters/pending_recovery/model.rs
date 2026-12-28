@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
-use kernel::{
+use aifina_core::{
     ActorId, CurrencyCode, DecisionRefId, Money, OrgId, PrefixedUlid, ProblemDetails, TenantCtx,
     TenantId, canonicalize_jcs_bytes,
 };

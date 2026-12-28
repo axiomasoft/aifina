@@ -9,17 +9,17 @@
 use std::path::Path;
 use std::time::Instant;
 
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, PrefixedUlid, ProblemDetails, SessionId,
     TenantCtx, TenantId, canonicalize_jcs_string,
 };
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::tax,
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
 };
-use treasury::adapters::sql::treasury_requests::{
+use aifina_treasury::adapters::sql::treasury_requests::{
     CALENDAR, DEFERRAL_DECIDE, DEFERRAL_GRANT_KEY_PREFIX, DEFERRAL_LOOKUP,
     DEFERRAL_POLICY_KEY_PREFIX, DEFERRAL_REQUEST,
 };
@@ -80,12 +80,12 @@ fn open_host(db_path: &Path) -> Test<SqliteLifecycleHost> {
 }
 
 fn init_schema(db: &Connection) -> Test {
-    for spec in schema_gen::baseline_table_specs() {
-        db.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+    for spec in aifina_schema_gen::baseline_table_specs() {
+        db.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
             &spec,
         )?)?;
     }
-    db.execute_batch(&schema_gen::budget_version_tables::upgrade_sql(false)?)?;
+    db.execute_batch(&aifina_schema_gen::budget_version_tables::upgrade_sql(false)?)?;
     Ok(())
 }
 

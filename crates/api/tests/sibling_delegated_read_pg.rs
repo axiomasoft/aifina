@@ -9,8 +9,8 @@ mod pg_database;
 #[path = "support/seat.rs"]
 mod seat;
 
-use api::{ApiState, DelegatedReadGrant, PgServerConfig, build_router};
-use authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_api::{ApiState, DelegatedReadGrant, PgServerConfig, build_router};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -19,14 +19,14 @@ use axum::{
 use base64::{
     Engine as _, engine::general_purpose::STANDARD, engine::general_purpose::URL_SAFE_NO_PAD,
 };
-use bridges::sibling::{DELEGATED_READ_PROFILE_V1, body_sha256_hex};
+use aifina_bridges::sibling::{DELEGATED_READ_PROFILE_V1, body_sha256_hex};
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::{ActorId, CommandReceiptId, OrgId, SessionId, TenantCtx, canonicalize_jcs_bytes};
+use aifina_core::{ActorId, CommandReceiptId, OrgId, SessionId, TenantCtx, canonicalize_jcs_bytes};
 use pg_database::TestDatabase;
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgPool};
 use std::{process::Command, sync::Arc};
-use store_pg as pg;
+use aifina_store_pg as pg;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
@@ -227,14 +227,14 @@ async fn run_multi_replica_scenario() -> Result {
     let mut b = Replica::start(stop_b.clone()).await?;
 
     // Activate test license and acquire seat grant once for PG19 entitlement gate.
-    let license = testkit::license::signed_license_for_account(
-        &testkit::license::test_signing_key(),
+    let license = aifina_testkit::license::signed_license_for_account(
+        &aifina_testkit::license::test_signing_key(),
         TEN,
         1,
         "2029-12-31T23:59:59Z",
     )?;
     let signed: Value = serde_json::from_str(&license)?;
-    let raw = kernel::canonicalize_jcs_string(&signed["envelope"])?;
+    let raw = aifina_core::canonicalize_jcs_string(&signed["envelope"])?;
     if let Some(store) = &a.state.entitlement_store {
         let mut boot = admin_ctx()?;
         boot.active_role_id = "builtin.instance_admin".into();
@@ -247,7 +247,7 @@ async fn run_multi_replica_scenario() -> Result {
     }
     let seat_grant = seat::acquire(a.state.command_bus.as_ref(), &admin_ctx()?).await?;
     let seat_hdr: axum::http::HeaderValue =
-        kernel::canonicalize_jcs_string(&seat_grant)?.parse()?;
+        aifina_core::canonicalize_jcs_string(&seat_grant)?.parse()?;
     a.seat = Some(seat_hdr.clone());
     b.seat = Some(seat_hdr);
 
@@ -903,7 +903,7 @@ async fn pg19_multi_replica_delegated_read_z258_z259() -> Result {
         )
         .env(
             "AIFINA_AXLIC_VERIFYING_KEYS_JSON",
-            json!({"keys":{"axioma-lic-ed25519-2026-q4":STANDARD.encode(testkit::license::test_signing_key().verifying_key().to_bytes())}})
+            json!({"keys":{"axioma-lic-ed25519-2026-q4":STANDARD.encode(aifina_testkit::license::test_signing_key().verifying_key().to_bytes())}})
                 .to_string(),
         )
         .status()?;

@@ -2,10 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::{
+use aifina_core::{
     AccountId, ActorId, BusinessDate, CurrencyCode, DateRange, Money, OrgId, PrefixedUlid, TaxId,
 };
-use ledger::domain::coa::BookScope;
+use aifina_ledger::domain::coa::BookScope;
 use serde::{Deserialize, Serialize};
 
 use crate::{consolidation::PerimeterMember, reports::ReportLine};

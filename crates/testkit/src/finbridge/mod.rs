@@ -2,11 +2,11 @@
 use crate::vat_scenario::fixtures::{
     BUYER_CONTRACT, BUYER_PARTY, build_ru_vat_release, seed_ru_vat_sql,
 };
-pub use bridges::finbridge::fixtures::AccountingSetup;
-use bridges::finbridge::fixtures::{Case, Database, Result, owner};
+pub use aifina_bridges::finbridge::fixtures::AccountingSetup;
+use aifina_bridges::finbridge::fixtures::{Case, Database, Result, owner};
 use inputs::{configure, configure_chart, documents};
-use kernel::{DocumentId, PrefixedUlid, TenantCtx, canonicalize_jcs_string};
-use ports::CommandBus;
+use aifina_core::{DocumentId, PrefixedUlid, TenantCtx, canonicalize_jcs_string};
+use aifina_ports::CommandBus;
 use serde_json::{Value, json};
 pub mod inputs;
 pub mod release;
@@ -31,7 +31,7 @@ impl AccountingSetup for SettlementSetup {
         db.execute(&seed_ru_vat_sql(org, &release, D::PG)?).await?;
         if case == Case::Checkpoint {
             let mut v2: Value =
-                serde_json::from_str(ledger::domain::coa::MGMT_BASELINE_PROFILE_JCS)?;
+                serde_json::from_str(aifina_ledger::domain::coa::MGMT_BASELINE_PROFILE_JCS)?;
             v2["profileVersion"] = json!(2);
             v2["accounts"]
                 .as_array_mut()
@@ -143,7 +143,7 @@ impl AccountingSetup for SettlementSetup {
         db.execute(&format!("INSERT INTO regc_package(id,created_at,version,channel,scope,
             content_schema_version,signature_meta,manifest_hash,pack_kind)
             SELECT '{}',created_at,'{}',channel,scope,content_schema_version,signature_meta,'{}',pack_kind
-            FROM regc_package WHERE manifest_hash='{old}'", kernel::TaxId::generate(), next.version, next.digest)).await?;
+            FROM regc_package WHERE manifest_hash='{old}'", aifina_core::TaxId::generate(), next.version, next.digest)).await?;
         owner(bus, ctx, "tax.install_pack", next.request).await?;
         db.expect(
             &format!(

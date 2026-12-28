@@ -1,5 +1,5 @@
 use super::*;
-use store_pg::{PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL, adapters::tax};
+use aifina_store_pg::{PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL, adapters::tax};
 
 async fn catalog_keys(pool: &PgPool, c: &TenantCtx) -> Check {
     let mut tx = role_tx(pool, c, "axioma_app", false).await?;

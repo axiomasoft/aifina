@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use kernel::{CurrencyCode, MAX_SAFE_MONEY_MINOR, Money, ProblemDetails};
+use aifina_core::{CurrencyCode, MAX_SAFE_MONEY_MINOR, Money, ProblemDetails};
 use serde::{Deserialize, Serialize};
 
 use super::account_determination::{AccountDeterminationMatrix, AccountDeterminationQuery};

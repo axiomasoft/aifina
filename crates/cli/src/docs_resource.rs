@@ -14,7 +14,7 @@ use aifina_sdk_contracts::{
     evaluate_agent_record, publish_docs_candidate, search_agent_index, search_docs_entries,
     sha256_hex, validate_agent_index_snapshot, validate_docs_index_entry,
 };
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use serde_json::{Value, json};
 
 pub(super) const DEFAULT_SDK_RELEASE: &str = "A2";

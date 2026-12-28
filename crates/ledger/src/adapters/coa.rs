@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{
+use aifina_core::{
     AccountId, BusinessDate, CurrencyCode, PrefixedUlid, ProblemDetails, TenantCtx,
     canonicalize_jcs_string, domain::temporal::ValidInterval, scan_json_strict,
 };

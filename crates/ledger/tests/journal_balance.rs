@@ -1,9 +1,9 @@
 //! Journal-level checks on neutral profile accounts and exact allocation.
-use kernel::{
+use aifina_core::{
     AccountId, BusinessDate, CurrencyCode, MAX_GL_MINOR, Money, PrefixedUlid, QtyMicro,
     domain::temporal::ValidInterval,
 };
-use ledger::domain::{coa::*, dimensions::SubkontoSchema, journal::storno::*, journal::*};
+use aifina_ledger::domain::{coa::*, dimensions::SubkontoSchema, journal::storno::*, journal::*};
 use std::collections::BTreeMap;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 fn fixture()
@@ -202,7 +202,7 @@ fn four_ceilings_full_coverage_historical_identity_and_counter_side() -> TestRes
     for mode in [StornoMode::CounterEntry, StornoMode::RedNegative] {
         let mut reversed = reverse_full_entry(original, mode)?;
         let link = Reversal {
-            entry_id: kernel::JournalEntryId::generate(),
+            entry_id: aifina_core::JournalEntryId::generate(),
             line_numbers: vec![1, 2],
             mode,
             scope: StornoScope::Full,

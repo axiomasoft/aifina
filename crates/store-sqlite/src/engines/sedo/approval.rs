@@ -1,12 +1,12 @@
 //! Bind the MFA ceremony, verified mandate and qualified signer to the exact reply bytes.
 use crate::engines::tks::approval::forbidden;
-use authz::{HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence};
-use crypto_gost::mchd_003::Mchd003Verdict;
-use kernel::{
+use aifina_authz::{HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence};
+use aifina_crypto_gost::mchd_003::Mchd003Verdict;
+use aifina_core::{
     ActorKind, BusinessDate, OrgId, PrefixedUlid, ProblemDetails, TenantCtx,
     canonicalize_jcs_string, jcs_sha256_hex,
 };
-use ports::{GostCertificateSummary, GostSignerPort, HumanActorProof, OneTimeSignChallenge};
+use aifina_ports::{GostCertificateSummary, GostSignerPort, HumanActorProof, OneTimeSignChallenge};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 type Result<T> = std::result::Result<T, ProblemDetails>;

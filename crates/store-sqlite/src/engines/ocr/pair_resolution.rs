@@ -12,16 +12,16 @@ use super::attempt_binding::check_policy_epoch;
 use crate::adapters::tax::transaction::Transaction;
 use crate::engines::archive::jcs;
 use crate::engines::upd_503_ukd_502::invalid;
-use docs::ocr::scan_edo_dedup::OriginalSource;
-use kernel::{
+use aifina_docs::ocr::scan_edo_dedup::OriginalSource;
+use aifina_core::{
     CurrencyCode, DocumentId, Money, ProblemDetails, TenantCtx, canonicalize_jcs_string,
     jcs_sha256_hex,
 };
-use ports::QueryPage;
+use aifina_ports::QueryPage;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tax::{
+use aifina_tax::{
     adapters::dispatch::{authorize, verify_org},
     ports::TaxStorePort,
 };
@@ -641,7 +641,7 @@ pub(crate) async fn resolve_pair(
         .with_instance(instance));
     }
 
-    let audit_id = kernel::PrefixedUlid::generate("aud")
+    let audit_id = aifina_core::PrefixedUlid::generate("aud")
         .map_err(invalid)?
         .to_string();
     let record = PairResolutionRecord {

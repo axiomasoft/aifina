@@ -3,7 +3,7 @@ use crate::{
     model::{PrimaryDocument, PrimaryKind},
     scaled_qty_price::validate_document,
 };
-use kernel::{BusinessDate, ProblemDetails, RoundingMode};
+use aifina_core::{BusinessDate, ProblemDetails, RoundingMode};
 
 /// Provenance of an archival correction, established outside OCR.
 #[derive(Debug, Clone, Copy)]

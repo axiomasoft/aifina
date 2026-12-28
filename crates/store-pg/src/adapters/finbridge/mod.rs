@@ -6,16 +6,16 @@ pub use apply::verify_tx_owner;
 pub(crate) use apply::write;
 pub(crate) mod migration;
 use crate::TenantTx;
-use bridges::finbridge::AccountingScope;
-use kernel::{ProblemDetails, TenantCtx};
+use aifina_bridges::finbridge::AccountingScope;
+use aifina_core::{ProblemDetails, TenantCtx};
 pub use migration::install as install_storage;
-pub use store_sqlite::adapters::finbridge::{
+pub use aifina_store_sqlite::adapters::finbridge::{
     BalanceKind, Delivery, FinBridgeStore, LEGACY_TWO_OF_THREE_LABEL, LateAckRecord, OwnerLease,
     OwnerState, Quarantine, QuarantineIdentity, Schedule, StoredAdjustment, StoredDonorExposure,
     StoredExposureBasis, StoredExposureDiff, StoredReconciliationReceipt, StreamBinding,
     StreamProgress, THREE_WAY_SCHEMA_VERSION, ThreeWayReceiptRecord,
 };
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 
 /// Use the existing eight-GUC transaction for every FinBridge read and write.
 pub async fn storage<'a>(
@@ -47,7 +47,7 @@ async fn admit_storage(tx: &mut TenantTx<'_>) -> Result<(), ProblemDetails> {
     )
     .fetch_one(tx.conn())
     .await
-    .map_err(tax::adapters::storage::failure)?;
+    .map_err(aifina_tax::adapters::storage::failure)?;
     if !ready {
         return Err(
             ProblemDetails::from_code("INFRA_RETRYABLE", "Storage upgrade in progress")
@@ -59,11 +59,11 @@ async fn admit_storage(tx: &mut TenantTx<'_>) -> Result<(), ProblemDetails> {
 }
 
 pub(crate) fn authorize(ctx: &TenantCtx, key: &str) -> Result<(), ProblemDetails> {
-    use store_sqlite::adapters::finbridge::service;
+    use aifina_store_sqlite::adapters::finbridge::service;
     if (key == service::LOOKUP || service::mutation(key))
         && crate::cqrs_adapters::current_pg_sandbox_mode()
     {
-        return Err(docs::adapters::hitl::denied());
+        return Err(aifina_docs::adapters::hitl::denied());
     }
     service::authorize(ctx, key)
 }
@@ -78,7 +78,7 @@ fn verify_principal(tx: &TenantTx<'_>, ctx: &TenantCtx) -> Result<(), ProblemDet
         || bound.sandbox
         || bound.active_persona != crate::canonicalize_active_persona(&ctx.active_role_id)
     {
-        return Err(docs::adapters::hitl::denied());
+        return Err(aifina_docs::adapters::hitl::denied());
     }
     Ok(())
 }
@@ -86,9 +86,9 @@ fn verify_principal(tx: &TenantTx<'_>, ctx: &TenantCtx) -> Result<(), ProblemDet
 pub(crate) async fn query(
     router: &crate::PlacementRouter,
     ctx: &TenantCtx,
-    q: ports::QueryRequest,
+    q: aifina_ports::QueryRequest,
     wait: u32,
-) -> Result<ports::QueryPage, ProblemDetails> {
+) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     authorize(ctx, &q.view_key)?;
     let owner = ctx.clone();
     router

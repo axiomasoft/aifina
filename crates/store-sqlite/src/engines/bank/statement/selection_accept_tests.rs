@@ -1,5 +1,5 @@
 //! Real SQLite tests for B54b unchanged-row acceptance (Z144, Z145, Z147, rollback).
-//! Exercises the real `tax::command` / `tax::query` bus and live DB mid-batch revocation.
+//! Exercises the real `aifina_tax::command` / `aifina_tax::query` bus and live DB mid-batch revocation.
 use super::{
     ACCEPT_REVIEW_COMMAND, READ_ACCEPT_QUERY, SelectionAcceptRecord, SelectionRowOutcome,
     accept_command,
@@ -10,11 +10,11 @@ use crate::engines::bank::statement::{
     selection_review::{CREATE_REVIEW_COMMAND, RowProposalInput, SelectionReviewSnapshot},
 };
 use futures_util::FutureExt;
-use kernel::{
+use aifina_core::{
     ActorId, BusinessDate, CommandReceiptId, CurrencyCode, DateRange, Money, OrgId, PaymentId,
     PrefixedUlid, ProblemDetails, SessionId, TenantCtx,
 };
-use ports::{
+use aifina_ports::{
     BankStatementEntryStatus, DualDbSqlTx, RawBankStatementBatch, RawBankStatementEntry, SqlParam,
     SqlRow,
 };
@@ -22,7 +22,7 @@ use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
-use tax::ports::{Param, TaxStorePort};
+use aifina_tax::ports::{Param, TaxStorePort};
 
 type Err = Box<dyn std::error::Error>;
 type TestResult = Result<(), Err>;
@@ -156,12 +156,12 @@ async fn setup_50() -> Result<
     let acc_id = PrefixedUlid::from_parts("bnk", 1, 0, 1)?;
     let tenant = "ten_01J00000000000000000000001";
     let tx = conn.transaction()?;
-    for spec in schema_gen::baseline_table_specs() {
-        tx.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+    for spec in aifina_schema_gen::baseline_table_specs() {
+        tx.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
             &spec,
         )?)?;
     }
-    tax::migrate(&tx).map_err(|e| format!("tax::migrate: {e}"))?;
+    aifina_tax::migrate(&tx).map_err(|e| format!("aifina_tax::migrate: {e}"))?;
     for org in [&org_a, &org_b] {
         tx.execute(
             "INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,?2,1,'Org','RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{}')",
@@ -286,10 +286,10 @@ async fn z144_z145_z147_accept_via_tax_bus_and_live_mid_batch_fence_revoke() -> 
     let period = DateRange::new(day, day)?;
     let props = proposals_47_3(&tx_ids);
 
-    // Take initial review snapshot through real tax::command (B54a).
+    // Take initial review snapshot through real aifina_tax::command (B54a).
     let fresh_a = || make_ctx(&org_a, "primary_accountant", 1, 7);
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let snap_raw = tax::command(
+    let snap_raw = aifina_tax::command(
         &tx,
         &fresh_a()?,
         CREATE_REVIEW_COMMAND,
@@ -314,10 +314,10 @@ async fn z144_z145_z147_accept_via_tax_bus_and_live_mid_batch_fence_revoke() -> 
     drifted[46].proposed_article = Some("26.01".into());
     drifted[46].row_version = 2;
 
-    // B54B-01: unauthorized role (cfo lacks bank.statement.import_match) rejected via tax::command.
+    // B54B-01: unauthorized role (cfo lacks bank.statement.import_match) rejected via aifina_tax::command.
     let ctx_cfo = make_ctx(&org_a, "cfo", 3, 7)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let err_cfo = tax::command(
+    let err_cfo = aifina_tax::command(
         &tx,
         &ctx_cfo,
         ACCEPT_REVIEW_COMMAND,
@@ -335,8 +335,8 @@ async fn z144_z145_z147_accept_via_tax_bus_and_live_mid_batch_fence_revoke() -> 
     .expect_err("cfo lacks bank.statement.import_match");
     assert_eq!(err_cfo.status, 403);
 
-    // Negative: attaching an excluded row after confirmation MUST fail with 409 via tax::command.
-    let err_attach = tax::command(
+    // Negative: attaching an excluded row after confirmation MUST fail with 409 via aifina_tax::command.
+    let err_attach = aifina_tax::command(
         &tx,
         &fresh_a()?,
         ACCEPT_REVIEW_COMMAND,
@@ -357,7 +357,7 @@ async fn z144_z145_z147_accept_via_tax_bus_and_live_mid_batch_fence_revoke() -> 
     assert_eq!(err_attach.code, "aifina.bank.selection_attach_forbidden");
 
     // Negative (rollback): disabling bulk action refuses batch without deleting anything.
-    let err_disabled = tax::command(
+    let err_disabled = aifina_tax::command(
         &tx,
         &fresh_a()?,
         ACCEPT_REVIEW_COMMAND,
@@ -376,7 +376,7 @@ async fn z144_z145_z147_accept_via_tax_bus_and_live_mid_batch_fence_revoke() -> 
     assert_eq!(err_disabled.status, 409);
     tx.commit()?;
 
-    // Z144: Accept only unchanged via real tax::command -> 46 accepted (460000), 1 stale (10000), 3 excluded (30000).
+    // Z144: Accept only unchanged via real aifina_tax::command -> 46 accepted (460000), 1 stale (10000), 3 excluded (30000).
     let acc_payload = json!({
         "reviewId": snap.review_id,
         "expectedSnapshotDigest": snap.snapshot_digest,
@@ -386,7 +386,7 @@ async fn z144_z145_z147_accept_via_tax_bus_and_live_mid_batch_fence_revoke() -> 
         "decidedAtMs": 1_766_300_002_000i64
     });
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let raw_rec = tax::command(
+    let raw_rec = aifina_tax::command(
         &tx,
         &fresh_a()?,
         ACCEPT_REVIEW_COMMAND,
@@ -409,9 +409,9 @@ async fn z144_z145_z147_accept_via_tax_bus_and_live_mid_batch_fence_revoke() -> 
         && i.current_article.as_deref() == Some("26.01")));
     assert_eq!(side_effects(&conn)?, (0, 0, 0));
 
-    // Z145: Replay via tax::command returns same 46/1 without new effects; tampered body -> 409.
+    // Z145: Replay via aifina_tax::command returns same 46/1 without new effects; tampered body -> 409.
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let replay_raw = tax::command(
+    let replay_raw = aifina_tax::command(
         &tx,
         &fresh_a()?,
         ACCEPT_REVIEW_COMMAND,
@@ -424,7 +424,7 @@ async fn z144_z145_z147_accept_via_tax_bus_and_live_mid_batch_fence_revoke() -> 
     assert_eq!(replay.accepted_count, 46);
     let mut tampered = drifted.clone();
     tampered[0].proposed_article = Some("91.02".into());
-    let err_tamper = tax::command(
+    let err_tamper = aifina_tax::command(
         &tx,
         &fresh_a()?,
         ACCEPT_REVIEW_COMMAND,
@@ -444,9 +444,9 @@ async fn z144_z145_z147_accept_via_tax_bus_and_live_mid_batch_fence_revoke() -> 
     assert_eq!(err_tamper.code, "aifina.idempotency.payload_mismatch");
     tx.commit()?;
 
-    // Z145: Re-review updated row separately and accept via standalone_owner on tax::command.
+    // Z145: Re-review updated row separately and accept via standalone_owner on aifina_tax::command.
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let snap2_raw = tax::command(
+    let snap2_raw = aifina_tax::command(
         &tx,
         &make_ctx(&org_a, "standalone_owner", 1, 7)?,
         CREATE_REVIEW_COMMAND,
@@ -463,7 +463,7 @@ async fn z144_z145_z147_accept_via_tax_bus_and_live_mid_batch_fence_revoke() -> 
         1_766_300_004_000,
     )?;
     let snap2: SelectionReviewSnapshot = serde_json::from_str(&snap2_raw)?;
-    let rec2_raw = tax::command(
+    let rec2_raw = aifina_tax::command(
         &tx,
         &make_ctx(&org_a, "standalone_owner", 1, 7)?,
         ACCEPT_REVIEW_COMMAND,
@@ -523,9 +523,9 @@ async fn z144_z145_z147_accept_via_tax_bus_and_live_mid_batch_fence_revoke() -> 
         params![org_a.as_str()],
     )?;
 
-    // Z147 (B54B-01): Fresh reads through real tax::query:
+    // Z147 (B54B-01): Fresh reads through real aifina_tax::query:
     // org B denied (403); p7 -> p8 revoked role (hr_payroll) denied (403); re-admitted primary_accountant reads 12/35.
-    let err_xorg = tax::query(
+    let err_xorg = aifina_tax::query(
         &conn,
         &ctx_b,
         READ_ACCEPT_QUERY,
@@ -536,7 +536,7 @@ async fn z144_z145_z147_accept_via_tax_bus_and_live_mid_batch_fence_revoke() -> 
     assert_eq!(err_xorg.status, 403);
 
     let ctx_revoked_p8 = make_ctx(&org_a, "hr_payroll", 1, 8)?;
-    let err_p8 = tax::query(
+    let err_p8 = aifina_tax::query(
         &conn,
         &ctx_revoked_p8,
         READ_ACCEPT_QUERY,
@@ -547,7 +547,7 @@ async fn z144_z145_z147_accept_via_tax_bus_and_live_mid_batch_fence_revoke() -> 
     assert_eq!(err_p8.status, 403);
 
     let ctx_restored_p8 = make_ctx(&org_a, "primary_accountant", 1, 8)?;
-    let status_val = tax::query(
+    let status_val = aifina_tax::query(
         &conn,
         &ctx_restored_p8,
         READ_ACCEPT_QUERY,

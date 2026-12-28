@@ -1,7 +1,7 @@
 //! Quarter-end recognition for commissioned, paid asset lots against the installed country pack.
 use super::{book::Line, *};
 use crate::engines::vat::codec::mk_money;
-use kernel::{BusinessDate, Money, PrefixedUlid};
+use aifina_core::{BusinessDate, Money, PrefixedUlid};
 
 #[derive(Deserialize)]
 pub(super) struct Expense {

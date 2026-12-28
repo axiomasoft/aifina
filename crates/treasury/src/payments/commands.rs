@@ -1,10 +1,10 @@
 //! Application decision for offering an unsigned draft to the human-proof-gated bank port.
-use kernel::{OrgId, PartyId, ProblemDetails};
-use ports::ValidatedPaymentOrder58n;
+use aifina_core::{OrgId, PartyId, ProblemDetails};
+use aifina_ports::ValidatedPaymentOrder58n;
 
 use super::draft_only_enforcer::DraftStatus;
 use super::payee_preflight::{AccountChange, PayeePreflight, PayeePreflightFacts};
-use ports::BankDraftUploadReceipt;
+use aifina_ports::BankDraftUploadReceipt;
 use serde::{Deserialize, Serialize};
 
 /// Local order lifecycle ending at delivery of an unsigned draft.
@@ -49,7 +49,7 @@ pub fn preflight_draft(
 
 fn admit(facts: PayeePreflightFacts) -> Result<PaymentOrderState, ProblemDetails> {
     if facts.account_change == AccountChange::Unconfirmed {
-        return Err(kernel::problem_from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.bank.bec_account_quarantined",
             "The destination account change requires independent confirmation",
         ));

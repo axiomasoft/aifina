@@ -4,9 +4,9 @@ impl<D: Database, F: AccountingSetup> Matrix<'_, D, F> {
     pub(super) async fn admission(&self) -> Result {
         let payment = self.fact(0, |f| f["money"]["amount"] = json!("0.01"));
         let mut tenant = self.ctx.clone();
-        tenant.tenant_id = kernel::TenantId::generate();
+        tenant.tenant_id = aifina_core::TenantId::generate();
         let mut org = self.ctx.clone();
-        org.org_id = kernel::OrgId::generate();
+        org.org_id = aifina_core::OrgId::generate();
         let mut role = self.ctx.clone();
         role.active_role_id = "owner".into();
         for ctx in [tenant, org, role] {

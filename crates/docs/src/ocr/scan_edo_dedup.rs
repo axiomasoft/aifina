@@ -1,5 +1,5 @@
 //! Exact and approximate comparisons of independently received document originals.
-use kernel::{BusinessDate, DocumentId, JcsError, Money, OrgId, PartyId, jcs_sha256_hex};
+use aifina_core::{BusinessDate, DocumentId, JcsError, Money, OrgId, PartyId, jcs_sha256_hex};
 use serde::Serialize;
 
 /// Stable economic identity, independent of source format and custody file digest.

@@ -1,8 +1,8 @@
 //! Dispatch only a committed 10110 claim; reconcile an uncertain outcome by its effect key.
 use super::conflict;
 use crate::engines::tks::delivery::{OperatorEndpoint, send};
-use kernel::{OrgId, PrefixedUlid, ProblemDetails};
-use ports::EgressPort;
+use aifina_core::{OrgId, PrefixedUlid, ProblemDetails};
+use aifina_ports::EgressPort;
 
 pub use crate::engines::tks::delivery::Claim;
 /// Claim/ack operations return after the writer transaction has committed.

@@ -1,6 +1,6 @@
 //! Tests for PubHub `LiveModules` restoration and kill-switch epoch revocation.
-use kernel::ExtensionId;
-use reghub::delivery::LiveModules;
+use aifina_core::ExtensionId;
+use aifina_reghub::delivery::LiveModules;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 

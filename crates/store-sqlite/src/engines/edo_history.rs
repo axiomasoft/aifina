@@ -1,8 +1,8 @@
 //! Monotonic operator event progression and history reconstruction without schema changes.
-use kernel::{ProblemDetails, TenantCtx};
-use ports::QueryPage;
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::QueryPage;
 use serde_json::{Value, json};
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 
 /// Organization operator event history projection.
 pub const HISTORY: &str = "edo.history";

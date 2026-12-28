@@ -1,6 +1,6 @@
 //! Read-only Control Plane & pod receipt snapshot queries for `I43a` handover progress.
 
-use partners::PartnerError;
+use aifina_partners::PartnerError;
 use sqlx::Row;
 
 use super::handover::PgPartnerHandoverRepository;

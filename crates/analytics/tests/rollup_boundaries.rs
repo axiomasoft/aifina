@@ -1,13 +1,13 @@
 //! Independent boundary tables for journal selection, settlement grain and disclosure.
 #![forbid(unsafe_code)]
-use analytics::{
+use aifina_analytics::{
     planner::{expand_bifurcate_rollup::*, semantic_query_v2::*},
     rollup::lambda_tail_merger::{LambdaTailPlan, stripe_for_sequence},
     security::sealed_contour_projector::*,
     turnover::Turnover,
 };
-use kernel::{AccountId, BusinessDate, CurrencyCode, Money, OrgId, PartyId, PrefixedUlid};
-use ports::QueryRequest;
+use aifina_core::{AccountId, BusinessDate, CurrencyCode, Money, OrgId, PartyId, PrefixedUlid};
+use aifina_ports::QueryRequest;
 use serde_json::json;
 
 type Check = Result<(), Box<dyn std::error::Error>>;

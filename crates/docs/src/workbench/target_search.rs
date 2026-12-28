@@ -4,12 +4,12 @@
 //! before matching and windowing so hidden records never affect results or cursors.
 use crate::invalid;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use kernel::{DocumentId, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
-use ports::QueryPage;
+use aifina_core::{DocumentId, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_ports::QueryPage;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
-use tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
+use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
 
 /// Registered query view key for v1 authorized target search (`L76a` / `L76b`).
 pub const TARGETS: &str = "docs.workbench.targets";

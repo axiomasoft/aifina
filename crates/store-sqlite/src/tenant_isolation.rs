@@ -1,7 +1,7 @@
 //! SQLite 3.54+ static `SQLITE_DENY` authorizer (fires on `prepare`), non-`DETERMINISTIC`
 //! tenant-context UDFs, and prepared-statement cache flush on context switch.
 #![deny(unsafe_code)]
-use kernel::TenantCtx;
+use aifina_core::TenantCtx;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, Error as RusqliteError, functions::FunctionFlags};
 use std::sync::{Arc, Mutex, RwLock};
@@ -205,7 +205,7 @@ mod tests {
     use crate::adapters::metadata::apply_metadata_migration;
     use crate::standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection};
     use rusqlite::{ErrorCode, params};
-    use schema_gen::entity_envelope::compile_extension_isolation_ddl;
+    use aifina_schema_gen::entity_envelope::compile_extension_isolation_ddl;
     use zeroize::Zeroizing;
     const DENIED: &str = "CREATE TABLE rogue (id TEXT) STRICT\nALTER TABLE _raw_axioma_ref_tombstone ADD COLUMN x TEXT\nDROP TABLE _raw_axioma_ref_tombstone\nDROP VIEW axioma_ref_tombstone\nATTACH DATABASE ':memory:' AS leaked\nSELECT * FROM _raw_axioma_ref_tombstone\nSELECT * FROM _raw_ext_quarantine_backlog\nINSERT INTO _raw_axioma_ref_tombstone (tenant_id,ref_id,entity_type,display_code,display_name,archived_at) VALUES ('t','r','e','c','x',1)\nSELECT name FROM sqlite_schema\nPRAGMA foreign_keys = OFF";
     const IT: &str = "INSERT INTO axioma_ref_tombstone (tenant_id,ref_id,entity_type,display_code,display_name,archived_at,is_sensitive,direction_scope) VALUES (?1,?2,'ent_project','P',?3,1700000000000,?4,?5)";

@@ -2,13 +2,13 @@
 use super::*;
 use crate::engines::marketplaces::{InstalledSellerTaxPack, SellerTaxDelta, SellerTaxRequest};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use kernel::{CurrencyCode, Money, QtyMicro, TaxId};
-use ledger::domain::{
+use aifina_core::{CurrencyCode, Money, QtyMicro, TaxId};
+use aifina_ledger::domain::{
     coa::{BookScope, LegInput, LegSide},
     journal::{JournalEntry, JournalLine, JournalPair, PostingGroup, ReconBridgeCode},
 };
 use sha2::{Digest, Sha256};
-use tax::{
+use aifina_tax::{
     adapters::dispatch::PackHost,
     domain::pack::{Archive, Manifest, PackData},
 };
@@ -112,7 +112,7 @@ async fn load_pack(
         STANDARD.encode(&pack_bytes),
         module_bytes.as_deref().map(|b| STANDARD.encode(b)),
     );
-    let dec = parser_sandbox::atcp_archive::decode_archive(&pack_b64, mod_b64.as_deref())?;
+    let dec = aifina_parser_sandbox::atcp_archive::decode_archive(&pack_b64, mod_b64.as_deref())?;
     let archive = Archive {
         bytes: dec.bytes,
         manifest: dec.archive.manifest,
@@ -232,7 +232,7 @@ pub(super) async fn post_with_tax(
             hex::encode(Sha256::digest(wasm)) == digest,
             "component digest mismatch",
         )?;
-        let mut runner = tax_host::CountryPackHost.component(wasm, digest, org, now)?;
+        let mut runner = aifina_tax_host::CountryPackHost.component(wasm, digest, org, now)?;
         pack.installed.run_with_runner(&mut runner, &tax_req)?
     } else {
         if let Some(d) = pack.manifest.wasm_module_sha256.as_deref() {

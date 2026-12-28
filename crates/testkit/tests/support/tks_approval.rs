@@ -1,10 +1,10 @@
 //! Interactive approval over the complete return and its optional response inventory.
-use authz::TrustedMfaEvidence;
-use kernel::{ProblemDetails, TenantCtx};
-use ports::HumanActorProof;
+use aifina_authz::TrustedMfaEvidence;
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::HumanActorProof;
 use serde_json::{Value, json};
-use store_sqlite::engines::tks::approval::{ABILITY, Approval};
-use testkit::tks_receipts::{ID, signature};
+use aifina_store_sqlite::engines::tks::approval::{ABILITY, Approval};
+use aifina_testkit::tks_receipts::{ID, signature};
 
 pub(super) fn approved(
     c: &TenantCtx,

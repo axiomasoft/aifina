@@ -1,6 +1,6 @@
 use super::displacement::{Attributes, attr};
 use super::invalid;
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, ProblemDetails, RationalRate, RoundingMode, div_rounded,
 };
 
@@ -34,7 +34,7 @@ pub struct EarningsPart {
     /// Mass salary increase for this component (one for unindexed payments).
     pub index: RationalRate,
     /// Bonus service period; annual awards apply only to the year preceding the event.
-    pub bonus_period: Option<kernel::DateRange>,
+    pub bonus_period: Option<aifina_core::DateRange>,
     /// Eligible fraction of bonus period worked (one for fully earned payments).
     pub earned: RationalRate,
 }

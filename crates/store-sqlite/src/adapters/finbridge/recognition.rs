@@ -1,7 +1,7 @@
 use super::service::outcome;
 use super::*;
-use bridges::finbridge::{Movement, PostingDimensions};
-use kernel::{BusinessDate, CurrencyCode, DocumentId, Money, PartyId};
+use aifina_bridges::finbridge::{Movement, PostingDimensions};
+use aifina_core::{BusinessDate, CurrencyCode, DocumentId, Money, PartyId};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -10,7 +10,7 @@ pub(super) struct Installment {
     pub invoice: String,
     pub date: BusinessDate,
     #[serde(rename = "attempt")]
-    _attempt: Option<kernel::CommandReceiptId>,
+    _attempt: Option<aifina_core::CommandReceiptId>,
 }
 
 impl<D: JournalTx> FinBridgeStore<D> {
@@ -60,8 +60,8 @@ impl<D: JournalTx> FinBridgeStore<D> {
             amount,
             is_red_storno: false,
         };
-        if self.period(date).await?.state != ledger::domain::settlement::PeriodLockState::Open {
-            return Err(kernel::problem_from_code(
+        if self.period(date).await?.state != aifina_ledger::domain::settlement::PeriodLockState::Open {
+            return Err(aifina_core::problem_from_code(
                 "aifina.ledger.period_closed",
                 "recognition period closed",
             )

@@ -1,6 +1,6 @@
 //! Runtime catalog, tenant denial controls, and a populated predecessor.
 use super::*;
-use store_pg::{PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL};
+use aifina_store_pg::{PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL};
 
 const TABLES: &str = "('doc_header','doc_line','ext_plugin_org','fin_journal_corr_pair','fin_journal_line','fin_entry_seal','cmd_receipt','sys_outbox')";
 pub(super) async fn inspect(pool: &PgPool) -> Res<Vec<String>> {
@@ -94,7 +94,7 @@ pub(super) async fn isolation(pool: &PgPool, c: &TenantCtx, peers: &[&TenantCtx]
             "sys_outbox",
         ] {
             let sql = format!("SELECT count(*) FROM {table} WHERE org_id=$1");
-            let count = async |tx: &mut store_pg::TenantTx<'_>, actor: &TenantCtx| {
+            let count = async |tx: &mut aifina_store_pg::TenantTx<'_>, actor: &TenantCtx| {
                 sqlx::query_scalar::<_, i64>(AssertSqlSafe(sql.clone()))
                     .bind(actor.org_id.as_str())
                     .fetch_one(tx.conn())

@@ -11,7 +11,7 @@ use crate::{
         TOK_OWNER, TestResult, get_json, make_state, post_json,
     },
 };
-use ports::{QueryPage, SemanticQuery};
+use aifina_ports::{QueryPage, SemanticQuery};
 use serde_json::json;
 use std::sync::{
     Arc,
@@ -279,7 +279,7 @@ async fn z311_balance_only_custom_role_and_midflight_epoch_bump_denied() -> Test
     let slot_for_q = state_slot.clone();
     let query: Arc<dyn SemanticQuery> = Arc::new(StubQuery::new(Box::new(move |_ctx, _req| {
         if let Some(st) = slot_for_q.lock().expect("lock").as_ref() {
-            st.set_policy_epoch(&kernel::OrgId::parse(ORG_A).expect("org"), 8);
+            st.set_policy_epoch(&aifina_core::OrgId::parse(ORG_A).expect("org"), 8);
         }
         Ok(QueryPage {
             data: comparison_payload("RUB"),
@@ -343,10 +343,10 @@ async fn c67b_b1_supports_get_with_bearer_sibling_token_and_openapi_security() -
         ApiState::with_inner_cqrs(Default::default(), cmds.clone(), query, Default::default());
     let (_dir, _host) = crate::wire::sibling_host::configure(&mut state).await?;
     state.set_clock_override_epoch_secs(Some(1_800_000_000));
-    let org = kernel::OrgId::parse(ORG_A)?;
+    let org = aifina_core::OrgId::parse(ORG_A)?;
     state.set_policy_epoch(&org, 7);
     state.authz.grant_role(
-        authz::UserRoleAssignment {
+        aifina_authz::UserRoleAssignment {
             id: "grant-c67b-get-full".into(),
             org_id: org.clone(),
             user_id: crate::routes::federated_reads::test_support::USER_FULL.into(),
@@ -356,10 +356,10 @@ async fn c67b_b1_supports_get_with_bearer_sibling_token_and_openapi_security() -
             granted_by: "owner".into(),
             grant_reason: "c67b-get-test".into(),
         },
-        authz::SodGovernanceMode::SoloFasttrack,
+        aifina_authz::SodGovernanceMode::SoloFasttrack,
     )?;
     state.authz.grant_role(
-        authz::UserRoleAssignment {
+        aifina_authz::UserRoleAssignment {
             id: "grant-c67b-get-owner".into(),
             org_id: org,
             user_id: crate::routes::federated_reads::test_support::USER_OWNER.into(),
@@ -369,7 +369,7 @@ async fn c67b_b1_supports_get_with_bearer_sibling_token_and_openapi_security() -
             granted_by: "owner".into(),
             grant_reason: "c67b-get-test".into(),
         },
-        authz::SodGovernanceMode::SoloFasttrack,
+        aifina_authz::SodGovernanceMode::SoloFasttrack,
     )?;
     state.register_bearer_session(
         TOK_FULL,

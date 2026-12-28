@@ -1,18 +1,18 @@
 //! Production bank wiring. Proxyma receives only fixed, pinned routes over mTLS.
 pub(super) use crate::adapters::payroll_egress::PinnedGateway as Gateway;
 use crate::{adapters::payroll_egress::PayrollGateway, router::ApiState};
-use kernel::{ProblemDetails, TenantCtx};
-use licensing::TrustedKeyRing;
-use ports::BoxFuture;
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_licensing::TrustedKeyRing;
+use aifina_ports::BoxFuture;
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicU64},
 };
-use store_pg::treasury::PgBankStore;
-use store_sqlite::engines::bank::proxyma::{DRAFT_APPROVAL, Proxyma, deliver};
-use treasury::sync_worker::{BankTransport, BankWorkStore, Reply, Reservation};
+use aifina_store_pg::treasury::PgBankStore;
+use aifina_store_sqlite::engines::bank::proxyma::{DRAFT_APPROVAL, Proxyma, deliver};
+use aifina_treasury::sync_worker::{BankTransport, BankWorkStore, Reply, Reservation};
 
 pub(crate) fn unavailable() -> ProblemDetails {
     ProblemDetails::from_code(
@@ -65,14 +65,14 @@ impl BankRuntime {
                 .join(config.gateway_config),
         )?;
         let keys = TrustedKeyRing::from_json_str(
-            &kernel::canonicalize_jcs_string(&config.webhook_keys).map_err(|_| unavailable())?,
+            &aifina_core::canonicalize_jcs_string(&config.webhook_keys).map_err(|_| unavailable())?,
         )?;
         Ok(Arc::new(Self {
             payment_mfa_keys: if config.payment_mfa_keys.is_empty() {
                 TrustedKeyRing::empty()
             } else {
                 TrustedKeyRing::from_json_str(
-                    &kernel::canonicalize_jcs_string(&config.payment_mfa_keys)
+                    &aifina_core::canonicalize_jcs_string(&config.payment_mfa_keys)
                         .map_err(|_| unavailable())?,
                 )?
             },
@@ -115,7 +115,7 @@ impl BankTransport for WriterTransport<'_> {
                     .verify_authority_boot_admission(ctx, 0, None, now)
                     .await?;
             }
-            if matches!(w.operation, treasury::sync_worker::Operation::Draft { .. }) {
+            if matches!(w.operation, aifina_treasury::sync_worker::Operation::Draft { .. }) {
                 self.0.authz.with_lock(|st| {
                     if st.ai_delegated_sessions.contains(ctx.session_id.as_str()) {
                         Err(ProblemDetails::from_code(
@@ -167,7 +167,7 @@ pub(crate) fn reconcile_replay(state: &Arc<ApiState>, ctx: &TenantCtx, key: &str
             .verify_authority_boot_admission(&ctx, 0, None, now)
             .await
             .is_ok()
-            && let Err(e) = store_sqlite::engines::bank::proxyma::reconcile_draft(
+            && let Err(e) = aifina_store_sqlite::engines::bank::proxyma::reconcile_draft(
                 bank.store.as_ref(),
                 &bank.transport,
                 &ctx,
@@ -220,7 +220,7 @@ pub(crate) fn activate(state: &Arc<ApiState>, ctx: &TenantCtx) {
                 continue;
             }
             let transport = WriterTransport(&state, bank.transport.as_ref());
-            let tick = treasury::sync_worker::sweep(
+            let tick = aifina_treasury::sync_worker::sweep(
                 bank.store.as_ref(),
                 &transport,
                 &ctx,

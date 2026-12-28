@@ -2,7 +2,7 @@
 //! idempotent), and the journal migration backfills `rpt_bucket_delta` under each organization's
 //! own context instead of switching the write-admission guard off.
 
-use store_pg::{
+use aifina_store_pg::{
     DATA_PLANE_IDEMPOTENCY_DDL_SQL, PG19_8GUC_AND_PAIRED_RLS_DDL_SQL,
     PG19_SDK_BASELINE_TABLES_RLS_SQL, PgPool, apply_data_plane_p23_migrations,
     apply_journal_migration,
@@ -11,7 +11,7 @@ pub mod support;
 use sqlx::AssertSqlSafe;
 use std::sync::OnceLock;
 use support::metadata_database;
-use testkit::TestPg19;
+use aifina_testkit::TestPg19;
 
 const ADMIN_PW: &str = "journal_backfill_admin";
 const ORG_A: &str = "org_01J00000000000000000000A01";

@@ -1,7 +1,7 @@
 //! Shared annual filing oracle. Fixtures contain only synthetic identities.
 use crate::document_scenario::Call;
-use kernel::{CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use ports::{
+use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_ports::{
     CommandBus, CommandEnvelope, CommandReceipt, CustodyBlobRef, FileCustodyPort, QueryRequest,
     SemanticQuery,
 };
@@ -361,7 +361,7 @@ pub async fn evidence(
     (input, hash, xml, digest, id): &Evidence,
     locked: &str,
 ) -> Res<Vec<u8>> {
-    kernel::TaxId::parse(id)?;
+    aifina_core::TaxId::parse(id)?;
     let v: Value = serde_json::from_str(input)?;
     assert_eq!(canonicalize_jcs_string(&v)?, *input);
     assert_eq!(sha(input.as_bytes()), *hash);

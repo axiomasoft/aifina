@@ -4,7 +4,7 @@ use aifina_config_payroll::{
     adapters::PayrollHandler,
     application::hr::{HireEmploymentReceipt, HrVaultKeys},
 };
-use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantId};
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantId};
 use serde_json::json;
 
 pub(crate) type Error = Box<dyn std::error::Error>;
@@ -39,13 +39,13 @@ pub(crate) async fn fixture() -> Result<(tempfile::TempDir, SqliteLifecycleHost,
     };
     let tx = host.begin_immediate_write().await?;
     let db = tx.conn()?;
-    for spec in schema_gen::baseline_table_specs() {
-        db.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+    for spec in aifina_schema_gen::baseline_table_specs() {
+        db.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
             &spec,
         )?)?;
     }
     crate::apply_month_close_migration(db)?;
-    db.execute_batch(org::SQLITE_STRICT_PII_VAULT_DDL)?;
+    db.execute_batch(aifina_org::SQLITE_STRICT_PII_VAULT_DDL)?;
     let jur = PrefixedUlid::generate("jur")?;
     db.execute("INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings)
         VALUES(?1,?2,1,'Company',?3,'RUB','LEGAL_ENTITY',1,'ACTIVE','{}')", (ctx.org_id.as_str(), ctx.tenant_id.as_str(), jur.as_str()))?;

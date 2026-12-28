@@ -2,7 +2,7 @@
 //! The sandbox isolation tests spawn it; production ships `aifina-parser-worker` from the
 //! `aifina-parser-worker` crate, which adds the domain parsers.
 
-use parser_sandbox::worker::{parse_worker_cli_args, run_worker_main_with_schema_dir};
+use aifina_parser_sandbox::worker::{parse_worker_cli_args, run_worker_main_with_schema_dir};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();

@@ -2,7 +2,7 @@
 use cel::{Interrupt, Value};
 use proptest::prelude::*;
 use std::{collections::BTreeMap, sync::Arc};
-use tax::domain::cel::{Aggregates, PollGuard, Predicate, RuleError};
+use aifina_tax::domain::cel::{Aggregates, PollGuard, Predicate, RuleError};
 
 #[test]
 fn syntax_and_nested_fact_limits() -> Result<(), String> {

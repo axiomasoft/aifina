@@ -1,28 +1,28 @@
 //! Layer 2A Core SDK Organization, L0..L3 Tenancy Hierarchy, Subdivision Paths,
 //! and Temporal External Identity Registry (`#![forbid(unsafe_code)]`, 0% DB/HTTP deps).
 //!
-//! Thin product facade over [`axioma_org`] adding the 152-FZ PII Vault (`pii_vault`),
+//! Thin product facade over [`erp_sdk_org`] adding the 152-FZ PII Vault (`pii_vault`),
 //! RKN-179 destruction act builder, and `evidence_files` persistence.
 
 #![forbid(unsafe_code)]
 
 pub mod pii_vault;
 
-pub use axioma_org::domain::residency::{
+pub use erp_sdk_org::domain::residency::{
     EntityTimezone, OrgResidencyMetadata, PodReplicationPolicy, RegionPod,
 };
-pub use axioma_org::tenancy_hierarchy::{
+pub use erp_sdk_org::tenancy_hierarchy::{
     CoreOrganization, ExtIdentityAlias, ExtIdentityLink, ExternalSystemCode, OrgDomainError,
     OrgKind, RefDirection, WriteFenceState, compute_hierarchy_path, rebase_subtree_path,
     reject_binary_uuid_as_prefixed_ulid, resolve_temporal_identity_across_merges,
     validate_non_overlapping_links,
 };
-pub use axioma_org::{application, domain, ports, tenancy_hierarchy};
+pub use erp_sdk_org::{application, domain, ports, tenancy_hierarchy};
 
 /// Organization directory command registration and PII vault evidence files.
 pub mod adapters {
     pub mod evidence_files;
-    pub use axioma_org::adapters::dispatch;
+    pub use erp_sdk_org::adapters::dispatch;
 }
 
 /// PostgreSQL 19.0 Dual-DB parity DDL for `core_organization`, `ref_direction`,
@@ -50,4 +50,4 @@ pub const SQLITE_STRICT_PII_VAULT_DDL: &str = concat!(
 );
 
 /// Crate identifier.
-pub const CRATE_NAME: &str = "org";
+pub const CRATE_NAME: &str = "aifina-org";

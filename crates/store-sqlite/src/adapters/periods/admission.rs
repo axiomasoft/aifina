@@ -1,6 +1,6 @@
 //! The native authorizer admits only the statement prepared inside the verified override.
-use kernel::{ProblemDetails, TenantCtx};
-use ledger::domain::journal::sealed::SealedGroup;
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ledger::domain::journal::sealed::SealedGroup;
 use std::cell::Cell;
 thread_local! { static ISSUING:Cell<bool>=const {Cell::new(false)}; }
 pub(crate) fn issuing() -> bool {
@@ -22,7 +22,7 @@ pub(crate) fn admit(
     ctx: &TenantCtx,
     group: &SealedGroup,
 ) -> Result<(), ProblemDetails> {
-    ledger::adapters::periods::authorize_override(ctx)?;
+    aifina_ledger::adapters::periods::authorize_override(ctx)?;
     let err = |e: rusqlite::Error| {
         ProblemDetails::from_code("aifina.ledger.soft_admission_failed", e.to_string())
     };
@@ -54,7 +54,7 @@ pub(crate) fn admit_close_run_entries(
     ctx: &TenantCtx,
     group: &SealedGroup,
 ) -> Result<(), ProblemDetails> {
-    for (run, book, month, entry) in ledger::adapters::periods::close_run_entries(group) {
+    for (run, book, month, entry) in aifina_ledger::adapters::periods::close_run_entries(group) {
         admit_close_run_entry(conn, ctx, run, book, &month, entry)?;
     }
     Ok(())
@@ -109,7 +109,7 @@ fn admit_close_run_entry(
             ])
             .map_err(super::db_err)?;
         } else if matches!(status.as_str(), "HARD_CLOSED" | "BFO_APPROVED_SEALED") {
-            return Err(kernel::problem_from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.ledger.period_closed",
                 "ERR_PERIOD_CLOSED",
             )

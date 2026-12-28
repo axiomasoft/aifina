@@ -12,8 +12,8 @@ pub(crate) use migration::protect_ceiling;
 pub mod analytics;
 mod reads;
 use futures_util::FutureExt;
-use kernel::{BusinessDate, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
-use ledger::{
+use aifina_core::{BusinessDate, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_ledger::{
     adapters::journal::{self, FullStornoDispatchPayload},
     application::red_storno_service::{
         FullStornoRecoveryStatus, StockCompensationCheck, full_storno_request_hash,
@@ -29,7 +29,7 @@ pub(crate) struct Repository<'a> {
     pub(crate) request_hash: String,
     pub(crate) key: &'a str,
 }
-use ledger::adapters::storage_errors::journal as db;
+use aifina_ledger::adapters::storage_errors::journal as db;
 /// Execute a registered journal command in the caller's receipt transaction.
 pub fn dispatch(
     conn: &rusqlite::Connection,
@@ -87,7 +87,7 @@ pub fn dispatch(
             conn,
             ctx,
             now,
-            soft_override: key == ledger::adapters::periods::SOFT_POST,
+            soft_override: key == aifina_ledger::adapters::periods::SOFT_POST,
             request_hash: jcs_sha256_hex(payload).map_err(db)?,
             key: idempotency,
         };
@@ -163,10 +163,10 @@ pub fn recover_full_storno_by_key(
 pub(crate) async fn commit_document(
     conn: &rusqlite::Connection,
     ctx: &TenantCtx,
-    group: ledger::domain::journal::PostingGroup,
+    group: aifina_ledger::domain::journal::PostingGroup,
     key: &str,
     now: i64,
-) -> Result<ledger::domain::journal::sealed::SealedGroup, ProblemDetails> {
+) -> Result<aifina_ledger::domain::journal::sealed::SealedGroup, ProblemDetails> {
     if conn.is_autocommit() {
         return Err(db("journal write requires an active receipt transaction"));
     }
@@ -178,7 +178,7 @@ pub(crate) async fn commit_document(
         request_hash: jcs_sha256_hex(&group).map_err(db)?,
         key,
     };
-    ledger::application::posting_pipeline::PostingPipeline::commit_posting_group(
+    aifina_ledger::application::posting_pipeline::PostingPipeline::commit_posting_group(
         &mut repo, group, now,
     )
     .await

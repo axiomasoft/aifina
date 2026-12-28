@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use serde::{Deserialize, Serialize};
 
 use super::{

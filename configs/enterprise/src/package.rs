@@ -1,12 +1,12 @@
 //! Trusted configuration compiled from the embedded source and a deployment component.
 use crate::{CURRENT, EXT, Result, SLOT, invalid, schema};
-use docs::posting_sandbox::PostingSandbox;
-use kernel::{canonicalize_jcs_bytes, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_docs::posting_sandbox::PostingSandbox;
+use aifina_core::{canonicalize_jcs_bytes, canonicalize_jcs_string, jcs_sha256_hex};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
-use studio::application::bundle_service::AxiomaIrBundle;
-use wasm_host::WasmHostRuntime;
+use aifina_studio::application::bundle_service::AxiomaIrBundle;
+use aifina_wasm_host::WasmHostRuntime;
 
 pub(super) static SOURCE: LazyLock<Result<Value>> = LazyLock::new(|| {
     serde_saphyr::from_str(include_str!("../enterprise-config.v2.yaml")).map_err(invalid)

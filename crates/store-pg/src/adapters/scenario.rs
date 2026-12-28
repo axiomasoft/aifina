@@ -1,9 +1,9 @@
 //! Ledger effects and saga receipts on the routed tenant connection.
 use super::tax::transaction::Transaction;
 use crate::{PgStoreError, TenantTx};
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
 use serde_json::Value;
-use store_sqlite::adapters::scenario::{self, ScenarioJournal};
+use aifina_store_sqlite::adapters::scenario::{self, ScenarioJournal};
 
 mod memory;
 
@@ -20,7 +20,7 @@ impl ScenarioJournal for Transaction<'_> {
     ) -> Result<String, ProblemDetails> {
         super::journal::dispatch(self.0, ctx, command, payload, key, now)
             .await?
-            .ok_or_else(|| docs::adapters::hitl::invalid("missing journal handler"))
+            .ok_or_else(|| aifina_docs::adapters::hitl::invalid("missing journal handler"))
     }
 }
 pub(crate) async fn write(
@@ -39,8 +39,8 @@ pub(crate) async fn write(
 pub(crate) async fn saga(
     tx: &mut TenantTx<'_>,
     ctx: &TenantCtx,
-    cmd: &ports::CommandEnvelope,
-) -> Result<ports::CommandReceipt, PgStoreError> {
+    cmd: &aifina_ports::CommandEnvelope,
+) -> Result<aifina_ports::CommandReceipt, PgStoreError> {
     use crate::outbox::{
         IdempotentClaimOutcome as Claim, claim_idempotency_lease_pg19,
         complete_cmd_receipt_cas_pg19,
@@ -56,7 +56,7 @@ pub(crate) async fn saga(
         return Ok(r);
     }
     let hash =
-        kernel::jcs_sha256_hex(&(kind, &raw)).map_err(|e| PgStoreError::Backend(e.to_string()))?;
+        aifina_core::jcs_sha256_hex(&(kind, &raw)).map_err(|e| PgStoreError::Backend(e.to_string()))?;
     let org = ctx.org_id.as_str();
     let claim =
         claim_idempotency_lease_pg19(tx.conn(), org, kind, key, &hash, now / 1000, 30).await?;
@@ -68,8 +68,8 @@ pub(crate) async fn saga(
     };
     let raw = write(tx, ctx, &cmd.command_key, &cmd.payload, key, now).await?;
     let id = complete_cmd_receipt_cas_pg19(tx.conn(), org, key, &lease, 200, &raw).await?;
-    Ok(ports::CommandReceipt {
-        cmd_receipt_id: kernel::CommandReceiptId::parse(&id)
+    Ok(aifina_ports::CommandReceipt {
+        cmd_receipt_id: aifina_core::CommandReceiptId::parse(&id)
             .map_err(|e| PgStoreError::Backend(e.to_string()))?,
         idempotency_replayed: false,
         status_code: 200,
@@ -81,7 +81,7 @@ pub(crate) async fn read(
     ctx: &TenantCtx,
     key: &str,
     raw: &str,
-) -> Result<ports::QueryPage, PgStoreError> {
+) -> Result<aifina_ports::QueryPage, PgStoreError> {
     let mut db = Transaction(tx.conn());
     let now = jiff::Timestamp::now().as_millisecond();
     scenario::sibling::query(&mut db, ctx, key, raw, true, now)
@@ -90,9 +90,9 @@ pub(crate) async fn read(
 }
 #[test]
 fn scenario_runner_pg_registration_and_rls() {
-    for spec in schema_gen::scenario_tables::tables() {
+    for spec in aifina_schema_gen::scenario_tables::tables() {
         assert!(crate::MIGRATION_TABLE_DAG.contains(&spec.name));
-        let ddl = schema_gen::DualDbDdlCompiler::compile_pg19(&spec).expect("scenario DDL");
+        let ddl = aifina_schema_gen::DualDbDdlCompiler::compile_pg19(&spec).expect("scenario DDL");
         assert!(crate::PG19_SDK_BASELINE_TABLES_RLS_SQL.contains(&ddl));
         assert!(ddl.contains(&format!(
             "CALL axioma.install_paired_force_rls('public', '{}', 'org_id'",
@@ -103,8 +103,8 @@ fn scenario_runner_pg_registration_and_rls() {
 
 #[tokio::test]
 async fn scenario_runner_pg_dispatch_checks_abilities_before_routing() {
-    use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantId};
-    use ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
+    use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantId};
+    use aifina_ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
     use std::sync::Arc;
     let ctx = TenantCtx {
         org_id: OrgId::generate(),

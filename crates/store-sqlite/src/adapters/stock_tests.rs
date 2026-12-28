@@ -1,5 +1,5 @@
 use super::{schema_upgrade, tax};
-use kernel::{
+use aifina_core::{
     AccountId, ActorId, ActorKind, CommandReceiptId, OrgId, PrefixedUlid, ProblemDetails,
     SessionId, StockId, TenantCtx, TenantId,
 };
@@ -34,7 +34,7 @@ fn opening_and_lineage_guards() -> Result<(), Box<dyn std::error::Error>> {
     let dest = PrefixedUlid::generate("whs")?;
     let account = AccountId::generate();
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    for table in schema_gen::baseline_table_specs().into_iter().filter(|s| {
+    for table in aifina_schema_gen::baseline_table_specs().into_iter().filter(|s| {
         matches!(
             s.name,
             "core_organization"
@@ -47,7 +47,7 @@ fn opening_and_lineage_guards() -> Result<(), Box<dyn std::error::Error>> {
                 | "inv_cost_lot"
         )
     }) {
-        tx.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+        tx.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
             &table,
         )?)?;
     }

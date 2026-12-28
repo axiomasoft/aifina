@@ -1,20 +1,20 @@
 //! Host-linked production decoder and EDO ports, kept out of testkit's dependency graph.
-use docs::{
+use aifina_docs::{
     ocr::xpia_orchestrator::{StagedDocument, stage_ocr_document},
     ports::OcrFileCustodyPort,
 };
-use kernel::{OrgId, ProblemDetails};
-use ports::{
+use aifina_core::{OrgId, ProblemDetails};
+use aifina_ports::{
     BoxFuture, CustodyBlobRef, CustodyHoldMode, CustodyHoldReceipt, CustodyIntegrityVerdict,
     CustodyPutReceipt, FileCustodyPort, OcrExtractionRequest,
 };
 use serde_json::json;
 use std::time::{Duration, Instant};
-use store_sqlite::engines::{
+use aifina_store_sqlite::engines::{
     edo_commands::{Change, EdoWorkStore},
     ocr::Docling,
 };
-use testkit::{
+use aifina_testkit::{
     document_scenario::Call,
     edo_delivery_scenario::{Res, sync},
     ocr_attachment_scenario::*,
@@ -123,7 +123,7 @@ pub(super) async fn staging(case: &Case<'_>) -> Res {
         } else {
             let staged = result?;
             assert!(matches!(staged.data(),StagedDocument::Qr(s) if s==FISCAL));
-            assert_eq!(kernel::canonicalize_jcs_bytes(staged.bounds())?,br#"{"allow_bank_account_mutation":false,"allow_party_mutation":false,"draft_only":true,"tools":[],"write_scope":["DocDraftEntryCreate"]}"#);
+            assert_eq!(aifina_core::canonicalize_jcs_bytes(staged.bounds())?,br#"{"allow_bank_account_mutation":false,"allow_party_mutation":false,"draft_only":true,"tools":[],"write_scope":["DocDraftEntryCreate"]}"#);
         }
     }
     Ok(())

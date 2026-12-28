@@ -12,12 +12,12 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use kernel::{CurrencyCode, Money, PaymentId, ProblemDetails, TenantCtx};
-use ports::QueryRequest;
+use aifina_core::{CurrencyCode, Money, PaymentId, ProblemDetails, TenantCtx};
+use aifina_ports::QueryRequest;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use treasury::adapters::sql::treasury_requests as treasury;
+use aifina_treasury::adapters::sql::treasury_requests as treasury;
 
 const REQUESTS: &str = "/api/v1/treasury/requests";
 pub(crate) const APPROVAL: &str = "/api/v1/treasury/requests/{reqId}/approve";
@@ -129,7 +129,7 @@ pub(crate) async fn bind(
         .semantic_query
         .execute(
             ctx,
-            ports::QueryRequest {
+            aifina_ports::QueryRequest {
                 view_key: treasury::BINDING.into(),
                 filters: json!({"id":id}),
                 cursor: None,
@@ -169,7 +169,7 @@ pub(crate) async fn command(
             .parsed_body
             .get("statementId")
             .and_then(Value::as_str)
-            .and_then(|v| kernel::PrefixedUlid::parse(v).ok());
+            .and_then(|v| aifina_core::PrefixedUlid::parse(v).ok());
         oid.zip(stmt)
     } else {
         None
@@ -197,7 +197,7 @@ pub(crate) async fn command(
         };
         if let Ok(env) = serde_json::from_slice::<Value>(&bytes)
             && let Some(paid_val) = env.get("data").and_then(|d| d.get("paid")).cloned()
-            && let Ok(paid) = serde_json::from_value::<kernel::Money>(paid_val)
+            && let Ok(paid) = serde_json::from_value::<aifina_core::Money>(paid_val)
             && let Err(prob) = super::bank_payment_orders::sync_b31_settlement(
                 &s,
                 &tenant_ctx,
@@ -674,7 +674,7 @@ pub(crate) async fn admit(
             }
         }
         if ability != treasury::READ {
-            treasury::adapters::bank::full_scope(ctx)?;
+            aifina_treasury::adapters::bank::full_scope(ctx)?;
         }
         if template == APPROVAL {
             bind(state, ctx, path, body).await?;

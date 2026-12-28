@@ -5,11 +5,11 @@ mod dimension_sets;
 mod profiles;
 
 use futures_util::FutureExt;
-use kernel::{ProblemDetails, TenantCtx};
-use ledger::adapters::coa::{CoaQuery, command_ability as ledger_command_ability};
-use ledger::domain::coa::OffBalanceBridge;
-use ledger::ports::coa::CoaRepository;
-use ledger::ports::dimensions::DimensionSetRepository;
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ledger::adapters::coa::{CoaQuery, command_ability as ledger_command_ability};
+use aifina_ledger::domain::coa::OffBalanceBridge;
+use aifina_ledger::ports::coa::CoaRepository;
+use aifina_ledger::ports::dimensions::DimensionSetRepository;
 use rusqlite::Connection;
 use serde_json::Value;
 
@@ -56,9 +56,9 @@ pub fn dispatch(
     if command_ability(key).is_none() {
         return Ok(None);
     }
-    let payload_json = kernel::canonicalize_jcs_string(payload).map_err(invalid)?;
+    let payload_json = aifina_core::canonicalize_jcs_string(payload).map_err(invalid)?;
     let mut repo = SqliteCoaRepository::new(conn);
-    ledger::adapters::coa::dispatch(&mut repo, ctx, key, &payload_json, now_ms)
+    aifina_ledger::adapters::coa::dispatch(&mut repo, ctx, key, &payload_json, now_ms)
         .now_or_never()
         .ok_or_else(|| invalid("SQLite CoA operation unexpectedly yielded"))?
 }

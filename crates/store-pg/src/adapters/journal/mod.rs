@@ -11,8 +11,8 @@ pub use migration::apply_journal_migration;
 /// Tenant-scoped SKD turnover reads and background compaction.
 pub mod analytics;
 mod reads;
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
-use ledger::adapters::journal;
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_ledger::adapters::journal;
 pub(crate) use reads::query;
 use serde_json::Value;
 
@@ -24,7 +24,7 @@ pub(crate) struct Repository<'a> {
     pub(crate) request_hash: String,
     pub(crate) key: &'a str,
 }
-use ledger::adapters::storage_errors::journal as db;
+use aifina_ledger::adapters::storage_errors::journal as db;
 /// Execute a registered journal command in the caller's receipt transaction.
 pub async fn dispatch(
     conn: &mut sqlx::PgConnection,
@@ -41,7 +41,7 @@ pub async fn dispatch(
         conn,
         ctx,
         now,
-        soft_override: key == ledger::adapters::periods::SOFT_POST,
+        soft_override: key == aifina_ledger::adapters::periods::SOFT_POST,
         request_hash: jcs_sha256_hex(payload).map_err(db)?,
         key: idempotency,
     };
@@ -67,10 +67,10 @@ pub(crate) fn receipt_envelope(
 pub(crate) async fn commit_document(
     conn: &mut sqlx::PgConnection,
     ctx: &TenantCtx,
-    group: ledger::domain::journal::PostingGroup,
+    group: aifina_ledger::domain::journal::PostingGroup,
     key: &str,
     now: i64,
-) -> Result<ledger::domain::journal::sealed::SealedGroup, ProblemDetails> {
+) -> Result<aifina_ledger::domain::journal::sealed::SealedGroup, ProblemDetails> {
     let mut repo = Repository {
         conn,
         ctx,
@@ -79,7 +79,7 @@ pub(crate) async fn commit_document(
         request_hash: jcs_sha256_hex(&group).map_err(db)?,
         key,
     };
-    ledger::application::posting_pipeline::PostingPipeline::commit_posting_group(
+    aifina_ledger::application::posting_pipeline::PostingPipeline::commit_posting_group(
         &mut repo, group, now,
     )
     .await

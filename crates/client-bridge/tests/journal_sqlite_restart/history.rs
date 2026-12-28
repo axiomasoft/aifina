@@ -1,9 +1,9 @@
 //! Upgrade a populated encrypted predecessor and exercise the connection-level guards.
-use store_sqlite::{
+use aifina_store_sqlite::{
     apply_journal_migration, rusqlite,
     standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection},
 };
-use testkit::journal_history::{GROUP, RECOVERED, history, predecessor_schema};
+use aifina_testkit::journal_history::{GROUP, RECOVERED, history, predecessor_schema};
 fn catalog(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<String>> {
     let sql = "
       WITH journal AS (SELECT name FROM sqlite_schema WHERE type='table' AND
@@ -30,7 +30,7 @@ fn encrypted_predecessor_history_and_guards() -> Result<(), Box<dyn std::error::
         )?;
         conn.execute_batch(&predecessor_schema(false)?)?;
         conn.execute_batch("BEGIN IMMEDIATE")?;
-        store_sqlite::adapters::coa::apply_coa_dimensions_migration(&conn)?;
+        aifina_store_sqlite::adapters::coa::apply_coa_dimensions_migration(&conn)?;
         conn.execute_batch(&history(ambiguous))?;
         conn.execute_batch("COMMIT; BEGIN IMMEDIATE")?;
         let result = apply_journal_migration(&conn);
@@ -50,13 +50,13 @@ fn encrypted_predecessor_history_and_guards() -> Result<(), Box<dyn std::error::
             DeviceProfile::Desktop,
         )?;
         fresh.execute_batch("BEGIN IMMEDIATE")?;
-        store_sqlite::adapters::metadata::apply_metadata_migration(&fresh)?;
-        store_sqlite::adapters::coa::apply_coa_dimensions_migration(&fresh)?;
-        store_sqlite::apply_journal_migration(&fresh)?;
-        store_sqlite::apply_settlement_migration(&fresh)?;
+        aifina_store_sqlite::adapters::metadata::apply_metadata_migration(&fresh)?;
+        aifina_store_sqlite::adapters::coa::apply_coa_dimensions_migration(&fresh)?;
+        aifina_store_sqlite::apply_journal_migration(&fresh)?;
+        aifina_store_sqlite::apply_settlement_migration(&fresh)?;
         fresh.execute_batch("COMMIT")?;
         conn.execute_batch("SAVEPOINT upgraded_catalog")?;
-        store_sqlite::apply_settlement_migration(&conn)?;
+        aifina_store_sqlite::apply_settlement_migration(&conn)?;
         assert_eq!(catalog(&conn)?, catalog(&fresh)?);
         conn.execute_batch("ROLLBACK TO upgraded_catalog; RELEASE upgraded_catalog")?;
         conn.execute_batch("COMMIT")?;

@@ -11,7 +11,7 @@ mod tests;
 
 pub use resolver::PackPinResolver;
 
-use kernel::{
+use aifina_core::{
     ActorId, BusinessDate, OrgId, PrefixedUlid, ProblemDetails, TenantId, jcs_sha256_hex,
 };
 use serde::{Deserialize, Serialize};

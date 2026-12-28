@@ -4,7 +4,7 @@ use crate::{
     router::ApiState,
     wire::{jcs_json_response, jcs_problem_response},
 };
-use authz::PersonaId;
+use aifina_authz::PersonaId;
 use axum::{
     Router,
     extract::{Extension, Path, Query, State},
@@ -12,10 +12,10 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use kernel::{BusinessDate, ProblemDetails};
+use aifina_core::{BusinessDate, ProblemDetails};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use studio::adapters::{
+use aifina_studio::adapters::{
     palette_search::{SEARCH_SCHEMA_V1, SearchHostState, SearchRequestV1, resolve_search_v1},
     persona::{destination, resolve},
 };
@@ -205,7 +205,7 @@ async fn load_search_v1(
     c: &PipelineRequestContext,
     req: &SearchRequestV1,
     host: &SearchHostState,
-) -> Result<studio::adapters::palette_search::SearchResponseV1, ProblemDetails> {
+) -> Result<aifina_studio::adapters::palette_search::SearchResponseV1, ProblemDetails> {
     let now_start = current_epoch_secs(s);
     let snap_start = s
         .authz
@@ -414,8 +414,8 @@ mod tests {
 
     #[tokio::test]
     async fn ui_shell_drops_active_when_assignment_expired() {
-        let org = kernel::OrgId::from_parts(1, 0, 2);
-        let actor = kernel::ActorId::from_parts(1, 0, 3);
+        let org = aifina_core::OrgId::from_parts(1, 0, 2);
+        let actor = aifina_core::ActorId::from_parts(1, 0, 3);
         let state = Arc::new(ApiState::new(
             crate::router::ApiConfig::default(),
             tokio_util::sync::CancellationToken::new(),
@@ -426,7 +426,7 @@ mod tests {
             .authz
             .with_lock(|authz| {
                 authz.registry.grant_role_to_user(
-                    authz::UserRoleAssignment {
+                    aifina_authz::UserRoleAssignment {
                         id: "asgn_shell_exp".into(),
                         org_id: org.clone(),
                         user_id: actor.to_string(),
@@ -441,16 +441,16 @@ mod tests {
                 Ok(())
             })
             .expect("grant org_admin");
-        let tenant_ctx = kernel::TenantCtx {
-            tenant_id: kernel::TenantId::from_parts(1, 0, 1),
+        let tenant_ctx = aifina_core::TenantCtx {
+            tenant_id: aifina_core::TenantId::from_parts(1, 0, 1),
             org_id: org,
             actor_id: actor,
-            actor_kind: kernel::ActorKind::Human,
-            session_id: kernel::SessionId::from_parts(1, 0, 4),
+            actor_kind: aifina_core::ActorKind::Human,
+            session_id: aifina_core::SessionId::from_parts(1, 0, 4),
             active_role_id: "org_admin".to_owned(),
             policy_epoch: 1,
             staff_epoch: 1,
-            correlation_id: kernel::CommandReceiptId::from_parts(1, 0, 5),
+            correlation_id: aifina_core::CommandReceiptId::from_parts(1, 0, 5),
             visible_direction_ids: String::new(),
             read_sensitive: false,
             operational_unit_id: None,

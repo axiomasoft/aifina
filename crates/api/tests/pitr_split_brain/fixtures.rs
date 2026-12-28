@@ -5,18 +5,18 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use api::{ApiConfig, ApiState, BearerSession};
-use authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_api::{ApiConfig, ApiState, BearerSession};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
-use kernel::{ActorId, ActorKind, OrgId, SessionId, TenantId};
-use ports::{BoxFuture, CommandBus, HumanActorProof, SemanticQuery};
+use aifina_core::{ActorId, ActorKind, OrgId, SessionId, TenantId};
+use aifina_ports::{BoxFuture, CommandBus, HumanActorProof, SemanticQuery};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use store_pg::{
+use aifina_store_pg::{
     CpRuntimeAuthorityIssuer, ExternalEffectGatewayPort, ExternalEffectSendRequest,
     ExternalGatewayOutcome, PerOrgTokenBucket, PgCommandBus, PgSemanticQuery, PlacementRouter,
     ResumableCasStore, apply_data_plane_p23_migrations,

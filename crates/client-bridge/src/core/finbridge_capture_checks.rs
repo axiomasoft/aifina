@@ -1,5 +1,5 @@
-use kernel::DocumentId;
-use store_sqlite::standalone_db_opener::LocalImmediateTx;
+use aifina_core::DocumentId;
+use aifina_store_sqlite::standalone_db_opener::LocalImmediateTx;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub(super) fn threshold(tx: &LocalImmediateTx) -> Result<(i64, i64)> {

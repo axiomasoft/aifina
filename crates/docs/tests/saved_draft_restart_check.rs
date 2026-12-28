@@ -1,12 +1,12 @@
 //! Diagnostic SQLite3MC verification for finding a saved two-line receipt draft after restart (K5/K8).
 #![forbid(unsafe_code)]
 
-use docs::workbench::{IntentScope, PendingPosts};
-use kernel::{
+use aifina_docs::workbench::{IntentScope, PendingPosts};
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, DocumentId, OrgId, SessionId, TenantCtx, TenantId,
 };
 use serde_json::{Value, json};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{apply_data_plane_migrations, tax},
     rusqlite::Connection,
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},

@@ -8,6 +8,6 @@ mod local_ai_transport;
 pub mod month_close;
 pub mod sagas;
 
-pub use docs::legal_rag;
+pub use aifina_docs::legal_rag;
 #[path = "legal_rag/service.rs"]
 pub mod legal_registry;

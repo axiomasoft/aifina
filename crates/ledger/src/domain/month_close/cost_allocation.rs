@@ -1,6 +1,6 @@
 //! Pure domain calculators for Stages 5..7 (cost pool closing, Hamilton allocation, P&L result).
 
-use kernel::{BusinessDate, CurrencyCode, Money, MoneyAllocation, ProblemDetails};
+use aifina_core::{BusinessDate, CurrencyCode, Money, MoneyAllocation, ProblemDetails};
 use std::collections::BTreeMap;
 
 use super::inputs::{CostAllocationTarget, CostClosingInput};

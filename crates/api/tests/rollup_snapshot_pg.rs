@@ -3,18 +3,18 @@
 use pg_session::client as seat_client;
 #[path = "support/pg_session.rs"]
 mod pg_session;
-use analytics::rollup::lambda_tail_merger::stripe_for_sequence;
-use kernel::{OrgId, TenantCtx, canonicalize_jcs_bytes};
-use ports::{CommandBus, CommandEnvelope, SemanticQuery};
+use aifina_analytics::rollup::lambda_tail_merger::stripe_for_sequence;
+use aifina_core::{OrgId, TenantCtx, canonicalize_jcs_bytes};
+use aifina_ports::{CommandBus, CommandEnvelope, SemanticQuery};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::OnceLock;
-use store_pg::{
+use aifina_store_pg::{
     PgPool, TenantPrologueCtx,
     adapters::journal::{self, analytics},
     begin_read_tx, begin_write_tx, metadata_database as database,
 };
-use testkit::{
+use aifina_testkit::{
     TestPg19, document_scenario::Call, journal_compaction_scenario::*,
     journal_fixture::cash_and_receivable_accounts, rollup_snapshot_scenario as snapshot,
 };
@@ -174,7 +174,7 @@ async fn isolation(
 }
 
 async fn compact(pool: &PgPool, c: &TenantCtx) -> Check {
-    analytics::compact(
+    aifina_analytics::compact(
         &placement(pool, &[c]),
         c.tenant_id.to_string(),
         c.org_id.to_string(),

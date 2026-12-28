@@ -4,10 +4,10 @@ mod fixture;
 #[path = "../../api/tests/export_compliance_restart/signed.rs"]
 mod signed;
 use fixture::{Fx, Test};
-use kernel::{ActorKind, OrgId, PrefixedUlid, SessionId};
+use aifina_core::{ActorKind, OrgId, PrefixedUlid, SessionId};
 use serde_json::{Value, json};
-use store_sqlite as store;
-use store_sqlite::adapters::tax;
+use aifina_store_sqlite as store;
+use aifina_store_sqlite::adapters::tax;
 
 const STAT: &str = "sellers.eaeu.submit_statform";
 const KND: &str = "sellers.eaeu.submit_knd1151088";
@@ -340,7 +340,7 @@ fn lost_state_transition_discards_outbox_for_both_filings() -> Test {
 #[test]
 fn managed_form_exposes_server_deadlines_and_human_actions() -> Test {
     let source = include_str!("../../../configs/marketplaces/studio/eaeu_compliance.aifina.yaml");
-    let loaded = studio::adapters::yaml_loader::load(source)?;
+    let loaded = aifina_studio::adapters::yaml_loader::load(source)?;
     let doc: Value = serde_json::from_slice(&loaded.jcs)?;
     let nodes = doc["root"]["children"][0]["children"]
         .as_array()

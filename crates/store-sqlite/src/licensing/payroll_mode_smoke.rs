@@ -3,21 +3,21 @@ use crate::adapters::payroll::calendar_smoke::{Error, fixture, hire, repo};
 use aifina_config_payroll::{
     adapters::payroll_command_ability, application::hr::HireEmploymentReceipt,
 };
-use kernel::PrefixedUlid;
-use licensing::versioned::axlic_issuer::sign_payload_value_as_axlic;
-use ports::ports::payroll::{
+use aifina_core::PrefixedUlid;
+use aifina_licensing::versioned::axlic_issuer::sign_payload_value_as_axlic;
+use aifina_ports::ports::payroll::{
     DynSyncPayrollRepo, PayCalcRegisterRecord, PayrollRepoAnswer, PayrollRepoMutation,
     PayrollRepoQuery,
 };
 use serde_json::{Value, json};
-use testkit::license::{signed_license, test_signing_key};
+use aifina_testkit::license::{signed_license, test_signing_key};
 
 const NOW: i64 = 1_800_000_000;
 const KEY: &str = "axioma-lic-ed25519-2026-q4";
 
 fn insert_row(
     db: &Connection,
-    ctx: &kernel::TenantCtx,
+    ctx: &aifina_core::TenantCtx,
     employee: &HireEmploymentReceipt,
     id: &PrefixedUlid,
     amount_minor: i64,
@@ -88,7 +88,7 @@ async fn slot_switch_preserves_register() -> Result<(), Error> {
     );
     tx.commit()?;
 
-    let mut keys = licensing::versioned::TrustedKeyRing::empty();
+    let mut keys = aifina_licensing::versioned::TrustedKeyRing::empty();
     keys.insert(KEY, key.verifying_key());
     let template: Value = serde_json::from_str(&signed_license(&key)?)?;
     for (seq, full) in [(1, false), (2, true), (3, false)] {

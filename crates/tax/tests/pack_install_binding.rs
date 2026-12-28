@@ -4,20 +4,20 @@ use std::collections::BTreeMap;
 use std::future::{Future, ready};
 
 use ed25519_dalek::Signer;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, OrgId, ProblemDetails, SessionId,
     TenantCtx, TenantId,
 };
-use ports::sql::{DualDbSqlTx, SqlParam, SqlRow};
+use aifina_ports::sql::{DualDbSqlTx, SqlParam, SqlRow};
 use serde_json::json;
-use tax::adapters::install::{InstallBasisExpectation, install_with_basis};
-use tax::adapters::pack_recovery::{
+use aifina_tax::adapters::install::{InstallBasisExpectation, install_with_basis};
+use aifina_tax::adapters::pack_recovery::{
     ActiveRuleInterval, check_projection_integrity, ensure_single_active_rule_per_date,
     recover_active_pointer_from_log,
 };
-use tax::application::trust::BundleMetadata;
-use tax::domain::pack::Archive;
-use tax::ports::{Param, TaxStorePort};
+use aifina_tax::application::trust::BundleMetadata;
+use aifina_tax::domain::pack::Archive;
+use aifina_tax::ports::{Param, TaxStorePort};
 
 #[expect(dead_code, reason = "reused testkit signing helpers")]
 #[path = "../../testkit/src/tax_bundle/signing.rs"]
@@ -452,13 +452,13 @@ fn make_bundle(spec: BundleSpec<'_>) -> Res<(Archive, BundleMetadata, String)> {
         "valid_to": rule_to,
         "rate_num": rate_num,
         "rate_den": rate_den,
-        "rounding_mode": kernel::RoundingMode::HalfUp,
+        "rounding_mode": aifina_core::RoundingMode::HalfUp,
         "condition_cel": "true",
         "minimum": null,
         "maximum": null,
         "repartition": {"sales_out": 1},
         "gl_role": "tax_payable",
-        "entry_kind": tax::domain::entry_kind::EntryKind::TaxOutput,
+        "entry_kind": aifina_tax::domain::entry_kind::EntryKind::TaxOutput,
         "legal_source_ref": "synthetic-ref"
     }]);
     let golden = json!([{

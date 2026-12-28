@@ -2,8 +2,8 @@
 
 #![forbid(unsafe_code)]
 
-use kernel::{BusinessDate, OrgId, PartyId, PrefixedUlid, ProblemDetails, TaxId};
-pub use ports::sql::{SqlCell, SqlParam, SqlRow};
+use aifina_core::{BusinessDate, OrgId, PartyId, PrefixedUlid, ProblemDetails, TaxId};
+pub use aifina_ports::sql::{SqlCell, SqlParam, SqlRow};
 use serde_json::{Value, json};
 
 use crate::engines::ports::{RuVatAdvanceLedgerRow, RuVatDeductionCap, RuVatInvoice};

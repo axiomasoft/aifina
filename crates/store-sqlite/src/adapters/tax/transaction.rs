@@ -2,10 +2,10 @@
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
 
-use kernel::{ProblemDetails, TenantCtx};
-use ports::sql::{DualDbSqlTx, SqlParam, SqlRow};
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::sql::{DualDbSqlTx, SqlParam, SqlRow};
 use rusqlite::Connection;
-use tax::{
+use aifina_tax::{
     adapters::storage::failure,
     ports::{Param, TaxStorePort},
 };
@@ -62,7 +62,7 @@ impl DualDbSqlTx for Transaction<'_> {
 }
 
 impl TaxStorePort for Transaction<'_> {
-    const PERIOD_INPUTS: &'static str = schema_gen::tax_tables::PERIOD_INPUTS;
+    const PERIOD_INPUTS: &'static str = aifina_schema_gen::tax_tables::PERIOD_INPUTS;
 
     fn rows(
         &mut self,

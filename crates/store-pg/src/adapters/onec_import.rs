@@ -1,10 +1,10 @@
 //! Use the same admitted transaction for ledger effects, lineage and opening evidence.
 use super::{journal, tax::transaction::Transaction};
 use crate::TenantTx;
-use kernel::{JournalEntryId, ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use migration::opening::{self, OpeningStore, Outcome};
-use ports::{ExternalRetentionKeyringPort, QueryPage};
-use tax::adapters::storage::failure;
+use aifina_core::{JournalEntryId, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_migration::opening::{self, OpeningStore, Outcome};
+use aifina_ports::{ExternalRetentionKeyringPort, QueryPage};
+use aifina_tax::adapters::storage::failure;
 impl OpeningStore for Transaction<'_> {
     const HASH: &'static str = "encode(version_hash_sha256,'hex')";
     async fn journal(
@@ -26,7 +26,7 @@ pub(crate) fn write<'a>(
     key: &'a str,
     raw: &'a str,
     now: i64,
-) -> ports::BoxFuture<'a, Result<String, ProblemDetails>> {
+) -> aifina_ports::BoxFuture<'a, Result<String, ProblemDetails>> {
     Box::pin(async move {
         let keys = keys.ok_or_else(|| failure("missing migration keyring"))?;
         match opening::write(&mut Transaction(tx.conn()), keys, ctx, key, raw, now).await? {

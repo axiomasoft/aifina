@@ -1,7 +1,7 @@
 //! KND 1165050 response periods and VAT explanation documents.
 
 use super::invalid;
-use kernel::{BusinessDate, PrefixedUlid, ProblemDetails};
+use aifina_core::{BusinessDate, PrefixedUlid, ProblemDetails};
 use quick_xml::escape::escape;
 use std::{
     collections::BTreeSet,
@@ -117,7 +117,7 @@ pub fn build_answer(
 mod tests {
     use super::*;
     use crate::engines::tks::mchd_envelope::MchdFormat;
-    use ports::TaxAgency;
+    use aifina_ports::TaxAgency;
     #[test]
     fn tks_smoke_demand_timers_and_504_payload() -> Result<(), Box<dyn std::error::Error>> {
         let delivered = BusinessDate::parse("2026-03-05")?;

@@ -7,11 +7,11 @@ use crate::{
         DayAssessmentInput, ReconciliationStatus,
     },
 };
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DateRange, OrgId, PaymentId, PrefixedUlid, ProblemDetails,
     WireMoney,
 };
-use ports::{BankStatementEntryStatus, DualDbSqlTx};
+use aifina_ports::{BankStatementEntryStatus, DualDbSqlTx};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 

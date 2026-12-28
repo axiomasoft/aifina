@@ -247,7 +247,7 @@ mod tests {
         .map_err(|e| e.to_string())?;
         std::fs::write(
             axioma_src.join("lib.rs"),
-            "use tax::ports::TaxStorePort;\nconst K: &str = include_str!(\"../../other/x.sql\");\npub fn fns() {}\n",
+            "use aifina_tax::ports::TaxStorePort;\nconst K: &str = include_str!(\"../../other/x.sql\");\npub fn fns() {}\n",
         )
         .map_err(|e| e.to_string())?;
 
@@ -266,8 +266,8 @@ mod tests {
 
     #[test]
     fn zero_pii_negative_sanitized_db_error_and_redacted_never_leak() {
-        use kernel::Redacted;
-        use ports::{SanitizedDbError, strip_driver_detail_and_hint};
+        use aifina_core::Redacted;
+        use aifina_ports::{SanitizedDbError, strip_driver_detail_and_hint};
 
         let pg_detail_payload = "ERROR: duplicate key value violates unique constraint \"uq_party\"\n\
             DETAIL: Key (inn, snils, full_name)=(7707083893, 112-233-445 95, Ivanov Ivan) already exists.\n\

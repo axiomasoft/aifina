@@ -7,7 +7,7 @@ use super::{
     owner_cockpit_schema, parse_cockpit_profile,
 };
 use crate::axf_compiler::{AxfCompiler, CompiledShell, ShellCommand, ShellPersona, invalid};
-use kernel::{BusinessDate, OrgId, ProblemDetails, WireMoney};
+use aifina_core::{BusinessDate, OrgId, ProblemDetails, WireMoney};
 use serde_json::json;
 use std::collections::BTreeMap;
 

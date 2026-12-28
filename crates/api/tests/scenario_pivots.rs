@@ -1,11 +1,11 @@
 //! Every durable prefix, including the lost acknowledgement of a pivot.
 #![forbid(unsafe_code)]
-use api::copilots::sagas::{
+use aifina_api::copilots::sagas::{
     AccountingSagaOrchestrator, Recovery, SameOrNextOpenPeriod,
     canonical_sagas_s01_s06::canonical_sagas,
 };
-use kernel::BusinessDate;
-use ledger::domain::settlement::PeriodLockState::{
+use aifina_core::BusinessDate;
+use aifina_ledger::domain::settlement::PeriodLockState::{
     BfoApprovedSealed, HardClosed, Open, SoftClosed,
 };
 

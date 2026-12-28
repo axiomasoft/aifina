@@ -7,11 +7,11 @@ use super::{
     },
 };
 use crate::model::{Amounts, PrimaryKind};
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, OrgId, PartyId, PrefixedUlid, ProblemDetails, QtyScaled11,
     RationalRate, canonicalize_jcs_bytes,
 };
-use ports::{OcrCellBox, ocr::BankAccountValidationPort};
+use aifina_ports::{OcrCellBox, ocr::BankAccountValidationPort};
 
 struct Catalog<'a>(&'a OrgId, &'a PartyId);
 impl BankAccountValidationPort for Catalog<'_> {

@@ -2,7 +2,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::{StorageBranding, standalone_db_opener::SqliteOpenError};
-use axioma_store_sqlite::storage_safety_gate::{
+use erp_sdk_store_sqlite::storage_safety_gate::{
     self as sdk, StorageSafetyError, StorageSafetyGuard, StorageSafetyReport, WindowsPathKind,
 };
 
@@ -106,7 +106,7 @@ pub(crate) fn open_error(error: StorageSafetyError) -> SqliteOpenError {
             "action":{"id":"moveToLocalFolder", "label":"Перенести в локальную папку",
                 "sidecars":["-wal","-shm"]}, "alternative":"openLanHub"
         });
-        if let Ok(json) = kernel::canonicalize_jcs_string(&problem) {
+        if let Ok(json) = aifina_core::canonicalize_jcs_string(&problem) {
             return SqliteOpenError::UnsafeFs(json);
         }
     }

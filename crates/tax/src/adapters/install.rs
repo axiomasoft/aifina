@@ -14,7 +14,7 @@ use crate::{
     ports::{Param, TaxStorePort, contracts::InstallRequest},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use kernel::{ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string};
+use aifina_core::{ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string};
 use semver::{Version, VersionReq};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;

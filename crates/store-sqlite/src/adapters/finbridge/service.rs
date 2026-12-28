@@ -1,12 +1,12 @@
 //! Internal service binding kept outside all serialized command and query payloads.
 use super::{Result, StreamBinding, invalid, retained::Input};
-use bridges::finbridge::{AdmittedDelivery, FactError, cursor_wire};
-pub use bridges::finbridge::{
+use aifina_bridges::finbridge::{AdmittedDelivery, FactError, cursor_wire};
+pub use aifina_bridges::finbridge::{
     CheckpointRoute, FinBridgeProducerProfile, SignedCheckpoint, SignedCollection, SignedDelivery,
     SubscriptionSource, TrustedSource,
 };
-use kernel::{ActorId, ActorKind, ProblemDetails, TenantCtx, jcs_sha256_hex};
-use ports::{CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery};
+use aifina_core::{ActorId, ActorKind, ProblemDetails, TenantCtx, jcs_sha256_hex};
+use aifina_ports::{CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -79,7 +79,7 @@ pub struct Service {
     /// Host admission state, initialized disabled until provisioning completes.
     pub admission: Admission,
     /// Pinned outbound checkpoint credential for this subscription.
-    pub checkpoint_route: Option<bridges::finbridge::CheckpointRoute>,
+    pub checkpoint_route: Option<aifina_bridges::finbridge::CheckpointRoute>,
     /// Authenticated selection awaiting durable storage on this subscription.
     pub awaiting_storage: super::AwaitingStorage,
     /// Exact candidate rule codes per donor class, with hints specific to each dated rule.
@@ -137,14 +137,14 @@ impl Service {
             return Err(denied());
         }
         if key == RECOGNIZE {
-            tax::adapters::dispatch::authorize(ctx, Some("ledger.entry.post"), false)?;
+            aifina_tax::adapters::dispatch::authorize(ctx, Some("ledger.entry.post"), false)?;
         }
         let ability = if key == LOOKUP {
             "seams.finbridge.read"
         } else {
             "seams.finbridge.manage"
         };
-        tax::adapters::dispatch::authorize(ctx, Some(ability), false)
+        aifina_tax::adapters::dispatch::authorize(ctx, Some(ability), false)
     }
 
     /// Check the current principal and manage ability before HTTP idempotency admission.
@@ -237,8 +237,8 @@ impl Service {
                 &mut legacy[field]
             };
             if let Some(n) = slot.as_str().and_then(|s| s.parse::<i64>().ok())
-                && n <= kernel::IJSON_MAX_SAFE_INT
-                && legacy_previous.is_none_or(|p| p <= kernel::IJSON_MAX_SAFE_INT)
+                && n <= aifina_core::IJSON_MAX_SAFE_INT
+                && legacy_previous.is_none_or(|p| p <= aifina_core::IJSON_MAX_SAFE_INT)
             {
                 *slot = n.into();
                 let predecessor = legacy_previous.map(|p| json!({"previous":p}));
@@ -370,7 +370,7 @@ pub(super) fn current(ctx: &TenantCtx, key: &str) -> Result<Arc<Service>> {
 }
 
 pub(super) fn outcome(id: &str, state: &str) -> Result<String> {
-    kernel::canonicalize_jcs_string(&json!({"aggregateId":id,"outcome":state})).map_err(invalid)
+    aifina_core::canonicalize_jcs_string(&json!({"aggregateId":id,"outcome":state})).map_err(invalid)
 }
 
 pub(super) fn authenticated_refusal(error: &ProblemDetails) -> bool {
@@ -383,7 +383,7 @@ pub(super) fn authenticated_refusal(error: &ProblemDetails) -> bool {
 pub(super) const CACHE_MISS: &str = "aifina.finbridge.legacy_receipt_absent";
 
 pub(super) fn authorize_member(ctx: &TenantCtx, member: &AdmittedDelivery) -> Result<()> {
-    if let bridges::finbridge::DeliveryRecord::Known(f) = member.record() {
+    if let aifina_bridges::finbridge::DeliveryRecord::Known(f) = member.record() {
         super::exposure::authorize(ctx, f.details().fact_type)?;
     }
     Ok(())

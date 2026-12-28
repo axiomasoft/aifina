@@ -3,8 +3,8 @@
 
 use std::str::FromStr;
 
-use kernel::{OrgId, PartyId, PrefixedUlid, TenantId};
-use org::{
+use aifina_core::{OrgId, PartyId, PrefixedUlid, TenantId};
+use aifina_org::{
     CoreOrganization, ExtIdentityAlias, ExtIdentityLink, ExternalSystemCode, OrgDomainError,
     OrgKind, PG19_HIERARCHY_DDL, RefDirection, SQLITE_STRICT_HIERARCHY_DDL, WriteFenceState,
     compute_hierarchy_path, rebase_subtree_path, reject_binary_uuid_as_prefixed_ulid,
@@ -12,7 +12,7 @@ use org::{
 };
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{AssertSqlSafe, PgPool, Row};
-use store_sqlite::rusqlite::Connection as SqliteConnection;
+use aifina_store_sqlite::rusqlite::Connection as SqliteConnection;
 
 const CLUSTER_INIT_SQL: &str =
     include_str!("../../../infra/pg19/init/00_cluster_roles_and_extensions.sql");

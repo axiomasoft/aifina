@@ -2,13 +2,13 @@
 //! executed strictly AFTER the Authn/Persona/PDP/KillSwitch pipeline.
 //!
 //! P2.4 enforcement:
-//! - Startup-validated [`authz::McpToolRegistry`] omits all 9 `ai_forbidden` tools from `tools/list`.
+//! - Startup-validated [`aifina_authz::McpToolRegistry`] omits all 9 `ai_forbidden` tools from `tools/list`.
 //! - Direct `tools/call` for any `ai_forbidden` tool returns `403 aifina.auth.ai_execution_forbidden`
 //!   even with fresh `HumanActorProof` (`Access 01 §3`).
-//! - Arguments are recursively checked by [`authz::BoundaryFreePayloadValidator`].
+//! - Arguments are recursively checked by [`aifina_authz::BoundaryFreePayloadValidator`].
 //! - Every tool call is authorized via live PDP against its registered ability, routed strictly
 //!   through `state.semantic_query` (enforcing `k >= 3`, sticky fiscal-year rollup, and `Δ1` audit),
-//!   and scrubbed via session-local [`authz::PiiScrubber`] before entering model context.
+//!   and scrubbed via session-local [`aifina_authz::PiiScrubber`] before entering model context.
 
 pub(crate) mod app;
 pub mod catalog;
@@ -31,12 +31,12 @@ pub(crate) use services::dispatch_versioned;
 
 use std::sync::Arc;
 
-use authz::AbacContext;
+use aifina_authz::AbacContext;
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
-use kernel::{ActorKind, ProblemDetails, TenantCtx};
+use aifina_core::{ActorKind, ProblemDetails, TenantCtx};
 use pagination::{JcsBudget, PageError};
-use ports::QueryRequest;
+use aifina_ports::QueryRequest;
 use rmcp::model::Implementation;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -138,7 +138,7 @@ async fn dispatch(
     sibling: bool,
     legacy: bool,
     key: Option<&str>,
-    reghub_ks: Option<&reghub::FourBarrierKillSwitchCoordinator>,
+    reghub_ks: Option<&aifina_reghub::FourBarrierKillSwitchCoordinator>,
 ) -> Response<Body> {
     let id = req.id.unwrap_or(Value::Null);
     if req.jsonrpc != "2.0" {
@@ -316,7 +316,7 @@ async fn dispatch(
                 ("aifina_bank_post_tx_categorization", _) => {
                     Some(tool_execution::categorize(state, ctx, &req.params, key).await)
                 }
-                (docs::adapters::hitl::TOOL, Some(tool)) => {
+                (aifina_docs::adapters::hitl::TOOL, Some(tool)) => {
                     Some(hitl::invoke(state, ctx, tool, &req.params, &id, now_secs).await)
                 }
                 (
@@ -342,7 +342,7 @@ async fn dispatch(
                 };
             }
             // Route EVERY MCP read strictly through `SemanticQuery` with `channel = "mcp_tool"`.
-            use docs::adapters::legal_evidence::{CHECK, SEARCH};
+            use aifina_docs::adapters::legal_evidence::{CHECK, SEARCH};
             let evidence_view = definition.and_then(|t| match t.id {
                 catalog::ToolId::Business(124) => Some(SEARCH),
                 catalog::ToolId::Business(45) => Some(CHECK),
@@ -361,10 +361,10 @@ async fn dispatch(
                         .and_then(Value::as_str)
                         .unwrap_or("org.current")
                         .to_owned();
-                    use store_sqlite::adapters::scenario::sibling::{ACTS, SETTLEMENT};
+                    use aifina_store_sqlite::adapters::scenario::sibling::{ACTS, SETTLEMENT};
                     if matches!(
                         view.as_str(),
-                        SETTLEMENT | ACTS | docs::adapters::legal_evidence::SUMMARY
+                        SETTLEMENT | ACTS | aifina_docs::adapters::legal_evidence::SUMMARY
                     ) {
                         return crate::wire::jcs_problem_response(&federation::denied());
                     }

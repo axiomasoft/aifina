@@ -1,6 +1,6 @@
 //! Jurisdiction-neutral construction accounting domain modules.
 
-use kernel::{CurrencyCode, Money, MoneyError, ProblemDetails};
+use aifina_core::{CurrencyCode, Money, MoneyError, ProblemDetails};
 use serde::{Deserialize, Serialize};
 
 /// Stage acceptance acts, disputed volume isolation, and tax WIP release.

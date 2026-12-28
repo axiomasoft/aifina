@@ -5,14 +5,14 @@ mod insurance_case;
 mod insurance_ledger;
 use insurance_case::*;
 use insurance_ledger::*;
-use kernel::TenantCtx;
-use ports::{CommandBus, CommandEnvelope};
+use aifina_core::TenantCtx;
+use aifina_ports::{CommandBus, CommandEnvelope};
 use sqlx::AssertSqlSafe;
-use store_pg::{
+use aifina_store_pg::{
     PerOrgTokenBucket, PgPool, adapters::payroll::delivery_claim::PgClaims,
     apply_data_plane_p23_migrations,
 };
-use testkit::payroll_egress::ReceiptJournal;
+use aifina_testkit::payroll_egress::ReceiptJournal;
 const UPGRADE: &str = "insurance_lite";
 
 async fn catalog(db: &PgPool) -> Check<Vec<String>> {
@@ -50,9 +50,9 @@ async fn install(pg: &TestPg19, owner: &TenantCtx) -> Check<PgPool> {
     let temp = tempfile::tempdir()?;
     for sql in [
         include_str!("../../../../infra/pg19/init/00_cluster_roles_and_extensions.sql").into(),
-        store_pg::PG19_8GUC_AND_PAIRED_RLS_DDL_SQL.into(),
+        aifina_store_pg::PG19_8GUC_AND_PAIRED_RLS_DDL_SQL.into(),
         baseline(temp.path(), true)?,
-        store_pg::DATA_PLANE_IDEMPOTENCY_DDL_SQL.into(),
+        aifina_store_pg::DATA_PLANE_IDEMPOTENCY_DDL_SQL.into(),
         lite(owner, true)?,
     ] {
         sqlx::raw_sql(AssertSqlSafe(sql)).execute(&db).await?;
@@ -75,11 +75,11 @@ async fn install(pg: &TestPg19, owner: &TenantCtx) -> Check<PgPool> {
     sqlx::query("SET LOCAL ROLE aifina_migrator")
         .execute(&mut *ddl)
         .await?;
-    for spec in schema_gen::payroll_tables::new_tables()
+    for spec in aifina_schema_gen::payroll_tables::new_tables()
         .into_iter()
         .filter(|s| TABLES.contains(&s.name))
     {
-        let sql = schema_gen::DualDbDdlCompiler::compile_pg19(&spec)?;
+        let sql = aifina_schema_gen::DualDbDdlCompiler::compile_pg19(&spec)?;
         sqlx::raw_sql(AssertSqlSafe(sql)).execute(&mut *ddl).await?;
     }
     ddl.rollback().await?;
@@ -184,7 +184,7 @@ async fn verify(pool: &PgPool, c: &TenantCtx) -> Check {
     }
     tx.commit().await?;
     let mut peer = ctx();
-    peer.org_id = kernel::OrgId::parse(PEER)?;
+    peer.org_id = aifina_core::OrgId::parse(PEER)?;
     peer.tenant_id = c.tenant_id.clone();
     let mut limited = c.clone();
     limited.visible_direction_ids = PrefixedUlid::generate("dir")?.to_string();

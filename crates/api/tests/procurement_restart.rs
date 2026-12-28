@@ -1,16 +1,16 @@
 //! Signed procurements on an upgraded encrypted file and a routed PG19 database.
 #[path = "support/pg_session.rs"]
 mod pg_session;
-use api::{ApiConfig, ApiState, build_router, wire::WireSignatureInput};
-use authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_api::{ApiConfig, ApiState, build_router, wire::WireSignatureInput};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use axum::{
     Router,
     body::{Body, to_bytes},
     http::Request,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes, jcs_sha256_hex};
-use ports::{CommandBus, CommandEnvelope, FileCustodyPort};
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes, jcs_sha256_hex};
+use aifina_ports::{CommandBus, CommandEnvelope, FileCustodyPort};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::{
@@ -20,13 +20,13 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
-use store_pg::{self as pg, PgPool, metadata_database as database};
-use store_sqlite::{
+use aifina_store_pg::{self as pg, PgPool, metadata_database as database};
+use aifina_store_sqlite::{
     adapters,
     local_vault_cas_adapter::LocalVaultCasAdapter,
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
 };
-use testkit::{license::test_signing_key, vat_scenario::fixtures};
+use aifina_testkit::{license::test_signing_key, vat_scenario::fixtures};
 use tower::ServiceExt;
 
 #[path = "procurement_restart/catalog.rs"]
@@ -182,7 +182,7 @@ impl Host {
         Ok(())
     }
     async fn activate(&self) -> Check {
-        use store_sqlite::licensing::{self, SqliteEntitlementStore, SqliteLicensingConfig};
+        use aifina_store_sqlite::licensing::{self, SqliteEntitlementStore, SqliteLicensingConfig};
         let mut c = context()?;
         c.active_role_id = "org_admin".into();
         if let Some(pg) = &self.server {
@@ -192,7 +192,7 @@ impl Host {
                 .await?;
         } else {
             let key = test_signing_key();
-            let mut keys = licensing::TrustedKeyRing::empty();
+            let mut keys = aifina_licensing::TrustedKeyRing::empty();
             keys.insert("axioma-lic-ed25519-2026-q4", key.verifying_key());
             let store = SqliteEntitlementStore::try_new(SqliteLicensingConfig {
                 verifying_keys: keys,
@@ -201,19 +201,19 @@ impl Host {
                 local_hw_traits: None,
             })?;
             let license: Value =
-                serde_json::from_str(&testkit::license::signed_license_for_account(
+                serde_json::from_str(&aifina_testkit::license::signed_license_for_account(
                     &key,
                     TEN,
                     1,
                     "2029-12-31T23:59:59Z",
                 )?)?;
             let tx = self.file.begin_immediate_write().await?;
-            licensing::apply_sqlite_licensing_migrations(tx.conn()?)?;
+            aifina_licensing::apply_sqlite_licensing_migrations(tx.conn()?)?;
             store
                 .activate_axlic_on_conn(
                     tx.conn()?,
                     &c,
-                    &kernel::canonicalize_jcs_string(&license["envelope"])?,
+                    &aifina_core::canonicalize_jcs_string(&license["envelope"])?,
                     self.now,
                 )
                 .map_err(|e| format!("{e:?}"))?;
@@ -244,7 +244,7 @@ impl Host {
             return Ok(r.data);
         }
         c.active_role_id = "standalone_owner".into();
-        let err = |e: store_sqlite::standalone_db_opener::SqliteOpenError| {
+        let err = |e: aifina_store_sqlite::standalone_db_opener::SqliteOpenError| {
             ProblemDetails::from_code("aifina.store.unavailable", e.to_string())
         };
         let tx = self.file.begin_immediate_write().await.map_err(err)?;

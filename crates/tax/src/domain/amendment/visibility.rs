@@ -1,6 +1,6 @@
 //! Bitemporal visibility, error precedence, signed delta, and safe-harbor tests for amendments.
 
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, MAX_SAFE_MONEY_MINOR, Money, OrgId, TaxId,
     domain::temporal::{TemporalSlice, ValidInterval},
     money::MoneyError,

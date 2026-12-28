@@ -1,7 +1,7 @@
 //! Native receipt ownership spans the independent TX1 and sealed writer TX2.
 use super::{denied, invalid};
-use kernel::{CommandReceiptId, ProblemDetails, TenantCtx};
-use ports::CommandEnvelope;
+use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx};
+use aifina_ports::CommandEnvelope;
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// Acquire or rotate an expired lease. Completed operations subsequently replay the native receipt.

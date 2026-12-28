@@ -1,6 +1,6 @@
 //! Cost allocation over the complete directed lineage of one lot.
 use super::invalid;
-use kernel::{Money, MoneyAllocation, ProblemDetails, QtyMicro};
+use aifina_core::{Money, MoneyAllocation, ProblemDetails, QtyMicro};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A quantity transferred between two immutable lineage nodes.

@@ -1,15 +1,15 @@
 //! SQLite 3.54+ STRICT [`CoaRepository`] implementation.
 
-use kernel::{
+use aifina_core::{
     AccountId, BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx,
     domain::temporal::{TemporalSlice, ValidInterval},
 };
-use ledger::domain::coa::{
+use aifina_ledger::domain::coa::{
     AccountClass, AccountKind, AccountVersion, BookScope, CoaProfileRecord, FxRevalMode,
     NewAccountIdentity, ReportingRole,
 };
-use ledger::domain::dimensions::{HotSlotCode, SubkontoSchema};
-use ledger::ports::coa::CoaRepository;
+use aifina_ledger::domain::dimensions::{HotSlotCode, SubkontoSchema};
+use aifina_ledger::ports::coa::CoaRepository;
 use rusqlite::{OptionalExtension, Row};
 
 use super::{SqliteCoaRepository, db_err, invalid};
@@ -338,7 +338,7 @@ impl SqliteCoaRepository<'_> {
         ids: &[&str],
     ) -> Result<Vec<AccountVersion>, ProblemDetails> {
         const SQL: &str = include_str!("../../../sql/coa_dimensions/queries/version_by_id.sql");
-        let encoded = kernel::canonicalize_jcs_string(&ids).map_err(invalid)?;
+        let encoded = aifina_core::canonicalize_jcs_string(&ids).map_err(invalid)?;
         self.conn
             .prepare_cached(SQL)
             .map_err(db_err)?
@@ -356,7 +356,7 @@ impl SqliteCoaRepository<'_> {
         ctx: &TenantCtx,
         ids: &std::collections::BTreeSet<PrefixedUlid>,
         missing: impl FnOnce(&'static str) -> ProblemDetails,
-    ) -> Result<ledger::ports::journal::AccountVersions, ProblemDetails> {
+    ) -> Result<aifina_ledger::ports::journal::AccountVersions, ProblemDetails> {
         let keys = ids.iter().map(PrefixedUlid::as_str).collect::<Vec<_>>();
         let rows = self.fetch_versions(ctx, &keys).await?;
         if rows.len() != keys.len() {

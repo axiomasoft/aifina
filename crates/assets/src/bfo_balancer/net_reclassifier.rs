@@ -1,7 +1,7 @@
 //! Present balances within one pack-selected netting group and split principal by maturity.
 use crate::lease::{LeaseKey, LeaseRepository, lifecycle_service::Lease};
 use crate::model::AssetError;
-use kernel::{BusinessDate, Money};
+use aifina_core::{BusinessDate, Money};
 
 /// Presentation election for a single eligible counterparty/contract group.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -136,7 +136,7 @@ mod tests {
         },
         model::{AssetId, AssetKey},
     };
-    use kernel::{CurrencyCode, OrgId, PrefixedUlid, RationalRate, RoundingMode};
+    use aifina_core::{CurrencyCode, OrgId, PrefixedUlid, RationalRate, RoundingMode};
 
     #[test]
     fn bfo_net_reclassifier_core() -> Result<(), AssetError> {

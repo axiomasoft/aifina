@@ -1,14 +1,14 @@
 //! Bank imports use the same resource-limited worker and AFSB framing as spreadsheets.
 use crate::{SandboxedParserHost, WorkerRequest, extract_worker_payload};
-use kernel::ProblemDetails;
-use ports::{
+use aifina_core::ProblemDetails;
+use aifina_ports::{
     SandboxQuota,
     tabular::{
         BankFileCatalog, BankFileFormat, BankStatementParserPort, ParsedBankFile,
         ParsedStatementSection,
     },
 };
-use xml_xsd::{
+use aifina_xml_xsd::{
     encoding_1c::{
         AccountImport, import_client_bank_accounts, import_client_bank_accounts_with_errors,
         parse_client_bank_1c,
@@ -86,10 +86,10 @@ pub(super) fn parse(
                         ) {
                             (Some(open), Some(close)) => {
                                 let money = |s: &str| {
-                                    let n = xml_xsd::encoding_1c::parse_decimal_to_minor_i64(s)
+                                    let n = aifina_xml_xsd::encoding_1c::parse_decimal_to_minor_i64(s)
                                         .map_err(invalid)?;
-                                    kernel::Money::new(n, accounts[&batch.account20])
-                                        .map(kernel::WireMoney::from)
+                                    aifina_core::Money::new(n, accounts[&batch.account20])
+                                        .map(aifina_core::WireMoney::from)
                                         .map_err(invalid)
                                 };
                                 let pair = [money(open)?, money(close)?];
@@ -102,7 +102,7 @@ pub(super) fn parse(
                                     let mut total = i128::from(pair[0].minor);
                                     for row in &batch.entries {
                                         if row.status
-                                            == ports::BankStatementEntryStatus::PostedSettled
+                                            == aifina_ports::BankStatementEntryStatus::PostedSettled
                                         {
                                             let n = i128::from(row.amount.minor);
                                             total += if row.is_credit { n } else { -n };
@@ -225,12 +225,12 @@ pub(super) fn parse(
     Ok(file)
 }
 
-impl ports::tabular::AcquiringRegistryParserPort for SandboxedParserHost {
+impl aifina_ports::tabular::AcquiringRegistryParserPort for SandboxedParserHost {
     fn parse_acquiring(
         &self,
-        format: ports::tabular::AcquiringFormat,
+        format: aifina_ports::tabular::AcquiringFormat,
         bytes: &[u8],
-    ) -> Result<ports::tabular::ParsedAcquiringRegistry, ProblemDetails> {
+    ) -> Result<aifina_ports::tabular::ParsedAcquiringRegistry, ProblemDetails> {
         let quota = SandboxQuota::default_spreadsheet();
         let request = WorkerRequest::ParseAcquiring {
             format,

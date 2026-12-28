@@ -1,7 +1,7 @@
 //! Shared independent expectations at the bank and storage boundaries.
 use super::bank_day::*;
-use kernel::{OrgId, ProblemDetails, canonicalize_jcs_bytes};
-use ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
+use aifina_core::{OrgId, ProblemDetails, canonicalize_jcs_bytes};
+use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -10,8 +10,8 @@ use std::{
         atomic::{AtomicUsize, Ordering::SeqCst},
     },
 };
-use store_sqlite::engines::bank::{proxyma::Proxyma, statement::SYNC, treasury_requests::SETTLE};
-use testkit::{document_scenario::Call, vat_scenario::fixtures::BUYER_PARTY};
+use aifina_store_sqlite::engines::bank::{proxyma::Proxyma, statement::SYNC, treasury_requests::SETTLE};
+use aifina_testkit::{document_scenario::Call, vat_scenario::fixtures::BUYER_PARTY};
 
 pub(super) const CONN: &str = "pay_01J00000000000000000000052";
 pub(super) const DEST: &str = "03100643000000018500";

@@ -7,20 +7,20 @@ use crate::engines::{
     vat::{dispatch_dto::RuVatDispatchPort, sql_repo::SqlRuVatRepo},
 };
 use crate::standalone_db_opener::verify_foreign_keys_barrier;
-use bridges::{
+use aifina_bridges::{
     procurement::{Fact, Profile},
     sibling::{deal::invalid, denied, unavailable},
 };
-use kernel::{
+use aifina_core::{
     ActorKind, PrefixedUlid, ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_bytes,
     jcs_sha256_hex,
 };
-use ledger::ports::settlement::SettlementRepository;
-use ports::{CommandEnvelope, FileCustodyPort, XsdValidator};
+use aifina_ledger::ports::settlement::SettlementRepository;
+use aifina_ports::{CommandEnvelope, FileCustodyPort, XsdValidator};
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 type Result<T> = std::result::Result<T, ProblemDetails>;
 /// Command exclusive to the signed procurement endpoint.
 pub const COMMAND: &str = "procurement.contract.apply";

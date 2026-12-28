@@ -192,7 +192,7 @@ fn gost_st00012_sbp_and_pdf417_cmyk_edge_cases() {
 
     // SBP NSPK CRC16 validation
     let base_url = "https://qr.nspk.ru/AD100004BAL7227F901234567890ABCD?type=02&bank=100000000004&sum=10050&cur=RUB";
-    let crc = render::barcodes::crc16_ccitt_false(base_url.as_bytes());
+    let crc = aifina_render::barcodes::crc16_ccitt_false(base_url.as_bytes());
     let valid_sbp = format!("{base_url}&crc={crc:04X}");
     let sbp_svg = render_sbp_qr_svg(&valid_sbp).expect("valid SBP CRC must pass");
     assert!(sbp_svg.contains("<svg"));

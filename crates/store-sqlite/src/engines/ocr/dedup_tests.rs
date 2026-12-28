@@ -5,11 +5,11 @@ use super::identify;
 use crate::adapters::tax::transaction::Transaction;
 use crate::engines::edo_commands::{self, Change, Envelope};
 use crate::engines::ocr::{Evidence, Facts};
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, DocumentId, OrgId, PartyId, PrefixedUlid, SessionId,
     TenantCtx, TenantId,
 };
-use ports::CustodyBlobRef;
+use aifina_ports::CustodyBlobRef;
 use rusqlite::{Connection, TransactionBehavior};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -138,7 +138,7 @@ async fn enqueue_and_finish(
     expected: Option<String>,
     next: Option<String>,
     events: Vec<Envelope>,
-) -> Result<(), kernel::ProblemDetails> {
+) -> Result<(), aifina_core::ProblemDetails> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .expect("immediate tx");

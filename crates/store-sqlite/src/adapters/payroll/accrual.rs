@@ -4,16 +4,16 @@ use aifina_config_payroll::{
     earnings::accrual::{Accrual, Origin},
     payroll_adjustment::{AdjustmentTransaction, require_slot},
 };
-use kernel::{
+use aifina_core::{
     CurrencyCode, DateRange, PrefixedUlid, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
 };
-use ports::ports::payroll::{
+use aifina_ports::ports::payroll::{
     HrEmploymentRecord, PayrollRepo, PayrollRepoAnswer, PayrollRepoMutation, PayrollRepoQuery,
     PayrollRepoReceipt,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tax::{
+use aifina_tax::{
     adapters::dispatch::verify_org,
     ports::{DualDbSqlTx, TaxStorePort},
 };

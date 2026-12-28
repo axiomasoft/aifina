@@ -3,13 +3,13 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use analytics::consolidation_snapshot::{ExcludedEntity, ExclusionReason};
-use kernel::{
+use aifina_analytics::consolidation_snapshot::{ExcludedEntity, ExclusionReason};
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, OrgId, PrefixedUlid,
     SessionId, TenantCtx, TenantId,
 };
 use serde_json::{Value, json};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{
         apply_data_plane_migrations,
         holding::{IcmrPairRow, PerimeterRow, insert_icmr_pair, upsert_perimeter},

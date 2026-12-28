@@ -1,5 +1,5 @@
 use super::*;
-use kernel::OrgId;
+use aifina_core::OrgId;
 
 type GuardedWriterConn = (Connection, Option<StorageSafetyGuard>);
 
@@ -182,12 +182,12 @@ impl SqliteLifecycleHost {
     /// The empty-catalog rule is identical to the one on the immediate writer.
     pub async fn with_tenant_reader<T: Send + 'static>(
         &self,
-        ctx: &kernel::TenantCtx,
-        map_backend: impl FnOnce(SqliteOpenError) -> kernel::ProblemDetails,
-        read: impl FnOnce(&Connection, &kernel::TenantCtx) -> Result<T, kernel::ProblemDetails>
+        ctx: &aifina_core::TenantCtx,
+        map_backend: impl FnOnce(SqliteOpenError) -> aifina_core::ProblemDetails,
+        read: impl FnOnce(&Connection, &aifina_core::TenantCtx) -> Result<T, aifina_core::ProblemDetails>
         + Send
         + 'static,
-    ) -> Result<T, kernel::ProblemDetails> {
+    ) -> Result<T, aifina_core::ProblemDetails> {
         let bootstrap = self.bootstrap_org.clone();
         let ctx = ctx.clone();
         self.with_reader(move |conn| {

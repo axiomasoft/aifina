@@ -4,7 +4,7 @@ pub mod compliance;
 pub mod reconciliation;
 pub mod report;
 
-use kernel::{OrgId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
+use aifina_core::{OrgId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
 
 /// A report cannot be staged until the indicated input is corrected.
 pub fn invalid(detail: impl ToString) -> ProblemDetails {
@@ -12,7 +12,7 @@ pub fn invalid(detail: impl ToString) -> ProblemDetails {
         .with_hint("Check the source report and retry the same page.")
 }
 
-use ports::{EgressHttpMethod, EgressPort, EgressRequest, EgressResponse};
+use aifina_ports::{EgressHttpMethod, EgressPort, EgressRequest, EgressResponse};
 use serde::Serialize;
 
 /// Credentialed route resolved from the authenticated cabinet catalog.
@@ -50,7 +50,7 @@ impl<P> SellerCabinet<P> {
         body: Option<&impl Serialize>,
         limit: usize,
     ) -> Result<EgressResponse, ProblemDetails> {
-        let key = kernel::jcs_sha256_hex(&(&self.org, &self.id, cursor, &target_uri, &body))
+        let key = aifina_core::jcs_sha256_hex(&(&self.org, &self.id, cursor, &target_uri, &body))
             .map_err(invalid)?;
         let method = if body.is_some() {
             EgressHttpMethod::Post

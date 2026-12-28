@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{Money, PrefixedUlid, ProblemDetails, RationalRate, RoundingMode};
+use aifina_core::{Money, PrefixedUlid, ProblemDetails, RationalRate, RoundingMode};
 use serde::{Deserialize, Serialize};
 
 use super::settlement_balance::{

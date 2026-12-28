@@ -2,9 +2,9 @@
 use super::journal_host;
 use crate::api::*;
 use journal_host::envelope;
-use kernel::{TaxId, canonicalize_jcs_string};
+use aifina_core::{TaxId, canonicalize_jcs_string};
 use serde_json::{Value, json};
-use testkit::{
+use aifina_testkit::{
     document_scenario::Call,
     tax_bundle::{DOCUMENT, catalog_sql, dated_release, release},
 };
@@ -41,9 +41,9 @@ async fn law_watch_signed_update_preserves_filed_evidence() -> Result<(), Box<dy
     let tx = host.begin_immediate_write().await?;
     let conn = tx.conn()?;
     let filed = r#"{"boxes":{"net":{"currency":"USD","minor":"101"}}}"#;
-    let hash = kernel::jcs_sha256_hex(&serde_json::from_str::<Value>(filed)?)?;
+    let hash = aifina_core::jcs_sha256_hex(&serde_json::from_str::<Value>(filed)?)?;
     conn.execute("INSERT INTO tax_return_snapshot(id,org_id,filing_unit_id,form_code,reporting_period,status,cel_critical_refusal_count,pack_id,pack_sha256,rule_snapshot_hash,regional_overlays_jcs,engine_version,xsd_sha256,cel_rules_sha256,knowledge_cutoff_at,input_snapshot_jcs,input_snapshot_sha256,exported_stale_pack) SELECT ?1,org_id,filing_unit_id,'general',reporting_period,'FILED_LOCKED',0,?2,pack_sha256,rule_snapshot_hash,'[]','1',?3,?3,recorded_at_ms,?4,?3,0 FROM tax_event WHERE org_id=?5 AND id=?6", (snapshot.as_str(),&installed,&hash,filed,org.as_str(),&event))?;
-    conn.execute_batch(testkit::tax_scenario::SEAL)?;
+    conn.execute_batch(aifina_testkit::tax_scenario::SEAL)?;
     tx.commit()?;
     let mut invalid = next.request.clone();
     let mut signed: Value = serde_json::from_value(invalid["metadata"]["targets"].clone())
@@ -56,7 +56,7 @@ async fn law_watch_signed_update_preserves_filed_evidence() -> Result<(), Box<dy
         .expect_err("bad signature accepted");
     assert!(refusal.contains("aifina.tax.tuf_invalid"), "{refusal}");
     let tx = host.begin_immediate_write().await?;
-    let counts = |conn: &store_sqlite::rusqlite::Connection| {
+    let counts = |conn: &aifina_store_sqlite::rusqlite::Connection| {
         conn.query_row("SELECT (SELECT COUNT(*) FROM tax_pack_install),(SELECT COUNT(*) FROM tax_amendment_proposal),(SELECT COUNT(*) FROM tax_return_snapshot)",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?)))
     };
     assert_eq!(counts(tx.conn()?)?, (1, 0, 1));

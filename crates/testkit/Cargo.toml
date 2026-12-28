@@ -1,5 +1,5 @@
 [package]
-name = "testkit"
+name = "aifina-testkit"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-bridges = { workspace = true, features = ["finbridge-test-fixtures"], optional = true }
+aifina-bridges = { workspace = true, features = ["finbridge-test-fixtures"], optional = true }
 futures-util.workspace = true
 wit-component = { workspace = true }
 wit-parser = { workspace = true }
@@ -17,18 +17,18 @@ zip.workspace = true
 jiff.workspace = true
 sha2.workspace = true
 hex.workspace = true
-kernel.workspace = true
-ports.workspace = true
-ledger.workspace = true
+aifina-core.workspace = true
+aifina-ports.workspace = true
+aifina-ledger.workspace = true
 aifina-pack-ru-pack-builder = { workspace = true, optional = true }
 aifina-pack-ru-transport-bank = { workspace = true, optional = true }
 aifina-pack-ru-transport-edo = { workspace = true, optional = true }
 aifina-pack-ru-transport-gov = { workspace = true, optional = true }
 aifina-pack-ru-transport-skzi = { workspace = true, optional = true }
-axioma-banking.workspace = true
-axioma-edo.workspace = true
-axioma-submission.workspace = true
-schema-gen.workspace = true
+erp-sdk-banking.workspace = true
+erp-sdk-edo.workspace = true
+erp-sdk-submission.workspace = true
+aifina-schema-gen.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 base64.workspace = true
@@ -40,7 +40,7 @@ wasm-encoder = { workspace = true, optional = true }
 # Fixtures with heavy or cyclic-looking dependencies are opt-in for the crates that use them.
 [features]
 default = ["ru-harness"]
-finbridge = ["dep:bridges", "ru-harness"]
+finbridge = ["dep:aifina-bridges", "ru-harness"]
 migration-archive = ["dep:rust_xlsxwriter"]
 ru-harness = [
     "dep:aifina-pack-ru-pack-builder",

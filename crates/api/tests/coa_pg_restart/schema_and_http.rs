@@ -2,21 +2,21 @@
 
 use std::sync::Arc;
 
-use api::{ApiConfig, ApiState, BearerSession};
-use authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_api::{ApiConfig, ApiState, BearerSession};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use axum::{
     Router,
     body::{Body, Bytes},
     http::{Request, StatusCode},
 };
 use http_body_util::BodyExt;
-use kernel::{AccountId, PrefixedUlid, TenantCtx, canonicalize_jcs_string};
+use aifina_core::{AccountId, PrefixedUlid, TenantCtx, canonicalize_jcs_string};
 use serde_json::{Value, json};
-use store_pg::{
+use aifina_store_pg::{
     PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, TenantTx,
     adapters::coa::apply_coa_dimensions_migration,
 };
-use testkit::TestPg19;
+use aifina_testkit::TestPg19;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 

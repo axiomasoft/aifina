@@ -5,15 +5,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::{
+use aifina_core::{
     AccountId, BusinessDate, CurrencyCode, Money, PrefixedUlid, ProblemDetails,
     domain::temporal::ValidInterval,
 };
-use ledger::domain::coa::{
+use aifina_ledger::domain::coa::{
     AccountClass, AccountKind, AccountPolicyValidator, AccountVersion, BRIDGE_ACCOUNT_CODE,
     BookScope, CorrespondencePair, FxRevalMode, LegInput, LegSide, OffBalanceBridge, ReportingRole,
 };
-use ledger::domain::dimensions::{
+use aifina_ledger::domain::dimensions::{
     DimCode, ExtraDimTypeCode, HotDimensionSlots, HotSlotCode, SubkontoSchema,
 };
 use proptest::prelude::*;

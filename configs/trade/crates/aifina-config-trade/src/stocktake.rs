@@ -1,8 +1,8 @@
 //! Commission membership and segregation of duties at count approval.
-use authz::adaptive_sod::{
+use aifina_authz::adaptive_sod::{
     AdaptiveSodEngine, SodAuditRecord, SodAuditSink, SodExecutionContext, SodGovernanceMode,
 };
-use kernel::{AccountId, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_core::{AccountId, PrefixedUlid, ProblemDetails, TenantCtx};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 

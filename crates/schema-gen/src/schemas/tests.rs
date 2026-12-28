@@ -23,9 +23,9 @@ fn schema_registry_composes_core_holding_and_packs_deterministically() -> Result
     assert!(ids.contains(&"core.bitemporal_pack_pins"));
     assert!(ids.contains(&"core.leak_free_cas"));
     assert!(ids.contains(&"core.multi_country"));
-    assert!(ids.contains(&"core.axioma_integrations"));
-    assert!(ids.contains(&"core.axioma_edo"));
-    assert!(ids.contains(&"core.axioma_banking"));
+    assert!(ids.contains(&"core.erp_sdk_integrations"));
+    assert!(ids.contains(&"core.erp_sdk_edo"));
+    assert!(ids.contains(&"core.erp_sdk_banking"));
 
     let specs = reg.compose();
     let pg = compile_all_pg19_migration(&specs)?;

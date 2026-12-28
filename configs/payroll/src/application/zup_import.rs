@@ -1,6 +1,6 @@
 //! Idempotent external 1C:ZUP 3.1 `ОтражениеЗарплатыВБухучете` importer (`payroll.zup.import_reflection`).
 
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, JournalEntryId, Money, PrefixedUlid, ProblemDetails, jcs_sha256_hex,
 };
 use serde::{Deserialize, Serialize};

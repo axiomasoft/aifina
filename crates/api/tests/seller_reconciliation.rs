@@ -24,27 +24,27 @@ mod scoped;
 mod signed;
 use controls::*;
 use journal_host::*;
-use kernel::{TenantCtx, jcs_sha256_hex};
-use ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
+use aifina_core::{TenantCtx, jcs_sha256_hex};
+use aifina_ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
 use scoped::role_tx;
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::OnceLock;
-use store_pg::metadata_database::seed_pg_org_and_accounts as seed_org;
-use store_pg::{self as pg, PgPool, metadata_database as database};
-use testkit::seller_scenario::*;
-use testkit::{TestPg19, document_scenario::Call};
+use aifina_store_pg::metadata_database::seed_pg_org_and_accounts as seed_org;
+use aifina_store_pg::{self as pg, PgPool, metadata_database as database};
+use aifina_testkit::seller_scenario::*;
+use aifina_testkit::{TestPg19, document_scenario::Call};
 
 const DB: &str = "seller_fresh";
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 async fn schema(pool: &PgPool) -> Test<Vec<String>> {
-    for spec in schema_gen::seller_report_tables::tables()
+    for spec in aifina_schema_gen::seller_report_tables::tables()
         .into_iter()
         .take(5)
     {
         let table = spec.name;
-        let ddl = schema_gen::DualDbDdlCompiler::compile_pg19(&spec)?;
+        let ddl = aifina_schema_gen::DualDbDdlCompiler::compile_pg19(&spec)?;
         assert!(ddl.contains("install_paired_force_rls"));
         let policies: Vec<String> = sqlx::query_scalar("SELECT policyname::text FROM pg_policies JOIN pg_class ON oid=to_regclass(tablename::text) WHERE relrowsecurity AND relforcerowsecurity AND schemaname='public' AND tablename=$1 AND roles=ARRAY['axioma_app']::name[]
           AND ((permissive='RESTRICTIVE' AND cmd='ALL' AND qual=with_check AND qual LIKE '%org_id = %axioma.current_org_id()%')
@@ -168,7 +168,7 @@ async fn upgrade(
     Ok((db, digest))
 }
 async fn isolation(pool: &PgPool, owner: &TenantCtx, other: &TenantCtx) -> Test {
-    for spec in schema_gen::seller_report_tables::tables().iter().take(5) {
+    for spec in aifina_schema_gen::seller_report_tables::tables().iter().take(5) {
         let (table, org) = (spec.name, &owner.org_id);
         let sql = format!("SELECT CAST(count(*) AS TEXT) FROM {table} WHERE org_id='{org}'");
         assert_eq!(rows(pool, other, sql).await?, ["0"]);
@@ -193,7 +193,7 @@ async fn isolation(pool: &PgPool, owner: &TenantCtx, other: &TenantCtx) -> Test 
 }
 async fn send(bus: &crate::pg_session::SessionBus, c: &TenantCtx, call: Call) -> Response {
     let mut user = c.clone();
-    user.correlation_id = kernel::CommandReceiptId::generate();
+    user.correlation_id = aifina_core::CommandReceiptId::generate();
     if call.key == "tax.install_pack" {
         user.active_role_id = "org_admin".into();
     }

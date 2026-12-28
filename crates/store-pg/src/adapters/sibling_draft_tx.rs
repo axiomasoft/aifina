@@ -10,7 +10,7 @@
 use crate::adapters::sibling_basis::{
     BasisRecord, BasisReserveOutcome, ReserveBasisInput, find_by_basis, reserve_or_replay,
 };
-use kernel::{
+use aifina_core::{
     ActorKind, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
 };
 use serde::{Deserialize, Serialize};

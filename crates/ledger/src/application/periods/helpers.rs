@@ -12,7 +12,7 @@ use crate::{
     },
     ports::periods::PeriodRoutingRepository,
 };
-use kernel::{
+use aifina_core::{
     BusinessDate, DocumentId, JournalEntryId, Money, PrefixedUlid, ProblemDetails, QtyMicro,
     apply_rational_rate,
 };

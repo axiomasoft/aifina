@@ -10,7 +10,7 @@ pub(in crate::middleware) fn extract_sibling_token_header(
 ) -> Result<Option<&str>, ProblemDetails> {
     let mut resolved: Option<&str> = None;
     for header_name in [
-        bridges::sibling::SIBLING_TOKEN_HEADER,
+        aifina_bridges::sibling::SIBLING_TOKEN_HEADER,
         TRANSITIONAL_SIBLING_TOKEN_HEADER,
     ] {
         for hv in headers.get_all(header_name) {
@@ -40,7 +40,7 @@ pub(in crate::middleware) fn extract_sibling_token_header(
 #[derive(Debug, Clone)]
 pub(crate) struct VerifiedF1Read {
     pub operation: &'static str,
-    pub binding: bridges::sibling::DelegatedReadBinding,
+    pub binding: aifina_bridges::sibling::DelegatedReadBinding,
     pub account_id: String,
     pub company_id: String,
     pub active_role_id: String,
@@ -62,7 +62,7 @@ pub(super) async fn sibling(
             "missing mandatory X-Axioma-Sibling-Token (or X-Sibling-Token) header for Sibling seam",
         )
     })?;
-    use bridges::sibling::{SiblingAdmission, delegated_read_operation, denied, verify};
+    use aifina_bridges::sibling::{SiblingAdmission, delegated_read_operation, denied, verify};
     let now_ms = state.clock_override_epoch_secs().map_or_else(
         || jiff::Timestamp::now().as_millisecond(),
         |s| s.saturating_mul(1000),
@@ -160,7 +160,7 @@ pub(super) async fn authenticate(
             return Ok(ctx);
         }
         parts.extensions.insert(
-            store_sqlite::adapters::sibling::attendance::Admission::signed(&ctx, system, raw_body)?,
+            aifina_store_sqlite::adapters::sibling::attendance::Admission::signed(&ctx, system, raw_body)?,
         );
         return Ok(ctx);
     }
@@ -195,9 +195,9 @@ pub(super) async fn authenticate(
     Ok(TenantCtx {
         tenant_id: binding.tenant_id.clone(),
         org_id: binding.org_id.clone(),
-        actor_id: kernel::ActorId::from_parts(1_700_000_000_000, 0, 99),
+        actor_id: aifina_core::ActorId::from_parts(1_700_000_000_000, 0, 99),
         actor_kind: ActorKind::Service,
-        session_id: kernel::SessionId::from_parts(1_700_000_000_000, 0, 99),
+        session_id: aifina_core::SessionId::from_parts(1_700_000_000_000, 0, 99),
         active_role_id: format!("wire_seam:{kid}"),
         policy_epoch: state.current_policy_epoch(&binding.org_id),
         staff_epoch: 1,

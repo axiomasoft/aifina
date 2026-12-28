@@ -1,8 +1,8 @@
 mod credit_notes;
 
 use super::{snapshot::*, *};
-use ledger::domain::settlement::PeriodLockState;
-use tax::domain::entry_kind::EntryKind;
+use aifina_ledger::domain::settlement::PeriodLockState;
+use aifina_tax::domain::entry_kind::EntryKind;
 
 fn assert_journal(plan: &PostingPlan, expected: &[(&str, &str, i64)]) {
     assert_eq!(plan.movements.len(), expected.len());

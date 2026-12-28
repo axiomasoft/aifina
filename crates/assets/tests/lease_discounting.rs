@@ -1,7 +1,7 @@
 //! Net-of-tax measurement and postings through the public lease aggregate.
 #![forbid(unsafe_code)]
 
-use assets::{
+use aifina_assets::{
     commands::{EffectiveChange, JournalEffect},
     lease::{
         DiscountMethod::*,
@@ -15,12 +15,12 @@ use assets::{
     },
     model::{AssetError, AssetKey},
 };
-use kernel::{
+use aifina_core::{
     AssetId, BusinessDate, CurrencyCode, Money, MoneyError, OrgId, PrefixedUlid, RationalRate,
     RoundingMode::{self, *},
     div_rounded,
 };
-use ledger::domain::month_close::inputs::{BalanceNature, Pbu18Origin};
+use aifina_ledger::domain::month_close::inputs::{BalanceNature, Pbu18Origin};
 
 #[path = "lease_discounting/revisions.rs"]
 mod revisions;

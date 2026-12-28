@@ -1,7 +1,7 @@
 //! Pure 5-mode FX valuation engine (`MonetarySpot`, `MonetaryDeferredTax`, `ContractDriven`,
 //! `NetForeignInvestment`, `NonMonetaryHistorical`, `None`).
 
-use kernel::{BusinessDate, Money, ProblemDetails, RoundingMode};
+use aifina_core::{BusinessDate, Money, ProblemDetails, RoundingMode};
 
 use crate::domain::coa::{BookScope, FxRevalMode, LegSide};
 use crate::domain::settlement::{FxSettlementMode, OpenItemKind, TelescopicVatAllocator};

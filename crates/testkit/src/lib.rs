@@ -68,7 +68,7 @@ pub mod finbridge;
 #[cfg(feature = "ru-harness")]
 pub mod ru_harness;
 
-use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
 
 /// Fresh organization and human session with full visibility for a specific role.
 pub fn human_ctx(role: &str) -> TenantCtx {

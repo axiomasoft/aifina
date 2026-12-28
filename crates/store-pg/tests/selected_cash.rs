@@ -16,10 +16,10 @@ mod journal_host;
 mod licensed_bus;
 use ed25519_dalek::SigningKey;
 use finbridge_host::{FixtureDb, Host};
-use kernel::*;
+use aifina_core::*;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use store_sqlite::adapters::finbridge::{
+use aifina_store_sqlite::adapters::finbridge::{
     fixtures::{Case, facts::*, service},
     service::{INGEST, Service},
 };
@@ -59,13 +59,13 @@ mod rejections;
 #[path = "../src/adapters/tax/transaction.rs"]
 mod transaction;
 use evidence::{state, verify};
-use ledger::domain::periods::statutory_policy::PinnedTaxRate;
-use ports::{CommandBus, CommandEnvelope};
-use store_pg::{
+use aifina_ledger::domain::periods::statutory_policy::PinnedTaxRate;
+use aifina_ports::{CommandBus, CommandEnvelope};
+use aifina_store_pg::{
     PgStoreError, TenantPrologueCtx, TenantTx, begin_write_tx, tenant_tx, with_pg_tx_hook,
 };
-use store_sqlite::engines::usn::{SelectedCash, commit_selected_cash};
-use tax_host::CountryPackHost;
+use aifina_store_sqlite::engines::usn::{SelectedCash, commit_selected_cash};
+use aifina_tax_host::CountryPackHost;
 
 struct Expected {
     number: &'static str,

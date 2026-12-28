@@ -14,17 +14,17 @@ mod oci;
 mod pg_session;
 
 use journal_host::*;
-use kernel::{TenantCtx, canonicalize_jcs_bytes};
+use aifina_core::{TenantCtx, canonicalize_jcs_bytes};
 use licensed_bus::licensed_bus;
-use ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
+use aifina_ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::OnceLock;
-use store_pg::{
+use aifina_store_pg::{
     PgPiiVaultStore, PgPool, PgSemanticQuery, TenantPrologueCtx, metadata_database as database,
     tenant_tx::{begin_read_tx, begin_write_tx},
 };
-use testkit::{
+use aifina_testkit::{
     TestPg19,
     asset_disposal_scenario::*,
     asset_history_scenario::{Host, Reply, Res, register::*, revise},
@@ -373,7 +373,7 @@ async fn disposal_after_register_upgrade() -> Res {
     let h = Runtime::start(&a).await?;
     let prior = history_digest(&h).await?;
     h.pool.close().await;
-    store_pg::apply_month_close_migration(&admin).await?;
+    aifina_store_pg::apply_month_close_migration(&admin).await?;
     for _ in 0..2 {
         database::apply_dp_ddl(&admin).await?;
         assert_eq!(catalog(&admin).await?, clean);

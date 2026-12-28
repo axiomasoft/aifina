@@ -4,14 +4,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::ToSpan;
 use jiff::civil::Date;
-use kernel::{CurrencyCode, Money, RationalRate, RoundingMode, div_rounded};
-use ledger::domain::settlement::TelescopicVatAllocator;
+use aifina_core::{CurrencyCode, Money, RationalRate, RoundingMode, div_rounded};
+use aifina_ledger::domain::settlement::TelescopicVatAllocator;
 use proptest::prelude::{BoxedStrategy, Strategy};
 use proptest::strategy::ValueTree;
 use proptest::test_runner::{Config as ProptestConfig, RngAlgorithm, TestRng, TestRunner};
 use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::{RngCore, SeedableRng};
-use stock::Method as StockMethod;
+use aifina_stock::Method as StockMethod;
 
 use crate::domain::{
     ClearingEvent, DstFaultCode, FixedPrefixedUlidGenerator, OracleEntry, ShadowOracle, SimClock,

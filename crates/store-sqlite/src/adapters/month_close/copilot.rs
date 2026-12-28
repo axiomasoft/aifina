@@ -1,7 +1,7 @@
 //! Bind the signed archive reader while keeping the local adapter API stable.
-use analytics::adapters::month_close;
-use kernel::{CurrencyCode, ProblemDetails};
-use ledger::{domain::month_close::inputs::PrecheckFacts, ports::month_close::MonthCloseStageData};
+use aifina_analytics::adapters::month_close;
+use aifina_core::{CurrencyCode, ProblemDetails};
+use aifina_ledger::{domain::month_close::inputs::PrecheckFacts, ports::month_close::MonthCloseStageData};
 pub use month_close::{PACK_SQL, schedule};
 
 /// Evaluate the controls against the same snapshot used to read the schedule.
@@ -33,7 +33,7 @@ pub fn findings_with_scope(
         sd,
         live,
         bytes,
-        |archive| tax_host::atcp_archive::read_pack(archive).map(|pack| pack.files),
+        |archive| aifina_tax_host::atcp_archive::read_pack(archive).map(|pack| pack.files),
     )?;
     serde_json::to_value(report).map_err(|e| {
         ProblemDetails::from_code("aifina.copilot.invalid_month_close_inputs", e.to_string())

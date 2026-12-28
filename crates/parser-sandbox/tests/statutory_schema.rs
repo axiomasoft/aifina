@@ -1,7 +1,7 @@
 //! Structural regression on the VAT subset of the local mirror. Provenance is a release gate.
-use kernel::ProblemDetails;
-use parser_sandbox::{SandboxedParserHost, resolve_parser_worker_binary};
-use ports::{XsdValidationReport, XsdValidator};
+use aifina_core::ProblemDetails;
+use aifina_parser_sandbox::{SandboxedParserHost, resolve_parser_worker_binary};
+use aifina_ports::{XsdValidationReport, XsdValidator};
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
 
@@ -81,7 +81,7 @@ fn mirrored_vat_and_books() -> Result<(), Box<dyn std::error::Error>> {
             assert_eq!(actual, expected, "{stem} {case}");
             #[cfg(feature = "ci-shadow-uppsala")]
             {
-                use xml_xsd::{transcode::transcode_cp1251_xml, validate_shadow_uppsala};
+                use aifina_xml_xsd::{transcode::transcode_cp1251_xml, validate_shadow_uppsala};
                 // The shadow parser requires UTF-8 schemas. Hash and validate the original first.
                 let shadow = class(
                     validate_shadow_uppsala(bytes, &transcode_cp1251_xml(&xsd), stem),

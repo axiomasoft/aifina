@@ -7,12 +7,12 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, CurrencyCode, Money, OrgId, PrefixedUlid, SessionId,
     TenantCtx, TenantId,
 };
 use serde_json::json;
-use studio::adapters::{
+use aifina_studio::adapters::{
     DraftState,
     pending_recovery::{
         AttemptOutcome, CommitOutcome, FileRecoveryStore, PendingAttemptIntent, PendingChange,

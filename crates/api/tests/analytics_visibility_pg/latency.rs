@@ -1,10 +1,10 @@
 //! Runtime-role turnover benchmark on a disposable, independently promoted PGDATA.
 //! No host-wide cache eviction: discard only the stopped fixture's own clean files.
 use super::*;
-use kernel::jcs_sha256_hex;
+use aifina_core::jcs_sha256_hex;
 use sqlx::Row;
 use std::{sync::Arc, time::Instant};
-use store_pg::{PerOrgTokenBucket, PgCommandBus, PgSemanticQuery};
+use aifina_store_pg::{PerOrgTokenBucket, PgCommandBus, PgSemanticQuery};
 
 const ROLLUP: &str =
     include_str!("../../../store-pg/sql/universal_journal/queries/analytics_turnover.sql");

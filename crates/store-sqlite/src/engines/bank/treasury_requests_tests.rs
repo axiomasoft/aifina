@@ -1,7 +1,7 @@
 //! Real file-backed SQLite tests for debit settlement basis, access control, replay, and recovery.
 use crate::adapters::tax::{self, transaction::Transaction as SqlTx};
 use crate::engines::bank::{storage, treasury_requests::SETTLE};
-use kernel::{
+use aifina_core::{
     AccountId, ActorId, CommandReceiptId, OrgId, PartyId, PaymentId, PrefixedUlid, SessionId,
     TenantCtx,
 };
@@ -107,7 +107,7 @@ fn seed_tx(
     slot: &str,
     purpose: &str,
 ) -> TestResult {
-    let fp = kernel::jcs_sha256_hex(&(provider_ref, amount_minor, purpose))?;
+    let fp = aifina_core::jcs_sha256_hex(&(provider_ref, amount_minor, purpose))?;
     conn.execute(
         "INSERT INTO bnk_statement_tx(
             org_id,id,account_id,import_id,booking_date,amount_minor,currency_code,is_credit,
@@ -139,15 +139,15 @@ async fn run_settle(
     req_id: &PaymentId,
     tx_id: &PrefixedUlid,
     idem: &str,
-) -> Result<String, kernel::ProblemDetails> {
+) -> Result<String, aifina_core::ProblemDetails> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| kernel::ProblemDetails::from_code("db.err", e.to_string()).with_status(500))?;
+        .map_err(|e| aifina_core::ProblemDetails::from_code("db.err", e.to_string()).with_status(500))?;
     let payload = json!({"operation": "settle", "id": req_id, "statementId": tx_id}).to_string();
     let res = storage::enqueue(&mut SqlTx(&tx), ctx, SETTLE, &payload, idem, 1_766_300_000).await;
     if res.is_ok() {
         tx.commit().map_err(|e| {
-            kernel::ProblemDetails::from_code("db.err", e.to_string()).with_status(500)
+            aifina_core::ProblemDetails::from_code("db.err", e.to_string()).with_status(500)
         })?;
     }
     res
@@ -196,8 +196,8 @@ async fn sqlite_settle_verifies_basis_org_scope_replay_and_recovery() -> TestRes
     {
         let mut conn = open_wal(&db_path)?;
         let tx = conn.transaction()?;
-        for spec in schema_gen::baseline_table_specs() {
-            tx.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+        for spec in aifina_schema_gen::baseline_table_specs() {
+            tx.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
                 &spec,
             )?)?;
         }

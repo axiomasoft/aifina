@@ -1,14 +1,14 @@
 //! Transaction-bound commands and projections shared by TenantTx and LocalImmediateTx.
 use crate::delivery::{Notice, Package, Result, denied, invalid};
-use docs::adapters::studio_revision;
+use aifina_docs::adapters::studio_revision;
 use ed25519_dalek::VerifyingKey;
-use kernel::{
+use aifina_core::{
     CommandReceiptId, CustomRecordId, ProblemDetails, TenantCtx, canonicalize_jcs_string,
 };
-use ports::{DualDbSqlTx, SqlParam};
+use aifina_ports::{DualDbSqlTx, SqlParam};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use studio::ir_canonical::RevisionCommand;
+use aifina_studio::ir_canonical::RevisionCommand;
 use subtle::ConstantTimeEq;
 
 fn scope(c: &TenantCtx, m: &str) -> Vec<SqlParam> {
@@ -453,7 +453,7 @@ async fn module_links(db: &mut impl DualDbSqlTx, c: &TenantCtx, m: &str) -> Resu
     Ok(links)
 }
 
-fn plugin_item_json(org: &str, r: &ports::SqlRow, links: Vec<Value>) -> Result<Value> {
+fn plugin_item_json(org: &str, r: &aifina_ports::SqlRow, links: Vec<Value>) -> Result<Value> {
     let module_id = r.text("module_id")?;
     let state = r.text("state")?;
     let reason = r.text("reason")?;
@@ -505,7 +505,7 @@ fn plugin_item_json(org: &str, r: &ports::SqlRow, links: Vec<Value>) -> Result<V
     }))
 }
 
-fn studio_sandbox_json(org: &str, r: &ports::SqlRow) -> Result<Value> {
+fn studio_sandbox_json(org: &str, r: &aifina_ports::SqlRow) -> Result<Value> {
     let project_id = r.text("module_key")?;
     let generation = r.i("generation")?;
     let is_sandbox = r.i("is_sandbox_flag")? != 0;

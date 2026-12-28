@@ -20,7 +20,7 @@ pub fn spawn(state: Arc<ApiState>, pod: Option<String>, stop: CancellationToken)
                         if stop.is_cancelled() {
                             return;
                         }
-                        if let Err(error) = store_pg::adapters::journal::analytics::compact(
+                        if let Err(error) = aifina_store_pg::adapters::journal::analytics::compact(
                             router, tenant, org, epoch,
                         )
                         .await

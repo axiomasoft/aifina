@@ -1,5 +1,5 @@
 use super::*;
-use kernel::RoundingMode;
+use aifina_core::RoundingMode;
 
 fn signed_credit(invoice_ref: &str, date: &str, seq: u32, amount: &str) -> ValidatedFact {
     signed(3, amount, |w| {

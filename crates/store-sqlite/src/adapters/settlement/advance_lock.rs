@@ -2,19 +2,19 @@
 use super::{SqliteSettlementRepository, db_err};
 use crate::adapters::sibling::identity;
 use crate::adapters::tax::transaction::Transaction;
-use bridges::sibling::{
+use aifina_bridges::sibling::{
     advance_lock::{AdvanceLock, PostedAdvance, TOPIC, project},
     deal::invalid,
     unavailable,
 };
 use ed25519_dalek::SigningKey;
-use kernel::{CurrencyCode, ProblemDetails, TenantCtx};
-use ledger::{
+use aifina_core::{CurrencyCode, ProblemDetails, TenantCtx};
+use aifina_ledger::{
     application::settlement_commands::{PostSettlementPaymentCommand, SettlementReceipt},
     domain::settlement::SettlementSide,
 };
 use rusqlite::{Connection, OptionalExtension, params};
-use tax::{
+use aifina_tax::{
     adapters::dispatch::verify_org,
     ports::{DualDbSqlTx, TaxStorePort},
 };
@@ -109,7 +109,7 @@ pub fn bind_deal(
     };
     let canonical = link.1.clone();
     // The shared resolver consumes only the verified organization from placement.
-    let scope = bridges::sibling::Placement {
+    let scope = aifina_bridges::sibling::Placement {
         external_system: advance.external_system.clone(),
         org_id: ctx.org_id.clone(),
         tenant_id: ctx.tenant_id.clone(),
@@ -157,7 +157,7 @@ pub fn page(
     after: i64,
     pending_only: bool,
 ) -> Result<Vec<(i64, String)>, ProblemDetails> {
-    bridges::sibling::uuid_v7(deal)?;
+    aifina_bridges::sibling::uuid_v7(deal)?;
     let args = rusqlite::named_params! {
         "$1":ctx.org_id.as_str(), "$2":ctx.tenant_id.as_str(), "$3":deal, "$4":TOPIC,
         "$5":after, "$6":ctx.visible_direction_ids, "$7":ctx.read_sensitive, "$8":pending_only
@@ -247,9 +247,9 @@ async fn record(
 #[tokio::test]
 async fn advance_lock_outbox_atomic() -> Result<(), Box<dyn std::error::Error>> {
     use crate::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
-    use kernel::*;
-    use testkit::journal_fixture::*;
-    use testkit::settlement_scenario::fx::seed_fx_reference_sql;
+    use aifina_core::*;
+    use aifina_testkit::journal_fixture::*;
+    use aifina_testkit::settlement_scenario::fx::seed_fx_reference_sql;
     let root = tempfile::tempdir()?;
     let path = root.path().join("accounting.db");
     let dek = Zeroizing::new([53u8; 32]);
@@ -312,7 +312,7 @@ async fn advance_lock_outbox_atomic() -> Result<(), Box<dyn std::error::Error>> 
         let event = project(&mut repo, facts, 1).await?;
         record(&repo, &result, &event, || {
             available
-                .then(testkit::license::test_signing_key)
+                .then(aifina_testkit::license::test_signing_key)
                 .ok_or_else(|| unavailable("signer unavailable"))
         })
         .await?;

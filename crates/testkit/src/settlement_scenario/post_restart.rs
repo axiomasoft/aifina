@@ -3,7 +3,7 @@
 //! genuine post-first-leg rollback, and PG race/HTTP call builders).
 
 use crate::document_scenario::Call;
-use kernel::{DocumentId, PartyId};
+use aifina_core::{DocumentId, PartyId};
 use serde_json::{Value, json};
 
 use super::SettlementScenario;

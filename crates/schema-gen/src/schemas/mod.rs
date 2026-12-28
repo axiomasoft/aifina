@@ -1,5 +1,5 @@
 //! Composable domain `SchemaModule` registry (`schemas/core`, `schemas/holding`, `schemas/packs/*`),
-//! re-exporting [`SchemaModule`] and [`SchemaRegistry`] from [`axioma_schema_gen::schemas`].
+//! re-exporting [`SchemaModule`] and [`SchemaRegistry`] from [`erp_sdk_schema_gen::schemas`].
 
 pub mod core;
 pub mod holding;
@@ -9,7 +9,7 @@ mod tests;
 
 use crate::dual_db_ddl_generator::TableSpec;
 
-pub use axioma_schema_gen::schemas::{SchemaModule, SchemaRegistry};
+pub use erp_sdk_schema_gen::schemas::{SchemaModule, SchemaRegistry};
 
 /// Builds the full AiFina 2.0 baseline [`SchemaRegistry`] from composable domain modules.
 #[must_use]

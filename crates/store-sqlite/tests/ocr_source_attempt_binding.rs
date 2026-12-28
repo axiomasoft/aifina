@@ -5,22 +5,22 @@
 //! real `authorize` role denials, exact `policy_epoch` checks (`p7 -> p8` & `p6`),
 //! replay `attemptKey` recovery, `Some` vs `None` supplier conflict, and client version `426`.
 
-use docs::ocr::scan_edo_dedup::{DealIdentity, OriginalSource};
-use kernel::{
+use aifina_docs::ocr::scan_edo_dedup::{DealIdentity, OriginalSource};
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, DocumentId, Money, OrgId,
     PartyId, PrefixedUlid, SessionId, TenantCtx, TenantId,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use store_sqlite::adapters::tax;
-use store_sqlite::engines::ocr::{
+use aifina_store_sqlite::adapters::tax;
+use aifina_store_sqlite::engines::ocr::{
     self,
     attempt_binding::{
         SourceAttemptInput, UploadClassification, bind_source_sqlite, check_client_compatibility,
         classify_deal_candidate, recover_attempt_sqlite, replace_unreadable_source_sqlite,
     },
 };
-use store_sqlite::rusqlite::{Connection, TransactionBehavior};
+use aifina_store_sqlite::rusqlite::{Connection, TransactionBehavior};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

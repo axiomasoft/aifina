@@ -10,8 +10,8 @@ use crate::router::{ApiConfig, PartnerSessionBinding};
 use axum::http::Request;
 use base64::Engine;
 use http_body_util::BodyExt;
-use kernel::{ActorId, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
-use ports::EntitlementMode;
+use aifina_core::{ActorId, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
+use aifina_ports::EntitlementMode;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
@@ -538,8 +538,8 @@ async fn send_full(
 async fn z94_full_router_barrier7_allows_archive_exports_under_expired_mode_and_blocks_regular_writes()
  {
     use crate::router::{BearerSession, build_router};
-    use authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
-    use ports::HumanActorProof;
+    use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
+    use aifina_ports::HumanActorProof;
 
     let now = 1_796_600_000_i64;
     let state = make_state(now);

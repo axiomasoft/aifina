@@ -13,12 +13,12 @@ use transaction_inspection::inspect as writer;
 mod journal_host;
 use classifier_cases::*;
 use classifier_sources::*;
-use client_bridge::api::*;
+use aifina_client_bridge::api::*;
 use journal_host::*;
-use kernel::{OrgId, TenantId, canonicalize_jcs_string};
+use aifina_core::{OrgId, TenantId, canonicalize_jcs_string};
 use serde_json::{Value, json};
-use store_sqlite::engines::bank::statement::{CATEGORIZE, TRANSACTIONS};
-use testkit::document_scenario::Call;
+use aifina_store_sqlite::engines::bank::statement::{CATEGORIZE, TRANSACTIONS};
+use aifina_testkit::document_scenario::Call;
 const PASSWORD: &str = "StoreTesting#2026!";
 
 fn categorize(org: &OrgId, n: u8) -> Check<CommandEnvelopeDto> {

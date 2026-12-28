@@ -1,15 +1,15 @@
 //! Quarter close against the real SQLite repository and signed country component.
 use super::transaction::Transaction;
 use crate::engines::usn::command;
-use kernel::*;
-use ledger::{
+use aifina_core::*;
+use aifina_ledger::{
     domain::{coa::BookScope, month_close::CloseRunStatus},
     ports::month_close::{MonthCloseRepository, MonthCloseRunRecord},
 };
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use tax_host::CountryPackHost;
-use testkit::{usn_scenario, vat_scenario::fixtures};
+use aifina_tax_host::CountryPackHost;
+use aifina_testkit::{usn_scenario, vat_scenario::fixtures};
 
 #[tokio::test]
 async fn asset_wiring_smoke_paid_quarters() -> Result<(), Box<dyn std::error::Error>> {
@@ -31,8 +31,8 @@ async fn asset_wiring_smoke_paid_quarters() -> Result<(), Box<dyn std::error::Er
     };
     let conn = Connection::open_in_memory()?;
     conn.execute_batch("PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;")?;
-    for table in schema_gen::baseline_table_specs() {
-        conn.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+    for table in aifina_schema_gen::baseline_table_specs() {
+        conn.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
             &table,
         )?)?;
     }
@@ -43,8 +43,8 @@ async fn asset_wiring_smoke_paid_quarters() -> Result<(), Box<dyn std::error::Er
     conn.execute("INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,?2,1,'Company','RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{}')",params![org.as_str(),ctx.tenant_id.as_str()])?;
     conn.execute_batch(&fixtures::seed_ru_vat_sql(&org, &rel, false)?)?;
     crate::licensing::apply_sqlite_licensing_migrations(&conn).map_err(|e| e.detail)?;
-    let signing = testkit::license::test_signing_key();
-    let mut keys = licensing::TrustedKeyRing::empty();
+    let signing = aifina_testkit::license::test_signing_key();
+    let mut keys = aifina_licensing::TrustedKeyRing::empty();
     keys.insert("axioma-lic-ed25519-2026-q4", signing.verifying_key());
     let store = crate::licensing::SqliteEntitlementStore::try_new(
         crate::licensing::SqliteLicensingConfig {
@@ -55,7 +55,7 @@ async fn asset_wiring_smoke_paid_quarters() -> Result<(), Box<dyn std::error::Er
         },
     )
     .map_err(|e| e.detail)?;
-    let signed: Value = serde_json::from_str(&testkit::license::signed_license(&signing)?)?;
+    let signed: Value = serde_json::from_str(&aifina_testkit::license::signed_license(&signing)?)?;
     store
         .activate_axlic_on_conn(
             &conn,
@@ -107,7 +107,7 @@ async fn asset_wiring_smoke_paid_quarters() -> Result<(), Box<dyn std::error::Er
                 conn.execute("INSERT INTO fin_account_version(org_id,id,created_at,account_id,code,account_class,account_kind,is_postable,name_i18n,parent_path,valid_from,recorded_at) VALUES(?1,?2,1,?3,?4,'balance','active',TRUE,'{}','/','2026-01-01',1)",params![org.as_str(),PrefixedUlid::generate("acv")?.as_str(),acc.as_str(),code])?;
             }
             let payload = json!({"assetId":asset,"sourceLineIds":[line],"assetClass":"FIXED","effectiveOn":"2026-05-01","estimate":{"salvage":zero,"lifeMonths":40,"method":"LINEAR"},"lowValueLimit":zero,"nuLifeMonths":40,"nuAmortBonusBps":0});
-            assets::adapters::sql::command(
+            aifina_assets::adapters::sql::command(
                 &mut Transaction(&conn),
                 &ctx,
                 "assets.commission",

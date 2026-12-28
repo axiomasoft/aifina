@@ -3,8 +3,8 @@ use crate::engines::{
     edo_commands::{Envelope, invalid, jcs},
     edo_sync_worker::{EdoSyncWorker, array, field, success, upstream},
 };
-use kernel::{DocumentId, PrefixedUlid, ProblemDetails};
-use ports::edo::*;
+use aifina_core::{DocumentId, PrefixedUlid, ProblemDetails};
+use aifina_ports::edo::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

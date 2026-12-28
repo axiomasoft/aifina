@@ -2,15 +2,15 @@ use super::{classify_account, stage_file_preview};
 use crate::adapters::tax::{self, transaction::Transaction as SqlTx};
 use crate::engines::bank::storage::enqueue;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use kernel::{
+use aifina_core::{
     ActorId, BusinessDate, CommandReceiptId, CurrencyCode, DateRange, Money, OrgId, PaymentId,
     PrefixedUlid, SessionId, TenantCtx,
 };
-use ports::{BankStatementEntryStatus, RawBankStatementEntry};
+use aifina_ports::{BankStatementEntryStatus, RawBankStatementEntry};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use treasury::{
+use aifina_treasury::{
     dedup::{StatementDedupEngine, StatementScope},
     statement_import::{
         CoverageStatus, EntryDisposition, ImportContractPolicy, STAGE_FILE_COMMAND,
@@ -44,8 +44,8 @@ fn setup() -> Result<(Connection, TenantCtx, PaymentId, PrefixedUlid), Err> {
         "readSensitive": true
     }))?;
     let tx = conn.transaction()?;
-    for spec in schema_gen::baseline_table_specs() {
-        tx.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+    for spec in aifina_schema_gen::baseline_table_specs() {
+        tx.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
             &spec,
         )?)?;
     }
@@ -171,7 +171,7 @@ async fn z108_empty_file_confirmed_empty_day_and_missing_pair() -> TestResult {
         account: PrefixedUlid::from_parts("pay", 1, 0, 1)?,
     };
     let mut partial_pairs = std::collections::BTreeMap::new();
-    let bal = kernel::WireMoney::new(42_000_000, CurrencyCode::RUB);
+    let bal = aifina_core::WireMoney::new(42_000_000, CurrencyCode::RUB);
     partial_pairs.insert(d20, [bal, bal]);
     let partial_cov = classify_account(
         &scope,
@@ -250,7 +250,7 @@ async fn z109_client_bank_and_camt_preview_unknown_account_and_failures_leave_ze
         &crate::engines::bank::storage::query(
             &mut SqlTx(&conn),
             &ctx,
-            treasury::statement_import::LOOKUP_BY_INTENT_QUERY,
+            aifina_treasury::statement_import::LOOKUP_BY_INTENT_QUERY,
             &json!({ "intentKey": "z109-v1" }).to_string(),
         )
         .await?,
@@ -299,7 +299,7 @@ async fn z109_client_bank_and_camt_preview_unknown_account_and_failures_leave_ze
         &enqueue(
             &mut SqlTx(&conn),
             &ctx,
-            treasury::statement_import::CANCEL_COMMAND,
+            aifina_treasury::statement_import::CANCEL_COMMAND,
             &json!({ "intentKey": "z109-v2" }).to_string(),
             "k-z109-cancel",
             1200,
@@ -311,7 +311,7 @@ async fn z109_client_bank_and_camt_preview_unknown_account_and_failures_leave_ze
 
     // Rollback format gate: disabling CLIENT_BANK rejects new staging with 409 while history stays readable.
     crate::engines::bank::storage::ALLOWED_FILE_FORMATS
-        .scope(vec![ports::tabular::BankFileFormat::Camt], async {
+        .scope(vec![aifina_ports::tabular::BankFileFormat::Camt], async {
             let err = enqueue(
                 &mut SqlTx(&conn),
                 &ctx,
@@ -337,7 +337,7 @@ async fn z109_client_bank_and_camt_preview_unknown_account_and_failures_leave_ze
             let hist = crate::engines::bank::storage::query(
                 &mut SqlTx(&conn),
                 &ctx,
-                treasury::statement_import::LOOKUP_BY_INTENT_QUERY,
+                aifina_treasury::statement_import::LOOKUP_BY_INTENT_QUERY,
                 &json!({ "intentKey": "z109-v1" }).to_string(),
             )
             .await?;
@@ -394,7 +394,7 @@ async fn z109_client_bank_and_camt_preview_unknown_account_and_failures_leave_ze
     );
 
     // Oversized base64 rejected with 413 before spawning worker.
-    let huge = "A".repeat(parser_sandbox::ipc::MAX_IPC_FRAME_BYTES.div_ceil(3) * 4 + 4);
+    let huge = "A".repeat(aifina_parser_sandbox::ipc::MAX_IPC_FRAME_BYTES.div_ceil(3) * 4 + 4);
     let huge_req = json!({
         "connectionId": cid,
         "format": "CLIENT_BANK",

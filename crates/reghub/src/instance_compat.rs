@@ -3,8 +3,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use kernel::{ProblemDetails, TenantCtx};
-use ports::{DualDbSqlTx, SqlRow};
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::{DualDbSqlTx, SqlRow};
 use serde_json::{Value, json};
 
 use crate::delivery::Result;

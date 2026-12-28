@@ -4,13 +4,13 @@ use crate::engines::{
     universal_message_cutoff_policy::UniversalMessageCutoffPolicy,
     universal_messages_us::UniversalMessage,
 };
-use authz::human_actor_proof::{
+use aifina_authz::human_actor_proof::{
     HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence,
 };
-use kernel::{
+use aifina_core::{
     ActorKind, BusinessDate, OrgId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_bytes,
 };
-use ports::{
+use aifina_ports::{
     BoxFuture, EgressHttpMethod, EgressPort, EgressRequest, EgressResponse, FileCustodyPort,
     HumanActorProof, XsdValidator, edo::*,
 };
@@ -62,7 +62,7 @@ pub struct EdoSyncWorker<'a> {
     /// Trusted execution timestamp.
     pub now: jiff::Timestamp,
     /// Approved legacy technical receipt and detached signature held in custody.
-    pub legacy_receipt: Option<&'a [ports::CustodyBlobRef; 2]>,
+    pub legacy_receipt: Option<&'a [aifina_ports::CustodyBlobRef; 2]>,
     /// Independent MFA evidence when dispatching a signed title.
     pub evidence: Option<&'a TrustedMfaEvidence>,
 }
@@ -160,7 +160,7 @@ impl EdoSyncWorker<'_> {
     ) -> Result<Value, ProblemDetails> {
         let response = self.request(url, body).await?;
         let bytes = success(response)?;
-        kernel::scan_json_strict(&bytes).map_err(upstream)?;
+        aifina_core::scan_json_strict(&bytes).map_err(upstream)?;
         serde_json::from_slice(&bytes).map_err(upstream)
     }
     pub(crate) async fn put(

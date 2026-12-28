@@ -2,18 +2,18 @@
 #[path = "../support/jwt_harness.rs"]
 pub(crate) mod jwt_harness;
 use super::{DB, placement};
-use api::{ApiConfig, ApiState, BearerSession};
-use authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_api::{ApiConfig, ApiState, BearerSession};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use axum::{
     Router,
     body::{Body, Bytes},
     http::{Request, StatusCode},
 };
 use http_body_util::BodyExt;
-use kernel::{TenantCtx, canonicalize_jcs_string};
+use aifina_core::{TenantCtx, canonicalize_jcs_string};
 use serde_json::Value;
-use store_pg::{PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery};
-use testkit::TestPg19;
+use aifina_store_pg::{PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery};
+use aifina_testkit::TestPg19;
 #[path = "../support/seat_http.rs"]
 pub(crate) mod seat_http;
 use std::sync::Arc;

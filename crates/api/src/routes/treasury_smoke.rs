@@ -1,6 +1,6 @@
 use super::*;
-use kernel::{BusinessDate, CurrencyCode, Money, PartyId, PrefixedUlid};
-use store_sqlite::engines::bank::{
+use aifina_core::{BusinessDate, CurrencyCode, Money, PartyId, PrefixedUlid};
+use aifina_store_sqlite::engines::bank::{
     order_58n_builder::PaymentHeader, order_58n_loader::PaymentRules, treasury_requests as keys,
 };
 
@@ -284,7 +284,7 @@ async fn treasury_approval_queue_and_live_contract_guards() -> Result<(), Error>
         [
             f.org.as_str(),
             id_draft.as_str(),
-            &kernel::canonicalize_jcs_string(&form)?,
+            &aifina_core::canonicalize_jcs_string(&form)?,
         ],
     )?;
     tx.commit()?;
@@ -547,7 +547,7 @@ async fn bearer_call(
 }
 
 fn seed_deferral_grant(
-    db: &store_sqlite::rusqlite::Connection,
+    db: &aifina_store_sqlite::rusqlite::Connection,
     org_id: &OrgId,
     actor_id: &ActorId,
     can_request: bool,
@@ -569,7 +569,7 @@ fn seed_deferral_grant(
         "INSERT INTO org_setting(id,org_id,created_at,key,value,value_type,declaration_version,updated_at) \
          VALUES(?1,?2,?3,?4,?5,'json',?6,?3) \
          ON CONFLICT(org_id,key) DO UPDATE SET value=excluded.value,declaration_version=excluded.declaration_version,updated_at=excluded.updated_at",
-        store_sqlite::rusqlite::params![id.as_str(), org_id.as_str(), now_ms, key, val_str, policy_epoch as i64],
+        aifina_store_sqlite::rusqlite::params![id.as_str(), org_id.as_str(), now_ms, key, val_str, policy_epoch as i64],
     )?;
     Ok(())
 }
@@ -600,7 +600,7 @@ async fn treasury_deferral_http_request_lookup_decide_and_authz() -> Result<(), 
     {
         let tx = f.host.begin_immediate_write().await?;
         let db = tx.conn()?;
-        db.execute_batch(&schema_gen::budget_version_tables::upgrade_sql(false)?)?;
+        db.execute_batch(&aifina_schema_gen::budget_version_tables::upgrade_sql(false)?)?;
         let org = f.org.as_str();
         db.execute(
             "INSERT INTO ref_direction(org_id,id,created_at,name,name_sort_key,is_active,hierarchy_path) VALUES(?1,?2,1,'Rent','rent',TRUE,'/')",
@@ -630,23 +630,23 @@ async fn treasury_deferral_http_request_lookup_decide_and_authz() -> Result<(), 
         db.execute(
             "INSERT INTO trs_budget_revision(id,org_id,limit_id,revision_no,schema_version,period_month,period_start_day,period_end_day,currency_code,plan_limit_minor,execution_limit_minor,policy,execution_policy,author_principal_id,basis_ref,policy_epoch,attempt_key,intent_digest,published_at_ms) \
              VALUES(?1,?2,?3,1,1,'2026-12','2026-12-01','2026-12-31','RUB',60000000,60000000,'BLOCKING_ESCALATE','BLOCKING_ESCALATE',?4,'dec_plan_v1',7,'pub-dec-2026-v1',?5,?6)",
-            store_sqlite::rusqlite::params![rev.as_str(), org, lim.as_str(), treasurer_id.as_str(), digest, now_ms],
+            aifina_store_sqlite::rusqlite::params![rev.as_str(), org, lim.as_str(), treasurer_id.as_str(), digest, now_ms],
         )?;
         db.execute(
             "INSERT INTO trs_budget_counter(id,org_id,currency_code,schema_version,active_revision_id,active_revision_no,request_reserved_minor,execution_reserved_minor,executed_minor,split_status,updated_at_ms) \
              VALUES(?1,?2,'RUB',1,?3,1,47000000,47000000,7000000,'VERIFIED',?4)",
-            store_sqlite::rusqlite::params![lim.as_str(), org, rev.as_str(), now_ms],
+            aifina_store_sqlite::rusqlite::params![lim.as_str(), org, rev.as_str(), now_ms],
         )?;
         // Z125 baseline: rent 18M (7M paid, 11M remaining) + supply 36M on 2026-12-28.
         db.execute(
             "INSERT INTO trs_payment_request(id,org_id,limit_id,payer_account_id,payee_id,initiator_principal_id,payee_account,currency_code,planned_day,statutory_priority_21,priority_bucket,amount_minor,settled_rows_jcs,paid_minor,state,bec_quarantine_hold) \
              VALUES(?1,?2,?3,?4,?5,?6,'40702810999999999239','RUB','2026-12-28',5,1,18000000,'{}',7000000,'PARTIALLY_PAID',0)",
-            store_sqlite::rusqlite::params![pay_rent.as_str(), org, lim.as_str(), f.account.as_str(), payee.as_str(), maker_id.as_str()],
+            aifina_store_sqlite::rusqlite::params![pay_rent.as_str(), org, lim.as_str(), f.account.as_str(), payee.as_str(), maker_id.as_str()],
         )?;
         db.execute(
             "INSERT INTO trs_payment_request(id,org_id,limit_id,payer_account_id,payee_id,initiator_principal_id,payee_account,currency_code,planned_day,statutory_priority_21,priority_bucket,amount_minor,settled_rows_jcs,paid_minor,state,bec_quarantine_hold) \
              VALUES(?1,?2,?3,?4,?5,?6,'40702810999999999240','RUB','2026-12-28',5,2,36000000,'{}',0,'APPROVED_IN_CALENDAR',0)",
-            store_sqlite::rusqlite::params![pay_supply.as_str(), org, lim.as_str(), f.account.as_str(), payee.as_str(), maker_id.as_str()],
+            aifina_store_sqlite::rusqlite::params![pay_supply.as_str(), org, lim.as_str(), f.account.as_str(), payee.as_str(), maker_id.as_str()],
         )?;
         db.execute(
             "INSERT INTO trs_cash_forecast_snap(id,org_id,as_of_day,horizon_days,currency_code,free_cash_b0_minor,ens_upcoming_reserve_minor,min_balance_p10_minor,min_balance_p50_minor,min_balance_p90_minor,first_gap_p10_day,first_gap_p50_day,first_gap_p90_day,daily_series_jcs,narrative_summary_ru,drilldown_trace_jcs,gap_cover_plan_jcs) \
@@ -927,7 +927,7 @@ async fn budget_plan_fact_and_publish_http_z133_and_action_result_recovery() -> 
     {
         let tx = f.host.begin_immediate_write().await?;
         let db = tx.conn()?;
-        db.execute_batch(&schema_gen::budget_version_tables::upgrade_sql(false)?)?;
+        db.execute_batch(&aifina_schema_gen::budget_version_tables::upgrade_sql(false)?)?;
         db.execute(
             "INSERT INTO ref_direction(org_id,id,created_at,name,name_sort_key,is_active,hierarchy_path) VALUES(?1,?2,1,'Main','main',TRUE,'/')",
             [f.org.as_str(), dir.as_str()],
@@ -1275,7 +1275,7 @@ async fn treasury_budget_publish_history_plan_fact_and_recovery_http() -> Result
     {
         let tx = f.host.begin_immediate_write().await?;
         let db = tx.conn()?;
-        db.execute_batch(&schema_gen::budget_version_tables::upgrade_sql(false)?)?;
+        db.execute_batch(&aifina_schema_gen::budget_version_tables::upgrade_sql(false)?)?;
         let org = f.org.as_str();
         db.execute(
             "INSERT INTO ref_direction(org_id,id,created_at,name,name_sort_key,is_active,hierarchy_path) VALUES(?1,?2,1,'Main','main',TRUE,'/')",
@@ -1653,7 +1653,7 @@ async fn treasury_budget_what_if_z195_read_only_http() -> Result<(), Error> {
     {
         let tx = f.host.begin_immediate_write().await?;
         let db = tx.conn()?;
-        db.execute_batch(&schema_gen::budget_version_tables::upgrade_sql(false)?)?;
+        db.execute_batch(&aifina_schema_gen::budget_version_tables::upgrade_sql(false)?)?;
         let org = f.org.as_str();
         db.execute(
             "INSERT INTO ref_direction(org_id,id,created_at,name,name_sort_key,is_active,hierarchy_path) VALUES(?1,?2,1,'Main','main',TRUE,'/')",

@@ -12,16 +12,16 @@ mod encrypted_connection;
 #[path = "support/journal_host.rs"]
 mod journal_host;
 use bank_lease::{CONN, Check, qr};
-use client_bridge::{BANK_CONNECTOR, api::*};
+use aifina_client_bridge::{BANK_CONNECTOR, api::*};
 use journal_host::*;
-use kernel::{ProblemDetails, TenantId, canonicalize_jcs_bytes, canonicalize_jcs_string};
-use ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
+use aifina_core::{ProblemDetails, TenantId, canonicalize_jcs_bytes, canonicalize_jcs_string};
+use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering::SeqCst},
 };
-use store_sqlite::engines::bank::{proxyma::Proxyma, storage::CONNECTIONS};
+use aifina_store_sqlite::engines::bank::{proxyma::Proxyma, storage::CONNECTIONS};
 const PASSWORD: &str = "StoreTesting#2026!";
 
 struct Bank(String, AtomicUsize, tokio::sync::Notify);
@@ -74,9 +74,9 @@ async fn sealed_open_recovers_queue_and_reopen_ignores_completed_job() -> Check 
     let tenant = format!("{}_{}", TenantId::PREFIX, &org.as_str()[4..]);
     encrypted_connection::with_encrypted_conn(dir.as_ref(), |db| {
         let run = || -> Check {
-            let tx = store_sqlite::rusqlite::Transaction::new_unchecked(
+            let tx = aifina_store_sqlite::rusqlite::Transaction::new_unchecked(
                 db,
-                store_sqlite::rusqlite::TransactionBehavior::Immediate,
+                aifina_store_sqlite::rusqlite::TransactionBehavior::Immediate,
             )?;
             tx.execute(catalog::USD, [])?;
             tx.execute(catalog::ORGANIZATION, [org.as_str(), &tenant])?;

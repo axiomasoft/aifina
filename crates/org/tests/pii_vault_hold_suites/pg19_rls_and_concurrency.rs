@@ -2,15 +2,15 @@ use std::sync::Arc;
 
 use ed25519_dalek::SigningKey;
 use jiff::ToSpan;
-use kernel::{OrgId, PrefixedUlid};
-use org::pii_vault::retention::utc_date_from_epoch_secs;
-use org::pii_vault::{
+use aifina_core::{OrgId, PrefixedUlid};
+use aifina_org::pii_vault::retention::utc_date_from_epoch_secs;
+use aifina_org::pii_vault::{
     BlindIndexFieldKind, CrashBoundary, CreateSubjectInput, DestructionReasonCode, HoldBasis,
     InMemoryExternalRetentionKeyring, PiiVaultService, PiiVaultStore, RetentionBasis,
     RetentionHoldRecord, SubjectCategory, VaultStatus,
 };
-use render::TypstDocumentRenderAdapter;
-use store_pg::{PgPiiVaultStore, TenantPrologueCtx, TenantTx, TenantTxPrologue};
+use aifina_render::TypstDocumentRenderAdapter;
+use aifina_store_pg::{PgPiiVaultStore, TenantPrologueCtx, TenantTx, TenantTxPrologue};
 use zeroize::Zeroizing;
 
 use crate::pii_vault_hold_helpers::{
@@ -279,7 +279,7 @@ async fn pg19_force_rls_cross_tenant_direct_sql_and_concurrent_hold_serializatio
         .map_err(|e| e.to_string())?;
     let opt_key_id = pg_keys
         .iter()
-        .find(|k| k.key_slot == org::pii_vault::KeySlot::OptOperationalDek)
+        .find(|k| k.key_slot == aifina_org::pii_vault::KeySlot::OptOperationalDek)
         .ok_or("missing opt key")?
         .id
         .clone();

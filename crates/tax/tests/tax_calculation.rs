@@ -1,15 +1,15 @@
 //! Independent integer oracle across currency exponents and signed rounding modes.
-use kernel::{CurrencyCode, Money, RationalRate, RoundingMode};
+use aifina_core::{CurrencyCode, Money, RationalRate, RoundingMode};
 use proptest::prelude::*;
-use tax::domain::calculator::calculate;
+use aifina_tax::domain::calculator::calculate;
 
 #[test]
 fn signed_classification_and_minimum_follow_the_taxable_basis()
 -> Result<(), Box<dyn std::error::Error>> {
-    use kernel::{BusinessDate, TaxId};
+    use aifina_core::{BusinessDate, TaxId};
     use serde_json::json;
     use std::collections::BTreeMap;
-    use tax::domain::{
+    use aifina_tax::domain::{
         entry_kind::EntryKind,
         quote::{Basis, Rule, quote, rule_hash},
     };
@@ -88,9 +88,9 @@ proptest! {
 
 #[test]
 fn aggregate_only_taxable_lines_before_rounding() -> Result<(), Box<dyn std::error::Error>> {
-    use kernel::{BusinessDate, TaxId};
+    use aifina_core::{BusinessDate, TaxId};
     use std::collections::BTreeMap;
-    use tax::domain::quote::{Basis, Rule, quote_lines, total};
+    use aifina_tax::domain::quote::{Basis, Rule, quote_lines, total};
     let date = BusinessDate::parse("2026-03-01")?;
     let input = CurrencyCode::parse("XXX")?;
     let output = CurrencyCode::parse("XTS")?;
@@ -106,7 +106,7 @@ fn aggregate_only_taxable_lines_before_rounding() -> Result<(), Box<dyn std::err
         maximum: None,
         repartition: BTreeMap::from([("alpha".into(), 1), ("beta".into(), 1)]),
         gl_role: "charge".into(),
-        entry_kind: tax::domain::entry_kind::EntryKind::TaxOutput,
+        entry_kind: aifina_tax::domain::entry_kind::EntryKind::TaxOutput,
         legal_source_ref: "contract".into(),
     };
     let id = TaxId::generate();
@@ -164,7 +164,7 @@ fn boundary_rounding_errors_and_single_step_whole_unit() -> Result<(), Box<dyn s
     for den in [0, -2] {
         assert!(RationalRate::new(1, den).is_err());
     }
-    for (base, num, den, exp) in [(100, 1, 2, 7), (kernel::MAX_GL_MINOR, 2, 1, 2)] {
+    for (base, num, den, exp) in [(100, 1, 2, 7), (aifina_core::MAX_GL_MINOR, 2, 1, 2)] {
         assert!(calculate(m(base)?, RationalRate::new(num, den)?, HalfUp, exp).is_err());
     }
     for (base, num, den, mode, exp, want) in [
@@ -194,7 +194,7 @@ fn boundary_rounding_errors_and_single_step_whole_unit() -> Result<(), Box<dyn s
 fn version_matrix_and_parent_slot_authority() -> Result<(), Box<dyn std::error::Error>> {
     use semver::{Version, VersionReq};
     use std::collections::BTreeSet;
-    use tax::application::activation::{check_overlay, requires_install};
+    use aifina_tax::application::activation::{check_overlay, requires_install};
     let v = Version::new(1, 0, 0);
     let next = Version::new(2, 0, 0);
     let current = Some((&v, "a"));

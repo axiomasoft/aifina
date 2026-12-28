@@ -1,20 +1,20 @@
 //! Shared journal transitions on the routed transaction after the tenant prologue.
 use crate::{PgStoreError, TenantTx};
-use docs::adapters::hitl::invalid;
-use kernel::{OrgId, ProblemDetails, TenantCtx, TenantId};
+use aifina_docs::adapters::hitl::invalid;
+use aifina_core::{OrgId, ProblemDetails, TenantCtx, TenantId};
 pub(crate) async fn apply(
     tx: &mut TenantTx<'_>,
     ctx: &TenantCtx,
     now: i64,
     store: Option<&crate::PgEntitlementStore>,
 ) -> Result<String, PgStoreError> {
-    store_sqlite::adapters::assistant_metering::apply(
+    aifina_store_sqlite::adapters::assistant_metering::apply(
         &mut super::tax::transaction::Transaction(tx.conn()),
         ctx,
         now,
         |action| async move {
-            use store_sqlite::adapters::assistant_metering::Billing;
-            let store = store.ok_or_else(docs::adapters::hitl::denied)?;
+            use aifina_store_sqlite::adapters::assistant_metering::Billing;
+            let store = store.ok_or_else(aifina_docs::adapters::hitl::denied)?;
             match action {
                 Billing::Local(lic) => lic.verify(
                     &store.config.verifying_keys,

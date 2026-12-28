@@ -1,11 +1,11 @@
 //! Pure RFC 8785 JCS + `BLAKE3` canonicalizer and bijection verifier for `fin_dimension_set`.
 //!
-//! Uses `kernel::canonicalize_jcs_bytes` (`T04`, `T06`, zero raw `serde_json::to_string`)
+//! Uses `aifina_core::canonicalize_jcs_bytes` (`T04`, `T06`, zero raw `serde_json::to_string`)
 //! and 32-byte `blake3::hash` (64 lowercase hex characters).
 
 use std::collections::BTreeMap;
 
-use kernel::{PrefixedUlid, ProblemDetails, canonicalize_jcs_bytes, scan_json_strict};
+use aifina_core::{PrefixedUlid, ProblemDetails, canonicalize_jcs_bytes, scan_json_strict};
 use serde::{Deserialize, Serialize};
 
 use super::dimension_registry::{DimensionRegistry, ExtraDimTypeCode, MAX_EXTRA_DIMENSIONS};

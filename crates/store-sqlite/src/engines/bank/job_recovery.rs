@@ -1,8 +1,8 @@
 //! Keyset scan and attempt CAS inside the host's fenced writer transaction.
 use super::storage::invalid;
-use kernel::{PaymentId, ProblemDetails};
-use tax::ports::TaxStorePort;
-use treasury::sync_worker::{PAGE_SIZE, Progress, Reservation};
+use aifina_core::{PaymentId, ProblemDetails};
+use aifina_tax::ports::TaxStorePort;
+use aifina_treasury::sync_worker::{PAGE_SIZE, Progress, Reservation};
 
 pub(super) async fn scan(
     db: &mut impl TaxStorePort,

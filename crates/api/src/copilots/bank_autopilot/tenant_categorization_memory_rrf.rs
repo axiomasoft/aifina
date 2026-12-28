@@ -1,2 +1,2 @@
 //! Tenant-local bank categorization history.
-pub use treasury::categorization_memory::TenantCategorizationMemoryRrf;
+pub use aifina_treasury::categorization_memory::TenantCategorizationMemoryRrf;

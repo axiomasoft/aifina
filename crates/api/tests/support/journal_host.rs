@@ -1,14 +1,14 @@
 //! Shared PG journal host for restart contracts.
 use super::{DB, database};
-use kernel::TenantCtx;
-use ports::{QueryRequest, SemanticQuery};
+use aifina_core::TenantCtx;
+use aifina_ports::{QueryRequest, SemanticQuery};
 use serde_json::Value;
 use std::sync::Arc;
-use store_pg::{PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, PlacementRouter};
-use testkit::TestPg19;
+use aifina_store_pg::{PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, PlacementRouter};
+use aifina_testkit::TestPg19;
 
 pub(super) fn ctx() -> TenantCtx {
-    testkit::human_ctx("chief_accountant")
+    aifina_testkit::human_ctx("chief_accountant")
 }
 pub(super) async fn open(
     pg: &TestPg19,

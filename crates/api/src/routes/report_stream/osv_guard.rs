@@ -1,8 +1,8 @@
 //! Snapshot-scope, row-key, ordering, currency, and checked-total guard for paged OSV v2 exports.
 use super::FetchedPage;
 use crate::routes::reports::invalid;
-use kernel::ProblemDetails;
-use ports::QueryRequest;
+use aifina_core::ProblemDetails;
+use aifina_ports::QueryRequest;
 use serde_json::Value;
 
 pub(super) const OSV_BALANCE_FIELDS: [&str; 6] = [

@@ -2,11 +2,11 @@
 
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Response, StatusCode};
-use bridges::sibling::revocation::{
+use aifina_bridges::sibling::revocation::{
     HEADER_PROXYMA_PROFILE, HEADER_WEBHOOK_ID, HEADER_WEBHOOK_SIGNATURE, HEADER_WEBHOOK_TIMESTAMP,
     RevocationStatus, SESSION_REVOKED_WEBHOOK_PATH, WebhookHeaders,
 };
-use kernel::{CommandReceiptId, ProblemDetails};
+use aifina_core::{CommandReceiptId, ProblemDetails};
 
 use crate::ApiState;
 use crate::wire::{jcs_json_response, jcs_problem_response};

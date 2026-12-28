@@ -1,17 +1,17 @@
 //! Delegates `PinnedPolicyRepository` and `PeriodRoutingRepository` on [`SqliteSettlementRepository`]
 //! to [`SqlitePeriodRoutingRepo`].
 
-use kernel::{BusinessDate, CurrencyCode, DocumentId, PrefixedUlid, ProblemDetails};
-use ledger::domain::coa::{AccountVersion, BookScope};
-use ledger::domain::periods::statutory_policy::{
+use aifina_core::{BusinessDate, CurrencyCode, DocumentId, PrefixedUlid, ProblemDetails};
+use aifina_ledger::domain::coa::{AccountVersion, BookScope};
+use aifina_ledger::domain::periods::statutory_policy::{
     AmendedTaxDeltaRecord, FiscalYearTaxState, PinnedStatutoryPolicy, PinnedTaxRate,
     TaxPeriodLockSnapshot,
 };
-use ledger::domain::periods::vat_lineage_types::{
+use aifina_ledger::domain::periods::vat_lineage_types::{
     BuyerConsentRecord, LotLineageGraph, LotLineageRecord, VatRegisterRecord,
 };
-use ledger::domain::settlement::PeriodLockState;
-use ledger::ports::periods::{PeriodRoutingRepository, PinnedPolicyRepository};
+use aifina_ledger::domain::settlement::PeriodLockState;
+use aifina_ledger::ports::periods::{PeriodRoutingRepository, PinnedPolicyRepository};
 
 use crate::adapters::periods::routing::SqlitePeriodRoutingRepo;
 use crate::adapters::settlement::SqliteSettlementRepository;

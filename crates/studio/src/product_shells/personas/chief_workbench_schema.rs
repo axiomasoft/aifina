@@ -1,7 +1,7 @@
 //! Detail-split primary document review with a keyboard-first posting workflow.
 use super::{AxfBinding, page};
 use crate::axf_compiler::{AxfCompiler, CompiledShell, ShellCommand, ShellPersona};
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeMap;

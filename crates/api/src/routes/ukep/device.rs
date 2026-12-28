@@ -5,7 +5,7 @@ use crate::{ApiState, PipelineRequestContext};
 use axum::http::HeaderMap;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-use kernel::{
+use aifina_core::{
     ActorId, CurrencyCode, Money, OrgId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes,
     jcs_sha256_hex,
 };

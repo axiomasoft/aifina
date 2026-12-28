@@ -2,19 +2,19 @@
 use super::{deal::invalid, unavailable, uuid_v7};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, JournalEntryId, Money, PrefixedUlid, ProblemDetails,
     RoundingMode, apply_rational_rate, canonicalize_jcs_bytes, canonicalize_jcs_string,
     money::decimal_i64,
 };
-use ledger::domain::{
+use aifina_ledger::domain::{
     fx::{
         ContractFxRule, ContractUeCalculator, ExchangeQuote, FxClauseMode, FxRateResolver,
         MultimodeFxValuation,
     },
     periods::statutory_policy::{PinnedTaxRate, require_sha256_hex},
 };
-use ledger::ports::fx::FxValuationRepository;
+use aifina_ledger::ports::fx::FxValuationRepository;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 

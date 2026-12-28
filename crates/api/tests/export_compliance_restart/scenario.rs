@@ -1,8 +1,8 @@
 //! Shared assertions and schedules run on both production transports.
 use super::{Test, cases::*, signed};
-use kernel::{OrgId, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_core::{OrgId, canonicalize_jcs_string, jcs_sha256_hex};
 use serde_json::{Value, json};
-use testkit::document_scenario::Call;
+use aifina_testkit::document_scenario::Call;
 
 pub(super) fn baseline(pg: bool) -> Test<String> {
     let dir = tempfile::tempdir()?;

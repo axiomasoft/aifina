@@ -5,12 +5,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use kernel::ActorId;
-use partners::conveyor::ConveyorRole;
-use partners::staff_epoch_revoker::{
+use aifina_core::ActorId;
+use aifina_partners::conveyor::ConveyorRole;
+use aifina_partners::staff_epoch_revoker::{
     MAX_CACHE_STALENESS_MS, PartnerEpochRepository as _, PartnerStaffEpochCache,
 };
-use store_pg::PgPartnerEpochRepository;
+use aifina_store_pg::PgPartnerEpochRepository;
 use tokio::sync::{Notify, watch};
 
 use super::{WsIntentHub, WsTicketRecord};

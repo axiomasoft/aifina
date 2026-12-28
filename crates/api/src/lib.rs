@@ -95,6 +95,6 @@ pub use ws::{
 };
 
 /// Crate identifier.
-pub const CRATE_NAME: &str = "api";
+pub const CRATE_NAME: &str = "aifina-api";
 
 mod adapters;

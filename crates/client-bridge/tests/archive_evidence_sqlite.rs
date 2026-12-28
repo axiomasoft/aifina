@@ -5,15 +5,15 @@ mod delivery;
 #[macro_use]
 #[path = "support/journal_host.rs"]
 mod journal_host;
-use client_bridge::api::*;
+use aifina_client_bridge::api::*;
 use journal_host::*;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,
 };
 use serde_json::{Value, json};
 use std::{path::Path, sync::RwLock};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{apply_data_plane_migrations, ru_tks::SqliteDeliveryStore, tax},
     local_authority_anchor::{LocalAuthorityAnchor, LocalDbAuthorityState},
     local_vault_cas_adapter::LocalVaultCasAdapter,
@@ -21,7 +21,7 @@ use store_sqlite::{
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
     three_slot_keystore::ThreeSlotKeystoreFile,
 };
-use testkit::{
+use aifina_testkit::{
     archive_evidence_scenario::*,
     archive_retention_scenario::{CONTROL, Res, VIEW, seal},
     document_scenario::Call,
@@ -73,7 +73,7 @@ fn local(
     c: &TenantCtx,
     call: Call,
     at: i64,
-) -> Result<String, kernel::ProblemDetails> {
+) -> Result<String, aifina_core::ProblemDetails> {
     let mut writer = c.to_owned();
     writer.correlation_id = CommandReceiptId::generate();
     tax::command(db, &writer, call.key, &call.body, &call.idempotency, at)

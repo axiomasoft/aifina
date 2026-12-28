@@ -1,7 +1,7 @@
 //! Control Plane `(generation, counter)` auth epochs, `org_placement` CAS, `auth_jti_seen`,
 //! 21-table GRANT/ownership matrix, and lossless `xid8` `CursorReconciler`.
 use crate::tenant_tx::map_sqlx_error;
-use kernel::ProblemDetails as P;
+use aifina_core::ProblemDetails as P;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 /// PostgreSQL `NOTIFY` channel carrying committed `(generation, counter)` auth epoch bumps.

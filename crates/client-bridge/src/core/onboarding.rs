@@ -1,12 +1,12 @@
 //! Offline setup and the closed, fixed-example demo. Uses the caller's receipt transaction.
 use super::write_problem as db;
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, PrefixedUlid, ProblemDetails, ProblemViolation, TenantCtx,
     canonicalize_jcs_string, jcs_sha256_hex,
 };
 use serde_json::{Value, json};
-use store_sqlite::adapters::onboarding as store;
-use store_sqlite::rusqlite::OptionalExtension;
+use aifina_store_sqlite::adapters::onboarding as store;
+use aifina_store_sqlite::rusqlite::OptionalExtension;
 
 pub(super) const START: &str = "onboarding.start";
 pub(super) const INVOICE: &str = "onboarding.demo_invoice";
@@ -38,7 +38,7 @@ fn demo_archived() -> ProblemDetails {
 fn has_flag(
     conn: &store::Connection,
     sql: &str,
-    params: impl store_sqlite::rusqlite::Params,
+    params: impl aifina_store_sqlite::rusqlite::Params,
 ) -> Result<bool, ProblemDetails> {
     conn.query_row(sql, params, |r| r.get(0)).map_err(db)
 }
@@ -742,7 +742,7 @@ pub(super) fn invoice(
         CurrencyCode::parse(cfg["currency"].as_str().unwrap_or_default()).map_err(db)?,
     )
     .map_err(db)?;
-    let posting = migration::opening::group(
+    let posting = aifina_migration::opening::group(
         BusinessDate::parse("2026-03-06").map_err(db)?,
         &version("receivable")?,
         &version("income")?,
@@ -750,7 +750,7 @@ pub(super) fn invoice(
         amount,
     )?;
     let payload = serde_json::to_value(posting).map_err(db)?;
-    let receipt = store_sqlite::adapters::journal::dispatch(
+    let receipt = aifina_store_sqlite::adapters::journal::dispatch(
         conn,
         ctx,
         "ledger.post_manual_memo",
@@ -758,7 +758,7 @@ pub(super) fn invoice(
         key,
         now,
     )?;
-    Ok(migration::opening::posted_entry(receipt)?.to_string())
+    Ok(aifina_migration::opening::posted_entry(receipt)?.to_string())
 }
 pub(super) fn reset(
     conn: &store::Connection,
@@ -805,7 +805,7 @@ pub(super) fn reset(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use authz::{PersonaId, ability_catalog::ABILITY_CATALOG};
+    use aifina_authz::{PersonaId, ability_catalog::ABILITY_CATALOG};
     use serde_json::json;
 
     const LEGACY_WORKSPACE: [&str; 5] = [
@@ -1230,9 +1230,9 @@ mod tests {
     async fn demo_lifecycle_isolates_creation_read_external_reject_and_reset()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::core::journal_host::{envelope, initialize};
-        use kernel::{ActorId, CommandReceiptId};
-        use ports::CommandEnvelope;
-        use testkit::document_scenario::Call;
+        use aifina_core::{ActorId, CommandReceiptId};
+        use aifina_ports::CommandEnvelope;
+        use aifina_testkit::document_scenario::Call;
 
         // 1. Working installation setup with one real working entry.
         let (_w_root, _w_db, _w_seal, work_org, work_init) = initialize().await?;
@@ -1280,14 +1280,14 @@ mod tests {
                 )?,
             )
         };
-        let work_posting = migration::opening::group(
+        let work_posting = aifina_migration::opening::group(
             BusinessDate::parse("2026-03-06")?,
             &work_rec,
             &work_inc,
             work_amount,
             work_amount,
         )?;
-        store_sqlite::adapters::journal::dispatch(
+        aifina_store_sqlite::adapters::journal::dispatch(
             work_tx.conn()?,
             &work_ctx,
             "ledger.post_manual_memo",
@@ -1618,8 +1618,8 @@ mod tests {
     async fn demo_scope_collision_withdraws_demo_on_real_data_crossing()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::core::journal_host::{envelope, initialize};
-        use kernel::{CommandReceiptId, OrgId};
-        use testkit::document_scenario::Call;
+        use aifina_core::{CommandReceiptId, OrgId};
+        use aifina_testkit::document_scenario::Call;
 
         let (_root, _db, _seal, demo_org, init) = initialize().await?;
         crate::api::dispatch_command(
@@ -1773,8 +1773,8 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::api::{KeystoreUnlockCredential, KeystoreUnlockKind};
         use crate::core::journal_host::initialize;
-        use kernel::CommandReceiptId;
-        use ports::CommandEnvelope;
+        use aifina_core::CommandReceiptId;
+        use aifina_ports::CommandEnvelope;
 
         let (_root, db_dir, seal_dir, org, init) = initialize().await?;
         let cfg = profile()?;
@@ -1790,7 +1790,7 @@ mod tests {
             core: &crate::api::AifinaLocalCore,
             key: &str,
             payload: Value,
-        ) -> Result<ports::CommandReceipt, crate::api::ProblemDetailsDto> {
+        ) -> Result<aifina_ports::CommandReceipt, crate::api::ProblemDetailsDto> {
             let ctx = core
                 .engine
                 .local_tenant_context(CommandReceiptId::generate())?;
@@ -2093,7 +2093,7 @@ mod tests {
     async fn company_onboarding_keeps_legacy_caller_and_rollback_read_compatibility()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::core::journal_host::{envelope, initialize};
-        use testkit::document_scenario::Call;
+        use aifina_testkit::document_scenario::Call;
 
         let (_root, _db, _seal, org, init) = initialize().await?;
         let active_ver = profile()?["regimeVersion"]

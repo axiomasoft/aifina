@@ -3,25 +3,25 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, PrefixedUlid, QtyMicro, RationalRate, RoundingMode,
 };
-use ledger::domain::coa::{BookScope, FxRevalMode, LegInput, LegSide};
-use ledger::domain::dimensions::HotDimensionSlots;
-use ledger::domain::fx::{ExchangeQuote, FxPolicySnapshot, MultimodeFxValuation, TaxSystemKind};
-use ledger::domain::journal::storno::{StornoMode, reverse_full_entry};
-use ledger::domain::journal::{JournalEntry, JournalLine, JournalPair};
-use ledger::domain::month_close::PlannedCloseEntry;
-use ledger::domain::month_close::deferred_tax::{Pbu18BalanceService, Pbu18ReconciliationInput};
-use ledger::domain::month_close::inputs::{
+use aifina_ledger::domain::coa::{BookScope, FxRevalMode, LegInput, LegSide};
+use aifina_ledger::domain::dimensions::HotDimensionSlots;
+use aifina_ledger::domain::fx::{ExchangeQuote, FxPolicySnapshot, MultimodeFxValuation, TaxSystemKind};
+use aifina_ledger::domain::journal::storno::{StornoMode, reverse_full_entry};
+use aifina_ledger::domain::journal::{JournalEntry, JournalLine, JournalPair};
+use aifina_ledger::domain::month_close::PlannedCloseEntry;
+use aifina_ledger::domain::month_close::deferred_tax::{Pbu18BalanceService, Pbu18ReconciliationInput};
+use aifina_ledger::domain::month_close::inputs::{
     BalanceNature, CostAllocationTarget, CostClosingInput, CostPoolDiffBucket,
     DeferredTaxObjectInput, Pbu18Origin,
 };
-use ledger::domain::month_close::stages_ops::{
+use aifina_ledger::domain::month_close::stages_ops::{
     plan_stage_5_6_cost_closing, plan_stage_7_financial_result,
 };
-use ledger::domain::month_close::stages_tax::plan_stage_8_current_tax;
-use ledger::domain::periods::statutory_policy::PinnedMonthClosePolicy;
+use aifina_ledger::domain::month_close::stages_tax::plan_stage_8_current_tax;
+use aifina_ledger::domain::periods::statutory_policy::PinnedMonthClosePolicy;
 
 pub(super) fn test_policy() -> PinnedMonthClosePolicy {
     PinnedMonthClosePolicy {

@@ -1,8 +1,8 @@
 use crate::licensing::PgEntitlementStore;
 use crate::pool_factory::PgStoreError;
 use crate::tenant_tx::TenantTx;
-use kernel::TenantCtx;
-use ports::ports::payroll::PayrollCommandHandler;
+use aifina_core::TenantCtx;
+use aifina_ports::ports::payroll::PayrollCommandHandler;
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -12,11 +12,11 @@ use crate::adapters::{coa, journal, metadata, month_close, periods, settlement};
 /// Data shared across fenced retries of the same admitted command.
 pub(super) struct TxCommand {
     pub studio_head:
-        Arc<std::sync::Mutex<Option<studio::application::overlay_sandbox::ActiveRevision>>>,
-    pub diligence: Option<store_sqlite::engines::art54_1_ru_registries::dossier::Completed>,
-    pub migration: Option<migration::ingest::staging::Prepared>,
-    pub migration_keyring: Option<Arc<dyn ports::ExternalRetentionKeyringPort>>,
-    pub bfo: Option<Arc<store_sqlite::engines::bfo::Prepared>>,
+        Arc<std::sync::Mutex<Option<aifina_studio::application::overlay_sandbox::ActiveRevision>>>,
+    pub diligence: Option<aifina_store_sqlite::engines::art54_1_ru_registries::dossier::Completed>,
+    pub migration: Option<aifina_migration::ingest::staging::Prepared>,
+    pub migration_keyring: Option<Arc<dyn aifina_ports::ExternalRetentionKeyringPort>>,
+    pub bfo: Option<Arc<aifina_store_sqlite::engines::bfo::Prepared>>,
     pub ctx: TenantCtx,
     pub key: String,
     pub payload: Value,
@@ -56,13 +56,13 @@ impl TxCommand {
             }
             None => None,
         };
-        use store_sqlite::adapters::finbridge::service;
+        use aifina_store_sqlite::adapters::finbridge::service;
         if service::mutation(key) {
             return crate::adapters::finbridge::write(tx, ctx, key, payload, *now_ms)
                 .await
                 .map(MutationReceipt::Domain);
         }
-        if docs::adapters::legal_evidence::command_ability(key).is_some() {
+        if aifina_docs::adapters::legal_evidence::command_ability(key).is_some() {
             return crate::adapters::legal_evidence::write(
                 tx,
                 ctx,
@@ -74,12 +74,12 @@ impl TxCommand {
             .await
             .map(MutationReceipt::Domain);
         }
-        if store_sqlite::adapters::scenario::command(key) {
+        if aifina_store_sqlite::adapters::scenario::command(key) {
             return crate::adapters::scenario::write(tx, ctx, key, payload, idempotency, *now_ms)
                 .await
                 .map(MutationReceipt::Domain);
         }
-        if key == store_sqlite::adapters::assistant_metering::WRITE {
+        if key == aifina_store_sqlite::adapters::assistant_metering::WRITE {
             return crate::adapters::assistant_metering::apply(
                 tx,
                 ctx,
@@ -89,7 +89,7 @@ impl TxCommand {
             .await
             .map(MutationReceipt::Domain);
         }
-        if key == store_sqlite::adapters::agent_events::RECORD {
+        if key == aifina_store_sqlite::adapters::agent_events::RECORD {
             return crate::adapters::agent_events::append(tx, ctx, *now_ms)
                 .await
                 .map(MutationReceipt::Domain);
@@ -106,8 +106,8 @@ impl TxCommand {
             .map(MutationReceipt::Domain)
             .map_err(PgStoreError::Metadata);
         }
-        if migration::opening::command(key) {
-            let raw = kernel::canonicalize_jcs_string(payload)
+        if aifina_migration::opening::command(key) {
+            let raw = aifina_core::canonicalize_jcs_string(payload)
                 .map_err(|e| PgStoreError::Backend(e.to_string()))?;
             return crate::adapters::onec_import::write(
                 tx,
@@ -125,7 +125,7 @@ impl TxCommand {
         // Each domain dispatcher is boxed: inlined, their futures made every command future
         // above this point (HTTP middleware included) big enough to overflow a 2 MiB stack in
         // debug builds.
-        use studio::application::overlay_sandbox::{PREVIEW, PUBLISH, ROLLBACK};
+        use aifina_studio::application::overlay_sandbox::{PREVIEW, PUBLISH, ROLLBACK};
         if matches!(key.as_str(), PREVIEW | PUBLISH | ROLLBACK) {
             let head = metadata::studio_revision::change(
                 conn,
@@ -136,7 +136,7 @@ impl TxCommand {
             )
             .await
             .map_err(PgStoreError::Metadata)?;
-            let receipt = kernel::canonicalize_jcs_string(&head)
+            let receipt = aifina_core::canonicalize_jcs_string(&head)
                 .map_err(|e| PgStoreError::Backend(e.to_string()))?;
             *self.studio_head.lock().unwrap_or_else(|e| e.into_inner()) = Some(head);
             return Ok(MutationReceipt::Domain(receipt));
@@ -196,7 +196,7 @@ impl TxCommand {
         {
             return Ok(MutationReceipt::Domain(result));
         }
-        if let Some(result) = Box::pin(store_sqlite::engines::bfo::with_artifacts(
+        if let Some(result) = Box::pin(aifina_store_sqlite::engines::bfo::with_artifacts(
             self.bfo.clone(),
             month_close::dispatch_or_payroll(
                 self.payroll.as_deref(),

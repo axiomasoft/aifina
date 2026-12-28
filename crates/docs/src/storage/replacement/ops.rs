@@ -17,16 +17,16 @@ use crate::{
     },
     transaction::PrimaryTransaction,
 };
-use kernel::{
+use aifina_core::{
     DocumentId, JournalEntryId, Money, ProblemDetails, QtyMicro, TenantCtx, canonicalize_jcs_string,
 };
-use ledger::domain::{
+use aifina_ledger::domain::{
     balance::{ScopeKind, aggregate, exact_micro},
     documents::Draft,
 };
-use ports::DualDbSqlTx;
+use aifina_ports::DualDbSqlTx;
 use serde_json::json;
-use tax::{
+use aifina_tax::{
     adapters::dispatch::verify_org,
     ports::{Param, TaxStorePort},
 };
@@ -364,9 +364,9 @@ pub(crate) async fn complete<T: PrimaryTransaction>(
 
 fn build_replacement_lines(
     doc: &crate::model::PrimaryDocument,
-    resources: &std::collections::BTreeMap<kernel::PrefixedUlid, ledger::domain::balance::Resource>,
+    resources: &std::collections::BTreeMap<aifina_core::PrefixedUlid, aifina_ledger::domain::balance::Resource>,
     persisted: &[crate::storage::compensation::StoredMovement],
-    currency: kernel::CurrencyCode,
+    currency: aifina_core::CurrencyCode,
 ) -> Result<(Vec<ReplacementLineResult>, i64, i64), ProblemDetails> {
     let mut used = vec![false; persisted.len()];
     let mut out = Vec::with_capacity(doc.lines.len());
@@ -435,7 +435,7 @@ fn build_replacement_lines(
 
 async fn load_replacement_journal_ids(
     db: &mut impl TaxStorePort,
-    org_id: &kernel::OrgId,
+    org_id: &aifina_core::OrgId,
     repl_doc_id: &DocumentId,
 ) -> Result<(Option<JournalEntryId>, Vec<JournalEntryId>), ProblemDetails> {
     let rows = db

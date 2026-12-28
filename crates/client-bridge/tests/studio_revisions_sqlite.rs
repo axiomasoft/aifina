@@ -6,18 +6,18 @@
 )]
 #[path = "support/journal_host.rs"]
 mod journal_host;
-use client_bridge::api::*;
+use aifina_client_bridge::api::*;
 use flutter_rust_bridge::RustOpaqueNom;
 use journal_host::*;
-use kernel::{OrgId, TenantId, canonicalize_jcs_string};
-use ports::{QueryRequest, SemanticQuery};
+use aifina_core::{OrgId, TenantId, canonicalize_jcs_string};
+use aifina_ports::{QueryRequest, SemanticQuery};
 use serde_json::{Value, json};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::apply_data_plane_migrations,
     rusqlite::{self, Connection},
     standalone_db_opener::SqliteLifecycleHost,
 };
-use testkit::{document_scenario::Call, studio_revisions_scenario::*};
+use aifina_testkit::{document_scenario::Call, studio_revisions_scenario::*};
 
 type Handle = RustOpaqueNom<AifinaLocalCore>;
 struct Native {

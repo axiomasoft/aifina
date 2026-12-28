@@ -4,11 +4,11 @@
 
 use std::sync::Arc;
 
-use api::{ApiConfig, ApiState};
+use aifina_api::{ApiConfig, ApiState};
 use hyper::{Method, StatusCode};
-use kernel::{ActorId, ActorKind, CommandReceiptId, SessionId, TenantCtx};
-use licensing::{HwTraitKind, build_hw_binding_from_traits, probe_local_hw_traits};
-use ports::CommandEnvelope;
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, SessionId, TenantCtx};
+use aifina_licensing::{HwTraitKind, build_hw_binding_from_traits, probe_local_hw_traits};
+use aifina_ports::CommandEnvelope;
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -53,7 +53,7 @@ async fn seed_balanced_journal_entry(
     .execute(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;
-    let mut entry = testkit::journal_fixture::JournalFixture::new(
+    let mut entry = aifina_testkit::journal_fixture::JournalFixture::new(
         org_id,
         "usr_01J00000000000000000000712",
         entry_id,
@@ -194,10 +194,10 @@ async fn license_checks_use_the_stored_journal_period_and_hardware_quorum() -> R
         operational_unit_id: None,
         scope_attrs: Default::default(),
     };
-    let grant: ports::licensing::seat_lease::SeatLeaseGrant =
+    let grant: aifina_ports::licensing::seat_lease::SeatLeaseGrant =
         serde_json::from_str(&seat).map_err(|e| e.to_string())?;
     let dispatch = |cmd| {
-        store_pg::licensing::seat_lease_repo::with_seat_grant(
+        aifina_store_pg::licensing::seat_lease_repo::with_seat_grant(
             Some(grant.clone()),
             state.command_bus.dispatch(&owner_ctx, cmd),
         )

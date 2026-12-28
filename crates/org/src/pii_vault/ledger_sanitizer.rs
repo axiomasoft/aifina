@@ -1,6 +1,6 @@
 //! `PiiLedgerSanitizerMiddleware` (`INV-PII-ZERO-LEDGER`, `L16`, `ADR-013`).
 //!
-//! Wraps the shared [`ports::CommandBus`] to enforce BEFORE any database or audit write:
+//! Wraps the shared [`aifina_ports::CommandBus`] to enforce BEFORE any database or audit write:
 //! 1. `party_party` with `kind = "person"` MUST persist `name = "Физлицо #<party_id>"` (raw FIO
 //!    is stripped from `party_party.name` and isolated in `pii_vault_cipher`).
 //! 2. Free-text fields (`description`, `memo`, `reason`, `comment`, `note`, `narration`, `purpose`)
@@ -12,8 +12,8 @@
 
 use std::sync::Arc;
 
-use kernel::{ProblemDetails, ProblemViolation, TenantCtx};
-use ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
+use aifina_core::{ProblemDetails, ProblemViolation, TenantCtx};
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
 use serde_json::Value;
 
 use crate::pii_vault::blind_index::{

@@ -2,7 +2,7 @@
 use crate::{FLAG_ACTIVE, FourBarrierKillSwitchCoordinator, KillReason, PluginSlotState};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use ed25519_dalek::{Signature, VerifyingKey};
-use kernel::{
+use aifina_core::{
     ExtensionId, PartyId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes, scan_json_strict,
 };
 use serde::Deserialize;
@@ -15,7 +15,7 @@ use std::{
         atomic::{AtomicU8, AtomicU32},
     },
 };
-use studio::{CANONICAL_POSTING_HOOK_WORLD, ui_plugin_l1::*};
+use aifina_studio::{CANONICAL_POSTING_HOOK_WORLD, ui_plugin_l1::*};
 
 pub(crate) type Result<T> = std::result::Result<T, ProblemDetails>;
 pub(crate) fn invalid(_: impl std::fmt::Display) -> ProblemDetails {
@@ -90,7 +90,7 @@ impl Package {
     ) -> Result<Self> {
         let (notice, p) = Notice::signed(ctx, key, grant, "install")?;
         if let Some(id) = &notice.delivery_id {
-            kernel::PrefixedUlid::parse_with_prefix("dlv", id).map_err(invalid)?;
+            aifina_core::PrefixedUlid::parse_with_prefix("dlv", id).map_err(invalid)?;
         }
         if hex::encode(Sha256::digest(bytes)) != notice.afpkg_sha256 {
             return Err(denied());

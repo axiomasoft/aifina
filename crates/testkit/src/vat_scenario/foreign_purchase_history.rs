@@ -1,6 +1,6 @@
 //! Persist the pre-upgrade purchase valuation and complete its deduction on the restarted host.
 
-use kernel::{JournalEntryId, OrgId, TaxId};
+use aifina_core::{JournalEntryId, OrgId, TaxId};
 use serde_json::{Value, json};
 
 use super::{

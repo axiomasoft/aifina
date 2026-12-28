@@ -10,10 +10,10 @@ use aifina_config_trade::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::Signer;
-use kernel::*;
+use aifina_core::*;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use testkit::{license::test_signing_key, month_close_fixtures::rub_json};
+use aifina_testkit::{license::test_signing_key, month_close_fixtures::rub_json};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 const DATE: &str = "2026-04-15";
@@ -238,7 +238,7 @@ fn seller_withdrawal() -> Result {
     let proof = serde_json::from_value(
         json!({"actorUserId":f.ctx.actor_id,"sessionId":f.ctx.session_id,"proofToken":"verified","issuedAtEpochSeconds":issued,"maxAgeSeconds":300}),
     )?;
-    let mut evidence: authz::TrustedMfaEvidence = serde_json::from_value(
+    let mut evidence: aifina_authz::TrustedMfaEvidence = serde_json::from_value(
         json!({"actorUserId":f.ctx.actor_id,"sessionId":f.ctx.session_id,"verified":true,"factorKind":"webauthn_passkey","issuedAtEpochSeconds":issued,"boundOperation":"inventory.withdrawal.submit"}),
     )?;
     assert_eq!(

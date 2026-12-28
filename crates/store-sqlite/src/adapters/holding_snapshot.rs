@@ -4,11 +4,11 @@
 //! `grp_vgo_elimination`, and `grp_intercompany_pair` inside a single SQLite read transaction and
 //! delegates aggregation, subtotal exclusion, pair deduplication, `ROLLUP`/`CUBE` cross-checking,
 //! HMAC continuation cursors, and anti-leakage suppression to
-//! [`analytics::consolidation_snapshot::evaluate_snapshot_page`].
+//! [`aifina_analytics::consolidation_snapshot::evaluate_snapshot_page`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use analytics::{
+use aifina_analytics::{
     consolidation::PerimeterMember,
     consolidation_snapshot::{
         ConsolidationEntry, DetailLevel, EliminationPairRef, EliminationPairStatus, ExcludedEntity,
@@ -17,12 +17,12 @@ use analytics::{
     planner::query_cost_guard::QueryCostGuard,
     reports::ReportLine,
 };
-use kernel::{
+use aifina_core::{
     AccountId, ActorId, BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid, ProblemDetails,
     TaxId,
 };
-use ledger::domain::coa::{AccountKind, BookScope, LegSide};
-use ports::cqrs::QueryRequest;
+use aifina_ledger::domain::coa::{AccountKind, BookScope, LegSide};
+use aifina_ports::cqrs::QueryRequest;
 use rusqlite::{Connection, params};
 
 use super::holding::ERR_HOLDING_STORE;

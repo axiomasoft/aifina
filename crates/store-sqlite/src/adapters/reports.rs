@@ -1,8 +1,8 @@
 //! SQLite snapshot and visibility checks for the shared analytics adapter.
-pub use analytics::adapters::reports::*;
+pub use aifina_analytics::adapters::reports::*;
 use futures_util::FutureExt;
-use kernel::{ProblemDetails, TenantCtx};
-use ports::QueryPage;
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::QueryPage;
 use rusqlite::{Connection, params};
 
 fn backend(_: impl ToString) -> ProblemDetails {
@@ -33,7 +33,7 @@ pub(crate) fn query(
     )?;
     let requested = p.projection_accounts();
     if !requested.is_empty() {
-        let encoded = kernel::canonicalize_jcs_string(&requested).map_err(|e| {
+        let encoded = aifina_core::canonicalize_jcs_string(&requested).map_err(|e| {
             ProblemDetails::from_code("aifina.analytics.invalid_report", e.to_string())
         })?;
         let sql = format!(

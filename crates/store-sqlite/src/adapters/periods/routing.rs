@@ -1,12 +1,12 @@
 //! SQLite 3.54+ STRICT implementation of `PinnedPolicyRepository`, `PeriodRoutingRepository` and `JournalRepository`.
 use super::{amendments, db_err};
 use crate::adapters::{coa::SqliteCoaRepository, journal::Repository as SqliteJournalRepo};
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, JournalEntryId, Money, PrefixedUlid, ProblemDetails,
     TenantCtx, canonicalize_jcs_string, domain::temporal::TemporalSlice,
 };
-use ledger::adapters::periods::storage::{decode_policy, decode_tax_rate};
-use ledger::{
+use aifina_ledger::adapters::periods::storage::{decode_policy, decode_tax_rate};
+use aifina_ledger::{
     domain::{
         coa::{AccountVersion, BookScope},
         journal::sealed::SealedGroup,
@@ -84,7 +84,7 @@ impl JournalRepository for SqlitePeriodRoutingRepo<'_> {
     async fn account_versions(
         &mut self,
         ids: &std::collections::BTreeSet<PrefixedUlid>,
-    ) -> Result<ledger::ports::journal::AccountVersions, ProblemDetails> {
+    ) -> Result<aifina_ledger::ports::journal::AccountVersions, ProblemDetails> {
         self.journal_repo().account_versions(ids).await
     }
 

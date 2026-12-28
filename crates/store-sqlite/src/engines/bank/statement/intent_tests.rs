@@ -1,14 +1,14 @@
 use super::{REVIEW_ONLY_MODE, lookup_by_intent};
 use crate::adapters::tax::{self, transaction::Transaction as SqlTx};
 use crate::engines::bank::storage::{enqueue, query, transition};
-use kernel::{
+use aifina_core::{
     ActorId, BusinessDate, CommandReceiptId, CurrencyCode, DateRange, Money, OrgId, PaymentId,
     PrefixedUlid, SessionId, TenantCtx,
 };
-use ports::{BankStatementEntryStatus, RawBankStatementBatch, RawBankStatementEntry};
+use aifina_ports::{BankStatementEntryStatus, RawBankStatementBatch, RawBankStatementEntry};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde_json::{Value, json};
-use treasury::{
+use aifina_treasury::{
     statement_import::{ImportContractPolicy, LOOKUP_BY_INTENT_QUERY, REQUEST_SYNC_COMMAND},
     sync_worker::{Progress, Reply, Transition},
 };
@@ -43,8 +43,8 @@ fn setup() -> Result<(Connection, TenantCtx, TenantCtx, PaymentId), Err> {
         }))?)
     };
     let tx = conn.transaction()?;
-    for spec in schema_gen::baseline_table_specs() {
-        tx.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+    for spec in aifina_schema_gen::baseline_table_specs() {
+        tx.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
             &spec,
         )?)?;
     }
@@ -279,8 +279,8 @@ async fn z111_and_z119_post_done_replay_isolation_restart_and_race() -> TestResu
         let mut conn = Connection::open(&db_path)?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
         let tx = conn.transaction()?;
-        for spec in schema_gen::baseline_table_specs() {
-            tx.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+        for spec in aifina_schema_gen::baseline_table_specs() {
+            tx.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
                 &spec,
             )?)?;
         }

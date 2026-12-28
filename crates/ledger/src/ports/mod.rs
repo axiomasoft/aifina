@@ -8,7 +8,7 @@ use crate::domain::{
     balance::Resource,
     documents::{Draft, Line},
 };
-use kernel::{BusinessDate, CurrencyCode, DocumentId, Money, PrefixedUlid, ProblemDetails};
+use aifina_core::{BusinessDate, CurrencyCode, DocumentId, Money, PrefixedUlid, ProblemDetails};
 
 /// Storage operations within one authorized write transaction.
 #[allow(async_fn_in_trait)]

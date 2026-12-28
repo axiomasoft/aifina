@@ -2,13 +2,13 @@
 //! signed-content HumanActorProof enforcement, duplicate-job prevention, recovery by key,
 //! separate operator acceptance/rejection preservation, and rollback gate.
 use super::*;
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use std::sync::{
     Mutex,
     atomic::{AtomicUsize, Ordering},
 };
 use std::time::Instant;
-use store_sqlite::{
+use aifina_store_sqlite::{
     edo_repo::SqliteEdoStore,
     engines::edo_commands::{Change, EdoWorkStore, Envelope},
     engines::edo_sync_worker::EdoRuntime,
@@ -95,7 +95,7 @@ async fn edo_reply_queue_offline_proof_recovery_and_rollback() -> Result<(), Err
         });
         f.state.authz.register_verified_mfa(
             tok,
-            authz::TrustedMfaEvidence {
+            aifina_authz::TrustedMfaEvidence {
                 actor_user_id: sess.actor_id.clone(),
                 session_id: sess.session_id.clone(),
                 factor_kind: "webauthn_passkey".into(),
@@ -139,7 +139,7 @@ async fn edo_reply_queue_offline_proof_recovery_and_rollback() -> Result<(), Err
     // B61 CAdES-X Long Type 1 signature and signed original ref instead of synthetic placeholders.
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use ed25519_dalek::{Signer, SigningKey};
-    use testkit::signature_claims_scenario::{ENV, Services, VAULT, provision};
+    use aifina_testkit::signature_claims_scenario::{ENV, Services, VAULT, provision};
 
     const SIGN_ORIGIN: &str = "https://sign.test";
     let cert_thumb = "ab".repeat(32);
@@ -173,7 +173,7 @@ async fn edo_reply_queue_offline_proof_recovery_and_rollback() -> Result<(), Err
         "cprrUrl": "https://registry.test/check",
         "cprrPin": "12".repeat(32)
     });
-    let ukep_runtime = store_sqlite::engines::ukep::Runtime::new(
+    let ukep_runtime = aifina_store_sqlite::engines::ukep::Runtime::new(
         serde_json::from_value(ukep_cfg)?,
         issuer_key,
         ukep_services.clone(),
@@ -182,7 +182,7 @@ async fn edo_reply_queue_offline_proof_recovery_and_rollback() -> Result<(), Err
     .with_provider(ukep_services);
 
     let env_id = ENV;
-    let doc_id = kernel::DocumentId::generate();
+    let doc_id = aifina_core::DocumentId::generate();
     let cas = Arc::new(LocalVaultCasAdapter::new(
         f._dir.path().join("cas"),
         Zeroizing::new([3; 32]),
@@ -194,7 +194,7 @@ async fn edo_reply_queue_offline_proof_recovery_and_rollback() -> Result<(), Err
         actor_kind: ActorKind::Human,
         active_role_id: session.active_role_id.clone(),
         session_id: session.session_id.clone(),
-        correlation_id: kernel::CommandReceiptId::generate(),
+        correlation_id: aifina_core::CommandReceiptId::generate(),
         policy_epoch: session.policy_epoch,
         staff_epoch: 0,
         visible_direction_ids: "*".into(),
@@ -340,7 +340,7 @@ async fn edo_reply_queue_offline_proof_recovery_and_rollback() -> Result<(), Err
     let sig_id = sig_row["id"].as_str().ok_or("sig id")?;
     let orig_refs: Vec<String> =
         serde_json::from_str(sig_row["signed_original_refs_jcs"].as_str().ok_or("refs")?)?;
-    let legacy_xml = ports::CustodyBlobRef(
+    let legacy_xml = aifina_ports::CustodyBlobRef(
         orig_refs
             .into_iter()
             .next()
@@ -442,7 +442,7 @@ async fn edo_reply_queue_offline_proof_recovery_and_rollback() -> Result<(), Err
 
     // Wire operator runtime + custody for remaining checks.
     let operator = Arc::new(RecordingOperator::default());
-    let mut validator = xml_xsd::Libxml2XsdValidator::new();
+    let mut validator = aifina_xml_xsd::Libxml2XsdValidator::new();
     validator.register_schema(
         "ON_UNIVSOOB_1_997_00_05_01_01",
         r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="УниверсальноеСообщение" type="xs:anyType"/></xs:schema>"#
@@ -630,14 +630,14 @@ async fn edo_reply_queue_offline_proof_recovery_and_rollback() -> Result<(), Err
 
     // 7. Record repeated operator acceptance + separate final rejection on the same document.
     let mut ctx = f.local.1.get().ok_or("ctx")?.clone();
-    ctx.correlation_id = kernel::CommandReceiptId::generate();
+    ctx.correlation_id = aifina_core::CommandReceiptId::generate();
     let sync_key = "z153-events-sync-001";
     let _ = f
         .state
         .command_bus
         .dispatch(
             &ctx,
-            ports::CommandEnvelope {
+            aifina_ports::CommandEnvelope {
                 command_key: "edo.sync.trigger".into(),
                 idempotency_key: sync_key.into(),
                 payload: json!({"operatorCode": "DIADOC", "boxId": "box-1"}),

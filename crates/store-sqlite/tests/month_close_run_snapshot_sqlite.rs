@@ -8,27 +8,27 @@
 use std::path::Path;
 use std::time::Instant;
 
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, JournalEntryId, OrgId,
     PrefixedUlid, SessionId, TenantCtx, TenantId, WireMoney, domain::temporal::TemporalSlice,
     jcs_sha256_hex,
 };
-use ledger::adapters::month_close::MonthCloseQuery;
-use ledger::adapters::periods::SOFT_POST;
-use ledger::application::coa_profile_loader::{CoaLoaderConfig, CoaProfileLoader};
-use ledger::application::month_close_admission::{CloseAdmissionOutcome, CloseIntakeGate};
-use ledger::domain::coa::BookScope;
-use ledger::domain::month_close::consent::{
+use aifina_ledger::adapters::month_close::MonthCloseQuery;
+use aifina_ledger::adapters::periods::SOFT_POST;
+use aifina_ledger::application::coa_profile_loader::{CoaLoaderConfig, CoaProfileLoader};
+use aifina_ledger::application::month_close_admission::{CloseAdmissionOutcome, CloseIntakeGate};
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::month_close::consent::{
     BudgetSliceRef, CLOSE_CONSENT_SCHEMA_V2, CloseConfirmationV2, LEGACY_ORIGIN_UNKNOWN,
 };
-use ledger::domain::month_close::precheck::PrecheckReport;
-use ledger::domain::month_close::readiness::{
+use aifina_ledger::domain::month_close::precheck::PrecheckReport;
+use aifina_ledger::domain::month_close::readiness::{
     MandatorySourcePorts, ReadinessAggregationInput, ReadinessPermissions,
 };
-use ledger::ports::coa::CoaRepository;
-use schema_gen::{DualDbDdlCompiler, baseline_table_specs, budget_version_tables};
+use aifina_ledger::ports::coa::CoaRepository;
+use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs, budget_version_tables};
 use serde_json::{Value, json};
-use store_sqlite::adapters::{
+use aifina_store_sqlite::adapters::{
     apply_data_plane_migrations,
     coa::SqliteCoaRepository,
     journal,
@@ -42,12 +42,12 @@ use store_sqlite::adapters::{
         require_confirmed_run_snapshot_by_id,
     },
 };
-use store_sqlite::rusqlite::{Connection, params};
-use store_sqlite::standalone_db_opener::{
+use aifina_store_sqlite::rusqlite::{Connection, params};
+use aifina_store_sqlite::standalone_db_opener::{
     DeviceProfile, SqliteLifecycleHost, SqliteOpenError, SyncProfile,
 };
 use tempfile::TempDir;
-use testkit::month_close_fixtures::{
+use aifina_testkit::month_close_fixtures::{
     close_elections_json, rub_json, seed_month_close_tax_pack_sql,
     seed_weekday_production_calendar_sql,
 };
@@ -1024,11 +1024,11 @@ async fn runs_snapshot_preserves_m1_and_m2_after_restart_and_january_v2() -> Res
     );
     assert_eq!(
         m2_snap.receipt_v2.as_ref().map(|r| r.status),
-        Some(ledger::domain::month_close::CloseRunStatus::Succeeded)
+        Some(aifina_ledger::domain::month_close::CloseRunStatus::Succeeded)
     );
     assert_eq!(
         m1_snap.receipt_v2.as_ref().map(|r| r.status),
-        Some(ledger::domain::month_close::CloseRunStatus::Superseded)
+        Some(aifina_ledger::domain::month_close::CloseRunStatus::Superseded)
     );
 
     // Org B isolation.

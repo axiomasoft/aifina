@@ -1,18 +1,18 @@
 //! Shared independent wire and storage expectations for both hosts.
 use super::forecast_sources::*;
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, OrgId, PaymentId, canonicalize_jcs_bytes, jcs_sha256_hex,
 };
 use serde_json::{Value, json};
-use store_sqlite::engines::bank::forecast::GENERATE;
-use testkit::document_scenario::Call;
-use treasury::forecast::{
+use aifina_store_sqlite::engines::bank::forecast::GENERATE;
+use aifina_testkit::document_scenario::Call;
+use aifina_treasury::forecast::{
     CashGapForecastEngine, CashGapForecastQuery, ForecastInputs,
     free_cash_b0::CashPosition,
     query::{CoverAction, CoverOption},
     tax_piggy_bank::{OutflowKind, ScheduledOutflow},
 };
-use treasury::payment_calendar::AccountRestriction;
+use aifina_treasury::payment_calendar::AccountRestriction;
 
 pub(super) type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 pub(super) const JUNE: &str = "2026-06-05";

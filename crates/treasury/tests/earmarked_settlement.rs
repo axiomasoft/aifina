@@ -1,9 +1,9 @@
 //! Independent allocation and bank-page expectations for protected receipts.
-use kernel::{CurrencyCode, Money, OrgId, PaymentId, PrefixedUlid, RoundingMode};
-use ledger::domain::settlement::TelescopicVatAllocator as Allocator;
-use ports::RawBankStatementEntry;
+use aifina_core::{CurrencyCode, Money, OrgId, PaymentId, PrefixedUlid, RoundingMode};
+use aifina_ledger::domain::settlement::TelescopicVatAllocator as Allocator;
+use aifina_ports::RawBankStatementEntry;
 use serde_json::json;
-use treasury::{
+use aifina_treasury::{
     categorizer::rule_engine::{Category, L2RuleEngine, RuleFacts},
     dedup::{DedupError, StatementDedupEngine, StatementScope, poll},
     forecast::{

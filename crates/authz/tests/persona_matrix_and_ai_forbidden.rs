@@ -6,12 +6,12 @@
 use std::collections::BTreeSet;
 use std::time::Instant;
 
-use authz::{
+use aifina_authz::{
     AI_FORBIDDEN_KEYS, AbacContext, AdaptiveSodEngine, BoundaryFreePayloadValidator,
     DecisionEffect, Pdp, PersonaId, PersonaRoleRegistry, PreparedAuthzCommand, RoleAbilityGrant,
     SodGovernanceMode, SubjectSnapshot, UserRoleAssignment, ZeroTtlSnapshotCache,
 };
-use kernel::{ActorId, ActorKind, OrgId, canonicalize_jcs_string};
+use aifina_core::{ActorId, ActorKind, OrgId, canonicalize_jcs_string};
 use serde_json::json;
 
 fn org1() -> OrgId {
@@ -24,7 +24,7 @@ fn actor1() -> ActorId {
 
 #[test]
 fn persona_matrix_p99_latency_and_boundaries() -> Result<(), String> {
-    let ai_count = authz::ABILITY_CATALOG
+    let ai_count = aifina_authz::ABILITY_CATALOG
         .iter()
         .filter(|a| a.ai_forbidden)
         .count();
@@ -251,9 +251,9 @@ fn auditor_admin_warehouse_and_zero_ttl_revocation() -> Result<(), String> {
 
     // External auditor requires expiry <= 90 days and 0 write_tier > 0.
     let aud_spec = PersonaId::ExternalAuditor.spec();
-    for a in authz::ABILITY_CATALOG {
+    for a in aifina_authz::ABILITY_CATALOG {
         if aud_spec.ability_mask.contains_bit(a.bit_index) {
-            assert_eq!(a.write_tier, authz::WriteTier::Tier0Read);
+            assert_eq!(a.write_tier, aifina_authz::WriteTier::Tier0Read);
         }
     }
     let grant_role =
@@ -303,7 +303,7 @@ fn auditor_admin_warehouse_and_zero_ttl_revocation() -> Result<(), String> {
             "bank.draft.push_signed",
             "payroll.sensitive.read",
         ] {
-            let bit = authz::lookup_ability(key)
+            let bit = aifina_authz::lookup_ability(key)
                 .map(|s| s.bit_index)
                 .unwrap_or(255);
             assert!(
@@ -386,11 +386,11 @@ fn auditor_admin_warehouse_and_zero_ttl_revocation() -> Result<(), String> {
 fn date_decision_ability_catalog_grants_and_zero_ttl_revocation() -> Result<(), String> {
     let org = org1();
     let now = 1_775_000_000i64;
-    let spec = authz::lookup_ability("ledger.period.decide_date")
+    let spec = aifina_authz::lookup_ability("ledger.period.decide_date")
         .ok_or_else(|| "ledger.period.decide_date must exist in ABILITY_CATALOG".to_owned())?;
     assert_eq!(spec.bit_index, 87);
     assert_eq!(spec.resource_type, "fin_period_close");
-    assert_eq!(spec.write_tier, authz::WriteTier::Tier2Commit);
+    assert_eq!(spec.write_tier, aifina_authz::WriteTier::Tier2Commit);
     assert!(!spec.ai_forbidden);
 
     let mut reg = PersonaRoleRegistry::with_seeded_builtins();
@@ -535,7 +535,7 @@ fn org_admin_and_instance_admin_masks_are_strictly_separated() {
         "seams.finbridge.read",
         "seams.finbridge.manage",
     ] {
-        let bit = authz::lookup_ability(org_only)
+        let bit = aifina_authz::lookup_ability(org_only)
             .expect("known org_admin ability")
             .bit_index;
         assert!(
@@ -550,7 +550,7 @@ fn org_admin_and_instance_admin_masks_are_strictly_separated() {
 
     // Org admin MUST NOT receive installation-level instance_admin abilities.
     for inst_only in ["lic.envelope.override", "pii.subject.shred"] {
-        let bit = authz::lookup_ability(inst_only)
+        let bit = aifina_authz::lookup_ability(inst_only)
             .expect("known instance_admin ability")
             .bit_index;
         assert!(
@@ -571,7 +571,7 @@ fn org_admin_and_instance_admin_masks_are_strictly_separated() {
         "lic.envelope.read",
         "plugin.catalog.read",
     ] {
-        let bit = authz::lookup_ability(shared)
+        let bit = aifina_authz::lookup_ability(shared)
             .expect("known shared admin ability")
             .bit_index;
         assert!(org_mask.contains_bit(bit), "org_admin missing `{shared}`");
@@ -589,7 +589,7 @@ fn org_admin_and_instance_admin_masks_are_strictly_separated() {
         "payroll.sensitive.read",
         "doc.primary.read",
     ] {
-        let bit = authz::lookup_ability(finance)
+        let bit = aifina_authz::lookup_ability(finance)
             .expect("known finance ability")
             .bit_index;
         assert!(

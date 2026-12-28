@@ -26,19 +26,19 @@ use aifina_config_payroll::{
 };
 use aifina_pack_ru_pack_builder::release_candidate::prepare_release;
 use aifina_pack_ru_wasm::compile_return_xml;
-use authz::TrustedMfaEvidence;
-use kernel::{
+use aifina_authz::TrustedMfaEvidence;
+use aifina_core::{
     PrefixedUlid, ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
 };
-use org::pii_vault::{AadContextParts, PiiEnvelopeCrypto, scan_text_for_raw_pii};
-use ports::{
+use aifina_org::pii_vault::{AadContextParts, PiiEnvelopeCrypto, scan_text_for_raw_pii};
+use aifina_ports::{
     BoxFuture, EgressPort, EgressRequest, EgressResponse, HumanActorProof, UiSchemaDocument,
 };
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use studio::{adapters::yaml_loader, domain::catalog_guard::CatalogGuard};
-use tax::{
+use aifina_studio::{adapters::yaml_loader, domain::catalog_guard::CatalogGuard};
+use aifina_tax::{
     adapters::dispatch::{InstallRequest, PackHost},
     domain::pack::Archive,
     ports::CountryTaxPackRunner,

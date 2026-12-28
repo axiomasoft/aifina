@@ -3,13 +3,13 @@ use super::journal_host::{envelope, initialize};
 use crate::api::{dispatch_command, query_metadata};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::{CommandReceiptId, CustomRecordId, canonicalize_jcs_bytes, canonicalize_jcs_string};
+use aifina_core::{CommandReceiptId, CustomRecordId, canonicalize_jcs_bytes, canonicalize_jcs_string};
 use serde_json::{Value, json};
-use studio::application::{
+use aifina_studio::application::{
     bundle_service::AxiomaIrBundle,
     overlay_sandbox::{HEAD, PUBLISH, ROLLBACK, schema_reloaded},
 };
-use testkit::document_scenario::Call;
+use aifina_testkit::document_scenario::Call;
 
 fn signed(version: &str, key: &SigningKey) -> Result<Value, Box<dyn std::error::Error>> {
     let schema: Value = serde_json::from_str(include_str!(
@@ -198,7 +198,7 @@ async fn studio_publish_rollback_preserves_native_cst() -> Result<(), Box<dyn st
         )?,
         id.as_str()
     );
-    store_sqlite::adapters::metadata::studio_index::build(conn, org.as_str())?;
+    aifina_store_sqlite::adapters::metadata::studio_index::build(conn, org.as_str())?;
     assert_eq!(conn.query_row("SELECT build_state FROM studio_index_job WHERE org_id=?1 AND entity_key=?2 AND field_key='plate_no'",(org.as_str(),entity),|r|r.get::<_,String>(0))?,"ACTIVE_READY");
     tx.commit()?;
     Ok(())

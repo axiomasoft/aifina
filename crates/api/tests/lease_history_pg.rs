@@ -14,17 +14,17 @@ mod pg_session;
 use axum::{body::Body, http::Request};
 use http_body_util::BodyExt;
 use journal_host::*;
-use kernel::{TenantCtx, canonicalize_jcs_bytes};
+use aifina_core::{TenantCtx, canonicalize_jcs_bytes};
 use licensed_bus::licensed_bus;
-use ports::{CommandBus, CommandEnvelope};
+use aifina_ports::{CommandBus, CommandEnvelope};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::OnceLock;
-use store_pg::{
+use aifina_store_pg::{
     PgPool, PgSemanticQuery, TenantPrologueCtx, metadata_database as database,
     tenant_tx::{begin_read_tx, begin_write_tx},
 };
-use testkit::{
+use aifina_testkit::{
     TestPg19,
     asset_history_scenario::{Host, Reply, Res},
     document_scenario::Call,
@@ -182,10 +182,10 @@ impl<'a> Pg<'a> {
         let grant = self.bus.grant(self.actor).await?;
         let release = CommandEnvelope {
             command_key: "lic.seat.release".into(),
-            idempotency_key: kernel::CommandReceiptId::generate().to_string(),
+            idempotency_key: aifina_core::CommandReceiptId::generate().to_string(),
             payload: json!({}),
         };
-        let reply = store_pg::licensing::seat_lease_repo::with_seat_grant(
+        let reply = aifina_store_pg::licensing::seat_lease_repo::with_seat_grant(
             Some(grant),
             self.bus.dispatch(self.actor, release),
         )
@@ -346,7 +346,7 @@ async fn servicing_and_surrender_survive_pool_restart() -> Res {
     h.close().await?;
     // The test bootstrap installs today's baseline (including the child FKs).
     // First exercise the production upgrade that widens their legacy parent.
-    store_pg::apply_month_close_migration(&admin).await?;
+    aifina_store_pg::apply_month_close_migration(&admin).await?;
     schema(&admin).await?;
     for _ in 0..2 {
         database::apply_dp_ddl(&admin).await?;

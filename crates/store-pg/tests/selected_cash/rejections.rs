@@ -1,6 +1,6 @@
 use super::*;
 use sqlx::AssertSqlSafe;
-use testkit::journal_fixture::{CASH_VERSION, JournalFixture};
+use aifina_testkit::journal_fixture::{CASH_VERSION, JournalFixture};
 
 const NO_MATCH: &str = "expected one scoped record";
 const PINS: &str = "capture date, currency or policy pins differ";
@@ -259,7 +259,7 @@ async fn journal(host: &Host, base: &SelectedCash) -> TestResult {
     tx.rollback().await?;
     let mut tx = write(host).await?;
     let now = jiff::Timestamp::now().as_millisecond();
-    let reversal = store_pg::adapters::journal::dispatch(
+    let reversal = aifina_store_pg::adapters::journal::dispatch(
         tx.conn(),
         ctx,
         "ledger.red_storno",
@@ -293,7 +293,7 @@ pub(super) async fn after_replay(host: &Host, base: &SelectedCash) -> TestResult
         (error.status, error.code.as_str(), error.detail.as_str()),
         (422, "aifina.tax.invalid_context", NO_MATCH)
     );
-    let raw = store_pg::adapters::tax::command(
+    let raw = aifina_store_pg::adapters::tax::command(
         tx.conn(),
         &host.ctx,
         "tax.provision_filing_unit",

@@ -2,8 +2,8 @@
 use super::super::helpers::{field, invalid, optional_row, scope};
 use super::cockpit::DAY_COMPOSITION_VIEW;
 use super::{authorized, number, read};
-use kernel::{BusinessDate, CurrencyCode, ProblemDetails, TenantCtx, WireMoney};
-use ports::{DualDbSqlTx, QueryRequest};
+use aifina_core::{BusinessDate, CurrencyCode, ProblemDetails, TenantCtx, WireMoney};
+use aifina_ports::{DualDbSqlTx, QueryRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 

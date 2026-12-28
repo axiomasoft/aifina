@@ -7,8 +7,8 @@
 
 use std::collections::BTreeMap;
 
-use kernel::ProblemDetails;
-use ports::OfflineSyncOperation;
+use aifina_core::ProblemDetails;
+use aifina_ports::OfflineSyncOperation;
 use rusqlite::Connection;
 
 use crate::migration_cdc::assert_sqlite_sync_operation_allowed;

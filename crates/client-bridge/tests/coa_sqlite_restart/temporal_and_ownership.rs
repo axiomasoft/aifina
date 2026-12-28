@@ -2,9 +2,9 @@
 //! `bookScope` mismatch rejection on supersede, base currency mismatch rejection, and
 //! extra-dimension ownership enforcement (`ITEM` / `WAREHOUSE`).
 
-use client_bridge::api::*;
-use kernel::{CommandReceiptId, OrgId, PrefixedUlid, canonicalize_jcs_string};
-use ledger::domain::coa::AccountVersion;
+use aifina_client_bridge::api::*;
+use aifina_core::{CommandReceiptId, OrgId, PrefixedUlid, canonicalize_jcs_string};
+use aifina_ledger::domain::coa::AccountVersion;
 use serde_json::{Value, json};
 
 use super::MGMT_JCS;

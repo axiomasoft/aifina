@@ -2,9 +2,9 @@
 //! document/resource/policy/period/access changes (K8), cash preview purity, and rollback parity.
 #![forbid(unsafe_code)]
 
-use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
 use serde_json::{Value, json};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{apply_data_plane_migrations, tax},
     rusqlite::Connection,
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
@@ -200,7 +200,7 @@ fn run_cmd(
     key: &str,
     payload: &Value,
     idempotency: &str,
-) -> Result<String, kernel::ProblemDetails> {
+) -> Result<String, aifina_core::ProblemDetails> {
     let mut fresh = ctx.clone();
     fresh.correlation_id = CommandReceiptId::generate();
     tax::command(conn, &fresh, key, payload, idempotency, NOW_MS)

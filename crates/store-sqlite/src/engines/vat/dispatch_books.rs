@@ -2,8 +2,8 @@
 
 #![forbid(unsafe_code)]
 
-use kernel::{Money, OrgId, ProblemDetails, TaxId};
-use ledger::domain::settlement::TaxPeriodLockState;
+use aifina_core::{Money, OrgId, ProblemDetails, TaxId};
+use aifina_ledger::domain::settlement::TaxPeriodLockState;
 use serde_json::{Value, json};
 
 use crate::engines::ports::{

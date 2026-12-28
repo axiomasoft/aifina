@@ -6,12 +6,12 @@ pub(crate) mod client;
 #[path = "seat.rs"]
 mod seat;
 
-use kernel::{ProblemDetails, TenantCtx};
-use ports::{
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, licensing::seat_lease::SeatLeaseGrant,
 };
 use std::sync::Arc;
-use store_pg::{PgCommandBus, PlacementRouter, licensing::seat_lease_repo::with_seat_grant};
+use aifina_store_pg::{PgCommandBus, PlacementRouter, licensing::seat_lease_repo::with_seat_grant};
 use tokio::sync::Mutex;
 
 type Clients = Arc<Mutex<Vec<(TenantCtx, SeatLeaseGrant, std::time::Instant)>>>;
@@ -56,7 +56,7 @@ impl SessionBus {
             if touched.elapsed().as_secs() >= u64::from(grant.heartbeat_after_sec) {
                 let heartbeat = CommandEnvelope {
                     command_key: "lic.seat.heartbeat".into(),
-                    idempotency_key: kernel::CommandReceiptId::generate().to_string(),
+                    idempotency_key: aifina_core::CommandReceiptId::generate().to_string(),
                     payload: serde_json::json!({}),
                 };
                 let reply =

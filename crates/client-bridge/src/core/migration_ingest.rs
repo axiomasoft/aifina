@@ -1,11 +1,11 @@
 //! Exercise native custody, isolated worker, command receipt and durable staging together.
 use super::journal_host::{envelope, initialize};
-use kernel::CommandReceiptId;
-use migration::ingest::staging::INGEST;
-use ports::FileCustodyPort;
+use aifina_core::CommandReceiptId;
+use aifina_migration::ingest::staging::INGEST;
+use aifina_ports::FileCustodyPort;
 use serde_json::json;
-use testkit::document_scenario::Call;
-use testkit::extractor_archive;
+use aifina_testkit::document_scenario::Call;
+use aifina_testkit::extractor_archive;
 
 #[tokio::test]
 async fn migration_ingest_replay_preserves_original_and_deduplicates_rows()

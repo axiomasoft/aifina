@@ -1,10 +1,10 @@
 //! Query counts and persisted accounting values through the transaction-bound settlement adapter.
 use super::{SqliteSettlementRepository, query};
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, DocumentId, JournalEntryId, OrgId, PartyId, PrefixedUlid,
     SessionId, TenantCtx, TenantId,
 };
-use ledger::{
+use aifina_ledger::{
     adapters::settlement_queries::parse_query,
     application::{
         intern_dimension_set::{Blake3DimensionSetService, DimensionSetConfig},
@@ -22,7 +22,7 @@ use ledger::{
 use rusqlite::{Connection, StatementStatus, params};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use testkit::journal_fixture::{
+use aifina_testkit::journal_fixture::{
     CASH_VERSION, JournalFixture, RECEIVABLE_VERSION, cash_and_receivable_accounts,
 };
 

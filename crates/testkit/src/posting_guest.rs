@@ -3,7 +3,7 @@ use enc::{
     Instruction::*,
     ValType::{I32, I64},
 };
-use kernel::PrefixedUlid;
+use aifina_core::PrefixedUlid;
 use wasm_encoder as enc;
 
 // Canonical ABI guest: before-post checks the exact full-width total. On

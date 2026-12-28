@@ -11,17 +11,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use analytics::{
+use aifina_analytics::{
     consolidation_snapshot::ExcludedEntity, planner::query_cost_guard::QueryCostGuard,
 };
 use hmac::{Hmac, Mac};
-use kernel::{OrgId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use ledger::domain::coa::BookScope;
-use ports::cqrs::QueryRequest;
+use aifina_core::{OrgId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ports::cqrs::QueryRequest;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::Sha256;
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::holding_snapshot::{
         ConsolidatedSnapshotQuery, DEFAULT_MAX_SCAN_ROWS, query_consolidated_snapshot_in_tx,
     },
@@ -480,7 +480,7 @@ pub(crate) async fn read_holding_consolidated(
                         "memberA": p.member_a,
                         "memberB": p.member_b,
                         "currency": p.currency.as_str(),
-                        "adjustment": kernel::WireMoney::from(p.adjustment),
+                        "adjustment": aifina_core::WireMoney::from(p.adjustment),
                         "status": p.status,
                         "sourceBookmarks": p.source_bookmarks,
                     }),

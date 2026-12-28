@@ -5,19 +5,19 @@
 //! F17a replacement on 360,51 RUB, 4-reader K19 verification, and baseline restore.
 #![forbid(unsafe_code)]
 
-use docs::{
+use aifina_docs::{
     storage::{
         APPROVED_COMPENSATION_METHOD, COMPENSATE_STOCK, COMPLETE_REPLACEMENT, REPLACEMENT_RESUME,
         ReceiptReplacementReceipt, ReplacementResumeState, StockCompensationReceipt,
     },
     workbench::{Edit, IntentScope, PendingPosts},
 };
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, DocumentId, JournalEntryId,
     Money, OrgId, ProblemDetails, QtyMicro, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,
 };
-use ledger::{
+use aifina_ledger::{
     adapters::{
         journal::{FullStornoDispatchPayload, RED_STORNO_ONCE},
         queries::query as parse_query,
@@ -29,7 +29,7 @@ use ledger::{
     domain::journal::storno::StornoMode,
 };
 use serde_json::{Value, json};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{apply_data_plane_migrations, journal, metadata::query_metadata, tax},
     rusqlite::{Connection, params},
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
@@ -385,7 +385,7 @@ async fn sqlite_alt_amount_36051_editor_shutdown_replacement_and_rollback() -> R
     .await?;
     let post_receipt_data: Value = serde_json::from_str(&post_receipt_raw)?;
     let post_payload_jcs = canonicalize_jcs_string(&frozen_post_cmd.payload)?;
-    let post_receipt = ports::CommandReceipt {
+    let post_receipt = aifina_ports::CommandReceipt {
         cmd_receipt_id: post_cmd_id.clone(),
         status_code: 200,
         data: post_receipt_data,
@@ -397,7 +397,7 @@ async fn sqlite_alt_amount_36051_editor_shutdown_replacement_and_rollback() -> R
     let mut host = open_sqlite(&active_db)?;
 
     // Compatible reader verifies the exact post receipt binding and rejects tampered replay.
-    docs::workbench::verify_post_replay(
+    aifina_docs::workbench::verify_post_replay(
         &org,
         &frozen_post_cmd.idempotency_key,
         &post_payload_jcs,
@@ -406,7 +406,7 @@ async fn sqlite_alt_amount_36051_editor_shutdown_replacement_and_rollback() -> R
     let mut tampered_receipt = post_receipt.clone();
     tampered_receipt.data["revision"] = json!(99);
     assert_eq!(
-        docs::workbench::verify_post_replay(
+        aifina_docs::workbench::verify_post_replay(
             &org,
             &frozen_post_cmd.idempotency_key,
             &post_payload_jcs,

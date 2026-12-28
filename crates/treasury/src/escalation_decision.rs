@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{ActorId, Money, PaymentId, ProblemDetails};
+use aifina_core::{ActorId, Money, PaymentId, ProblemDetails};
 use serde::{Deserialize, Serialize};
 
 use crate::bdds_guard::{BddsBudgetGuard, Reservation, invalid};

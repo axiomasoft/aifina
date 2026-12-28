@@ -1,10 +1,10 @@
 //! RFC 9457 Problem Details facade combining universal [`PLATFORM_PROBLEM_CODES`]
-//! (`urn:axioma:problem:*` from [`axioma_core`]) with AiFina's [`PRODUCT_PROBLEM_CODES`]
+//! (`urn:axioma:problem:*` from [`erp_sdk_core`]) with AiFina's [`PRODUCT_PROBLEM_CODES`]
 //! (`urn:aifina:problem:*`).
 
 use std::sync::Once;
 
-pub use axioma_core::problem::{
+pub use erp_sdk_core::problem::{
     PLATFORM_PROBLEM_CODES, ProblemCodeSpec, ProblemDetails, ProblemKind, ProblemViolation,
     register_problem_catalog,
 };
@@ -15,7 +15,7 @@ pub use product_catalog::PRODUCT_PROBLEM_CODES;
 
 static REGISTER_PRODUCT_CATALOG: Once = Once::new();
 
-/// Ensures [`PRODUCT_PROBLEM_CODES`] is registered with [`axioma_core::problem`].
+/// Ensures [`PRODUCT_PROBLEM_CODES`] is registered with [`erp_sdk_core::problem`].
 pub fn ensure_product_catalog_registered() {
     REGISTER_PRODUCT_CATALOG.call_once(|| {
         register_problem_catalog(PRODUCT_PROBLEM_CODES);
@@ -49,7 +49,7 @@ pub const CANONICAL_PROBLEM_CODES: &[ProblemCodeSpec] = &COMBINED_PROBLEM_SPECS;
 #[must_use]
 pub fn lookup_problem_spec(code: &str) -> Option<&'static ProblemCodeSpec> {
     ensure_product_catalog_registered();
-    axioma_core::problem::lookup_problem_spec(code)
+    erp_sdk_core::problem::lookup_problem_spec(code)
 }
 
 /// Builds a [`ProblemDetails`] resolving both AiFina product and Axioma platform catalogs.
@@ -66,7 +66,7 @@ pub fn is_problem_code(code: &str, expected: &str) -> bool {
     code == expected
         || expected.strip_prefix("aifina.").is_some_and(|suffix| {
             code.strip_prefix("axioma.") == Some(suffix)
-                && axioma_core::problem::lookup_problem_spec(code).is_some()
+                && erp_sdk_core::problem::lookup_problem_spec(code).is_some()
         })
 }
 

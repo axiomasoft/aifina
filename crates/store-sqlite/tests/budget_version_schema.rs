@@ -1,6 +1,6 @@
 //! Real SQLite 3.54 STRICT execution proof for versioned budget DDL (forward migration 0018).
 use rusqlite::{Connection, ffi::ErrorCode};
-use schema_gen::budget_version_tables;
+use aifina_schema_gen::budget_version_tables;
 
 const ORG_A: &str = "org_01J00000000000000000000001";
 const ORG_B: &str = "org_01J00000000000000000000002";

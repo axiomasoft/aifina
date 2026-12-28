@@ -4,7 +4,7 @@ mod launch;
 #[path = "support/sibling_host.rs"]
 mod sibling_host;
 
-use api::{
+use aifina_api::{
     ApiState, build_router,
     mcp::{McpServices, catalog::ToolCatalog, dispatch_scoped_mcp},
 };
@@ -13,16 +13,16 @@ use axum::{
     body::{Body, to_bytes},
     http::Request,
 };
-use bridges::sibling::{SiblingAdmission, default_external_system, verify};
+use aifina_bridges::sibling::{SiblingAdmission, default_external_system, verify};
 use ed25519_dalek::SigningKey;
-use kernel::{
+use aifina_core::{
     ActorKind, CommandReceiptId, OrgId, ProblemDetails, TenantCtx, canonicalize_jcs_string,
     jcs_sha256_hex,
 };
-use ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
+use aifina_ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use store_sqlite::{adapters::scenario::sibling, standalone_db_opener::SqliteLifecycleHost};
+use aifina_store_sqlite::{adapters::scenario::sibling, standalone_db_opener::SqliteLifecycleHost};
 use tower::ServiceExt;
 
 const NAME: &str = "aifina_federation_get_deal_settlement_status";
@@ -102,8 +102,8 @@ async fn create_invoice(app: &Router) -> TestResult {
         totals["vat"]["minor"] = json!("1081967");
         totals["gross"]["minor"] = json!("6000000");
     }
-    let admission = api::production::WriteAdmissionRequest {
-        leader_mode: api::production::LeaderMode::Command,
+    let admission = aifina_api::production::WriteAdmissionRequest {
+        leader_mode: aifina_api::production::LeaderMode::Command,
         delegation_ref: None,
         expected_aifina_policy_epoch: 1,
         expected_seat_epoch: 6,
@@ -113,8 +113,8 @@ async fn create_invoice(app: &Router) -> TestResult {
             .to_owned(),
         operation_id: "op-f01-invoice".to_owned(),
     };
-    let grant = ports::licensing::seat_lease::SeatLeaseGrant {
-        lease_id: kernel::PrefixedUlid::parse_with_prefix("lse", "lse_01J00000000000000000000001")?,
+    let grant = aifina_ports::licensing::seat_lease::SeatLeaseGrant {
+        lease_id: aifina_core::PrefixedUlid::parse_with_prefix("lse", "lse_01J00000000000000000000001")?,
         lease_token: "tok-f01".to_owned(),
         fencing_seq: 1,
         pool_epoch: 6,
@@ -130,11 +130,11 @@ async fn create_invoice(app: &Router) -> TestResult {
             launch::sign("test", 7, &launch::claims("invoice", NOW))?,
         )
         .header(
-            api::production::sibling_write_guard::WRITE_ADMISSION_HEADER,
+            aifina_api::production::sibling_write_guard::WRITE_ADMISSION_HEADER,
             canonicalize_jcs_string(&admission)?,
         )
         .header(
-            api::production::sibling_write_guard::SEAT_GRANT_HEADER,
+            aifina_api::production::sibling_write_guard::SEAT_GRANT_HEADER,
             canonicalize_jcs_string(&grant)?,
         )
         .body(Body::from(canonicalize_jcs_string(&form)?))?;
@@ -182,11 +182,11 @@ async fn settlement_three_path_parity_and_company_isolation() -> TestResult {
     state.semantic_query = Arc::new(SettlementReads(host.clone()));
     state
         .sibling_write_guard()
-        .upsert_seat_lease(api::production::LiveSeatLease {
+        .upsert_seat_lease(aifina_api::production::LiveSeatLease {
             lease_id: "lse_01J00000000000000000000001".to_owned(),
             tenant_id: "ten_01J00000000000000000000001".to_owned(),
             org_id: ORG.to_owned(),
-            holder_actor_id: kernel::ActorId::parse(USER)?,
+            holder_actor_id: aifina_core::ActorId::parse(USER)?,
             fencing_seq: 1,
             pool_epoch: 6,
             placement_epoch: 7,

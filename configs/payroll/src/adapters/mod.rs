@@ -3,13 +3,13 @@
 use std::sync::Arc;
 
 use futures_util::FutureExt;
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use ports::ports::payroll::adjustment::{AdjustmentPlan, AdjustmentSnapshot};
-use ports::ports::payroll::{
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_ports::ports::payroll::adjustment::{AdjustmentPlan, AdjustmentSnapshot};
+use aifina_ports::ports::payroll::{
     DynAsyncPayrollRepo, DynSyncPayrollRepo, Efs1DeliveryClaims, PayrollCommandHandler,
     VerifiedNpdReceiptRecord,
 };
-use ports::{BoxFuture, EgressPort};
+use aifina_ports::{BoxFuture, EgressPort};
 
 use crate::application::egress_verify::{
     ConfirmNpdReceiptCommand, PreparedSubmitSignedEfs1, confirm_npd_receipt_via_egress,
@@ -71,11 +71,11 @@ impl PayrollHandler {
 
 /// Checks the active server persona before accessing a protected external payroll command or its receipt.
 pub fn authorize_server_egress(ctx: &TenantCtx, key: &str) -> Result<(), ProblemDetails> {
-    if !ports::ports::payroll::uses_controlled_egress(key) {
+    if !aifina_ports::ports::payroll::uses_controlled_egress(key) {
         return Ok(());
     }
-    let permission = payroll_command_ability(key).and_then(authz::lookup_ability);
-    let persona = authz::PersonaId::parse(&ctx.active_role_id);
+    let permission = payroll_command_ability(key).and_then(aifina_authz::lookup_ability);
+    let persona = aifina_authz::PersonaId::parse(&ctx.active_role_id);
     if persona
         .zip(permission)
         .is_some_and(|(p, a)| p.spec().ability_mask.contains_bit(a.bit_index))
@@ -89,7 +89,7 @@ pub fn authorize_server_egress(ctx: &TenantCtx, key: &str) -> Result<(), Problem
     ))
 }
 
-pub use ports::ports::payroll::{
+pub use aifina_ports::ports::payroll::{
     command_ability as payroll_command_ability, query_ability as payroll_query_ability,
 };
 

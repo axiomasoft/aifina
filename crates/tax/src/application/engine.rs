@@ -6,8 +6,8 @@ use crate::{
         ReturnRequest, Reverse, TaxContext, ThresholdEvaluation,
     },
 };
-use kernel::{BusinessDate, OrgId, ProblemDetails, TaxId, TenantCtx};
-use ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
+use aifina_core::{BusinessDate, OrgId, ProblemDetails, TaxId, TenantCtx};
+use aifina_ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::future::Future;
 

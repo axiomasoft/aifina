@@ -1,10 +1,10 @@
 //! Z172 advance-lot offset, return restoration, replay deduplication, and revocation tests.
 
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, Money, OrgId, SessionId,
     TenantCtx, TenantId,
 };
-use tax::domain::advance_offset::{
+use aifina_tax::domain::advance_offset::{
     AdvanceEventKind, AdvanceLotEvent, reconcile_advance_lot, view_advance_lot,
 };
 

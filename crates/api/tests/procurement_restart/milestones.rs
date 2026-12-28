@@ -1,6 +1,6 @@
 use super::*;
 use std::fmt::Write;
-use testkit::vat_scenario::fixtures::{DOC_ADV_2026 as ADV, DOC_SHP_2026 as SALE};
+use aifina_testkit::vat_scenario::fixtures::{DOC_ADV_2026 as ADV, DOC_SHP_2026 as SALE};
 const GROSS_SALE: &str = "doc_00000000000000000000000018";
 const PARTY: &str = "pty_00000000000000000000000001";
 const CONTRACT: &str = "cnt_00000000000000000000000001";
@@ -88,7 +88,7 @@ pub(super) async fn setup(h: &Host) -> Check<String> {
     h.fixture(&sql).await?;
     // Service WIP is tracked by contract, without SKU or warehouse dimensions.
     let mut management: Value =
-        serde_json::from_str(ledger::domain::coa::MGMT_BASELINE_PROFILE_JCS)?;
+        serde_json::from_str(aifina_ledger::domain::coa::MGMT_BASELINE_PROFILE_JCS)?;
     let wip = management["accounts"]
         .as_array_mut()
         .ok_or("management chart")?
@@ -97,7 +97,7 @@ pub(super) async fn setup(h: &Host) -> Check<String> {
         .ok_or("work in progress")?;
     wip["subkontoSchema"]["requiredDims"] = json!(["ARTICLE", "DIRECTION"]);
     wip["reportingRole"] = json!("pre_tax_profit");
-    let management = kernel::canonicalize_jcs_string(&management)?;
+    let management = aifina_core::canonicalize_jcs_string(&management)?;
     for (tag, profile) in [
         (
             "statutory",
@@ -219,7 +219,7 @@ async fn acceptance(h: &Host, id: &str) -> Check<Value> {
     let mut v = award(1)?;
     event(&mut v, "EIS_ACCEPTANCE_SIGNED", "eis_acceptance.signed")?;
     v["effectiveOn"] = json!("2026-04-15");
-    let mut draft = testkit::primary_posting_scenario::draft()?.body;
+    let mut draft = aifina_testkit::primary_posting_scenario::draft()?.body;
     let title = draft["renderData"]["sellerTitle"].take();
     let mut doc = draft["document"].take();
     let totals = json!({"net":{"currency":"RUB","minor":"1000000000"},"vat":{"currency":"RUB","minor":"220000000"},"gross":{"currency":"RUB","minor":"1220000000"}});

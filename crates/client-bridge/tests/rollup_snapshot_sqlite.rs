@@ -7,10 +7,10 @@
 )]
 #[path = "support/journal_host.rs"]
 mod journal_host;
-use client_bridge::api::*;
+use aifina_client_bridge::api::*;
 use journal_host::{envelope, initialize_for};
-use kernel::{OrgId, TenantCtx, TenantId};
-use store_sqlite::{
+use aifina_core::{OrgId, TenantCtx, TenantId};
+use aifina_store_sqlite::{
     adapters::{
         self,
         journal::{self, analytics},
@@ -18,7 +18,7 @@ use store_sqlite::{
     rusqlite::Connection,
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
 };
-use testkit::{
+use aifina_testkit::{
     document_scenario::Call, journal_compaction_scenario::*,
     journal_fixture::cash_and_receivable_accounts, rollup_snapshot_scenario as snapshot,
 };
@@ -139,7 +139,7 @@ async fn populated_unstriped_projections_survive_two_upgrades() -> Check {
         assert_eq!(db.query_row("SELECT count(*) FROM rpt_bucket_delta WHERE org_id=?1 AND stripe=1 AND committed_seq=1",[OWNER],|r|r.get::<_,i64>(0))?,2);
         tx.commit()?;
         let page = analytics::read(&host, &c, request()).await?;
-        assert_eq!(kernel::canonicalize_jcs_bytes(&page.data)?, clean_page);
+        assert_eq!(aifina_core::canonicalize_jcs_bytes(&page.data)?, clean_page);
         for (stripe, seq, valid) in snapshot::PROBES {
             let tx = host.begin_immediate_write().await?;
             let result = tx

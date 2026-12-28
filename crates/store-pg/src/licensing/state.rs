@@ -3,13 +3,13 @@
 
 mod admission;
 
-use kernel::{ProblemDetails, TenantCtx};
-use licensing::{
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_licensing::{
     ClockAnchorCheckInput, EntitlementEvaluationInput, EntitlementEvaluationResult,
     EntitlementStateMachine, OperationLicenseClass, PlaneAState, classify_command_operation,
     classify_http_operation, verify_installed_axlic,
 };
-use ports::EntitlementEnvelope;
+use aifina_ports::EntitlementEnvelope;
 use sqlx::PgPool;
 
 use super::PgEntitlementStore;
@@ -318,7 +318,7 @@ impl PgEntitlementStore {
         }
 
         let payroll =
-            command_key.and_then(|key| licensing::op_registry::payroll_write_class(key, &eval));
+            command_key.and_then(|key| aifina_licensing::op_registry::payroll_write_class(key, &eval));
         EntitlementStateMachine::check_operation_admission(
             &eval,
             payroll.map_or(op, |(class, _)| class),
@@ -347,7 +347,7 @@ impl PgEntitlementStore {
 
 fn clock_input(
     loaded: &LoadedScopeState,
-    p: &licensing::EnvelopePayloadV1,
+    p: &aifina_licensing::EnvelopePayloadV1,
     now_secs: i64,
 ) -> ClockAnchorCheckInput {
     ClockAnchorCheckInput {

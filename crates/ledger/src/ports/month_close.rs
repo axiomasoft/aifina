@@ -8,7 +8,7 @@ mod inputs;
 use crate::domain::month_close::wire_i64::{amount_omitted, present_amount};
 pub use inputs::MonthCloseInputs;
 
-use kernel::{BusinessDate, CurrencyCode, JournalEntryId, Money, PrefixedUlid, ProblemDetails};
+use aifina_core::{BusinessDate, CurrencyCode, JournalEntryId, Money, PrefixedUlid, ProblemDetails};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::coa::BookScope;

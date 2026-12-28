@@ -4,17 +4,17 @@
 //!
 //! Run with `AIFINA_C61_PG_URL=postgres://...` pointing at a PostgreSQL 19 instance.
 
-use bridges::sibling::settlement_v2::{
+use aifina_bridges::sibling::settlement_v2::{
     SETTLEMENT_SUBSCRIPTION_CHANGES_V1_VIEW, SETTLEMENT_SUBSCRIPTION_SNAPSHOT_V1_VIEW,
 };
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, CurrencyCode, DocumentId, OrgId, SessionId, TenantCtx,
     TenantId,
 };
 use serde_json::json;
 use sqlx::{Acquire, PgConnection, postgres::PgPoolOptions};
-use store_pg::adapters::settlement::deal_reads::{DealReadParams, read_deal_snapshot_v2};
-use store_pg::adapters::settlement::subscription::{
+use aifina_store_pg::adapters::settlement::deal_reads::{DealReadParams, read_deal_snapshot_v2};
+use aifina_store_pg::adapters::settlement::subscription::{
     ConsumerGenerationStamp, SUBSCRIPTION_STREAM_CODE, SourceGenerationStamp, SubscriptionChangeOp,
     SubscriptionCursor, SubscriptionRecord, append_change_event, apply_subscription_migration,
     apply_tail_to_snapshot, capture_consistent_snapshot_h, execute_subscription_query,
@@ -137,7 +137,7 @@ async fn bootstrap_schema(conn: &mut PgConnection) -> TestResult {
     )
     .execute(&mut *conn)
     .await?;
-    sqlx::raw_sql(store_pg::PG19_8GUC_AND_PAIRED_RLS_DDL_SQL)
+    sqlx::raw_sql(aifina_store_pg::PG19_8GUC_AND_PAIRED_RLS_DDL_SQL)
         .execute(&mut *conn)
         .await?;
     sqlx::raw_sql(

@@ -1,10 +1,10 @@
 //! Fast in-memory SQLite `STRICT` smoke test (`§6b.2`) for `HLD-VGO-014`, RSBU immutability,
 //! idempotent snapshot re-run (`prior_snapshot_reversal_id`), and DB CHECK/UNIQUE/FK barriers.
 
-use kernel::{BusinessDate, CurrencyCode, OrgId, PrefixedUlid};
-use ledger::domain::coa::{BookScope, LegSide};
+use aifina_core::{BusinessDate, CurrencyCode, OrgId, PrefixedUlid};
+use aifina_ledger::domain::coa::{BookScope, LegSide};
 use rusqlite::{Connection, params};
-use schema_gen::{DualDbDdlCompiler, baseline_table_specs};
+use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs};
 
 use super::{
     holding::{

@@ -5,16 +5,16 @@
 //! Validates outputs against the Draft 2020-12 contract `urn:flexcrm:crm:aifina.settlement_snapshot.v2`
 //! (loaded via `git show` or embedded fixture check).
 
-use bridges::sibling::settlement_v2::{
+use aifina_bridges::sibling::settlement_v2::{
     CurrencyTotalV2, DocumentStatusV2, KIND_HISTORY_V2, KIND_SNAPSHOT_V2, MovementKindV2,
     SettlementStateV2,
 };
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, CurrencyCode, DocumentId, OrgId, SessionId, TenantCtx,
     TenantId,
 };
 use sqlx::{Acquire, PgConnection, postgres::PgPoolOptions};
-use store_pg::adapters::settlement::deal_reads::{
+use aifina_store_pg::adapters::settlement::deal_reads::{
     DealReadParams, read_deal_snapshot_v2, read_invoice_history_v2,
 };
 
@@ -469,9 +469,9 @@ async fn pg19_deal_settlement_z296_z298_z301_and_negative_guards() -> TestResult
         s2.totals_by_currency,
         Some(vec![CurrencyTotalV2 {
             currency: CurrencyCode::parse("RUB")?,
-            total_gross: kernel::WireMoney::new(1_250_000, CurrencyCode::parse("RUB")?),
-            paid: kernel::WireMoney::new(700_000, CurrencyCode::parse("RUB")?),
-            due: kernel::WireMoney::new(550_000, CurrencyCode::parse("RUB")?),
+            total_gross: aifina_core::WireMoney::new(1_250_000, CurrencyCode::parse("RUB")?),
+            paid: aifina_core::WireMoney::new(700_000, CurrencyCode::parse("RUB")?),
+            due: aifina_core::WireMoney::new(550_000, CurrencyCode::parse("RUB")?),
             invoice_count: 2,
         }])
     );

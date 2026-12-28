@@ -1,8 +1,8 @@
 //! PostgreSQL boot hydration of persisted `authz_user_role` assignments into [`AuthzRuntime`].
 
 use super::*;
-use authz::RoleKind;
-use store_pg::{
+use aifina_authz::RoleKind;
+use aifina_store_pg::{
     PersistedUserRoleRow, PlacementRouter, TenantPrologueCtx, begin_read_tx,
     query_active_user_role_assignments_in_tx,
 };

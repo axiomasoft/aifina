@@ -1,8 +1,8 @@
 //! PG 19 ownership verification, role bindings, storno ceiling, and restoration lookup helpers.
 
-use kernel::{JournalEntryId, PartyId, PrefixedUlid, ProblemDetails};
-use ledger::domain::coa::BookScope;
-use ledger::domain::settlement::{
+use aifina_core::{JournalEntryId, PartyId, PrefixedUlid, ProblemDetails};
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::settlement::{
     SettlementAccountMap, SettlementBatch, SettlementBatchWithLegs, SettlementLeg,
 };
 use sqlx::{PgConnection, Row};

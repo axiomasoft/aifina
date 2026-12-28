@@ -13,14 +13,14 @@ use std::net::SocketAddr;
 use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use api::{ApiState, BearerSession, ws::WS_INTENTS_SUBPROTOCOL};
-use authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_api::{ApiState, BearerSession, ws::WS_INTENTS_SUBPROTOCOL};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
-use kernel::{ActorId, ActorKind, OrgId, SessionId, TenantId, canonicalize_jcs_string};
-use ports::HumanActorProof;
+use aifina_core::{ActorId, ActorKind, OrgId, SessionId, TenantId, canonicalize_jcs_string};
+use aifina_ports::HumanActorProof;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};

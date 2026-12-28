@@ -4,14 +4,14 @@ pub mod retention;
 pub mod summary;
 
 use crate::support::{Installed, field, forbidden, invalid, number, one, parse};
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, PrefixedUlid, ProblemDetails, TenantCtx,
     canonicalize_jcs_string,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use tax::{
+use aifina_tax::{
     adapters::dispatch::PackHost,
     ports::{CountryTaxPackRunner, Param, TaxStorePort},
 };

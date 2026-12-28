@@ -3,11 +3,11 @@
 
 use std::collections::BTreeMap;
 
-use assets::{
+use aifina_assets::{
     bfo_balancer::{BalanceLine, balance_equity, balance_statement},
     model::AssetError,
 };
-use kernel::{
+use aifina_core::{
     CurrencyCode, MAX_SAFE_MONEY_MINOR, Money, MoneyError,
     RoundingMode::{self, *},
     canonicalize_jcs_string,

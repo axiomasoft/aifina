@@ -1,11 +1,11 @@
 //! Cryptography (`CryptoProvider`) and client-side GOST signing (`GostSignerPort`) ports (`v2/01 §5`).
 
-use kernel::{PrefixedUlid, ProblemDetails};
+use aifina_core::{PrefixedUlid, ProblemDetails};
 use serde::{Deserialize, Serialize};
 
 use crate::{BoxFuture, HumanActorProof};
 
-pub use axioma_ports::signing::{CadesLevel, CmsSignature};
+pub use erp_sdk_ports::signing::{CadesLevel, CmsSignature};
 
 /// Request to create a detached qualified electronic signature.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

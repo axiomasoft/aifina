@@ -90,7 +90,7 @@ impl AuthzSemanticQuery {
                 let prologue = TenantPrologueCtx::from_verified_tenant_ctx(
                     ctx,
                     route.placement_epoch,
-                    store_pg::current_pg_sandbox_mode(),
+                    aifina_store_pg::current_pg_sandbox_mode(),
                 )
                 .map_err(|e| e.to_problem_details())?;
                 let mut tx = TenantTx::begin(&route.rw_pool, TenantTxPrologue::write(prologue))

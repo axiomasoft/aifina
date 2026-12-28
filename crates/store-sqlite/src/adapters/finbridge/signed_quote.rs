@@ -1,7 +1,7 @@
 //! Bind a committed VAT leg to the unique effective rule in its signed pack.
 use super::{BTreeMap, Result, invalid};
-use kernel::{BusinessDate, TaxId};
-use tax::domain::{
+use aifina_core::{BusinessDate, TaxId};
+use aifina_tax::domain::{
     pack::PackData,
     quote::{Leg, Quote, Rule, rule_hash},
 };

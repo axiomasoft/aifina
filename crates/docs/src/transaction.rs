@@ -1,13 +1,13 @@
 //! Ledger and graph adapters enlisted in the same externally owned receipt transaction.
 use crate::{invalid, model::PrimaryDocument, storage};
-use kernel::{DocumentId, ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use ledger::ports::DocumentRepository;
-use ports::{
+use aifina_core::{DocumentId, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_ledger::ports::DocumentRepository;
+use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, DualDbSqlTx, QueryRequest,
     SemanticQuery,
 };
 use serde_json::json;
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 
 /// Borrow the same connection for the ledger, normalized graph and local number series.
 pub trait PrimaryTransaction: DocumentRepository {
@@ -35,7 +35,7 @@ pub async fn command<T: PrimaryTransaction>(
     }
     let id = if key == storage::POST {
         let post: storage::Post = serde_json::from_str(v).map_err(invalid)?;
-        tax::adapters::dispatch::verify_org(&mut tx.data(), ctx).await?;
+        aifina_tax::adapters::dispatch::verify_org(&mut tx.data(), ctx).await?;
         let (date, currency) =
             storage::lock(tx, &post.doc_id, post.expected_draft_revision).await?;
         let doc = storage::load(&mut tx.data(), ctx, &post.doc_id).await?;
@@ -193,7 +193,7 @@ impl crate::ports::PrimaryDocumentRepository for CqrsRepository<'_> {
         expected_draft_revision: i64,
         document: PrimaryDocument,
         resources: Option<
-            std::collections::BTreeMap<kernel::PrefixedUlid, ledger::domain::balance::Resource>,
+            std::collections::BTreeMap<aifina_core::PrefixedUlid, aifina_ledger::domain::balance::Resource>,
         >,
     ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
         Box::pin(async move {

@@ -1,10 +1,10 @@
 use super::*;
-use api::{WireSignatureInput, build_router};
+use aifina_api::{WireSignatureInput, build_router};
 use axum::{
     body::{Body, to_bytes},
     http::Request,
 };
-use store_pg::{PgStoreError, with_pg_tx_hook};
+use aifina_store_pg::{PgStoreError, with_pg_tx_hook};
 use tower::ServiceExt;
 
 const PATH: &str = "/api/v1/seams/finbridge/wakeup";
@@ -121,7 +121,7 @@ async fn signed_hint_is_atomic_and_authorized_before_replaying_http_receipt() ->
     w.state.set_clock_override_epoch_secs(Some(NOW));
     let mut wire = w.envelope("finbridge.accounting.wakeup.v1");
     wire["cursorSeq"] = json!("10450");
-    let rollback: store_pg::PgTx2Hook = Arc::new(|_| {
+    let rollback: aifina_store_pg::PgTx2Hook = Arc::new(|_| {
         Box::pin(async {
             Err(PgStoreError::Metadata(
                 ProblemDetails::from_code(STORAGE, "injected Tx2 rollback").with_status(500),
@@ -221,7 +221,7 @@ async fn periodic_poll_and_ordered_shutdown_preserve_unconfirmed_posting_and_noo
     );
     let stop = CancellationToken::new();
     stop.cancel();
-    let joined = api::workers::finbridge::start_finbridge(w.state.clone(), stop).await;
+    let joined = aifina_api::workers::finbridge::start_finbridge(w.state.clone(), stop).await;
     timeout(WAIT, joined).await??;
     check(w.tick().await.unwrap_err(), 403, DENIED);
     w.prefix((19, 19, 0)).await?;

@@ -27,7 +27,7 @@ static SPAWN_FD_LOCK: Mutex<()> = Mutex::new(());
 #[cfg(target_os = "linux")]
 static CGROUP_LEAF_SEQ: AtomicU64 = AtomicU64::new(1);
 
-use ports::SandboxQuota;
+use aifina_ports::SandboxQuota;
 
 use crate::ipc::{WorkerRequest, WorkerResponse, read_frame, write_frame};
 

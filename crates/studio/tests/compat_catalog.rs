@@ -1,6 +1,6 @@
 //! Integration tests for C0/C1/C2 compatibility catalog, dry-run guard, and quarantine.
 
-use studio::compat_catalog::{
+use aifina_studio::compat_catalog::{
     CompatCatalog, CompatEntry, CompatTier, DryRunOutcome, ReconcileResult, UpgradeRegistry,
     UpgradeResult,
 };

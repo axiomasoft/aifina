@@ -17,24 +17,24 @@ impl PgCommandBus {
         ctx: &TenantCtx,
         cmd: &CommandEnvelope,
     ) -> Result<Admission, ProblemDetails> {
-        store_sqlite::adapters::sibling::admit_unsigned_command(&cmd.command_key)?;
+        aifina_store_sqlite::adapters::sibling::admit_unsigned_command(&cmd.command_key)?;
         crate::adapters::finbridge::authorize(ctx, &cmd.command_key)?;
-        use store_sqlite::adapters::agent_events;
-        use store_sqlite::adapters::scenario;
+        use aifina_store_sqlite::adapters::agent_events;
+        use aifina_store_sqlite::adapters::scenario;
         if let Some(ability) = legal_evidence::command_ability(&cmd.command_key) {
             if current_pg_sandbox_mode() {
-                return Err(docs::adapters::hitl::denied());
+                return Err(aifina_docs::adapters::hitl::denied());
             }
-            tax::adapters::dispatch::authorize(ctx, Some(ability), false)?;
+            aifina_tax::adapters::dispatch::authorize(ctx, Some(ability), false)?;
         }
         if scenario::command(&cmd.command_key) {
             if current_pg_sandbox_mode() {
-                return Err(docs::adapters::hitl::denied());
+                return Err(aifina_docs::adapters::hitl::denied());
             }
-            tax::adapters::dispatch::authorize(ctx, scenario::ability(&cmd.command_key), false)?;
+            aifina_tax::adapters::dispatch::authorize(ctx, scenario::ability(&cmd.command_key), false)?;
         }
-        if cmd.command_key == store_sqlite::adapters::assistant_metering::WRITE {
-            store_sqlite::adapters::assistant_metering::authorize()?;
+        if cmd.command_key == aifina_store_sqlite::adapters::assistant_metering::WRITE {
+            aifina_store_sqlite::adapters::assistant_metering::authorize()?;
         }
         if cmd.command_key == agent_events::RECORD {
             agent_events::Evidence::current(|_| ())?;
@@ -45,8 +45,8 @@ impl PgCommandBus {
             &cmd.payload,
             jiff::Timestamp::now().as_second(),
         )?;
-        if migration::opening::command(&cmd.command_key) {
-            migration::opening::admit(ctx, &cmd.command_key, false)?;
+        if aifina_migration::opening::command(&cmd.command_key) {
+            aifina_migration::opening::admit(ctx, &cmd.command_key, false)?;
             if current_pg_sandbox_mode() {
                 return Err(ProblemDetails::from_code(
                     "aifina.authz.access_denied",
@@ -55,21 +55,21 @@ impl PgCommandBus {
                 .with_status(403));
             }
         }
-        store_sqlite::engines::check_register_scope(ctx, &cmd.command_key)?;
+        aifina_store_sqlite::engines::check_register_scope(ctx, &cmd.command_key)?;
         let tax_ability = crate::adapters::tax::command_ability(&cmd.command_key)
             .or((cmd.command_key == "coa.profile.bootstrap").then_some("ledger.coa.manage"))
             .or_else(|| crate::adapters::ru_vat::command_ability(&cmd.command_key))
             .or_else(|| crate::adapters::ru_regimes::command_ability(&cmd.command_key));
         if let Some(ability) = tax_ability {
-            tax::adapters::dispatch::authorize(ctx, Some(ability), false)?;
+            aifina_tax::adapters::dispatch::authorize(ctx, Some(ability), false)?;
         }
         if matches!(
             cmd.command_key.as_str(),
             "studio.schema.preview" | "studio.schema.publish" | "studio.schema.rollback"
         ) {
             let sandbox = current_pg_sandbox_mode();
-            docs::adapters::studio_revision::authorize_write(ctx, sandbox, false)?;
-            studio::application::overlay_sandbox::RevisionCommand::parse(
+            aifina_docs::adapters::studio_revision::authorize_write(ctx, sandbox, false)?;
+            aifina_studio::application::overlay_sandbox::RevisionCommand::parse(
                 &cmd.command_key,
                 &cmd.payload,
                 sandbox,
@@ -80,7 +80,7 @@ impl PgCommandBus {
         // enforced directly at the CommandBus boundary regardless of caller transport!
         enforce_command_bus_art86_barriers(ctx, cmd, &self.router).await?;
 
-        store_sqlite::engines::ukep::admit(
+        aifina_store_sqlite::engines::ukep::admit(
             ctx,
             &cmd.command_key,
             &cmd.payload,

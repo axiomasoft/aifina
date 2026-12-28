@@ -2,11 +2,11 @@
 use aifina_pack_ru_pack_builder::release_candidate::prepare_release;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::{canonicalize_jcs_bytes, canonicalize_jcs_string};
+use aifina_core::{canonicalize_jcs_bytes, canonicalize_jcs_string};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Write};
-use testkit::vat_scenario::fixtures::resolve_ru_wasm_bytes;
+use aifina_testkit::vat_scenario::fixtures::resolve_ru_wasm_bytes;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 pub(super) fn schedule() -> Value {

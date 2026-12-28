@@ -1,5 +1,5 @@
 //! Shared provider billing terms for both database adapters.
-use kernel::{ProblemDetails, ProblemViolation};
+use aifina_core::{ProblemDetails, ProblemViolation};
 use uuid::Uuid;
 
 /// Fixed denominator of a minor unit.

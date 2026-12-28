@@ -4,8 +4,8 @@
 //! entries via a canonical RFC 8785 JCS digest, enforces the distinct `doc.primary.post`
 //! capability (separate from approval/read-only roles), and classifies period-lock
 //! refusals so callers can stop cleanly and resume only unchanged open documents.
-use authz::{PersonaId, ability_catalog::lookup_ability};
-use kernel::{ActorKind, DocumentId, ProblemDetails, TenantCtx, jcs_sha256_hex};
+use aifina_authz::{PersonaId, ability_catalog::lookup_ability};
+use aifina_core::{ActorKind, DocumentId, ProblemDetails, TenantCtx, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 

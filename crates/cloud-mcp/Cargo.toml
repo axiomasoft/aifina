@@ -1,5 +1,5 @@
 [package]
-name = "cloud-mcp"
+name = "aifina-cloud-mcp"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-kernel.workspace = true
+aifina-core.workspace = true
 axum.workspace = true
 ed25519-dalek.workspace = true
 serde.workspace = true

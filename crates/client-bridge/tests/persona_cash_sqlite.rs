@@ -8,11 +8,11 @@
 mod journal_host;
 #[path = "../../api/tests/support/persona_cash.rs"]
 mod persona_cash;
-use client_bridge::api::*;
+use aifina_client_bridge::api::*;
 use journal_host::*;
 use persona_cash::*;
 use serde_json::json;
-use testkit::document_scenario::Call;
+use aifina_testkit::document_scenario::Call;
 
 #[tokio::test]
 async fn native_screens_preserve_net_reserves_after_reopen() -> Check {

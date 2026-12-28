@@ -8,15 +8,15 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use kernel::ProblemDetails;
-use licensing::{AxlicIssuerService, probe_local_hw_traits};
-use ports::{CommandBus, SemanticQuery};
-use store_pg::{
+use aifina_core::ProblemDetails;
+use aifina_licensing::{AxlicIssuerService, probe_local_hw_traits};
+use aifina_ports::{CommandBus, SemanticQuery};
+use aifina_store_pg::{
     CpRuntimeAuthorityIssuer, DataPlanePoolFactory, ExternalAuthorityAnchor, PerOrgTokenBucket,
     PgCommandBus, PgEntitlementStore, PgHandoverTarifflerSnapshotProvider, PgLicensingConfig,
     PgSemanticQuery, PlacementRouter, PoolFactoryConfig, PoolProfile,
 };
-use store_sqlite::three_slot_keystore::FileExternalRetentionKeyring;
+use aifina_store_sqlite::three_slot_keystore::FileExternalRetentionKeyring;
 use tokio_util::sync::CancellationToken;
 
 use crate::partner_runtime::{load_partner_assertion_keys, spawn_pg_partner_invalidation_listener};
@@ -34,7 +34,7 @@ pub use sibling_write_guard::{
     BackgroundAuthorProfile, LeaderMode, LiveSeatLease, SiblingWriteGuardState,
     WriteAdmissionRequest,
 };
-pub use store_sqlite::engines::edo_sync_worker::AttachmentUpload;
+pub use aifina_store_sqlite::engines::edo_sync_worker::AttachmentUpload;
 
 impl ApiState {
     /// Production fail-closed server constructor wiring PostgreSQL Control Plane,
@@ -260,7 +260,7 @@ impl ApiState {
         let admission = Arc::new(PerOrgTokenBucket::new());
         let payroll_handler = crate::adapters::month_close::build_payroll_handler(
             &cp_issuer_sk.to_bytes(),
-            payroll_egress.map(|p| Arc::new(p) as Arc<dyn ports::EgressPort>),
+            payroll_egress.map(|p| Arc::new(p) as Arc<dyn aifina_ports::EgressPort>),
         );
         let command_bus: Arc<dyn CommandBus> = Arc::new(
             PgCommandBus::new_pre_admitted(Arc::clone(&router), Arc::clone(&admission))
@@ -276,7 +276,7 @@ impl ApiState {
             .map(|p| {
                 crate::routes::bank_runtime::BankRuntime::open(
                     std::path::Path::new(&p),
-                    store_pg::treasury::PgBankStore(router.clone(), admission.clone()),
+                    aifina_store_pg::treasury::PgBankStore(router.clone(), admission.clone()),
                 )
             })
             .transpose()?;
@@ -284,7 +284,7 @@ impl ApiState {
             .map(|p| {
                 crate::routes::edo::open(
                     std::path::Path::new(&p),
-                    store_pg::edo_repo::PgEdoStore(router.clone(), admission.clone()),
+                    aifina_store_pg::edo_repo::PgEdoStore(router.clone(), admission.clone()),
                     upload,
                 )
             })
@@ -372,7 +372,7 @@ impl ApiState {
         crate::router::bff_auth::spawn_auth_epoch_listener(&state, cp_pool.clone(), stop).await?;
 
         if let Some(ref epoch_repo) = state.partner_epoch_repo {
-            use partners::staff_epoch_revoker::PartnerEpochRepository as _;
+            use aifina_partners::staff_epoch_revoker::PartnerEpochRepository as _;
             let revisions = epoch_repo
                 .load_trusted_revision()
                 .await

@@ -2,7 +2,7 @@
 use crate::journal_fixture::{
     CASH_VERSION, JournalFixture, RECEIVABLE_VERSION, cash_and_receivable_accounts,
 };
-use kernel::{JournalEntryId, OrgId};
+use aifina_core::{JournalEntryId, OrgId};
 use serde_json::{Value, json};
 
 /// Seed 81 local debit lines and one foreign debit using the real sealed journal fixture.

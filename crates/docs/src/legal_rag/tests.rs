@@ -1,5 +1,5 @@
 use super::*;
-use kernel::SessionId;
+use aifina_core::SessionId;
 use sha2::{Digest, Sha256};
 
 fn date(day: i8) -> BusinessDate {

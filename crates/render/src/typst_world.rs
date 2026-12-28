@@ -346,7 +346,7 @@ fn parse_and_validate_request_jcs(
         reject_json_floats(&parsed)?;
     }
 
-    let canonical = kernel::canonicalize_jcs_bytes(&parsed)
+    let canonical = aifina_core::canonicalize_jcs_bytes(&parsed)
         .map_err(|err| RenderError::InvalidJcsInput(format!("RFC 8785 JCS error: {err}")))?;
     Ok((canonical, parsed))
 }

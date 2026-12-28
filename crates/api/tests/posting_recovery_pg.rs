@@ -12,16 +12,16 @@ mod journal_host;
 #[path = "support/pg_session.rs"]
 mod pg_session;
 use axum::{Router, body::Bytes};
-use kernel::{CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes, jcs_sha256_hex};
+use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes, jcs_sha256_hex};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::{Arc, OnceLock};
-use store_pg::{
+use aifina_store_pg::{
     PgPool, PgStoreError, TenantPrologueCtx, begin_read_tx, begin_write_tx,
     metadata_database as database, with_pg_tx_hook,
 };
-use store_sqlite::adapters::metadata::posting_hooks::trace_savepoint;
-use testkit::{TestPg19, document_scenario::Call, posting_recovery_scenario::*};
+use aifina_store_sqlite::adapters::metadata::posting_hooks::trace_savepoint;
+use aifina_testkit::{TestPg19, document_scenario::Call, posting_recovery_scenario::*};
 
 const DB: &str = "posting_recovery";
 const PATH: &str = "/api/v1/metadata/commands/doc.primary.post";
@@ -92,7 +92,7 @@ async fn interruption(bus: &crate::pg_session::SessionBus, c: &TenantCtx, post: 
     const STAGED: &str = "SELECT EXISTS(SELECT FROM doc_header WHERE org_id=$1 AND status='POSTED')
         AND (SELECT count(*) FROM fin_journal_line WHERE org_id=$1)=16
         AND EXISTS(SELECT FROM doc_number_sequence WHERE org_id=$1 AND last_number=1)";
-    let stop: store_pg::PgTx2Hook = Arc::new(move |tx| {
+    let stop: aifina_store_pg::PgTx2Hook = Arc::new(move |tx| {
         let org = org.clone();
         Box::pin(async move {
             let staged: bool = sqlx::query_scalar(STAGED)
@@ -126,9 +126,9 @@ async fn failures(c: &TenantCtx, post: &Call) -> Res<String> {
         .max_connections(1)
         .connect(&pg()?.dsn(DB, "aifina_runtime", "metadata_runtime"))
         .await?;
-    let bus = store_pg::PgCommandBus::new(
+    let bus = aifina_store_pg::PgCommandBus::new(
         journal_host::placement(&single, &[c]),
-        Arc::new(store_pg::PerOrgTokenBucket::new()),
+        Arc::new(aifina_store_pg::PerOrgTokenBucket::new()),
     );
     let bus = pg_session::SessionBus::new(bus, journal_host::placement(&single, &[c]))?;
     let backend = async || {
@@ -301,7 +301,7 @@ async fn authenticated_epoch_recovery_and_paired_isolation() -> Res {
 }
 
 async fn primary_route(admin: &PgPool, c: &TenantCtx) -> Res {
-    use testkit::primary_posting_scenario::{self as primary, evidence};
+    use aifina_testkit::primary_posting_scenario::{self as primary, evidence};
     let org = &c.org_id;
     let mut tx = begin_write_tx(admin, &scope(c)?).await?;
     sqlx::raw_sql(AssertSqlSafe(format!(

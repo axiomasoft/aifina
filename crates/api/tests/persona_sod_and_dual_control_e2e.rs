@@ -9,14 +9,14 @@ mod jwt_harness;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use api::{ApiConfig, ApiState, BearerSession};
-use authz::{SodGovernanceMode, TrustedMfaEvidence, UserRoleAssignment};
+use aifina_api::{ApiConfig, ApiState, BearerSession};
+use aifina_authz::{SodGovernanceMode, TrustedMfaEvidence, UserRoleAssignment};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
-use kernel::{ActorId, ActorKind, OrgId, SessionId, TenantId, canonicalize_jcs_string};
-use ports::HumanActorProof;
+use aifina_core::{ActorId, ActorKind, OrgId, SessionId, TenantId, canonicalize_jcs_string};
+use aifina_ports::HumanActorProof;
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;

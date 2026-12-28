@@ -4,17 +4,17 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use axioma_edo::{
+use erp_sdk_edo::{
     EdoCursor, EdoOperatorPlugin, EdoOperatorRegistry, EdoTransportCtx, EnvelopeRef, EnvelopeState,
     Mailbox, MailboxConfig, MailboxId, OperatorCode, ReceiptCutoffPolicy, ReceiptMode, TechAckKind,
     TechAckPayload,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, OrgId, PrefixedUlid, ProblemDetails,
     SessionId, TenantCtx, TenantId,
 };
-use ports::{
+use aifina_ports::{
     BoxFuture, CustodyBlobRef, CustodyHoldMode, CustodyHoldReceipt, CustodyIntegrityVerdict,
     CustodyPutReceipt, EgressPort, EgressRequest, EgressResponse, FileCustodyPort,
     XsdValidationReport, XsdValidator,

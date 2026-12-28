@@ -5,13 +5,13 @@ mod archive;
 #[macro_use]
 #[path = "support/journal_host.rs"]
 mod journal_host;
-use client_bridge::api::*;
+use aifina_client_bridge::api::*;
 use flutter_rust_bridge::RustOpaqueNom;
 use journal_host::*;
-use kernel::{OrgId, canonicalize_jcs_string};
+use aifina_core::{OrgId, canonicalize_jcs_string};
 use serde_json::{Value, json};
 use std::path::Path;
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::apply_data_plane_migrations,
     pii_vault_sqlite::SqlitePiiVaultStore,
     rusqlite::Connection,
@@ -20,7 +20,7 @@ use store_sqlite::{
     },
     three_slot_keystore::ThreeSlotKeystoreFile,
 };
-use testkit::{
+use aifina_testkit::{
     asset_history_scenario::{self as scenario, Host, Reply, Res, register::*},
     document_scenario::Call,
     month_close_fixtures::{seed_month_close_tax_pack_sql, seed_weekday_production_calendar_sql},
@@ -70,9 +70,9 @@ fn schema(db: &Connection) -> Res {
 
 // The local UI synthesizes a tenant from the selected organization. Exercise
 // an explicitly shared tenant through the same SQL handlers in an immediate tx.
-fn sibling_scope(db: &Connection, org: OrgId, tenant_id: kernel::TenantId) -> Res {
-    use kernel::{ActorId, ActorKind, CommandReceiptId, SessionId, TenantCtx};
-    use store_sqlite::adapters::tax::{command, query};
+fn sibling_scope(db: &Connection, org: OrgId, tenant_id: aifina_core::TenantId) -> Res {
+    use aifina_core::{ActorId, ActorKind, CommandReceiptId, SessionId, TenantCtx};
+    use aifina_store_sqlite::adapters::tax::{command, query};
     let ctx = TenantCtx {
         org_id: org,
         actor_id: ActorId::generate(),
@@ -151,9 +151,9 @@ impl Native {
         let sibling = OrgId::generate();
         let other = OrgId::generate();
         let local = |org: &OrgId| {
-            kernel::TenantId::parse(&format!(
+            aifina_core::TenantId::parse(&format!(
                 "{}_{}",
-                kernel::TenantId::PREFIX,
+                aifina_core::TenantId::PREFIX,
                 &org.as_str()[4..]
             ))
         };
@@ -206,10 +206,10 @@ impl Native {
         {
             let who = other;
             let core = h.open(&who).await?;
-            let sk = testkit::license::write_test_axlic_keys(Path::new(&h.dir))?;
+            let sk = aifina_testkit::license::write_test_axlic_keys(Path::new(&h.dir))?;
             dispatch_command(
                 &core,
-                license_envelope(&who, "activate", testkit::license::signed_license(&sk)?)?,
+                license_envelope(&who, "activate", aifina_testkit::license::signed_license(&sk)?)?,
             )
             .await
             .map_err(|e| e.to_string())?;

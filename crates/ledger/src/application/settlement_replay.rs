@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use kernel::{BusinessDate, PrefixedUlid, ProblemDetails};
+use aifina_core::{BusinessDate, PrefixedUlid, ProblemDetails};
 
 use crate::domain::settlement::{OpenItem, SettlementBatchWithLegs, invalid_settlement};
 

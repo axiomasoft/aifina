@@ -3,9 +3,9 @@ use axum::{
     body::{Body, to_bytes},
     http::Request,
 };
-use cloud_mcp::{ChunkRedactor, OutboundGate, Revision, Search, catalog, router};
+use aifina_cloud_mcp::{ChunkRedactor, OutboundGate, Revision, Search, catalog, router};
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::{BusinessDate, ProblemDetails, canonicalize_jcs_bytes};
+use aifina_core::{BusinessDate, ProblemDetails, canonicalize_jcs_bytes};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tower::ServiceExt;

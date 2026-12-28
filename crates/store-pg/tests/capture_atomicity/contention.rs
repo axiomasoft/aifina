@@ -1,6 +1,6 @@
 use super::*;
-use ports::{CommandBus, CommandEnvelope};
-use store_pg::{PgStoreError, PgTx2Hook, with_pg_tx_hook};
+use aifina_ports::{CommandBus, CommandEnvelope};
+use aifina_store_pg::{PgStoreError, PgTx2Hook, with_pg_tx_hook};
 use tokio::{
     sync::Barrier,
     time::{Duration, timeout},

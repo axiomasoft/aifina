@@ -54,7 +54,7 @@ pub(super) async fn save(
             advance,
             "only acknowledgements are accepted for this checkpoint",
         )?;
-        let opt_i64 = |m: Option<kernel::Money>| {
+        let opt_i64 = |m: Option<aifina_core::Money>| {
             (
                 Param::Bool(m.is_some()),
                 Param::Int(m.map_or(0, |v| v.minor)),
@@ -187,7 +187,7 @@ pub(super) async fn post(
     let Some(entry) = payload.get("journalEntryId") else {
         return Ok(());
     };
-    let entry: kernel::JournalEntryId = serde_json::from_value(entry.clone()).map_err(invalid)?;
+    let entry: aifina_core::JournalEntryId = serde_json::from_value(entry.clone()).map_err(invalid)?;
     if let Some(prior) = h.get("journal_entry_id") {
         return require(
             prior == entry.as_str(),
@@ -256,27 +256,27 @@ pub struct SourcePage {
 }
 
 pub(super) fn signed_bytes(ctx: &TenantCtx, receipt: &str, payload: &Value) -> Result<Vec<u8>> {
-    kernel::canonicalize_jcs_bytes(&(STAGE, &ctx.org_id, receipt, payload)).map_err(invalid)
+    aifina_core::canonicalize_jcs_bytes(&(STAGE, &ctx.org_id, receipt, payload)).map_err(invalid)
 }
 
 /// Bind the existing SDK bus to a cabinet's trusted extraction and tenant custody port.
 /// Construct at the source reader, outside the writer transaction. The writer holds only the public key.
 pub struct SourcePageBus<'a> {
     /// Authorized writer transport.
-    pub writer: &'a dyn ports::CommandBus,
+    pub writer: &'a dyn aifina_ports::CommandBus,
     /// Tenant custody holding the byte-exact page.
-    pub custody: &'a dyn ports::FileCustodyPort,
+    pub custody: &'a dyn aifina_ports::FileCustodyPort,
     /// Private key of the cabinet source reader.
     pub signer: &'a ed25519_dalek::SigningKey,
     /// Facts independently extracted for the page before dispatch.
     pub source: &'a SourcePage,
 }
-impl ports::CommandBus for SourcePageBus<'_> {
+impl aifina_ports::CommandBus for SourcePageBus<'_> {
     fn dispatch<'a>(
         &'a self,
         ctx: &'a TenantCtx,
-        mut cmd: ports::CommandEnvelope,
-    ) -> ports::BoxFuture<'a, Result<ports::CommandReceipt>> {
+        mut cmd: aifina_ports::CommandEnvelope,
+    ) -> aifina_ports::BoxFuture<'a, Result<aifina_ports::CommandReceipt>> {
         use ed25519_dalek::Signer;
         Box::pin(async move {
             require(
@@ -284,7 +284,7 @@ impl ports::CommandBus for SourcePageBus<'_> {
                 "source bus requires a stage batch",
             )?;
             let batch: Batch = serde_json::from_value(cmd.payload.clone()).map_err(invalid)?;
-            let blob = ports::CustodyBlobRef(batch.custody_ref);
+            let blob = aifina_ports::CustodyBlobRef(batch.custody_ref);
             let integrity = self
                 .custody
                 .verify_custody_integrity(&ctx.org_id, &blob)
@@ -325,7 +325,7 @@ impl ports::CommandBus for SourcePageBus<'_> {
                     .to_bytes()
             ));
             let mut request = ctx.clone();
-            request.correlation_id = kernel::CommandReceiptId::generate();
+            request.correlation_id = aifina_core::CommandReceiptId::generate();
             self.writer.dispatch(&request, cmd).await
         })
     }

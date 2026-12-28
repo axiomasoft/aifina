@@ -33,23 +33,23 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
-use api::{
+use aifina_api::{
     ApiConfig, ApiState, BearerSession, PartnerSessionBinding, build_validated_8guc_prologue,
 };
-use authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::{HeaderMap, Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,
 };
 use pg_database::TestDatabase;
-use ports::{CommandBus, CommandEnvelope, HumanActorProof, SemanticQuery};
+use aifina_ports::{CommandBus, CommandEnvelope, HumanActorProof, SemanticQuery};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use store_pg::{
+use aifina_store_pg::{
     DataPlanePoolFactory, PerOrgTokenBucket, PgCommandBus, PgSemanticQuery, PlacementFreezeState,
     PlacementRouter, PodRoute, PodTierKind, PoolFactoryConfig, PoolProfile, TenantPodRepo,
 };
@@ -59,7 +59,7 @@ use tokio_util::sync::CancellationToken;
 #[tokio::test]
 async fn art86_tax_hygiene_and_8guc_live_e2e() -> Result<(), String> {
     let (pg, su) = TestDatabase::create("aifina_api_p22", true).await?;
-    store_pg::apply_data_plane_p26_licensing_migrations(&su)
+    aifina_store_pg::apply_data_plane_p26_licensing_migrations(&su)
         .await
         .map_err(|e| e.to_string())?;
     let cp_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
@@ -422,7 +422,7 @@ async fn art86_tax_hygiene_and_8guc_live_e2e() -> Result<(), String> {
     let direct_grant = seat_client::connect(router_pg.clone(), &direct_bus_ctx)
         .await
         .map_err(|e| e.to_string())?;
-    let direct_err = store_pg::licensing::seat_lease_repo::with_seat_grant(Some(direct_grant),cmd_bus
+    let direct_err = aifina_store_pg::licensing::seat_lease_repo::with_seat_grant(Some(direct_grant),cmd_bus
         .dispatch(
             &direct_bus_ctx,
             CommandEnvelope {

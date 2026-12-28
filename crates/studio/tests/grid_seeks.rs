@@ -1,14 +1,14 @@
 //! Virtual key-only journal scan and deterministic reverse/forward seeks.
 #![forbid(unsafe_code)]
 #![cfg(test)]
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, CurrencyCode, OrgId, PrefixedUlid, SessionId, TenantCtx,
     TenantId, WireMoney, canonicalize_jcs_string,
 };
-use ports::UiSchemaProvider;
+use aifina_ports::UiSchemaProvider;
 use serde_json::json;
 use std::{collections::BTreeMap, time::Instant};
-use studio::{
+use aifina_studio::{
     adapters::AccountCard,
     domain::{catalog_guard::CatalogGuard, grid_window::*},
 };

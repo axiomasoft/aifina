@@ -1,8 +1,8 @@
 //! SQLite half of the direction-visibility contract; the PG half runs the same golden totals.
-use kernel::*;
-use ledger::adapters::journal_queries;
+use aifina_core::*;
+use aifina_ledger::adapters::journal_queries;
 use rusqlite::Connection;
-use testkit::journal_visibility::{Scope, VisibilityFixture, assert_trial_balance};
+use aifina_testkit::journal_visibility::{Scope, VisibilityFixture, assert_trial_balance};
 
 #[test]
 fn trial_balance_visibility_matches_the_shared_golden_totals()

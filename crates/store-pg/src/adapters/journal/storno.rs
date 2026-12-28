@@ -1,7 +1,7 @@
 //! Read all original book emissions inside the reversing transaction.
 use super::{Repository, db};
-use kernel::{JournalEntryId, ProblemDetails};
-use ledger::domain::journal::sealed::SealedGroup;
+use aifina_core::{JournalEntryId, ProblemDetails};
+use aifina_ledger::domain::journal::sealed::SealedGroup;
 impl Repository<'_> {
     pub(super) async fn read_original(
         &mut self,

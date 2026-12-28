@@ -5,7 +5,7 @@ type Core = crate::frb_generated::RustOpaque<crate::api::AifinaLocalCore>;
 pub(super) async fn reopen(
     init: crate::api::InitializedLocalCore,
     dir: String,
-    org: kernel::OrgId,
+    org: aifina_core::OrgId,
     seal: String,
 ) -> TestResult<Core> {
     crate::api::shutdown_graceful(&init.core, 5000).await?;
@@ -292,7 +292,7 @@ async fn remote_ack_through_full_width_cursor_commits_once_after_reopen() -> Tes
     let key = SigningKey::from_bytes(&[13; 32]);
     let svc = service(&ctx, &key);
     let gateway = Arc::new(Gateway::default());
-    let safe = kernel::IJSON_MAX_SAFE_INT;
+    let safe = aifina_core::IJSON_MAX_SAFE_INT;
     {
         let (state, worker) = host(&init.core.engine, &svc, &ctx, &gateway)?;
         gateway.expect(&svc, 0, Some(&[member(&key, safe, false)]), None, &key);

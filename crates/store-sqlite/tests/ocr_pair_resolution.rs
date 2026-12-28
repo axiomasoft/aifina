@@ -6,21 +6,21 @@
 //! `doc_attachment` confirmed-original guards, org-scoped `attempt_key` uniqueness,
 //! and order-independent idempotent replay.
 
-use docs::ocr::scan_edo_dedup::OriginalSource;
-use kernel::{
+use aifina_docs::ocr::scan_edo_dedup::OriginalSource;
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, CurrencyCode, DocumentId, Money, OrgId, PartyId,
     PrefixedUlid, SessionId, TenantCtx, TenantId,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use store_sqlite::adapters::tax;
-use store_sqlite::engines::ocr::{
+use aifina_store_sqlite::adapters::tax;
+use aifina_store_sqlite::engines::ocr::{
     self,
     pair_resolution::{
         PairResolutionInput, PairResolutionRecord, read_pair_resolution_sqlite, resolve_pair_sqlite,
     },
 };
-use store_sqlite::rusqlite::{Connection, TransactionBehavior, params};
+use aifina_store_sqlite::rusqlite::{Connection, TransactionBehavior, params};
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

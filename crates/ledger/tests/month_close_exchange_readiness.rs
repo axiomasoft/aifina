@@ -3,22 +3,22 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use kernel::{CurrencyCode, ProblemDetails};
-use ledger::domain::month_close::readiness::batches::{
+use aifina_core::{CurrencyCode, ProblemDetails};
+use aifina_ledger::domain::month_close::readiness::batches::{
     BatchItemOutcome, BatchTransition, DEFAULT_MAX_BATCH_PAGES, POSTING_BATCH_ROUTE,
     PostingBatchPage, PostingBatchPort, PostingBatchRow, evaluate_batch_readiness,
 };
-use ledger::domain::month_close::readiness::exchange::{
+use aifina_ledger::domain::month_close::readiness::exchange::{
     DEFAULT_MAX_EXCHANGE_PAGES, EXTERNAL_EXCHANGE_ROUTE, ExchangeDeliveryStage,
     ExchangeReceiptPage, ExchangeReceiptRecord, ExchangeTransition, ExternalExchangePort,
     evaluate_exchange_readiness,
 };
-use ledger::domain::month_close::readiness::originals::{
+use aifina_ledger::domain::month_close::readiness::originals::{
     DEFAULT_MAX_ORIGINAL_PAGES, ORIGINAL_MATCH_ROUTE, OriginalMatchingPort, OriginalPairPage,
     OriginalPairRecord, OriginalSideVersion, OriginalTransition, PairResolutionState,
     evaluate_original_readiness,
 };
-use ledger::domain::month_close::readiness::{
+use aifina_ledger::domain::month_close::readiness::{
     ProviderState, ReadinessAction, ReadinessPermissions, evaluate_readiness,
 };
 

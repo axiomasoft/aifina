@@ -10,7 +10,7 @@ use std::io::Read as _;
 
 use flate2::read::ZlibDecoder;
 use lopdf::{Document, Object};
-use render::{
+use aifina_render::{
     BlueEsigStamp, DocKind, EmbeddedXmlAttachment, GostSt00012Payload, PdfaProfile, RenderError,
     RenderSignaturePolicyGuard, RenderTypstPdfaRequest, StampMode, TypstTemplateBundle,
     compile_pdfa, render_blue_esig_stamp_svg, render_gost_st00012_qr_svg, render_pdf417_cmyk_svg,
@@ -86,7 +86,7 @@ fn build_upd_inputs_jcs(item_count: usize) -> Vec<u8> {
         "xml_attachment_name": "ON_NSCHFDOPPR_5_03.xml",
         "items": items
     });
-    kernel::canonicalize_jcs_bytes(&payload).expect("JCS serialize")
+    aifina_core::canonicalize_jcs_bytes(&payload).expect("JCS serialize")
 }
 
 fn sample_win1251_xml() -> Vec<u8> {

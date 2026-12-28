@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use kernel::{Money, ProblemDetails};
+use aifina_core::{Money, ProblemDetails};
 use serde::{Deserialize, Serialize};
 
 use crate::ability_catalog::SensitivityLevel;

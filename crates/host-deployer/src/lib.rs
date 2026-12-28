@@ -4,7 +4,7 @@ mod journal;
 mod protocol;
 mod runtime;
 
-use axioma_core::{
+use erp_sdk_core::{
     PrefixedUlid, ProblemDetails, canonicalize_jcs_bytes, jcs_sha256_hex, scan_json_strict,
 };
 use axum::{
@@ -23,7 +23,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use store_pg::control_plane::pod_maintenance::validate_pg_ident;
+use aifina_store_pg::control_plane::pod_maintenance::validate_pg_ident;
 use tokio::sync::Mutex;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;

@@ -1,7 +1,7 @@
 //! Map confirmed journal balances and statutory due dates into the universal cash engine.
 use crate::engines::bank::treasury_requests::invalid;
-use kernel::{BusinessDate, Money, ProblemDetails};
-use treasury::forecast::{query::WorkCalendar, tax_piggy_bank::ScheduledOutflow};
+use aifina_core::{BusinessDate, Money, ProblemDetails};
+use aifina_treasury::forecast::{query::WorkCalendar, tax_piggy_bank::ScheduledOutflow};
 
 /// Credit in the reserved subaccount is available only to its linked obligation.
 /// The signed balance already includes postings cancelling reservations on arrears.
@@ -48,7 +48,7 @@ pub(crate) fn verify_due(
 
 #[test]
 fn forecast_reserved_credit_is_capped_and_cancellations_restore_the_obligation() {
-    let money = |n| Money::new(n, kernel::CurrencyCode::RUB).expect("minor units");
+    let money = |n| Money::new(n, aifina_core::CurrencyCode::RUB).expect("minor units");
     assert_eq!(outstanding(money(80), 15).expect("funded part"), money(65));
     assert_eq!(outstanding(money(80), 100).expect("fully funded"), money(0));
     assert_eq!(

@@ -1,5 +1,5 @@
 //! Management statement of financial position and two independent cash-flow methods.
-use kernel::{CurrencyCode, Money};
+use aifina_core::{CurrencyCode, Money};
 
 /// Classification from the management reporting definition.
 #[derive(Clone, Copy, Debug)]

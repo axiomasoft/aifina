@@ -1,7 +1,7 @@
 //! Standalone single-threaded isolated parser worker binary (`aifina-parser-worker`).
 
-use parser_sandbox::worker::{parse_worker_cli_args, run_worker_main_with_extensions};
-use parser_worker::MigrationExtension;
+use aifina_parser_sandbox::worker::{parse_worker_cli_args, run_worker_main_with_extensions};
+use aifina_parser_worker::MigrationExtension;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();

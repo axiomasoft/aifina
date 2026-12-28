@@ -3,9 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{OrgId, ProblemDetails};
-use licensing::EnvelopePayloadV1;
-use ports::{EntitlementEnvelope, EntitlementMode};
+use aifina_core::{OrgId, ProblemDetails};
+use aifina_licensing::EnvelopePayloadV1;
+use aifina_ports::{EntitlementEnvelope, EntitlementMode};
 use serde::{Deserialize, Serialize};
 
 use super::payload_to_port_envelope;

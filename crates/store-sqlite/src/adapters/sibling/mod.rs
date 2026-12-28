@@ -4,7 +4,7 @@ pub mod attendance;
 pub mod attendance_fixtures;
 pub mod attendance_sql;
 use crate::standalone_db_opener::SqliteLifecycleHost;
-use bridges::sibling::{
+use aifina_bridges::sibling::{
     Claim, Identity, Placement, RETENTION_MS, VerifiedLaunch, replayed, unavailable,
 };
 pub mod deals;
@@ -19,7 +19,7 @@ pub async fn with_system<F: Future>(system: String, work: F) -> F::Output {
 pub(super) fn external_system() -> String {
     EXTERNAL_SYSTEM
         .try_with(Clone::clone)
-        .unwrap_or_else(|_| bridges::sibling::default_external_system())
+        .unwrap_or_else(|_| aifina_bridges::sibling::default_external_system())
 }
 
 /// Capability and channel required by a seam command.
@@ -43,7 +43,7 @@ pub const COMMANDS: &[SeamCommandSpec] = &[
     super::catering::policy(super::catering::INVENTORY),
     super::catering::policy(super::catering::VALUATE),
     SeamCommandSpec {
-        key: bridges::sibling::deal::CREATE,
+        key: aifina_bridges::sibling::deal::CREATE,
         ability: "doc.primary.draft",
         requires_signed_wire_admission: false,
     },
@@ -70,17 +70,17 @@ const POLICY: SeamCommandPolicy = SeamCommandPolicy {
     queries: &[
         (super::catering::DELTA, "tax.register.read"),
         (super::catering::STATUS, "tax.register.read"),
-        (bridges::sibling::deal::LIST, "doc.primary.read"),
-        (bridges::sibling::deal::LIST_V1, "doc.primary.read"),
-        (bridges::sibling::deal::GET, "doc.primary.read"),
-        (bridges::sibling::deal::GRID_WINDOW_VIEW, "doc.primary.read"),
+        (aifina_bridges::sibling::deal::LIST, "doc.primary.read"),
+        (aifina_bridges::sibling::deal::LIST_V1, "doc.primary.read"),
+        (aifina_bridges::sibling::deal::GET, "doc.primary.read"),
+        (aifina_bridges::sibling::deal::GRID_WINDOW_VIEW, "doc.primary.read"),
         (
-            bridges::sibling::deal::FORM_PREVIEW_VIEW,
+            aifina_bridges::sibling::deal::FORM_PREVIEW_VIEW,
             "doc.primary.read",
         ),
-        (bridges::sibling::deal::BIND, "doc.primary.draft"),
+        (aifina_bridges::sibling::deal::BIND, "doc.primary.draft"),
         (
-            bridges::sibling::deal::LINK_STATUS,
+            aifina_bridges::sibling::deal::LINK_STATUS,
             "seams.finbridge.manage",
         ),
     ],
@@ -104,7 +104,7 @@ pub fn requires_signed_wire_admission(key: &str) -> bool {
 /// Reject signed-only commands before generic dispatch or receipt replay.
 pub fn admit_unsigned_command(key: &str) -> Result<(), ProblemDetails> {
     if requires_signed_wire_admission(key) {
-        return Err(bridges::sibling::denied());
+        return Err(aifina_bridges::sibling::denied());
     }
     Ok(())
 }
@@ -118,8 +118,8 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
 }
 
 pub mod identity;
-use kernel::{ActorId, ProblemDetails};
-use org::tenancy_hierarchy::ExternalSystemCode;
+use aifina_core::{ActorId, ProblemDetails};
+use aifina_org::tenancy_hierarchy::ExternalSystemCode;
 use rusqlite::{Connection, params};
 
 /// Require an accessible, migrated writer before enabling sibling authentication.
@@ -142,7 +142,7 @@ pub async fn resolve(
             [scope.org_id.as_str(),scope.tenant_id.as_str()], |row| row.get(0)).map_err(unavailable)?;
         return placed
             .then(|| actor.clone())
-            .ok_or_else(bridges::sibling::denied);
+            .ok_or_else(aifina_bridges::sibling::denied);
     }
     let mut ids = Vec::new();
     {
@@ -241,8 +241,8 @@ mod sibling_replay_smoke {
         let file = tempfile::NamedTempFile::new()?;
         let mut first = Connection::open(file.path())?;
         let mut second = Connection::open(file.path())?;
-        first.execute_batch(&schema_gen::sibling_replay::replay_schema(false)?)?;
-        let correlation = kernel::CommandReceiptId::generate();
+        first.execute_batch(&aifina_schema_gen::sibling_replay::replay_schema(false)?)?;
+        let correlation = aifina_core::CommandReceiptId::generate();
         let claim = Claim {
             jti: "launch",
             sibling_policy_epoch: 7,

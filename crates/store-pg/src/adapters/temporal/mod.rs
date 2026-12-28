@@ -1,11 +1,11 @@
 //! Typed party and information versions on the caller's transaction.
 use super::metadata::{Repository, db, invalid};
-use kernel::{
+use aifina_core::{
     PartyId, PrefixedUlid, ProblemDetails, TenantCtx,
     domain::temporal::{TemporalSlice, ValidInterval},
 };
-use parties::domain::LegalAttributes;
-use ports::ports::temporal::TemporalRepository;
+use aifina_parties::domain::LegalAttributes;
+use aifina_ports::ports::temporal::TemporalRepository;
 use serde_json::Value;
 
 impl TemporalRepository<PartyId, LegalAttributes> for Repository<'_> {
@@ -72,7 +72,7 @@ impl TemporalRepository<PartyId, LegalAttributes> for Repository<'_> {
         .bind(valid.valid_from.to_string())
         .bind(valid.valid_to.map(|d| d.to_string()))
         .bind(now)
-        .bind(kernel::canonicalize_jcs_string(value).map_err(invalid)?)
+        .bind(aifina_core::canonicalize_jcs_string(value).map_err(invalid)?)
         .execute(&mut *self.conn)
         .await
         .map_err(db)?
@@ -144,7 +144,7 @@ impl TemporalRepository<PrefixedUlid, Value> for Repository<'_> {
         .bind(valid.valid_from.to_string())
         .bind(valid.valid_to.map(|d| d.to_string()))
         .bind(now)
-        .bind(kernel::canonicalize_jcs_string(value).map_err(invalid)?)
+        .bind(aifina_core::canonicalize_jcs_string(value).map_err(invalid)?)
         .execute(&mut *self.conn)
         .await
         .map_err(db)?

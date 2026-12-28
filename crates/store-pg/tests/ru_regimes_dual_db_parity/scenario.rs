@@ -1,8 +1,8 @@
 //! One command sequence and one independent oracle for both production hosts.
 use super::{Call, OrgId, TestResult, Value, json};
-use kernel::{PrefixedUlid, TaxId};
+use aifina_core::{PrefixedUlid, TaxId};
 use std::collections::BTreeMap;
-use testkit::{
+use aifina_testkit::{
     month_close_fixtures::{
         close_elections_json, december_stage_data, primary_memo_payload, rub_json as rub,
     },
@@ -86,7 +86,7 @@ where
                 "statutory",
                 include_str!("../../../../packs/ru/data/coa/rsbu_94n_baseline.jcs.json"),
             ),
-            ("management", ledger::domain::coa::MGMT_BASELINE_PROFILE_JCS),
+            ("management", aifina_ledger::domain::coa::MGMT_BASELINE_PROFILE_JCS),
         ] {
             self.fresh(Call::new(
                 "coa.profile.bootstrap",

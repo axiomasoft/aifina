@@ -5,8 +5,8 @@ use crate::{
     regcloud::filing::{Audit, Filed, Scenario},
     tax_bundle::{self, Release, envelope, link},
 };
-use kernel::{OrgId, canonicalize_jcs_string, jcs_sha256_hex};
-use ports::FileCustodyPort;
+use aifina_core::{OrgId, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_ports::FileCustodyPort;
 use serde_json::{Value, json};
 use std::path::Path;
 mod publisher;
@@ -107,7 +107,7 @@ impl Series {
             if let Some(path) = exchange {
                 use std::io::Write;
                 std::fs::File::create_new(path)?
-                    .write_all(&kernel::canonicalize_jcs_bytes(&(at, &inputs))?)?;
+                    .write_all(&aifina_core::canonicalize_jcs_bytes(&(at, &inputs))?)?;
             }
             inputs
         };

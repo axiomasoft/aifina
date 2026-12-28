@@ -1,9 +1,9 @@
 use super::{SqliteLocalCommandBus, command_envelope, intake, receipts, write_problem};
-use kernel::{DocumentId, ProblemDetails, TenantCtx, canonicalize_jcs_string, scan_json_strict};
-use ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
+use aifina_core::{DocumentId, ProblemDetails, TenantCtx, canonicalize_jcs_string, scan_json_strict};
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
 use serde_json::Value;
-use store_sqlite::adapters::metadata::{self, pre_enrich, studio_revision};
-use studio::application::overlay_sandbox;
+use aifina_store_sqlite::adapters::metadata::{self, pre_enrich, studio_revision};
+use aifina_studio::application::overlay_sandbox;
 
 use super::onboarding;
 mod accounting;
@@ -44,7 +44,7 @@ impl CommandBus for SqliteLocalCommandBus {
                     .get("schemaVersion")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                ledger::domain::month_close::consent::reject_incompatible_write_version(
+                aifina_ledger::domain::month_close::consent::reject_incompatible_write_version(
                     schema_ver,
                 )?;
                 let body_intent = payload
@@ -60,13 +60,13 @@ impl CommandBus for SqliteLocalCommandBus {
                 }
             }
 
-            store_sqlite::engines::ukep::admit(
+            aifina_store_sqlite::engines::ukep::admit(
                 ctx,
                 &cmd.command_key,
                 payload,
                 jiff::Timestamp::now().as_millisecond(),
             )?;
-            store_sqlite::adapters::ru_tks::approval::check(
+            aifina_store_sqlite::adapters::ru_tks::approval::check(
                 &cmd.command_key,
                 ctx,
                 payload,
@@ -79,7 +79,7 @@ impl CommandBus for SqliteLocalCommandBus {
             })?;
             let revision = studio_revision::admit_local(ctx, studio_key, &payload_jcs, sandbox)?;
             let expected_version = command_envelope::stored_version(version)?;
-            if cmd.command_key == docs::commands::SAVE
+            if cmd.command_key == aifina_docs::commands::SAVE
                 && let (Some(env_v), Some(body_v)) = (
                     expected_version,
                     payload.get("expectedDraftRevision").and_then(Value::as_i64),
@@ -154,7 +154,7 @@ impl CommandBus for SqliteLocalCommandBus {
                     .with_hint("Retry with the same Idempotency-Key once core is active.")
             })?;
             // Every replay path, including sibling receipts, shares this writer snapshot.
-            ports::DualDbSqlTx::verify_org(&mut tx, ctx).await?;
+            aifina_ports::DualDbSqlTx::verify_org(&mut tx, ctx).await?;
             if demo != onboarding::is_demo(tx.conn().map_err(write_problem)?, ctx)? {
                 return Err(ProblemDetails::from_code(
                     "aifina.onboarding.scope_changed",
@@ -171,8 +171,8 @@ impl CommandBus for SqliteLocalCommandBus {
                     &cmd,
                     &receipt_payload_jcs,
                 )?;
-                if cmd.command_key == docs::storage::POST {
-                    docs::workbench::verify_post_replay(
+                if cmd.command_key == aifina_docs::storage::POST {
+                    aifina_docs::workbench::verify_post_replay(
                         &ctx.org_id,
                         &cmd.idempotency_key,
                         &payload_jcs,
@@ -238,8 +238,8 @@ impl CommandBus for SqliteLocalCommandBus {
                 command.tax_receipt(conn, &self.cas, dispatch_payload, prepared.bfo)?
             {
                 (id, Some(result))
-            } else if store_sqlite::adapters::payroll::command_ability(&cmd.command_key).is_some()
-                && let Some(result) = store_sqlite::adapters::payroll::dispatch_with_keyring(
+            } else if aifina_store_sqlite::adapters::payroll::command_ability(&cmd.command_key).is_some()
+                && let Some(result) = aifina_store_sqlite::adapters::payroll::dispatch_with_keyring(
                     host_secret
                         .map(crate::adapters::build_payroll_handler)
                         .as_deref(),
@@ -302,7 +302,7 @@ impl CommandBus for SqliteLocalCommandBus {
 
             let new_version = result_jcs
                 .as_deref()
-                .filter(|_| cmd.command_key == docs::commands::SAVE)
+                .filter(|_| cmd.command_key == aifina_docs::commands::SAVE)
                 .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
                 .and_then(|v| v.get("draftRevision").and_then(Value::as_i64))
                 .filter(|v| *v > 0)
@@ -311,7 +311,7 @@ impl CommandBus for SqliteLocalCommandBus {
                 "INSERT INTO local_cmd_receipt
                  (org_id, idempotency_key, cmd_receipt_id, aggregate_id, expected_version, new_version, command_type, payload_jcs, committed_at_utc_ms, result_jcs)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10);",
-                store_sqlite::rusqlite::params![
+                aifina_store_sqlite::rusqlite::params![
                     ctx.org_id.as_str(),
                     &cmd.idempotency_key,
                     ctx.correlation_id.as_str(),

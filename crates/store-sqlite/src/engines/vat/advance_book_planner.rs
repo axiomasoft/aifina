@@ -3,7 +3,7 @@
 
 #![forbid(unsafe_code)]
 
-use kernel::{
+use aifina_core::{
     BusinessDate, JournalEntryId, Money, OrgId, PartyId, PrefixedUlid, ProblemDetails, TaxId,
 };
 
@@ -373,7 +373,7 @@ pub fn plan_advance_clear_books(
 /// Apply persisted shipment traces to both books in the clearing transaction.
 pub(crate) async fn plan_shipment_books(
     repo: &mut impl super::dispatch_dto::RuVatDispatchPort,
-    doc: &kernel::DocumentId,
+    doc: &aifina_core::DocumentId,
     pack: &RuVatPackConfig,
     input: AdvanceClearBookInput,
 ) -> Result<AdvanceClearBookPlan, ProblemDetails> {
@@ -387,7 +387,7 @@ pub(crate) async fn plan_shipment_books(
         codes.push(code);
     }
     if let Some(row) = &mut plan.advance_deduction_purchase_row {
-        row.rnpt_trace_jcs = kernel::canonicalize_jcs_string(&codes)
+        row.rnpt_trace_jcs = aifina_core::canonicalize_jcs_string(&codes)
             .map_err(|e| err("aifina.tax.invalid_input", e))?;
     }
     Ok(plan)

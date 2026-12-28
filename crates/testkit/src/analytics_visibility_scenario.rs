@@ -6,10 +6,10 @@ use crate::{
         CASH_VERSION, JournalFixture, RECEIVABLE_VERSION, cash_and_receivable_accounts,
     },
 };
-use kernel::{
+use aifina_core::{
     CommandReceiptId, JournalEntryId, OrgId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes,
 };
-use ports::{QueryPage, QueryRequest, SemanticQuery};
+use aifina_ports::{QueryPage, QueryRequest, SemanticQuery};
 use serde_json::{Value, json};
 use std::fmt::Write;
 

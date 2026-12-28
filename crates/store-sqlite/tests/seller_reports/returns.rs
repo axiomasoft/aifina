@@ -151,7 +151,7 @@ async fn shared_origin_residual() -> Test {
 #[tokio::test]
 async fn retained_sale_and_loss() -> Test {
     let _host = SELLER_HOST.lock().await;
-    use ports::{CustodyBlobRef, FileCustodyPort};
+    use aifina_ports::{CustodyBlobRef, FileCustodyPort};
     let mut f = TaxFixture::new(true)?;
     f.omit_buyer_paid = true;
     let sale = json!({"operation":"SALE","buyerSegment":"B2C_KVO26","qtyMicro":"1000000","netForPay":money(122),"buyerPaid":money(122),"economicDate":DAY,"vatRateCode":"22/122"});

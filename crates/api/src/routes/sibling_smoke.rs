@@ -8,8 +8,8 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
-use bridges::sibling::deal::InvoiceRow;
-use kernel::{CurrencyCode, DocumentId, WireMoney};
+use aifina_bridges::sibling::deal::InvoiceRow;
+use aifina_core::{CurrencyCode, DocumentId, WireMoney};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -51,8 +51,8 @@ async fn call(
                 .to_owned(),
             operation_id: format!("op-{jti}"),
         };
-        let grant = ports::licensing::seat_lease::SeatLeaseGrant {
-            lease_id: kernel::PrefixedUlid::parse_with_prefix(
+        let grant = aifina_ports::licensing::seat_lease::SeatLeaseGrant {
+            lease_id: aifina_core::PrefixedUlid::parse_with_prefix(
                 "lse",
                 "lse_01J00000000000000000000001",
             )?,
@@ -66,15 +66,15 @@ async fn call(
         req = req
             .header(
                 crate::production::sibling_write_guard::WRITE_ADMISSION_HEADER,
-                kernel::canonicalize_jcs_string(&admission)?,
+                aifina_core::canonicalize_jcs_string(&admission)?,
             )
             .header(
                 crate::production::sibling_write_guard::SEAT_GRANT_HEADER,
-                kernel::canonicalize_jcs_string(&grant)?,
+                aifina_core::canonicalize_jcs_string(&grant)?,
             );
     }
     let req = req.body(Body::from(
-        body.map(kernel::canonicalize_jcs_bytes)
+        body.map(aifina_core::canonicalize_jcs_bytes)
             .transpose()?
             .unwrap_or_default(),
     ))?;
@@ -103,7 +103,7 @@ async fn create_then_list_visible_invoice() -> Result<(), Error> {
             lease_id: "lse_01J00000000000000000000001".to_owned(),
             tenant_id: "ten_01J00000000000000000000001".to_owned(),
             org_id: ORG.to_owned(),
-            holder_actor_id: kernel::ActorId::parse("usr_01J00000000000000000000001")?,
+            holder_actor_id: aifina_core::ActorId::parse("usr_01J00000000000000000000001")?,
             fencing_seq: 1,
             pool_epoch: 6,
             placement_epoch: 7,

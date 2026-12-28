@@ -1,13 +1,13 @@
 //! Dual-DB parity, legacy non-fabrication, and refusal/replay contract tests for
-//! [`schema_gen::ru_tks_receipt_history_tables`] (`J25a`).
+//! [`aifina_schema_gen::ru_tks_receipt_history_tables`] (`J25a`).
 
 #![forbid(unsafe_code)]
 
-use schema_gen::ru_tks_receipt_history_tables::{
+use aifina_schema_gen::ru_tks_receipt_history_tables::{
     EFFECTIVE_VIEW, RECEIPT_DISCREPANCY, RECEIPT_EVENT, is_ru_tks_receipt_history_table, tables,
     upgrade_sql,
 };
-use schema_gen::{DualDbDdlCompiler, MutabilityPolicy, SchemaGenError};
+use aifina_schema_gen::{DualDbDdlCompiler, MutabilityPolicy, SchemaGenError};
 
 #[test]
 fn tks_receipt_history_dual_db_parity_and_rls_test() -> Result<(), SchemaGenError> {
@@ -160,7 +160,7 @@ fn legacy_stage_without_proof_cannot_become_confirmed_acceptance() -> Result<(),
 fn published_migrations_remain_intact_and_artifacts_match() -> Result<(), Box<dyn std::error::Error>>
 {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    schema_gen::check_migrations(&root).map_err(|e| format!("baseline drift: {e}"))?;
+    aifina_schema_gen::check_migrations(&root).map_err(|e| format!("baseline drift: {e}"))?;
     let pg = upgrade_sql(true)?;
     let sq = upgrade_sql(false)?;
     assert!(pg.len() > 4_000 && sq.len() > 4_000);

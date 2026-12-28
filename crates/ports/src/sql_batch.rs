@@ -1,6 +1,6 @@
 //! Bounded VALUES lists for the document and asset transaction adapters.
 use crate::SqlParam;
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use std::fmt::Write;
 
 /// Group fixed-width parameter rows below the shared SQLite/PostgreSQL bind limit.

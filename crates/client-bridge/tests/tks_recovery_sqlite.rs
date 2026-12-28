@@ -1,10 +1,10 @@
 //! Native encrypted relay with a signed authority seal, writer handover and durable CAS.
-use client_bridge::api::{
+use aifina_client_bridge::api::{
     KeystoreUnlockCredential, open_local_core, query_metadata, shutdown_graceful,
 };
 use ed25519_dalek::SigningKey;
 use std::{path::Path, sync::RwLock};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{ru_tks::SqliteDeliveryStore, tax},
     local_authority_anchor::{LocalAuthorityAnchor, LocalDbAuthorityState},
     local_vault_cas_adapter::LocalVaultCasAdapter,
@@ -12,7 +12,7 @@ use store_sqlite::{
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
     three_slot_keystore::{MasterKeyBundle, ThreeSlotKeystoreFile},
 };
-use testkit::tks_receipts::*;
+use aifina_testkit::tks_receipts::*;
 use zeroize::Zeroizing;
 #[expect(
     unused_macros,
@@ -135,7 +135,7 @@ impl Writer {
         }
         let event = db.query_row(
             "SELECT min(event_id) FROM sys_outbox WHERE org_id=?1 AND topic='ru.tks.pdo'",
-            [testkit::tks_history::ORG],
+            [aifina_testkit::tks_history::ORG],
             |r| r.get(0),
         )?;
         tx.commit()?;

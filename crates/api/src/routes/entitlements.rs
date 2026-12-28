@@ -9,8 +9,8 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Router, body::Body};
 use bytes::Bytes;
-use kernel::{ActorKind, ProblemDetails};
-use ports::{CommandEnvelope, EntitlementMode};
+use aifina_core::{ActorKind, ProblemDetails};
+use aifina_ports::{CommandEnvelope, EntitlementMode};
 use serde_json::{Value, json};
 
 use crate::authz_cqrs::with_human_proof_ctx;

@@ -1,6 +1,6 @@
 use super::displacement::{Attributes, attr};
 use super::{average_earnings::*, invalid};
-use kernel::{BusinessDate, Money, RoundingMode};
+use aifina_core::{BusinessDate, Money, RoundingMode};
 
 /// Current working year from the verified employment ledger.
 pub struct WorkingYear {

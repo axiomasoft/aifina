@@ -28,17 +28,17 @@ use axum::extract::{Extension, Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::{get, post};
-use kernel::{ActorKind, ProblemDetails, canonicalize_jcs_string, ulid::generate_id};
-use org::pii_vault::retention::utc_date_from_epoch_secs;
-use org::pii_vault::{
+use aifina_core::{ActorKind, ProblemDetails, canonicalize_jcs_string, ulid::generate_id};
+use aifina_org::pii_vault::retention::utc_date_from_epoch_secs;
+use aifina_org::pii_vault::{
     ArchiveReadRequest, CipherSlot, DestructionReasonCode, OperationalReadRequest,
     PiiVaultAuthzContext, PreparedSubjectBundle, RetentionBasis, ScheduledRetentionMandate,
     StatutoryArchivePurpose, SubjectCategory, partition_person_pii_payload_bytes,
 };
-use ports::CommandEnvelope;
+use aifina_ports::CommandEnvelope;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use store_pg::{
+use aifina_store_pg::{
     HttpTx2Bridge, PgTx2Hook, insert_person_party_and_subject_bundle_in_tx, with_http_tx2_bridge,
     with_pg_custody_context, with_pg_tx_hook,
 };

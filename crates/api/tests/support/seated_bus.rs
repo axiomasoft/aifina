@@ -2,12 +2,12 @@
 #[path = "seat.rs"]
 pub(crate) mod seat;
 use super::licensed_bus::{activate_license, licensed_bus};
-use kernel::{ProblemDetails, TenantCtx};
-use ports::{
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, licensing::seat_lease::SeatLeaseGrant,
 };
 use std::sync::Arc;
-use store_pg::{PgCommandBus, PlacementRouter, licensing::seat_lease_repo::with_seat_grant};
+use aifina_store_pg::{PgCommandBus, PlacementRouter, licensing::seat_lease_repo::with_seat_grant};
 
 pub(crate) struct SeatedBus {
     pub(crate) bus: PgCommandBus,

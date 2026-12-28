@@ -16,7 +16,7 @@ async fn custom_chart_gaps_preserve_dated_definitions_and_aliases() -> TestResul
         engine.command_bus.dispatch(&ctx,CommandEnvelope{command_key:"coa.profile.bootstrap".into(),idempotency_key:jcs_sha256_hex(profile)?,payload:json!({"profileJcs":canonicalize_jcs_string(profile)?,"currency":"RUB","effectiveOn":"2026-01-01"})}).await?;
         Ok(())
     };
-    let mut profile: Value = serde_json::from_str(ledger::domain::coa::MGMT_BASELINE_PROFILE_JCS)?;
+    let mut profile: Value = serde_json::from_str(aifina_ledger::domain::coa::MGMT_BASELINE_PROFILE_JCS)?;
     let accounts = profile["accounts"].as_array_mut().unwrap();
     accounts.retain(|a| {
         !matches!(

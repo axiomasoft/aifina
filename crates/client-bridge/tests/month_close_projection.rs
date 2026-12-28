@@ -10,23 +10,23 @@ mod encrypted_connection;
 )]
 #[path = "support/journal_host.rs"]
 mod journal_host;
-use client_bridge::api::*;
+use aifina_client_bridge::api::*;
 use close::{
     FINDINGS, Host, INVALID_INPUTS, Res, period,
     releases::{self, bundle, inputs},
 };
 use encrypted_connection::with_encrypted_conn;
 use flutter_rust_bridge::RustOpaqueNom;
-use kernel::{OrgId, canonicalize_jcs_string};
+use aifina_core::{OrgId, canonicalize_jcs_string};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::Path;
-use store_sqlite::{
+use aifina_store_sqlite::{
     rusqlite::Connection,
     standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection},
     three_slot_keystore::ThreeSlotKeystoreFile,
 };
-use testkit::{
+use aifina_testkit::{
     document_scenario::Call, month_close_fixtures::seed_month_close_tax_pack_sql,
     tax_bundle::Release,
 };
@@ -149,7 +149,7 @@ impl Host for Native<'_> {
             hash.update(table);
             while let Some(row) = rows.next()? {
                 for i in 0..n {
-                    use store_sqlite::rusqlite::types::ValueRef;
+                    use aifina_store_sqlite::rusqlite::types::ValueRef;
                     let field = row.get_ref(i)?;
                     hash.update([field.data_type() as u8]);
                     match field {
@@ -194,11 +194,11 @@ async fn sealed_close_and_release_rollover_survive_native_restart() -> Res {
         for (org, tenant) in [
             (
                 a.org.to_string(),
-                format!("{}_{}", kernel::TenantId::PREFIX, &b.org.as_str()[4..]),
+                format!("{}_{}", aifina_core::TenantId::PREFIX, &b.org.as_str()[4..]),
             ),
             (
                 b.org.to_string(),
-                format!("{}_{}", kernel::TenantId::PREFIX, &a.org.as_str()[4..]),
+                format!("{}_{}", aifina_core::TenantId::PREFIX, &a.org.as_str()[4..]),
             ),
         ] {
             let added=db.execute("INSERT INTO tax_pack_install
@@ -208,7 +208,7 @@ async fn sealed_close_and_release_rollover_survive_native_restart() -> Res {
                 i.manifest_jcs,i.pack_data_jcs,?4,i.trust_state_jcs
                 FROM tax_pack_install i JOIN regc_package p ON p.manifest_hash=?5
                 WHERE i.org_id=?6 AND i.semver='1.0.0'",
-                (kernel::TaxId::generate().to_string(),org,tenant,&bytes,&packs[1].digest,b.org.as_str())).map_err(|e|e.to_string())?;
+                (aifina_core::TaxId::generate().to_string(),org,tenant,&bytes,&packs[1].digest,b.org.as_str())).map_err(|e|e.to_string())?;
             assert_eq!(added, 1);
         }
         Ok(())

@@ -1,6 +1,6 @@
 //! Outbound storage port for `BLAKE3` deduplicated `fin_dimension_set` tuples.
 
-use kernel::{PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx};
 
 use crate::domain::dimensions::{CanonicalDimensionSet, ExtraDimTypeCode, InternedDimensionSet};
 

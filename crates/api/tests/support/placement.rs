@@ -1,6 +1,6 @@
-use kernel::TenantCtx;
+use aifina_core::TenantCtx;
 use std::sync::Arc;
-use store_pg::{PgPool, PlacementFreezeState, PlacementRouter, PodRoute, PodTierKind};
+use aifina_store_pg::{PgPool, PlacementFreezeState, PlacementRouter, PodRoute, PodTierKind};
 
 pub(super) fn placement_in(
     pool: &PgPool,

@@ -2,10 +2,10 @@
 use crate::reports::ReportLine;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as BASE64};
 use hmac::{Hmac, Mac};
-use kernel::{
+use aifina_core::{
     AccountId, ActorId, CurrencyCode, DateRange, Money, OrgId, PrefixedUlid, canonicalize_jcs_bytes,
 };
-use ledger::domain::coa::{AccountKind, BookScope};
+use aifina_ledger::domain::coa::{AccountKind, BookScope};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::collections::BTreeSet;
@@ -187,8 +187,8 @@ impl DrilldownToken {
 mod tests {
     use super::*;
     use crate::reports::tests::line;
-    use kernel::Money;
-    use ledger::domain::coa::LegSide;
+    use aifina_core::Money;
+    use aifina_ledger::domain::coa::LegSide;
 
     #[test]
     fn report_smoke_drilldown_roundtrip() -> Result<(), Box<dyn std::error::Error>> {

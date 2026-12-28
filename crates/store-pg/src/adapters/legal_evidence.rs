@@ -1,16 +1,16 @@
 //! Legal evidence on the routed transaction with the verified eight-GUC context.
 use super::tax::transaction::Transaction;
 use crate::{PgStoreError, PlacementRouter, TenantTx};
-use docs::adapters::legal_evidence;
-use kernel::{ProblemDetails, TenantCtx};
-use ports::{QueryPage, QueryRequest};
+use aifina_docs::adapters::legal_evidence;
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::{QueryPage, QueryRequest};
 pub(crate) async fn query(
     router: &PlacementRouter,
     ctx: &TenantCtx,
     q: QueryRequest,
     wait: u32,
 ) -> Result<QueryPage, ProblemDetails> {
-    tax::adapters::dispatch::authorize(ctx, legal_evidence::query_ability(&q.view_key), false)?;
+    aifina_tax::adapters::dispatch::authorize(ctx, legal_evidence::query_ability(&q.view_key), false)?;
     let verified = ctx.clone();
     router
         .execute_consistent_read(
@@ -37,7 +37,7 @@ pub(crate) async fn write(
     k: &str,
     payload: &serde_json::Value,
     req: &str,
-    c: Option<&store_sqlite::engines::art54_1_ru_registries::dossier::Completed>,
+    c: Option<&aifina_store_sqlite::engines::art54_1_ru_registries::dossier::Completed>,
 ) -> Result<String, PgStoreError> {
     if k == legal_evidence::IMPORT {
         // Global immutable keys can overlap even across distinct packs and organizations.
@@ -46,7 +46,7 @@ pub(crate) async fn write(
             .await
             .map_err(|e| PgStoreError::Backend(e.to_string()))?;
     }
-    store_sqlite::adapters::legal_evidence::write(
+    aifina_store_sqlite::adapters::legal_evidence::write(
         &mut Transaction(tx.conn()),
         ctx,
         k,

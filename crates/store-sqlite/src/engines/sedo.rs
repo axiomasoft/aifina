@@ -3,8 +3,8 @@ pub mod approval;
 pub mod delivery;
 use aifina_config_payroll::application::earnings::{EarningsPlan, Event, Snapshot, calculate};
 use approval::SignedReply;
-use kernel::{BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx};
-use ports::ports::payroll::adjustment::CatalogAttributes;
+use aifina_core::{BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ports::ports::payroll::adjustment::CatalogAttributes;
 type Result<T> = std::result::Result<T, ProblemDetails>;
 
 pub(crate) fn conflict(why: &str) -> ProblemDetails {

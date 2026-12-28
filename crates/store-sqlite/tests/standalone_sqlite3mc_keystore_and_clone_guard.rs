@@ -34,21 +34,21 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use ed25519_dalek::SigningKey;
-use kernel::OrgId;
-use ports::{CustodyBlobRef, CustodyHoldMode, FileCustodyPort, OsSecretError, OsSecretStorePort};
-use store_sqlite::encrypted_vacuum_backup::{
+use aifina_core::OrgId;
+use aifina_ports::{CustodyBlobRef, CustodyHoldMode, FileCustodyPort, OsSecretError, OsSecretStorePort};
+use aifina_store_sqlite::encrypted_vacuum_backup::{
     BackupBundleInputs, BackupError, create_backup_archive, restore_and_verify_backup,
 };
-use store_sqlite::local_authority_anchor::{
+use aifina_store_sqlite::local_authority_anchor::{
     AuthoritySealPayload, InstanceWriteMode, LocalAuthorityAnchor, LocalDbAuthorityState,
 };
-use store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter;
-use store_sqlite::os_secret_store::{InMemoryOsSecretStore, NativeOsSecretStore};
-use store_sqlite::standalone_db_opener::{
+use aifina_store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter;
+use aifina_store_sqlite::os_secret_store::{InMemoryOsSecretStore, NativeOsSecretStore};
+use aifina_store_sqlite::standalone_db_opener::{
     DeviceProfile, SqliteLifecycleHost, SqliteOpenError, SyncProfile, open_hardened_connection,
     parse_sqlite_version_triple, verify_foreign_keys_barrier,
 };
-use store_sqlite::storage_safety_gate::{
+use aifina_store_sqlite::storage_safety_gate::{
     AIFINA_RS_ERR_STORAGE_CLOUD_SYNC_BLOCKED, AIFINA_RS_ERR_STORAGE_LOCK_CONTENTION,
     LINUX_AFS_SUPER_MAGIC, LINUX_CIFS_MAGIC_NUMBER, LINUX_CODA_SUPER_MAGIC, LINUX_NFS_SUPER_MAGIC,
     LINUX_SMB2_MAGIC_NUMBER, LINUX_V9FS_MAGIC, StorageSafetyGate, WIN32_DRIVE_REMOTE,
@@ -57,7 +57,7 @@ use store_sqlite::storage_safety_gate::{
     detect_blocked_macos_fs, detect_blocked_mountinfo_fs, is_blocked_windows_cloud_attributes,
     is_blocked_windows_cloud_reparse_tag, is_blocked_windows_drive_type, lock_path_for,
 };
-use store_sqlite::three_slot_keystore::{
+use aifina_store_sqlite::three_slot_keystore::{
     Argon2ParamsDto, ExternalRetentionKeyringPort, FileExternalRetentionKeyring, KeystoreError,
     SlotKind, ThreeSlotKeystoreFile, derive_argon2id_kek, open_slot,
 };

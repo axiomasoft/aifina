@@ -1,10 +1,10 @@
 //! Test both packagers, the private wire decoder, and operation-bound approval independently.
 use super::*;
-use authz::TrustedMfaEvidence;
-use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantId};
-use ports::{HumanActorProof, MchdAttachment};
+use aifina_authz::TrustedMfaEvidence;
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantId};
+use aifina_ports::{HumanActorProof, MchdAttachment};
 use serde_json::Value;
-use testkit::ru_harness::skzi::MchdFormat as Transport;
+use aifina_testkit::ru_harness::skzi::MchdFormat as Transport;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 const GUID: &str = "12345678-1234-4123-8123-1234567890ab";
@@ -242,9 +242,9 @@ async fn submission_requires_exact_interactive_approval() -> TestResult {
     );
     // Read-only role does not grant submission capability.
     let submit_ability =
-        authz::lookup_ability(approval::ABILITY).ok_or("missing sign_submit ability")?;
+        aifina_authz::lookup_ability(approval::ABILITY).ok_or("missing sign_submit ability")?;
     assert!(
-        !authz::PersonaId::ExternalAuditor
+        !aifina_authz::PersonaId::ExternalAuditor
             .spec()
             .ability_mask
             .contains_bit(submit_ability.bit_index)
@@ -550,7 +550,7 @@ async fn prepare_checks_ready_status_digest_binding_and_recipient() -> TestResul
     assert_eq!(v_r2["authorityCode"], "7701");
     assert_eq!(
         v_r2["digestToSign"],
-        hex::encode(crypto_gost::streebog_256(&xml_r2))
+        hex::encode(aifina_crypto_gost::streebog_256(&xml_r2))
     );
 
     // 4. Substituting R3's digest for R2 or wrong recipient authority is blocked before signing.
@@ -632,8 +632,8 @@ impl PackHost for NoopPackHost {
     type Runner = NeverRunner;
     fn archive(
         &self,
-        _req: &tax::adapters::dispatch::InstallRequest,
-    ) -> Result<tax::domain::pack::Archive, ProblemDetails> {
+        _req: &aifina_tax::adapters::dispatch::InstallRequest,
+    ) -> Result<aifina_tax::domain::pack::Archive, ProblemDetails> {
         Err(invalid("unused"))
     }
     fn validate(&self, _name: &str, _xsd: &str, _xml: &[u8]) -> Result<(), ProblemDetails> {
@@ -652,7 +652,7 @@ impl PackHost for NoopPackHost {
 
 struct NeverRunner;
 
-impl tax::ports::CountryTaxPackRunner for NeverRunner {
+impl aifina_tax::ports::CountryTaxPackRunner for NeverRunner {
     fn run_period_procedure(
         &mut self,
         _procedure: &str,
@@ -676,8 +676,8 @@ impl tax::ports::CountryTaxPackRunner for NeverRunner {
 async fn enqueue_binds_attempt_key_to_single_submission_triple() -> TestResult {
     use crate::adapters::tax::transaction::Transaction;
     use crate::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
-    use authz::TrustedMfaEvidence;
-    use ports::HumanActorProof;
+    use aifina_authz::TrustedMfaEvidence;
+    use aifina_ports::HumanActorProof;
     use zeroize::Zeroizing;
 
     let folder = tempfile::tempdir()?;

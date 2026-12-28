@@ -16,7 +16,7 @@ pub use contract::*;
 pub fn run_windows_appcontainer_worker(
     worker_bin: &std::path::Path,
     schema_dir: Option<&std::path::Path>,
-    quota: &ports::SandboxQuota,
+    quota: &aifina_ports::SandboxQuota,
     request: &crate::ipc::WorkerRequest,
     body: &[u8],
 ) -> Result<crate::bwrap_runner::SandboxRunOutcome, String> {

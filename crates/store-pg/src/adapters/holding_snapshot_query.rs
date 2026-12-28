@@ -3,13 +3,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use analytics::{
+use aifina_analytics::{
     consolidation_snapshot::ExcludedEntity, planner::query_cost_guard::QueryCostGuard,
 };
 use jiff::civil::Date;
-use kernel::{OrgId, PrefixedUlid, ProblemDetails, TenantCtx};
-use ledger::domain::coa::BookScope;
-use ports::{QueryPage, QueryRequest};
+use aifina_core::{OrgId, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ports::{QueryPage, QueryRequest};
 use serde::Deserialize;
 use serde_json::{Value, json};
 

@@ -1,6 +1,6 @@
 //! Checkpoint and delta accounting, including retroactive movements.
 use super::balance::invalid;
-use kernel::{BusinessDate, ProblemDetails};
+use aifina_core::{BusinessDate, ProblemDetails};
 /// Closing balance through a date for rows observed up to a commit-ordered watermark.
 #[derive(Debug, Clone, Copy)]
 pub struct Checkpoint {

@@ -6,7 +6,7 @@ use crate::{
     document_scenario::Call,
     month_close_fixtures::rub_json as rub,
 };
-use kernel::{PrefixedUlid, jcs_sha256_hex};
+use aifina_core::{PrefixedUlid, jcs_sha256_hex};
 use oracle::*;
 use register::checkpoint;
 use serde_json::{Value, json};

@@ -1,14 +1,14 @@
 use super::*;
 use crate::treasury_commands::{BatchBuildPaymentOrdersCommand, BatchCandidate, TreasuryCommand};
-use authz::{
+use aifina_authz::{
     PersonaId, PersonaRoleRegistry, SubjectSnapshot, TrustedMfaEvidence, UserRoleAssignment,
     adaptive_sod::{
         ApprovalDecision, ApprovalStatus,
         SodGovernanceMode::{ControlledMatrix, SoloFasttrack},
     },
 };
-use kernel::{ActorKind, SessionId};
-use ports::HumanActorProof;
+use aifina_core::{ActorKind, SessionId};
+use aifina_ports::HumanActorProof;
 
 const CONFLICT: &str = "aifina.auth.sod_conflict";
 const DUAL: &str = "aifina.auth.dual_control_required";

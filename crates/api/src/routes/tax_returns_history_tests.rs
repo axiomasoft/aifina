@@ -5,14 +5,14 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering::SeqCst},
 };
 
-use authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
+use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
 use axum::{
     Router,
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
-use kernel::{ActorId, ActorKind, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId};
-use ports::{
+use aifina_core::{ActorId, ActorKind, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId};
+use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery,
 };
 use serde_json::{Value, json};

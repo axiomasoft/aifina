@@ -1,9 +1,9 @@
 //! Independent persisted expectations for the two real bank command hosts.
 use super::bank::*;
-use kernel::{CommandReceiptId, JournalEntryId, TenantCtx};
-use ports::{QueryRequest, SemanticQuery};
+use aifina_core::{CommandReceiptId, JournalEntryId, TenantCtx};
+use aifina_ports::{QueryRequest, SemanticQuery};
 use serde_json::{Value, json};
-use store_sqlite::adapters::scenario;
+use aifina_store_sqlite::adapters::scenario;
 
 pub(super) fn cursor(step: &str) -> Value {
     json!({"runId":RUN,"txId":step})

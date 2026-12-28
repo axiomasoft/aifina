@@ -1,5 +1,5 @@
 //! Counterparty evidence and the deterministic posting decision.
-use kernel::{BusinessDate, Money, OrgId, PartyId, WireMoney, jcs_sha256_hex};
+use aifina_core::{BusinessDate, Money, OrgId, PartyId, WireMoney, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
@@ -218,7 +218,7 @@ pub struct RadarDecision {
 
 impl RegistryManifest {
     /// SHA-256 of the RFC 8785 canonical evidence manifest.
-    pub fn digest(&self) -> Result<String, kernel::JcsError> {
+    pub fn digest(&self) -> Result<String, aifina_core::JcsError> {
         jcs_sha256_hex(self)
     }
 

@@ -7,16 +7,16 @@
 )]
 #[path = "support/journal_host.rs"]
 mod journal_host;
-use client_bridge::api::*;
+use aifina_client_bridge::api::*;
 use journal_host::{envelope, initialize_for};
-use kernel::{OrgId, TenantCtx, TenantId, canonicalize_jcs_bytes};
-use ports::{QueryRequest, SemanticQuery};
-use store_sqlite::{
+use aifina_core::{OrgId, TenantCtx, TenantId, canonicalize_jcs_bytes};
+use aifina_ports::{QueryRequest, SemanticQuery};
+use aifina_store_sqlite::{
     adapters::{self, journal},
     rusqlite::Connection,
     standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection},
 };
-use testkit::{
+use aifina_testkit::{
     journal_compaction_scenario::{
         Check, DELTAS, DIRECT, Fact, HISTORY, LEGACY, OWNER, post, recovered,
     },
@@ -107,7 +107,7 @@ async fn encrypted_delivery() -> Check {
     if let Some(input) = std::env::var_os(STALE) {
         let (ctx, request): (TenantCtx, QueryRequest) =
             serde_json::from_slice(&std::fs::read(input)?)?;
-        let err = store_sqlite::adapters::reports::Report::compile(&ctx, request)
+        let err = aifina_store_sqlite::adapters::reports::Report::compile(&ctx, request)
             .err()
             .ok_or("old signature accepted")?;
         assert_eq!(

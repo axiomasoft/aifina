@@ -3,12 +3,12 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use kernel::{
+use aifina_core::{
     AccountId, BusinessDate, CurrencyCode as CoreCurrency, DocumentId, Money, OrgId, PartyId,
     PrefixedUlid as CoreUlid, QtyMicro, RoundingMode, StockId, TaxId, TenantId, UnitOfWork,
     domain::temporal::ValidInterval,
 };
-use ledger::domain::{
+use aifina_ledger::domain::{
     coa::{
         AccountClass, AccountKind, AccountVersion, BookScope, FxRevalMode, LegInput, LegSide,
         ReportingRole,
@@ -16,10 +16,10 @@ use ledger::domain::{
     dimensions::{HotDimensionSlots, SubkontoSchema},
     journal::{JournalEntry, JournalLine, JournalPair, PostingGroup, ReconBridgeCode},
 };
-use org::tenancy_hierarchy::{CoreOrganization, OrgKind, WriteFenceState};
-use parties::domain::Party;
-use stock::{Balance, Custody, LockedItem, Method, Pool, Position, Posting, Receipt};
-use tax::domain::{
+use aifina_org::tenancy_hierarchy::{CoreOrganization, OrgKind, WriteFenceState};
+use aifina_parties::domain::Party;
+use aifina_stock::{Balance, Custody, LockedItem, Method, Pool, Position, Posting, Receipt};
+use aifina_tax::domain::{
     entry_kind::EntryKind,
     quote::{Basis, Rule},
 };

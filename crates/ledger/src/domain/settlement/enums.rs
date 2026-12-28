@@ -1,6 +1,6 @@
 //! Core settlement enumerations (`#![forbid(unsafe_code)]`, 0 country tokens).
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use serde::{Deserialize, Serialize};
 
 use super::invalid_settlement;

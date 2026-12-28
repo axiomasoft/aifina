@@ -2,8 +2,8 @@
 pub(super) use super::predecessor::reject;
 use super::predecessor::{self, count, evidence};
 use super::{PASSWORD, TestRes, initialize, shutdown_graceful};
-use kernel::TaxId;
-use store_sqlite::{
+use aifina_core::TaxId;
+use aifina_store_sqlite::{
     adapters::tax,
     rusqlite::{Connection, TransactionBehavior, ffi},
     standalone_db_opener::{
@@ -11,7 +11,7 @@ use store_sqlite::{
     },
     three_slot_keystore::ThreeSlotKeystoreFile,
 };
-use testkit::{regcloud::*, vat_scenario::fixtures::P41_ORG_ID as ORG};
+use aifina_testkit::{regcloud::*, vat_scenario::fixtures::P41_ORG_ID as ORG};
 #[tokio::test]
 async fn populated_archive_survives_repeated_upgrade() -> TestRes {
     let (root, dir, seal, org, init) = initialize().await?;

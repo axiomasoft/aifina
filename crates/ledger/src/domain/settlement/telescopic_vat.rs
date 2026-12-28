@@ -3,11 +3,11 @@
 //! Guarantees zero-kopeck drift across arbitrary partial clearances and tax-rate transitions:
 //! - Terminal slice (`settle == open_amount`) returns 100% of remaining `open_measure` without division.
 //! - Partial slice uses `AccountPolicyValidator::allocate_monetary_share` with explicit `RoundingMode`.
-//! - Multi-recipient batch splits delegate to `kernel::MoneyAllocation::allocate_keyed`.
+//! - Multi-recipient batch splits delegate to `aifina_core::MoneyAllocation::allocate_keyed`.
 
 use std::collections::BTreeMap;
 
-use kernel::{
+use aifina_core::{
     BusinessDate, Money, MoneyAllocation, PrefixedUlid, ProblemDetails, RationalRate, RoundingMode,
 };
 use serde::{Deserialize, Serialize};
@@ -148,7 +148,7 @@ impl TelescopicVatAllocator {
                 "mixed allocation currencies",
             ));
         }
-        let amount_error = |e: kernel::MoneyError| {
+        let amount_error = |e: aifina_core::MoneyError| {
             invalid_settlement("aifina.ledger.amount_overflow", e.to_string())
         };
         let next = already_allocated.checked_add(take).map_err(amount_error)?;
@@ -187,7 +187,7 @@ impl TelescopicVatAllocator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel::CurrencyCode;
+    use aifina_core::CurrencyCode;
 
     #[test]
     fn telescopic_three_tranches_close_to_exact_zero() -> Result<(), ProblemDetails> {

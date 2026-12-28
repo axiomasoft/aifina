@@ -1,6 +1,6 @@
 use super::*;
-use kernel::{JournalEntryId, OrgId, TaxId, TenantId};
-use store_pg::{TenantPrologueCtx, begin_write_tx};
+use aifina_core::{JournalEntryId, OrgId, TaxId, TenantId};
+use aifina_store_pg::{TenantPrologueCtx, begin_write_tx};
 
 pub(super) async fn verify(s: &Cash) -> TestResult {
     let ctx = &s.host.ctx;

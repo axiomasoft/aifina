@@ -5,7 +5,7 @@ use crate::{
     financial_contracts::ContractInstallment,
     payment_request::{PaymentRequestService, PaymentRequestState},
 };
-use kernel::{BusinessDate, Money, OrgId, PrefixedUlid, ProblemDetails, WireMoney};
+use aifina_core::{BusinessDate, Money, OrgId, PrefixedUlid, ProblemDetails, WireMoney};
 use std::collections::BTreeSet;
 
 /// Origin determines eligibility for inclusion in cash and tax credit allocation.

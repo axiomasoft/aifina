@@ -1,4 +1,4 @@
-use kernel::{BusinessDate, CurrencyCode, RationalRate, RoundingMode};
+use aifina_core::{BusinessDate, CurrencyCode, RationalRate, RoundingMode};
 
 use super::{
     OrgPackBinding, PackRuleCandidate, REQUIRED_CLOSE_TAX_CODES, assemble_pinned_close_policy,

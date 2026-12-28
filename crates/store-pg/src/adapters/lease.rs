@@ -1,6 +1,6 @@
 //! Install lease tables and widen the legacy asset master under the migration role.
 use crate::PgStoreError;
-use schema_gen::{DualDbDdlCompiler, lease_tables};
+use aifina_schema_gen::{DualDbDdlCompiler, lease_tables};
 use sqlx::{AssertSqlSafe, PgConnection};
 
 pub(super) async fn migrate(conn: &mut PgConnection) -> Result<(), PgStoreError> {

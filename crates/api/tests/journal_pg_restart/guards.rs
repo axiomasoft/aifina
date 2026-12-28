@@ -1,10 +1,10 @@
 //! Direct SQL under verified tenant GUCs, scope filtering, and serialized close/post admission.
 use super::{command, query};
-use kernel::TenantCtx;
+use aifina_core::TenantCtx;
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
-use store_pg::{PgPool, PgSemanticQuery, TenantPrologueCtx, TenantTx, TenantTxPrologue};
-use testkit::{document_scenario::Call, journal_scenario::JournalScenario};
+use aifina_store_pg::{PgPool, PgSemanticQuery, TenantPrologueCtx, TenantTx, TenantTxPrologue};
+use aifina_testkit::{document_scenario::Call, journal_scenario::JournalScenario};
 type Error = Box<dyn std::error::Error>;
 pub(super) async fn begin<'a>(pool: &'a PgPool, c: &TenantCtx) -> Result<TenantTx<'a>, Error> {
     Ok(TenantTx::begin(
@@ -45,7 +45,7 @@ pub(super) async fn exercise(
     sqlx::query("INSERT INTO fin_open_item(id,org_id,book_code,item_kind,party_id,contract_id,source_document_id,source_entry_id,economic_date,currency,orig_amount_minor,open_amount_minor,orig_bu_base_minor,open_bu_base_minor,orig_nu_base_minor,open_nu_base_minor,created_at,updated_at)
         SELECT $3,e.org_id,e.book_code,'AP_BILL',k.party_id,k.id,$4,e.id,e.economic_date,e.functional_currency,951,951,951,951,0,0,1,1
         FROM fin_journal_entry e JOIN cat_contract k ON k.org_id=e.org_id WHERE e.org_id=$1 AND e.id=$2 LIMIT 1")
-        .bind(c.org_id.as_str()).bind(&scenario.race_target).bind(kernel::PrefixedUlid::generate("oit")?.to_string()).bind(kernel::DocumentId::generate().to_string()).execute(setup.conn()).await?;
+        .bind(c.org_id.as_str()).bind(&scenario.race_target).bind(aifina_core::PrefixedUlid::generate("oit")?.to_string()).bind(aifina_core::DocumentId::generate().to_string()).execute(setup.conn()).await?;
     sqlx::query(
         "UPDATE fin_open_item SET open_amount_minor=950 WHERE org_id=$1 AND source_entry_id=$2",
     )
@@ -57,7 +57,7 @@ pub(super) async fn exercise(
     let reversal = super::command(
         bus,
         c,
-        testkit::document_scenario::Call::new(
+        aifina_testkit::document_scenario::Call::new(
             "ledger.red_storno",
             "allocated",
             json!({"entryId":scenario.race_target,"occurredOn":"2026-03-06","reason":"correction"}),

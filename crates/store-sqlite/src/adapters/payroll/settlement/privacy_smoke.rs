@@ -4,20 +4,20 @@ use std::sync::Arc;
 
 use aifina_config_payroll::{adapters::PayrollHandler, application::hr::HrVaultKeys};
 use ed25519_dalek::SigningKey;
-use kernel::{ActorKind, CommandReceiptId, ProblemDetails, TenantCtx};
-use org::pii_vault::{
+use aifina_core::{ActorKind, CommandReceiptId, ProblemDetails, TenantCtx};
+use aifina_org::pii_vault::{
     ArchiveReadRequest, CipherSlot, DestructionSlot, OperationalReadRequest, PiiEnvelopeCrypto,
     PiiVaultAuthzContext, PiiVaultError, PiiVaultService, Rkn179EntityDetails, Rkn179Signer,
     Rkn179SignerEvidenceMode, StatutoryArchivePurpose,
 };
-use ports::{
+use aifina_ports::{
     BoxFuture, DocumentRenderPort, ExternalRetentionKeyringPort, HumanActorProof,
     StatutoryPdfArtifact, StatutoryPdfRenderRequest, SubjectKeySlotRef, TabularExportSpec,
 };
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use testkit::license::{signed_license, test_signing_key};
+use aifina_testkit::license::{signed_license, test_signing_key};
 
 use super::super::{
     calendar_smoke::{Error, fixture},
@@ -138,7 +138,7 @@ fn seed_full_env(
     db.execute("INSERT INTO tax_pack_install(org_id,id,tenant_id,pack_code,jurisdiction_id,semver,content_sha256,signature_ed25519,status,installed_at_ms,package_id,manifest_jcs,pack_data_jcs,pack_bytes,module_bytes,trust_state_jcs) VALUES(?1,?2,?3,'payroll',?4,'1.0.0',?5,'verified','ACTIVE',1,?6,?8,?7,X'01',?9,'{}')",
         params![org, id("tax")?, ctx.tenant_id.as_str(), jur, "a".repeat(64), pkg, serde_json::to_string(&pack)?, std::str::from_utf8(&rel.manifest)?, rel.module])?;
     let key = test_signing_key();
-    let mut keys = licensing::TrustedKeyRing::empty();
+    let mut keys = aifina_licensing::TrustedKeyRing::empty();
     keys.insert("axioma-lic-ed25519-2026-q4", key.verifying_key());
     let store = SqliteEntitlementStore::try_new(SqliteLicensingConfig {
         verifying_keys: keys,

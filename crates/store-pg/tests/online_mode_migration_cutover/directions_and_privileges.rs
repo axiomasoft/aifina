@@ -2,13 +2,13 @@
 //! `CLOUD_TO_ONPREM`, `ONPREM_TO_CLOUD`, `STANDALONE_TO_CLOUD`), `aifina_migrator` `FORCE RLS`
 //! cross-org denial, and P2.3 `sys_*` paired RLS isolation.
 
-use store_pg::{
+use aifina_store_pg::{
     CutoverOutcome, FaultInjectionHooks, MigrationDirection, MigrationEndpoint,
     OnlineModeMigrationOrchestrator, PgStoreError, PoolProfile, TenantPrologueCtx, TenantTx,
     TenantTxPrologue, enable_cdc_capture_drained, export_consistent_snapshot_with_boundary,
     import_snapshot_scoped,
 };
-use store_sqlite::standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection};
+use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection};
 use zeroize::Zeroizing;
 
 use super::fixtures::{

@@ -37,7 +37,7 @@ impl Call<'_> {
         }
         self.permit(&ability)?;
         self.permit("report.export.download")?;
-        let text = kernel::canonicalize_jcs_string(&ClaimCheck {
+        let text = aifina_core::canonicalize_jcs_string(&ClaimCheck {
             uri: address,
             size_bytes: size,
         })

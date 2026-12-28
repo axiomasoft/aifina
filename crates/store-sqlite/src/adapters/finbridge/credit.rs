@@ -7,11 +7,11 @@ use super::{
     *,
 };
 use crate::engines::{ports::*, vat::dispatch_dto::RuVatDispatchPort};
-use bridges::finbridge::{
+use aifina_bridges::finbridge::{
     InvoiceBalance, Movement, PostingPlan, ScheduleReduction, ValidatedFact, VatEntry,
 };
-use kernel::{BusinessDate, Money, MoneyAllocation, TaxId};
-use ledger::domain::settlement::PeriodLockState;
+use aifina_core::{BusinessDate, Money, MoneyAllocation, TaxId};
+use aifina_ledger::domain::settlement::PeriodLockState;
 
 fn balance(p: &PostingPlan) -> Result<&InvoiceBalance> {
     p.invoice_balance

@@ -203,7 +203,7 @@ async fn t07_chunk_batch_2500_rows_40_cols() -> Result<(), String> {
 
     let prologue =
         TenantPrologueCtx::from_verified_tenant_ctx(&ctx, 1, false).map_err(|e| e.to_string())?;
-    let mut rt_tx = store_pg::begin_write_tx(&rt_pool, &prologue)
+    let mut rt_tx = aifina_store_pg::begin_write_tx(&rt_pool, &prologue)
         .await
         .map_err(|e| e.to_string())?;
     let oltp_batch_err = batch_insert_outbox_chunked(rt_tx.conn(), &events[..1]).await;
@@ -216,7 +216,7 @@ async fn t07_chunk_batch_2500_rows_40_cols() -> Result<(), String> {
     // The SDK batch writer checks its own login in addition to the typed pool.
     sqlx::raw_sql("CREATE ROLE axioma_worker LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'sdk_worker_dev' IN ROLE axioma_app; ALTER ROLE axioma_worker SET search_path = public, axioma, ext;")
         .execute(&su).await.map_err(|e|e.to_string())?;
-    let typed_worker = axioma_store_pg::DataPlanePoolFactory::connect_worker(
+    let typed_worker = erp_sdk_store_pg::DataPlanePoolFactory::connect_worker(
         &pg.dsn("axioma_worker", "sdk_worker_dev"),
         4,
         3_000,
@@ -255,7 +255,7 @@ async fn t07_chunk_batch_2500_rows_40_cols() -> Result<(), String> {
     let mut cursor: Option<String> = None;
     let poll_deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let mut rtx = store_pg::begin_read_tx(&worker_pool, &prologue)
+        let mut rtx = aifina_store_pg::begin_read_tx(&worker_pool, &prologue)
             .await
             .map_err(|e| e.to_string())?;
         let page = list_pending_outbox_dynamic(

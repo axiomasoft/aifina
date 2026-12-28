@@ -5,8 +5,8 @@ use crate::{
     depreciation_engine::{Production, depreciate},
     model::AssetDepreciationEntry,
 };
-use kernel::{BusinessDate, OrgId, PrefixedUlid, WireMoney};
-use ledger::{
+use aifina_core::{BusinessDate, OrgId, PrefixedUlid, WireMoney};
+use aifina_ledger::{
     domain::{
         month_close::{
             inputs::{AssetScheduleInput, BalanceNature, DeferredTaxObjectInput, Pbu18Origin},
@@ -16,7 +16,7 @@ use ledger::{
     },
     ports::month_close::LoadedCloseBundle,
 };
-use ports::{DualDbSqlTx, SqlParam};
+use aifina_ports::{DualDbSqlTx, SqlParam};
 
 pub(super) async fn charge(
     db: &mut impl DualDbSqlTx,

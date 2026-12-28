@@ -16,15 +16,15 @@ use crate::{
     local_vault_cas_adapter::LocalVaultCasAdapter,
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
 };
-use authz::TrustedMfaEvidence;
+use aifina_authz::TrustedMfaEvidence;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::SigningKey;
 use encoding_rs::WINDOWS_1251;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TaxId, TenantCtx,
     TenantId, canonicalize_jcs_bytes, canonicalize_jcs_string,
 };
-use ports::{
+use aifina_ports::{
     BoxFuture, CadesLevel, CmsMetadata, CmsSignature, CryptoProvider, EgressPort, EgressRequest,
     EgressResponse, HumanActorProof, SignRequest, TksPdoReceipt, VerificationReport,
     XsdValidationReport, XsdValidator,
@@ -35,7 +35,7 @@ use std::sync::{
     Arc, Mutex, RwLock,
     atomic::{AtomicUsize, Ordering::SeqCst},
 };
-use tax::{
+use aifina_tax::{
     adapters::dispatch::{InstallRequest, PackHost},
     domain::pack::Archive,
     ports::{CountryTaxPackRunner, TaxStorePort},
@@ -133,8 +133,8 @@ fn detached_cms_for_xml(xml: &[u8]) -> TestResult<Vec<u8>> {
     let sig_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../client-bridge/tests/fixtures/tax_return_signature.der");
     let mut sig_bytes = std::fs::read(sig_path)?;
-    let old_digest = crypto_gost::streebog_256(b"<return/>");
-    let new_digest = crypto_gost::streebog_256(xml);
+    let old_digest = aifina_crypto_gost::streebog_256(b"<return/>");
+    let new_digest = aifina_crypto_gost::streebog_256(xml);
     let pos = sig_bytes
         .windows(old_digest.len())
         .position(|w| w == old_digest)
@@ -172,7 +172,7 @@ impl CryptoProvider for TestDeclarationCrypto {
         })
     }
     fn inspect_cms_metadata(&self, sig: &CmsSignature) -> Result<CmsMetadata, ProblemDetails> {
-        let mut meta = crypto_gost::inspect_cms_der(&sig.der_bytes)?;
+        let mut meta = aifina_crypto_gost::inspect_cms_der(&sig.der_bytes)?;
         meta.signer_thumbprint = SIGNER_THUMBPRINT.into();
         meta.signer_inn = Some(PRINCIPAL_INN.into());
         Ok(meta)

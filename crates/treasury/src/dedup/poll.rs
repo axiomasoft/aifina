@@ -1,6 +1,6 @@
 //! Reconstruct complete occurrence groups for the SDK when a poll overlaps an older page.
 use super::{DedupError, StatementRow, StatementScope, econ_fp_sha256};
-use ports::RawBankStatementEntry as Entry;
+use aifina_ports::RawBankStatementEntry as Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Complete economic groups and their original page to slot mapping.

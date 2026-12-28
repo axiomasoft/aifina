@@ -7,20 +7,20 @@ mod logout_admission;
 mod scope_closure;
 #[path = "support/seat.rs"]
 mod seat;
-use api::*;
-use authz::SodGovernanceMode;
+use aifina_api::*;
+use aifina_authz::SodGovernanceMode;
 use axum::{Router, http::StatusCode as Sc, routing::get};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use ed25519_dalek::SigningKey;
 use fix::*;
 use futures_util::StreamExt;
-use kernel::{TenantCtx, WireMoney, jcs_sha256_hex};
-use ports::EntitlementMode;
+use aifina_core::{TenantCtx, WireMoney, jcs_sha256_hex};
+use aifina_ports::EntitlementMode;
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, atomic::AtomicU64, atomic::Ordering};
 use std::time::{Duration, Instant};
-use store_pg::cp_bump_auth_epoch;
+use aifina_store_pg::cp_bump_auth_epoch;
 use tokio::{net::TcpListener, sync::Notify};
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, protocol::Message};
 const NOW: i64 = 1_780_000_000;
@@ -67,12 +67,12 @@ async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res
     let (ctx, pod) = (human_ctx("builtin.owner"), "pod_oidc_01");
     let (db, admin, cp, _) = open_pg("aifina_oidc_bff", pod, &ctx).await?;
     let mut peer = ctx.clone();
-    peer.org_id = kernel::OrgId::generate();
-    peer.session_id = kernel::SessionId::generate();
+    peer.org_id = aifina_core::OrgId::generate();
+    peer.session_id = aifina_core::SessionId::generate();
     peer.active_role_id = "builtin.chief_accountant".into();
     sqlx::query("INSERT INTO aifina_cp.cp_tenant_placement(org_id,tenant_account_id,pod_id,db_name,placement_epoch,freeze_state) VALUES($1,$2,$3,$3,1,'ACTIVE')")
         .bind(peer.org_id.as_str()).bind(peer.tenant_id.as_str()).bind(pod).execute(&admin).await?;
-    store_pg::metadata_database::seed_pg_org_and_accounts(
+    aifina_store_pg::metadata_database::seed_pg_org_and_accounts(
         &admin,
         peer.tenant_id.as_str(),
         peer.org_id.as_str(),
@@ -124,7 +124,7 @@ async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res
         for company in [&ctx, &peer] {
             s.set_entitlement_mode(&company.org_id, EntitlementMode::Active);
             s.authz.grant_role(
-                authz::UserRoleAssignment {
+                aifina_authz::UserRoleAssignment {
                     id: format!("asn_chief_{i}_{}", company.org_id),
                     org_id: company.org_id.clone(),
                     user_id: ctx.actor_id.to_string(),
@@ -216,18 +216,18 @@ async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res
         .execute(&admin)
         .await?;
     assert_eq!(req(restore()).await?.0, 503);
-    store_pg::apply_control_plane_migrations(&admin).await?;
+    aifina_store_pg::apply_control_plane_migrations(&admin).await?;
     assert_eq!(req(restore()).await?.0, 200);
-    let header = kernel::canonicalize_jcs_string(&grant.as_ref().ok_or("missing grant")?)?;
+    let header = aifina_core::canonicalize_jcs_string(&grant.as_ref().ok_or("missing grant")?)?;
     let saved = check_document(&admin, &chief, &header, &ck, &cs, [a1, a2]).await?;
     let doc = |addr| {
         format!(
             "http://{addr}/api/v1/docs/primary/{}",
-            testkit::primary_posting_scenario::DOC
+            aifina_testkit::primary_posting_scenario::DOC
         )
     };
     let mut owner = ctx.clone();
-    owner.session_id = kernel::SessionId::generate();
+    owner.session_id = aifina_core::SessionId::generate();
     for (actor, expected) in [(&owner, 403), (&peer, 404)] {
         let auth = jwt(&sk1, "k1", actor, (1, 1, 1, 1))?;
         let (status, _, cookie) = req(login(&auth)).await?;
@@ -294,7 +294,7 @@ async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res
     cold.authz
         .set_governance_mode(&ctx.org_id, SodGovernanceMode::SoloFasttrack);
     cold.authz.grant_role(
-        authz::UserRoleAssignment {
+        aifina_authz::UserRoleAssignment {
             id: "asn_chief_cold".into(),
             org_id: ctx.org_id.clone(),
             user_id: ctx.actor_id.to_string(),
@@ -333,7 +333,7 @@ async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res
     }
     assert_eq!(req(restore()).await?.0, 401);
     assert_eq!(req(login(&token)).await?.0, 401);
-    chief.session_id = kernel::SessionId::generate();
+    chief.session_id = aifina_core::SessionId::generate();
     let fresh = jwt(&sk1, "k1", &chief, (1, 1, 1, 1))?;
     let (a, b) = tokio::try_join!(req(login(&fresh)), req(login(&fresh)))?;
     assert!(matches!((a.0, b.0), (201, 401) | (401, 201)));
@@ -377,7 +377,7 @@ async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res
             assert_eq!(req(c.post(tu(a1)).bearer_auth(&old)).await?.0, 401);
         }
     }
-    let header = kernel::canonicalize_jcs_string(&grant.ok_or("missing grant")?)?;
+    let header = aifina_core::canonicalize_jcs_string(&grant.ok_or("missing grant")?)?;
     let j_ok = jwt(&sk1, "k1", &ctx, (1, 2, 2, 1))?;
     let body = json!({"amount":{"minor":"1250050","currency":"RUB"},"targets":[{"inn":"7707083893","documentId":"pay_01J00000000000000000000001"}]});
     let amt: WireMoney = serde_json::from_value(body["amount"].clone())?;
@@ -416,16 +416,16 @@ async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res
 }
 
 async fn check_document(
-    admin: &store_pg::PgPool,
+    admin: &aifina_store_pg::PgPool,
     ctx: &TenantCtx,
     seat: &str,
     ck: &str,
     csrf: &str,
     [a, b]: [SocketAddr; 2],
 ) -> Res<Value> {
-    use testkit::primary_posting_scenario::{DOC, evidence::seed};
-    let scope = store_pg::TenantPrologueCtx::from_verified_tenant_ctx(ctx, 1, false)?;
-    let mut tx = store_pg::begin_write_tx(admin, &scope).await?;
+    use aifina_testkit::primary_posting_scenario::{DOC, evidence::seed};
+    let scope = aifina_store_pg::TenantPrologueCtx::from_verified_tenant_ctx(ctx, 1, false)?;
+    let mut tx = aifina_store_pg::begin_write_tx(admin, &scope).await?;
     sqlx::raw_sql(sqlx::AssertSqlSafe(seed(&ctx.org_id)))
         .execute(tx.conn())
         .await?;
@@ -477,7 +477,7 @@ async fn check_document(
         post,
     );
     assert_eq!(req(conflict).await?.0, 409);
-    let mut tx = store_pg::begin_read_tx(admin, &scope).await?;
+    let mut tx = aifina_store_pg::begin_read_tx(admin, &scope).await?;
     let effects: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM sys_outbox WHERE org_id=$1 AND topic='docs.post_primary'",
     )

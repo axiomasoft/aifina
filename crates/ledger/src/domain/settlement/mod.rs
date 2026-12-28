@@ -31,7 +31,7 @@ pub use types::{
     VatSheetKind,
 };
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 
 pub(crate) fn invalid_settlement(code: &str, detail: impl Into<String>) -> ProblemDetails {
     ProblemDetails::from_code(code, detail.into()).with_status(422)
@@ -41,11 +41,11 @@ pub(crate) fn conflict_settlement(code: &str, detail: impl Into<String>) -> Prob
     ProblemDetails::from_code(code, detail.into()).with_status(409)
 }
 
-pub(crate) fn neg_money(m: kernel::Money) -> Result<kernel::Money, ProblemDetails> {
+pub(crate) fn neg_money(m: aifina_core::Money) -> Result<aifina_core::Money, ProblemDetails> {
     let minor = m
         .minor
         .checked_neg()
         .ok_or_else(|| invalid_settlement("aifina.ledger.amount_overflow", "negation overflow"))?;
-    kernel::Money::new(minor, m.currency)
+    aifina_core::Money::new(minor, m.currency)
         .map_err(|e| invalid_settlement("aifina.ledger.amount_overflow", e.to_string()))
 }

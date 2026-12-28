@@ -1,6 +1,6 @@
 //! PostgreSQL Control Plane repository for `cp_partner_firm.dtcg_brand_tokens_jcs`.
 
-use partners::PartnerError;
+use aifina_partners::PartnerError;
 use sqlx::{PgPool, Row};
 
 /// Real PostgreSQL Control Plane repository for partner white-label `DTCG oklch` tokens.

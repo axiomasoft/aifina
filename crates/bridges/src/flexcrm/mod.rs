@@ -1,6 +1,6 @@
 //! Isolated FlexCRM sibling profile (thin Layer-1 adapter over `axioma-integrations`).
 use crate::sibling::SiblingPolicy;
-use axioma_integrations::facts::FactTopic;
+use erp_sdk_integrations::facts::FactTopic;
 /// External identity namespace.
 pub const EXTERNAL_SYSTEM: &str = "FLEXCRM";
 /// Trusted launch issuer.
@@ -23,7 +23,7 @@ mod tests {
     use crate::sibling::{SiblingJwsHeader, verify};
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use ed25519_dalek::{Signer, SigningKey};
-    use kernel::canonicalize_jcs_bytes;
+    use aifina_core::canonicalize_jcs_bytes;
     use serde_json::json;
 
     #[test]

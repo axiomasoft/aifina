@@ -14,8 +14,8 @@ use super::{
 use crate::forecast::{
     CashGapForecastEngine, CashGapForecastQuery, OwnerLiquidity, owner_liquidity::liquidity,
 };
-use kernel::{Money, ProblemDetails, TenantCtx, WireMoney};
-use ports::DualDbSqlTx;
+use aifina_core::{Money, ProblemDetails, TenantCtx, WireMoney};
+use aifina_ports::DualDbSqlTx;
 
 pub(super) fn unavailable_cockpit(
     ctx: &TenantCtx,

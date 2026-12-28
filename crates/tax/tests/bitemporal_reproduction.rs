@@ -1,17 +1,17 @@
 //! Dual-knowledge reproduction tests for Z168, Z169, and Z170 (strict replay vs explicit audit).
 
-use kernel::{
+use aifina_core::{
     ActorId, BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid, RoundingMode, TaxId, TenantId,
 };
 use serde_json::json;
-use tax::adapters::events::read_committed_quote;
-use tax::domain::bitemporal_repro::{
+use aifina_tax::adapters::events::read_committed_quote;
+use aifina_tax::domain::bitemporal_repro::{
     ReproLineInput, compare_dual_knowledge, reproduce_with_policy,
 };
-use tax::domain::pack_pinning::{
+use aifina_tax::domain::pack_pinning::{
     PackPinRecord, PeriodPinStatus, PinResolutionRequest, ReplayPolicy, RetroactivePatchAudit,
 };
-use tax::domain::return_inputs::AppliedRuleRef;
+use aifina_tax::domain::return_inputs::AppliedRuleRef;
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

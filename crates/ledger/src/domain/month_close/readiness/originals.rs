@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::{CurrencyCode, ProblemDetails};
+use aifina_core::{CurrencyCode, ProblemDetails};
 use serde::{Deserialize, Serialize};
 
 use super::{

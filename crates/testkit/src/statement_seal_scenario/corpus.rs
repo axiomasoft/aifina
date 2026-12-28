@@ -1,7 +1,7 @@
 //! Portable journal and predecessor data.
 use super::{ID, Res, UNIT, sha};
 use crate::{journal_fixture::JournalFixture, vat_scenario::fixtures};
-use kernel::{JournalEntryId, PrefixedUlid, TenantCtx, canonicalize_jcs_string};
+use aifina_core::{JournalEntryId, PrefixedUlid, TenantCtx, canonicalize_jcs_string};
 use serde_json::json;
 use std::fmt::Write;
 fn filing(c: &TenantCtx, pg: bool) -> String {

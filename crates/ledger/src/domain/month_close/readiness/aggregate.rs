@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use kernel::{ProblemDetails, jcs_sha256_hex};
+use aifina_core::{ProblemDetails, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
 
 use super::batches::{PostingBatchPort, evaluate_batch_readiness};

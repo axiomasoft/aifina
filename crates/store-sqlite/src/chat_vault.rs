@@ -1,11 +1,11 @@
 //! Desktop chat vault. A dedicated SQLite3MC file and separately provisioned OS key.
 use crate::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
-use authz::{
+use aifina_authz::{
     PiiScrubber,
     pii_vault_isolated::{Surrogates, unscrub},
 };
-use kernel::{PrefixedUlid, ProblemDetails};
-use ports::OsSecretStorePort;
+use aifina_core::{PrefixedUlid, ProblemDetails};
+use aifina_ports::OsSecretStorePort;
 use zeroize::Zeroizing;
 
 /// Encrypted store whose handle cannot be reused for application queries.
@@ -521,8 +521,8 @@ mod tests {
 
     #[test]
     fn ai_chat_tables_are_excluded_from_shared_sync_channel() {
-        for spec in schema_gen::ai_chat_tables() {
-            assert_eq!(spec.sync_class, schema_gen::SyncClass::ClassDLocalDerived);
+        for spec in aifina_schema_gen::ai_chat_tables() {
+            assert_eq!(spec.sync_class, aifina_schema_gen::SyncClass::ClassDLocalDerived);
         }
     }
 }

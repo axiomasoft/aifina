@@ -4,11 +4,11 @@ use crate::tenancy::{
     PartnerClientGrantRecord, TaxHygieneAdvisorySignal, TreasurerSessionObservation,
 };
 use ed25519_dalek::VerifyingKey;
-use kernel::{ActorId, OrgId, ProblemDetails, SessionId, TenantId};
-use ports::{EntitlementMode, HumanActorProof};
+use aifina_core::{ActorId, OrgId, ProblemDetails, SessionId, TenantId};
+use aifina_ports::{EntitlementMode, HumanActorProof};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use store_pg::EpochPair as Ep;
+use aifina_store_pg::EpochPair as Ep;
 /// Upper bound on retained tax hygiene advisories (oldest are dropped first).
 const MAX_RETAINED_TAX_HYGIENE_ADVISORIES: usize = 1_024;
 
@@ -170,7 +170,7 @@ impl ApiState {
     pub(crate) fn register_payment_proof(
         &self,
         proof: HumanActorProof,
-        evidence: authz::TrustedMfaEvidence,
+        evidence: aifina_authz::TrustedMfaEvidence,
     ) -> Result<(), ProblemDetails> {
         let mut proofs = self.human_actor_proofs.lock().map_err(|_| {
             ProblemDetails::from_code(
@@ -238,7 +238,7 @@ impl ApiState {
     /// Atomically installs a per-module `RegHub` 4-barrier Kill-Switch coordinator.
     pub fn set_reghub_killswitch(
         &self,
-        coordinator: Arc<reghub::FourBarrierKillSwitchCoordinator>,
+        coordinator: Arc<aifina_reghub::FourBarrierKillSwitchCoordinator>,
     ) {
         self.reghub_killswitch.store(coordinator);
     }

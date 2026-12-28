@@ -7,20 +7,20 @@
 mod pg_databases;
 pub mod support;
 
-use authz::{AdaptiveSodEngine, SodGovernanceMode};
-use kernel::{
+use aifina_authz::{AdaptiveSodEngine, SodGovernanceMode};
+use aifina_core::{
     AccountId, ActorId, ActorKind, CommandReceiptId, OrgId, PartyId, PaymentId, PrefixedUlid,
     ProblemDetails, SessionId, TenantCtx,
 };
 use pg_databases::TestDatabases;
-use schema_gen::budget_version_tables;
+use aifina_schema_gen::budget_version_tables;
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, Row};
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Instant};
-use store_pg::{PgPool, TenantPrologueCtx, adapters::tax, begin_write_tx};
+use aifina_store_pg::{PgPool, TenantPrologueCtx, adapters::tax, begin_write_tx};
 use support::metadata_database;
 use tokio::sync::Barrier;
-use treasury::adapters::sql::treasury_requests::{
+use aifina_treasury::adapters::sql::treasury_requests::{
     APPROVE, AUTHORIZATION, ApprovalContext, CALENDAR, CREATE, ESCALATION_CANCEL_REPLACE,
     ESCALATION_REJECT, ESCALATION_REREVIEW, HISTORY, LIMITS, MANAGE, PLAN_FACT, PREFLIGHT_DIR,
     PUBLISH, READ, SETTLE,

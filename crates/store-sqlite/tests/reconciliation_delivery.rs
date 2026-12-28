@@ -1,6 +1,6 @@
 //! Offline sandbox validation and independently calculated contract totals.
 use serde_json::json;
-use store_sqlite::engines::reports::reconciliation_act_501::render;
+use aifina_store_sqlite::engines::reports::reconciliation_act_501::render;
 
 #[test]
 fn sender_title_totals_and_encoding() -> Result<(), Box<dyn std::error::Error>> {

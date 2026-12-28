@@ -18,9 +18,9 @@ fn cookie_pair(hdrs: &reqwest::header::HeaderMap) -> Res<String> {
     Ok(sc.split(';').next().ok_or("empty set-cookie")?.to_owned())
 }
 
-fn grant_chief(state: &ApiState, org: &kernel::OrgId, actor: &kernel::ActorId, id: &str) -> Res {
+fn grant_chief(state: &ApiState, org: &aifina_core::OrgId, actor: &aifina_core::ActorId, id: &str) -> Res {
     state.authz.grant_role(
-        authz::UserRoleAssignment {
+        aifina_authz::UserRoleAssignment {
             id: id.to_owned(),
             org_id: org.clone(),
             user_id: actor.to_string(),
@@ -42,8 +42,8 @@ async fn bff_scope_closure_rechecks_grants_atomically_replaces_cookie_and_binds_
     let (db, admin, _, _) = open_pg("aifina_a07a_scope", pod, &ctx_a).await?;
 
     let mut ctx_b = ctx_a.clone();
-    ctx_b.org_id = kernel::OrgId::generate();
-    ctx_b.session_id = kernel::SessionId::generate();
+    ctx_b.org_id = aifina_core::OrgId::generate();
+    ctx_b.session_id = aifina_core::SessionId::generate();
     sqlx::query(
         "INSERT INTO aifina_cp.cp_tenant_placement(org_id,tenant_account_id,pod_id,db_name,placement_epoch,freeze_state)
          VALUES($1,$2,$3,$3,1,'ACTIVE')",
@@ -53,7 +53,7 @@ async fn bff_scope_closure_rechecks_grants_atomically_replaces_cookie_and_binds_
     .bind(pod)
     .execute(&admin)
     .await?;
-    store_pg::metadata_database::seed_pg_org_and_accounts(
+    aifina_store_pg::metadata_database::seed_pg_org_and_accounts(
         &admin,
         ctx_b.tenant_id.as_str(),
         ctx_b.org_id.as_str(),
@@ -64,11 +64,11 @@ async fn bff_scope_closure_rechecks_grants_atomically_replaces_cookie_and_binds_
     .await?;
 
     let mut emp_b_in_b = ctx_b.clone();
-    emp_b_in_b.actor_id = kernel::ActorId::generate();
-    emp_b_in_b.session_id = kernel::SessionId::generate();
+    emp_b_in_b.actor_id = aifina_core::ActorId::generate();
+    emp_b_in_b.session_id = aifina_core::SessionId::generate();
     let mut emp_b_in_a = ctx_a.clone();
     emp_b_in_a.actor_id = emp_b_in_b.actor_id.clone();
-    emp_b_in_a.session_id = kernel::SessionId::generate();
+    emp_b_in_a.session_id = aifina_core::SessionId::generate();
 
     let key = SigningKey::from_bytes(&[0x33; 32]);
     let oidc = OidcServerConfig {
@@ -124,11 +124,11 @@ async fn bff_scope_closure_rechecks_grants_atomically_replaces_cookie_and_binds_
         let addr = serve(build_router(st.clone()), stop.clone()).await?;
         nodes.push((st, addr));
     }
-    let seat_hdr = kernel::canonicalize_jcs_string(&grant.ok_or("missing seat grant")?)?;
-    let scope_a = store_pg::TenantPrologueCtx::from_verified_tenant_ctx(&ctx_a, 1, false)?;
-    let mut tx = store_pg::begin_write_tx(&admin, &scope_a).await?;
+    let seat_hdr = aifina_core::canonicalize_jcs_string(&grant.ok_or("missing seat grant")?)?;
+    let scope_a = aifina_store_pg::TenantPrologueCtx::from_verified_tenant_ctx(&ctx_a, 1, false)?;
+    let mut tx = aifina_store_pg::begin_write_tx(&admin, &scope_a).await?;
     sqlx::raw_sql(sqlx::AssertSqlSafe(
-        testkit::primary_posting_scenario::evidence::seed(&ctx_a.org_id),
+        aifina_testkit::primary_posting_scenario::evidence::seed(&ctx_a.org_id),
     ))
     .execute(tx.conn())
     .await?;
@@ -157,7 +157,7 @@ async fn bff_scope_closure_rechecks_grants_atomically_replaces_cookie_and_binds_
     };
 
     // 1. Login to org A on node 1; verify X-Aifina-Org-Id and Cache-Control: no-store.
-    ctx_a.session_id = kernel::SessionId::generate();
+    ctx_a.session_id = aifina_core::SessionId::generate();
     let sid_a1 = ctx_a.session_id.clone();
     let jwt_a1 = jwt(&key, "k1", &ctx_a, (1, 1, 1, 1))?;
     let (st, body_a1, hdrs_a1) = req_full(post_session(*a1, &jwt_a1, None)).await?;
@@ -197,7 +197,7 @@ async fn bff_scope_closure_rechecks_grants_atomically_replaces_cookie_and_binds_
     assert!(st1.session_active_persona(&sid_a1).is_some());
 
     // 2. F7: Switch A -> B carrying ck_a1 => old A session MUST be atomically revoked in PG.
-    ctx_b.session_id = kernel::SessionId::generate();
+    ctx_b.session_id = aifina_core::SessionId::generate();
     let jwt_b1 = jwt(&key, "k1", &ctx_b, (1, 1, 1, 1))?;
     let (st, body_b1, hdrs_b1) = req_full(post_session(*a1, &jwt_b1, Some(&ck_a1))).await?;
     assert_eq!(st, 201, "{body_b1}");
@@ -215,7 +215,7 @@ async fn bff_scope_closure_rechecks_grants_atomically_replaces_cookie_and_binds_
     assert!(st1.session_active_persona(&sid_a1).is_none());
 
     // Switch B -> A carrying ck_b1 => old B session is also atomically revoked.
-    ctx_a.session_id = kernel::SessionId::generate();
+    ctx_a.session_id = aifina_core::SessionId::generate();
     let sid_a2 = ctx_a.session_id.clone();
     let jwt_a2 = jwt(&key, "k1", &ctx_a, (1, 1, 1, 1))?;
     let (st, body_a2, hdrs_a2) = req_full(post_session(*a2, &jwt_a2, Some(&ck_b1))).await?;
@@ -324,7 +324,7 @@ async fn bff_scope_closure_rechecks_grants_atomically_replaces_cookie_and_binds_
         rev_hdrs.get("cache-control").and_then(|v| v.to_str().ok()),
         Some("no-store")
     );
-    ctx_a.session_id = kernel::SessionId::generate();
+    ctx_a.session_id = aifina_core::SessionId::generate();
     let jwt_a_revoked = jwt(&key, "k1", &ctx_a, (1, 1, 1, 1))?;
     let (st, login_rev_body, _) = req_full(post_session(*a1, &jwt_a_revoked, None)).await?;
     assert_eq!(st, 403, "{login_rev_body}");
@@ -390,7 +390,7 @@ async fn bff_scope_closure_rechecks_grants_atomically_replaces_cookie_and_binds_
     assert!(!eba_403.to_string().contains(&expected_receipt_id));
 
     // Employee A logs back in (new session, same org/actor/role/policy_epoch) and gets exact same receipt.
-    ctx_a.session_id = kernel::SessionId::generate();
+    ctx_a.session_id = aifina_core::SessionId::generate();
     let jwt_a_return = jwt(&key, "k1", &ctx_a, (1, 1, 1, 1))?;
     let (st, _, hdrs_ar) = req_full(post_session(*a1, &jwt_a_return, Some(&ck_eba))).await?;
     assert_eq!(st, 201);
@@ -406,7 +406,7 @@ async fn bff_scope_closure_rechecks_grants_atomically_replaces_cookie_and_binds_
     assert_eq!(recovered["receiptId"], expected_receipt_id);
     assert_eq!(recovered["effects"], 1);
     assert_eq!(recovered["idempotencyReplayed"], true);
-    let mut tx = store_pg::begin_read_tx(&admin, &scope_a).await?;
+    let mut tx = aifina_store_pg::begin_read_tx(&admin, &scope_a).await?;
     let outbox_count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM sys_outbox WHERE org_id=$1 AND topic='docs.create_primary'",
     )
@@ -427,7 +427,7 @@ async fn bff_scope_closure_rechecks_grants_atomically_replaces_cookie_and_binds_
         hdrs_503.get("cache-control").and_then(|v| v.to_str().ok()),
         Some("no-store")
     );
-    store_pg::apply_control_plane_migrations(&admin).await?;
+    aifina_store_pg::apply_control_plane_migrations(&admin).await?;
     assert_eq!(req(restore(*a2, &ck_ar)).await?.0, 200);
     let _ = st2;
     stop.cancel();

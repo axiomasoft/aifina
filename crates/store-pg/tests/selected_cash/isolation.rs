@@ -1,5 +1,5 @@
 use super::*;
-use ports::{QueryRequest, SemanticQuery};
+use aifina_ports::{QueryRequest, SemanticQuery};
 
 pub(super) async fn exercise(host: &Host, cash: &SelectedCash) -> TestResult {
     let ctx = &host.ctx;
@@ -165,7 +165,7 @@ pub(super) async fn exercise(host: &Host, cash: &SelectedCash) -> TestResult {
 // Observe the locks in a second session before journal triggers can take
 // any of their own. Both probes are non-blocking.
 pub(super) async fn locks(host: &Host) -> TestResult {
-    use tax::ports::TaxStorePort;
+    use aifina_tax::ports::TaxStorePort;
     let mut reader = write(host).await?;
     let mut peer = write(host).await?;
     let org = host.ctx.org_id.as_str();

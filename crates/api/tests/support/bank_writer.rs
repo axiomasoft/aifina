@@ -75,7 +75,7 @@ pub(super) async fn bootstrap(
     PgPool,
     PgPool,
     crate::pg_session::SessionBus,
-    store_pg::PgSemanticQuery,
+    aifina_store_pg::PgSemanticQuery,
 )> {
     let c = contexts[0];
     let admin = initialize(pg, &contexts).await?;
@@ -101,7 +101,7 @@ pub(super) async fn bootstrap(
 }
 pub(super) async fn isolation(
     pool: &PgPool,
-    reads: &store_pg::PgSemanticQuery,
+    reads: &aifina_store_pg::PgSemanticQuery,
     store: &PgBankStore,
     contexts: [&TenantCtx; 3],
 ) -> Check {

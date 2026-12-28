@@ -3,7 +3,7 @@
 //! Run with `AIFINA_C48A_PG_URL=postgres://...` pointing at a PostgreSQL 19 instance.
 
 use sqlx::postgres::PgPoolOptions;
-use store_pg::adapters::sibling_basis::{
+use aifina_store_pg::adapters::sibling_basis::{
     BasisReserveOutcome, ReserveBasisInput, ensure_schema, find_by_basis, reserve_or_replay,
     update_with_expected_version,
 };
@@ -47,8 +47,8 @@ fn base_input(org_id: &str, basis: &str, part: &str) -> ReserveBasisInput {
 
 #[test]
 fn dual_db_schema_compiles_for_pg19_and_sqlite_strict() -> TestResult {
-    let pg_ddl = schema_gen::sibling_basis::basis_schema(true)?;
-    let sqlite_ddl = schema_gen::sibling_basis::basis_schema(false)?;
+    let pg_ddl = aifina_schema_gen::sibling_basis::basis_schema(true)?;
+    let sqlite_ddl = aifina_schema_gen::sibling_basis::basis_schema(false)?;
     assert!(pg_ddl.contains("CREATE TABLE"));
     assert!(pg_ddl.contains("ext_sibling_draft_basis"));
     assert!(pg_ddl.contains("install_paired_force_rls"));
@@ -107,7 +107,7 @@ async fn pg19_enforces_basis_uniqueness_replay_z291_f06_and_org_isolation() -> T
     )
     .execute(&mut *setup_conn)
     .await?;
-    sqlx::raw_sql(store_pg::PG19_8GUC_AND_PAIRED_RLS_DDL_SQL)
+    sqlx::raw_sql(aifina_store_pg::PG19_8GUC_AND_PAIRED_RLS_DDL_SQL)
         .execute(&mut *setup_conn)
         .await?;
     ensure_schema(&mut setup_conn).await?;

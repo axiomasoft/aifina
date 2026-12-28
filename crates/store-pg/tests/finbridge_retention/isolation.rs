@@ -71,7 +71,7 @@ pub(super) async fn exercise(
     }
     let mut crossed = TenantPrologueCtx::from_verified_tenant_ctx(c, 1, false)?;
     crossed.tenant_id = other.tenant_id.to_string();
-    let mut read = store_pg::begin_read_tx(pool, &crossed).await?;
+    let mut read = aifina_store_pg::begin_read_tx(pool, &crossed).await?;
     let visible: i64 = sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM finbridge_stream)
          + (SELECT count(*) FROM finbridge_delivery) + (SELECT count(*) FROM finbridge_quarantine)",

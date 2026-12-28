@@ -11,14 +11,14 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use bridges::{
+use aifina_bridges::{
     construction::{KsPackageEnvelope, M15ReportEnvelope},
     sibling::deal::invalid,
 };
-use kernel::{ProblemDetails, canonicalize_jcs_bytes};
+use aifina_core::{ProblemDetails, canonicalize_jcs_bytes};
 use serde_json::json;
 use std::sync::Arc;
-use store_sqlite::adapters::construction::{CMD_KS_PACKAGE, CMD_M15_REPORT};
+use aifina_store_sqlite::adapters::construction::{CMD_KS_PACKAGE, CMD_M15_REPORT};
 
 #[path = "construction_lookup.rs"]
 mod lookup;
@@ -47,7 +47,7 @@ async fn ks_packages(
     let (env, accepted) = match raw_jcs(&headers, &pctx).and_then(|raw| {
         let env = KsPackageEnvelope::parse(&raw)?;
         if env.gen_contractor_fee_netted.is_some_and(|f| f.minor != 0) {
-            return Err(kernel::problem_from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.construction.netting_gen_fee_prohibited",
                 "netting general contractor fee inside KS-2 is prohibited",
             )
@@ -104,20 +104,20 @@ mod tests {
         body::{Body, to_bytes},
         http::Request,
     };
-    use bridges::construction::{KS_PACKAGE_SCHEMA, M15_REPORT_SCHEMA};
-    use kernel::jcs_sha256_hex;
-    use licensing::{
+    use aifina_bridges::construction::{KS_PACKAGE_SCHEMA, M15_REPORT_SCHEMA};
+    use aifina_core::jcs_sha256_hex;
+    use aifina_licensing::{
         PlaneCVerdict, ThreePlaneEvaluator,
         op_registry::{OperationLicenseClass, classify_http_operation},
     };
-    use ports::{EntitlementMode, UiSchemaDocument};
+    use aifina_ports::{EntitlementMode, UiSchemaDocument};
     use serde_json::Value;
     use std::{
         collections::{BTreeMap, BTreeSet},
         path::Path,
     };
-    use studio::{adapters::yaml_loader, domain::catalog_guard::CatalogGuard};
-    use testkit::license::test_signing_key;
+    use aifina_studio::{adapters::yaml_loader, domain::catalog_guard::CatalogGuard};
+    use aifina_testkit::license::test_signing_key;
     use tower::ServiceExt;
 
     const NOW: i64 = 1_800_000_000;

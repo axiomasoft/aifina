@@ -24,7 +24,7 @@ use arrow::array::{Array, BooleanArray, Int64Array, RecordBatch, StringArray, St
 use arrow::datatypes::{DataType, Field, Schema};
 use serde::{Deserialize, Serialize};
 
-use olap::{OlapError, validate_schema_no_floats, write_arrow_ipc_stream};
+use aifina_olap::{OlapError, validate_schema_no_floats, write_arrow_ipc_stream};
 
 /// Account + Subconto composite key (`(account, subconto)`).
 pub type AccountSubcontoKey = (String, String);
@@ -100,8 +100,8 @@ impl Gate1Result {
     /// Only the opening bridge can be reclassified. Never clear a quarantine or net different errors.
     pub fn suspense(
         &self,
-        currency: kernel::CurrencyCode,
-    ) -> Result<Option<kernel::Money>, OlapError> {
+        currency: aifina_core::CurrencyCode,
+    ) -> Result<Option<aifina_core::Money>, OlapError> {
         if self.passed {
             return Ok(None);
         }
@@ -122,7 +122,7 @@ impl Gate1Result {
         if net == 0 {
             return Err(invalid());
         }
-        kernel::Money::new(net, currency)
+        aifina_core::Money::new(net, currency)
             .map(Some)
             .map_err(|_| invalid())
     }
@@ -187,7 +187,7 @@ fn is_account_000_family(account: &str) -> bool {
     // The off-balance bridge and preserved donor 000 can legitimately carry a balance.
     !matches!(
         trimmed,
-        ledger::domain::coa::BRIDGE_ACCOUNT_CODE | "000.LEGACY_1C"
+        aifina_ledger::domain::coa::BRIDGE_ACCOUNT_CODE | "000.LEGACY_1C"
     ) && (trimmed == "000" || trimmed.starts_with("000."))
 }
 

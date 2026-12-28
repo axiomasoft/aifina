@@ -1,6 +1,6 @@
 //! Resolve revaluation targets, lock them in canonical order and validate their base currency.
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 
 use super::FxRevaluationService;
 use crate::application::settlement_gl::resolve_code;

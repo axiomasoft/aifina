@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
-use ports::{ExternalRetentionKeyringPort, RetentionKeyringError, SubjectKeySlotRef};
+use aifina_ports::{ExternalRetentionKeyringPort, RetentionKeyringError, SubjectKeySlotRef};
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 

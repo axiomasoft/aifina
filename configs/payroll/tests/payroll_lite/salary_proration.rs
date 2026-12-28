@@ -1,6 +1,6 @@
 use super::mock_repo::rub;
 use aifina_config_payroll::domain::{M1PayrollLiteCalculator, SalaryProrationInput};
-use kernel::RoundingMode;
+use aifina_core::RoundingMode;
 use serde_json::json;
 
 #[test]

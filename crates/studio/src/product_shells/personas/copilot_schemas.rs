@@ -1,6 +1,6 @@
 //! Renderer-neutral copilot forms built from the managed component catalog.
 use crate::domain::schema_builder::{Column, FormSchema};
-use kernel::{CustomRecordId, ProblemDetails};
+use aifina_core::{CustomRecordId, ProblemDetails};
 
 fn columns(spec: &[(&str, &str, &str)]) -> Vec<Column> {
     spec.iter()
@@ -68,8 +68,8 @@ pub fn cfo_whatif(revision: CustomRecordId) -> Result<Vec<u8>, ProblemDetails> {
 #[test]
 fn copilot_studio_schemas_catalog_guard_smoke() -> Result<(), Box<dyn std::error::Error>> {
     use crate::domain::catalog_guard::CatalogGuard;
-    use kernel::jcs_sha256_hex;
-    use ports::UiSchemaDocument;
+    use aifina_core::jcs_sha256_hex;
+    use aifina_ports::UiSchemaDocument;
 
     let guard = CatalogGuard::from_schema().map_err(|e| format!("{e:?}"))?;
     for (key, bytes) in [

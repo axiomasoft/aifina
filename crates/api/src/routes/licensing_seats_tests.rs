@@ -1,27 +1,27 @@
 use super::active_grant;
 use crate::{ApiConfig, ApiState, BearerSession};
-use authz::{
+use aifina_authz::{
     AbacContext, DecisionEffect, Pdp, PersonaId, PersonaRoleRegistry, ScopeCheckStage,
     SodGovernanceMode, SubjectSnapshot, UserRoleAssignment,
 };
 use axum::{Router, body::Body, http::Request};
 use http_body_util::BodyExt;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, PrefixedUlid, SessionId, TenantCtx,
     canonicalize_jcs_string,
 };
-use ports::{CommandBus, CommandEnvelope, licensing::seat_lease::SeatLeaseGrant};
+use aifina_ports::{CommandBus, CommandEnvelope, licensing::seat_lease::SeatLeaseGrant};
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, postgres::PgPoolOptions};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use store_pg::{
+use aifina_store_pg::{
     DATA_PLANE_IDEMPOTENCY_DDL_SQL, PG19_8GUC_AND_PAIRED_RLS_DDL_SQL,
     PG19_SDK_BASELINE_TABLES_RLS_SQL, PerOrgTokenBucket, PgCommandBus, PgEntitlementStore,
     PgLicensingConfig, PgPool, PgSemanticQuery, PlacementFreezeState, PlacementRouter, PodRoute,
     PodTierKind, TenantPrologueCtx, metadata_database, tenant_tx::begin_write_tx,
 };
-use testkit::{TestPg19, license, primary_posting_scenario};
+use aifina_testkit::{TestPg19, license, primary_posting_scenario};
 use tower::ServiceExt;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -102,7 +102,7 @@ impl SeatHost {
             ro_pool: pool.clone(),
         });
         let limiter = Arc::new(PerOrgTokenBucket::new());
-        let mut keys = licensing::TrustedKeyRing::empty();
+        let mut keys = aifina_licensing::TrustedKeyRing::empty();
         keys.insert(KID, license::test_signing_key().verifying_key());
         let store = Arc::new(PgEntitlementStore::try_new(
             router.clone(),
@@ -186,9 +186,9 @@ impl SeatHost {
         )?)?;
         let mut payload = base["envelope"]["payload"].clone();
         payload["planeCTariffler"]["quotas"]["maxConcurrentSeats"] = json!(max_seats);
-        let mut ring = licensing::versioned::TrustedKeyRing::empty();
+        let mut ring = aifina_licensing::versioned::TrustedKeyRing::empty();
         ring.insert(KID, key.verifying_key());
-        let signed = licensing::versioned::axlic_issuer::sign_payload_value_as_axlic(
+        let signed = aifina_licensing::versioned::axlic_issuer::sign_payload_value_as_axlic(
             KID, &key, &payload, &ring,
         )?;
         self.bus
@@ -310,10 +310,10 @@ async fn run_y5_lifecycle() -> TestResult {
         sqlx::raw_sql(AssertSqlSafe(ddl)).execute(&admin).await?;
     }
     metadata_database::apply_dp_ddl(&admin).await?;
-    store_pg::apply_data_plane_p23_migrations(&admin).await?;
-    store_pg::apply_data_plane_p26_licensing_migrations(&admin).await?;
+    aifina_store_pg::apply_data_plane_p23_migrations(&admin).await?;
+    aifina_store_pg::apply_data_plane_p26_licensing_migrations(&admin).await?;
 
-    let base_ctx = testkit::human_ctx("chief_accountant");
+    let base_ctx = aifina_testkit::human_ctx("chief_accountant");
     metadata_database::seed_pg_org_and_accounts(
         &admin,
         base_ctx.tenant_id.as_str(),

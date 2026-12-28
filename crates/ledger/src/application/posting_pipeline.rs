@@ -4,7 +4,7 @@ use crate::domain::journal::sealed::{
 };
 use crate::domain::journal::{JournalBuilder, PostingGroup, invalid, storno::Reversal};
 use crate::ports::journal::JournalRepository;
-use kernel::{JournalEntryId, PrefixedUlid, ProblemDetails};
+use aifina_core::{JournalEntryId, PrefixedUlid, ProblemDetails};
 
 /// Transaction-bound posting pipeline.
 pub struct PostingPipeline;

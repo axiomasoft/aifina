@@ -6,10 +6,10 @@ use crate::{
     ocr_attachment_scenario::send,
 };
 use futures_util::future::join;
-use kernel::{
+use aifina_core::{
     BusinessDate, CommandReceiptId, OrgId, ProblemDetails, TenantCtx, canonicalize_jcs_string,
 };
-use ports::{
+use aifina_ports::{
     CommandBus, CommandReceipt, CustodyBlobRef, CustodyHoldMode, FileCustodyPort, QueryRequest,
     SemanticQuery,
 };
@@ -108,7 +108,7 @@ pub fn records(rows: &[Record], until: &str) -> Res {
     for ((id, name, reference, sha, mode, expiry, end, raw, subject), (file, digest)) in
         rows.iter().zip([("record.sig", CMS), ("record.xml", XML)])
     {
-        assert_eq!(kernel::PrefixedUlid::parse(id)?.prefix(), "art");
+        assert_eq!(aifina_core::PrefixedUlid::parse(id)?.prefix(), "art");
         assert_eq!(name, file);
         assert_eq!(reference, &format!("vault://sha256/{digest}"));
         assert_eq!(sha, digest);

@@ -12,12 +12,12 @@ use crate::{
     api::{FormSession, GridSession, ProblemDetailsDto},
     core::problem_from_core,
 };
-use kernel::{
+use aifina_core::{
     CurrencyCode, Money, PrefixedUlid, ProblemDetails, canonicalize_jcs_string, scan_json_strict,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use studio::adapters::grid_window::WindowRequest;
+use aifina_studio::adapters::grid_window::WindowRequest;
 
 static NEXT_INSTANCE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -270,7 +270,7 @@ impl FormInstanceBinding {
             .and_then(Value::as_str)
             .ok_or_else(|| invalid_payload("missing field binding"))?;
         let field_kind =
-            studio::adapters::receipt_profile::validate_edit_field(&self.doc_type, field)?;
+            aifina_studio::adapters::receipt_profile::validate_edit_field(&self.doc_type, field)?;
         if field_kind != "money" {
             return Err(invalid_payload("unsupported value kind for bridge edit"));
         }

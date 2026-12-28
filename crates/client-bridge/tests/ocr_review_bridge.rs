@@ -1,6 +1,6 @@
 //! End-to-end FRB bridge test for OCR review, byte dedup, and scan/EDO pair resolution (`B60a`).
 //!
-//! Calls the real `client_bridge::api::{initialize_local_core, dispatch_command,
+//! Calls the real `aifina_client_bridge::api::{initialize_local_core, dispatch_command,
 //! query_metadata}` boundary backed by encrypted SQLite (`sqlite3mc`), exercising:
 //! - Z148: unreadable upload -> replace source -> confirm 125900 -> 125000 -> same-bytes rename
 //!   replay -> late re-OCR proposal preserved without overwriting confirmed field -> attempt
@@ -12,12 +12,12 @@
 //!   idempotent replay.
 #![forbid(unsafe_code)]
 
-use client_bridge::api::*;
-use kernel::{DocumentId, OrgId, PartyId, PrefixedUlid};
+use aifina_client_bridge::api::*;
+use aifina_core::{DocumentId, OrgId, PartyId, PrefixedUlid};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use store_sqlite::engines::ocr;
-use testkit::document_scenario::Call;
+use aifina_store_sqlite::engines::ocr;
+use aifina_testkit::document_scenario::Call;
 
 #[expect(unused_macros, reason = "Shared encrypted local core fixture")]
 #[path = "support/journal_host.rs"]

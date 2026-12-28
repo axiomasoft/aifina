@@ -1,7 +1,7 @@
 //! Operator trace log and exact durable projections shared by native and server tests.
 use crate::document_scenario::Call;
-use kernel::{CommandReceiptId, OrgId, canonicalize_jcs_bytes};
-use ports::{CommandBus, CommandEnvelope, CustodyBlobRef, FileCustodyPort};
+use aifina_core::{CommandReceiptId, OrgId, canonicalize_jcs_bytes};
+use aifina_ports::{CommandBus, CommandEnvelope, CustodyBlobRef, FileCustodyPort};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
@@ -46,7 +46,7 @@ pub const PARENTS: [&str; 6] = [
 ];
 /// Prior linked-only DDL and a real linked document with a mailbox checkpoint.
 pub fn predecessor(pg: bool) -> Res<String> {
-    use schema_gen::{DualDbDdlCompiler, baseline_table_specs};
+    use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs};
     let mut ddl = String::from("DROP TABLE doc_edo_artifact; DROP TABLE doc_edo_delivery;");
     if pg {
         ddl.push_str("ALTER TABLE doc_edo_envelope ALTER COLUMN document_id SET NOT NULL;");
@@ -96,7 +96,7 @@ pub fn sync(op: &str, n: usize) -> Call {
 /// Preserve actual receipt and operation identities separately.
 pub async fn stage(
     bus: &dyn CommandBus,
-    ctx: &kernel::TenantCtx,
+    ctx: &aifina_core::TenantCtx,
     c: &Call,
     replay: bool,
 ) -> Res<(String, String)> {

@@ -3,11 +3,11 @@ mod cash;
 mod revisions;
 use crate::{commands::SAVE, invalid, model::*, scaled_qty_price::validate_document};
 use batch::value_batches;
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, Money, PrefixedUlid, ProblemDetails, RationalRate,
     TenantCtx,
 };
-use ledger::{
+use aifina_ledger::{
     domain::{
         balance::{Resource, ScopeKind, aggregate},
         documents::{Draft, revision_conflict},
@@ -15,13 +15,13 @@ use ledger::{
     },
     ports::DocumentRepository,
 };
-use ports::QueryPage;
-pub use ports::sql_batch as batch;
+use aifina_ports::QueryPage;
+pub use aifina_ports::sql_batch as batch;
 pub(crate) use revisions::{draft_conflict, save_posted_resources};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use tax::{
+use aifina_tax::{
     adapters::dispatch::verify_org,
     ports::{Param, TaxStorePort},
 };
@@ -155,7 +155,7 @@ pub(crate) async fn prepare(
         currency: header.totals.gross.currency,
         direction_id: c.direction_id,
     };
-    let snapshot = kernel::canonicalize_jcs_string(&c.render_data).map_err(invalid)?;
+    let snapshot = aifina_core::canonicalize_jcs_string(&c.render_data).map_err(invalid)?;
     Ok((
         c.document,
         SaveMode::Create(NewDraft {

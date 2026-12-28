@@ -9,14 +9,14 @@ mod roles;
 use roles::handle_clone_role;
 use roles::handle_grant_role;
 
-use authz::{
+use aifina_authz::{
     AdaptiveSodEngine, ApprovalDecision, PersonaId, RoleAbilityGrant, SodGovernanceMode,
     UserRoleAssignment,
 };
-use kernel::{CommandReceiptId, ProblemDetails, TenantCtx, ulid::generate_id};
-use ports::{CommandEnvelope, CommandReceipt};
+use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx, ulid::generate_id};
+use aifina_ports::{CommandEnvelope, CommandReceipt};
 use serde_json::{Value, json};
-use store_pg::{
+use aifina_store_pg::{
     PlacementRouter, TenantPrologueCtx, TenantTx, TenantTxPrologue, bump_authz_rules_version_in_tx,
     persist_last_active_persona_in_tx,
 };
@@ -89,7 +89,7 @@ async fn handle_activate_persona(
             .get(&(ctx.org_id.as_str().to_owned(), ctx.actor_id.to_string()))
             .cloned()
             .unwrap_or_default();
-        let snap = authz::SubjectSnapshot::compile(
+        let snap = aifina_authz::SubjectSnapshot::compile(
             &staged_reg,
             &ctx.org_id,
             ctx.actor_id.as_str(),
@@ -122,7 +122,7 @@ async fn handle_activate_persona(
         let prologue = TenantPrologueCtx::from_verified_tenant_ctx(
             &next_ctx,
             route.placement_epoch,
-            store_pg::current_pg_sandbox_mode(),
+            aifina_store_pg::current_pg_sandbox_mode(),
         )
         .map_err(|e| e.to_problem_details())?;
         let mut tx = TenantTx::begin(&route.rw_pool, TenantTxPrologue::write(prologue))
@@ -300,7 +300,7 @@ async fn bump_rules_ver_in_pg(
         let prologue = TenantPrologueCtx::from_verified_tenant_ctx(
             ctx,
             route.placement_epoch,
-            store_pg::current_pg_sandbox_mode(),
+            aifina_store_pg::current_pg_sandbox_mode(),
         )
         .map_err(|e| e.to_problem_details())?;
         let mut tx = TenantTx::begin(&route.rw_pool, TenantTxPrologue::write(prologue))

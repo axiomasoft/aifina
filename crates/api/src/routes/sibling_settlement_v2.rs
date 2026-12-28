@@ -12,7 +12,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 
-use bridges::sibling::{
+use aifina_bridges::sibling::{
     deal::{self, F1_MAX_PAGE_LIMIT, hidden, invalid, unsupported_schema_version},
     denied,
     settlement_v2::{
@@ -22,8 +22,8 @@ use bridges::sibling::{
     },
     uuid_v7,
 };
-use kernel::{CurrencyCode, DocumentId, ProblemDetails, TenantCtx};
-use ports::QueryRequest;
+use aifina_core::{CurrencyCode, DocumentId, ProblemDetails, TenantCtx};
+use aifina_ports::QueryRequest;
 
 use crate::{
     ApiState,
@@ -267,7 +267,7 @@ pub(super) fn admit_v2(
 pub(crate) async fn snapshot_v2(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,
-    subject: Option<Extension<bridges::sibling::saga::Subject>>,
+    subject: Option<Extension<aifina_bridges::sibling::saga::Subject>>,
     f1: Option<Extension<VerifiedF1Read>>,
     Path(deal_uuid): Path<String>,
     query: Result<Query<SettlementV2Query>, axum::extract::rejection::QueryRejection>,
@@ -362,7 +362,7 @@ pub(crate) async fn snapshot_v2(
 pub(crate) async fn history_v2(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,
-    subject: Option<Extension<bridges::sibling::saga::Subject>>,
+    subject: Option<Extension<aifina_bridges::sibling::saga::Subject>>,
     f1: Option<Extension<VerifiedF1Read>>,
     Path((deal_uuid, invoice_id)): Path<(String, String)>,
     query: Result<Query<SettlementV2Query>, axum::extract::rejection::QueryRejection>,
@@ -444,7 +444,7 @@ pub(crate) async fn history_v2(
 pub(crate) async fn batch_snapshot_v2(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,
-    subject: Option<Extension<bridges::sibling::saga::Subject>>,
+    subject: Option<Extension<aifina_bridges::sibling::saga::Subject>>,
     f1: Option<Extension<VerifiedF1Read>>,
 ) -> Response {
     let Some(Extension(f1)) =
@@ -584,7 +584,7 @@ fn check_subscription_stream_and_reader(
 pub(crate) async fn subscription_snapshot_v1(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,
-    subject: Option<Extension<bridges::sibling::saga::Subject>>,
+    subject: Option<Extension<aifina_bridges::sibling::saga::Subject>>,
     f1: Option<Extension<VerifiedF1Read>>,
 ) -> Response {
     let Some(Extension(f1)) =
@@ -673,7 +673,7 @@ pub(crate) async fn subscription_snapshot_v1(
 pub(crate) async fn subscription_changes_v1(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,
-    subject: Option<Extension<bridges::sibling::saga::Subject>>,
+    subject: Option<Extension<aifina_bridges::sibling::saga::Subject>>,
     f1: Option<Extension<VerifiedF1Read>>,
 ) -> Response {
     let Some(Extension(f1)) =

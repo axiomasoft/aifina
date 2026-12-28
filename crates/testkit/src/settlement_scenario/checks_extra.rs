@@ -2,7 +2,7 @@
 //! order-independent retro_reclass VAT + unallocation, and genuine post-first-leg rollback.
 
 use crate::document_scenario::Call;
-use kernel::DocumentId;
+use aifina_core::DocumentId;
 use serde_json::{Value, json};
 
 use super::checks::{

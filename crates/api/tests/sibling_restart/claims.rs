@@ -1,5 +1,5 @@
 use super::*;
-use bridges::sibling::Claim;
+use aifina_bridges::sibling::Claim;
 
 impl Cluster {
     pub(super) async fn race(
@@ -53,7 +53,7 @@ async fn claim(
     f: &Cluster,
     id: &str,
     ms: i64,
-) -> Result<std::result::Result<(), kernel::ProblemDetails>> {
+) -> Result<std::result::Result<(), aifina_core::ProblemDetails>> {
     let claim = Claim {
         jti: id,
         sibling_policy_epoch: 29,
@@ -185,7 +185,7 @@ fn history(rev: &str, pg: bool) -> Result<String> {
                 && epoch.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
         );
         sql +=
-            &schema_gen::sibling_replay::replay_schema(pg)?.replace("sibling_policy_epoch", epoch);
+            &aifina_schema_gen::sibling_replay::replay_schema(pg)?.replace("sibling_policy_epoch", epoch);
         sql += &format!(
             "INSERT INTO {table}(jti,{epoch},correlation_id,expires_at_utc_ms) VALUES('retained','19','cmd_01J00000000000000000000001',1800000060000);"
         );
@@ -397,12 +397,12 @@ pub(super) async fn isolation(f: &Cluster) -> Result {
             0
         );
         let mut foreign = ctx()?;
-        foreign.tenant_id = kernel::TenantId::parse(FOREIGN_TENANT)?;
+        foreign.tenant_id = aifina_core::TenantId::parse(FOREIGN_TENANT)?;
         let error = local::scenario::sibling::read(
             db,
             &foreign,
             local::scenario::sibling::SETTLEMENT,
-            &kernel::canonicalize_jcs_string(&json!({"dealUuid":DEAL}))?,
+            &aifina_core::canonicalize_jcs_string(&json!({"dealUuid":DEAL}))?,
             NOW * 1000,
         )
         .err()
@@ -437,10 +437,10 @@ pub(super) async fn isolation(f: &Cluster) -> Result {
     tx.commit().await?;
     for foreign in [false, true] {
         let mut c = ctx()?;
-        c.org_id = kernel::OrgId::parse(OTHER)?;
+        c.org_id = aifina_core::OrgId::parse(OTHER)?;
         if foreign {
-            c.tenant_id = kernel::TenantId::parse(FOREIGN_TENANT)?;
-            c.org_id = kernel::OrgId::parse(FOREIGN_ORG)?;
+            c.tenant_id = aifina_core::TenantId::parse(FOREIGN_TENANT)?;
+            c.org_id = aifina_core::OrgId::parse(FOREIGN_ORG)?;
         }
         let mut tx = pg::TenantTx::begin(
             &pool,

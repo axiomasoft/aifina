@@ -1,5 +1,5 @@
 //! Calendar coordinates of an individual book emission.
-use kernel::{BusinessDate, ProblemDetails};
+use aifina_core::{BusinessDate, ProblemDetails};
 use serde::Serialize;
 
 use super::invalid;

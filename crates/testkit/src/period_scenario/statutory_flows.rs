@@ -1,7 +1,7 @@
 //! Shared E2E assertions for pinned-policy fail-closed checks, PBU 22 (91/84), Art. 54, and snapshot links.
 use super::tax_pack_seed::{TEST_PACK_SHA256, TEST_POLICY_SNAPSHOT_HASH};
 use crate::document_scenario::Call;
-use kernel::{DocumentId, PrefixedUlid};
+use aifina_core::{DocumentId, PrefixedUlid};
 use serde_json::{Value, json};
 
 pub(super) struct StatutoryOutcomes {

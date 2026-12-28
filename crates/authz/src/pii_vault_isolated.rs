@@ -1,6 +1,6 @@
 //! Conversation-scoped reverse mapping. Only completed responses may be restored.
 use crate::PiiScrubber;
-use kernel::{PrefixedUlid, ProblemDetails};
+use aifina_core::{PrefixedUlid, ProblemDetails};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 

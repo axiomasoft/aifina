@@ -1,11 +1,11 @@
 //! Human review never changes the bank facts or posts a payment.
 use super::{StatementStore, encode, invalid, rows};
-use kernel::{ActorKind, PaymentId, ProblemDetails, TenantCtx};
+use aifina_core::{ActorKind, PaymentId, ProblemDetails, TenantCtx};
 use serde::Deserialize;
 use serde_json::json;
-use treasury::adapters::sql::treasury_shield::check_debit;
+use aifina_treasury::adapters::sql::treasury_shield::check_debit;
 
-pub(in crate::engines::bank) use treasury::adapters::bank::RESOLVE_INCIDENT as COMMAND;
+pub(in crate::engines::bank) use aifina_treasury::adapters::bank::RESOLVE_INCIDENT as COMMAND;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

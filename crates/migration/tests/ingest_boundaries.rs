@@ -1,10 +1,10 @@
 //! Independent expectations for verified private members and canonical imports.
-use kernel::{CurrencyCode, PrefixedUlid, canonicalize_jcs_bytes};
-use migration::ingest::*;
+use aifina_core::{CurrencyCode, PrefixedUlid, canonicalize_jcs_bytes};
+use aifina_migration::ingest::*;
 use serde_json::{Value, json};
 use std::io::{Cursor, Read};
-use testkit::extractor_archive::{afmig, archive};
-use xml_xsd::{AfmigUnpackPolicy, XmlXsdError, unpack_afmig_bytes};
+use aifina_testkit::extractor_archive::{afmig, archive};
+use aifina_xml_xsd::{AfmigUnpackPolicy, XmlXsdError, unpack_afmig_bytes};
 
 type Error = Box<dyn std::error::Error>;
 const ORG: &str = "org_01J00000000000000000000000";

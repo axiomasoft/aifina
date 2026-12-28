@@ -1,26 +1,26 @@
 //! Exercise the full HTTP pipeline against the same SQLite transactions as the native bridge.
 use super::{bank_connections::QR, bank_runtime::BankRuntime};
 use crate::{ApiConfig, ApiState, BearerSession, build_router};
-use authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
+use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
 use axum::{Router, body::Body, http::Request};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signer, SigningKey};
 use http_body_util::BodyExt;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, OrgId, PaymentId, SessionId, TenantCtx, TenantId, canonicalize_jcs_bytes,
 };
-use ports::*;
+use aifina_ports::*;
 use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock, RwLock};
-use store_sqlite::engines::bank::{proxyma::Proxyma, webhook_verifier::Notice};
-use store_sqlite::{
+use aifina_store_sqlite::engines::bank::{proxyma::Proxyma, webhook_verifier::Notice};
+use aifina_store_sqlite::{
     adapters::tax,
     local_authority_anchor::{AuthoritySealPayload, LocalAuthorityAnchor},
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
     treasury::SqliteBankStore,
 };
 use tower::ServiceExt;
-use treasury::sync_worker::*;
+use aifina_treasury::sync_worker::*;
 use zeroize::Zeroizing;
 type Error = Box<dyn std::error::Error>;
 
@@ -30,7 +30,7 @@ impl CommandBus for Local {
         &'a self,
         ctx: &'a TenantCtx,
         cmd: CommandEnvelope,
-    ) -> BoxFuture<'a, Result<CommandReceipt, kernel::ProblemDetails>> {
+    ) -> BoxFuture<'a, Result<CommandReceipt, aifina_core::ProblemDetails>> {
         Box::pin(async move {
             let tx = self.0.begin_immediate_write().await.expect("begin");
             let raw = tax::command(
@@ -56,7 +56,7 @@ impl SemanticQuery for Local {
         &'a self,
         ctx: &'a TenantCtx,
         q: QueryRequest,
-    ) -> BoxFuture<'a, Result<QueryPage, kernel::ProblemDetails>> {
+    ) -> BoxFuture<'a, Result<QueryPage, aifina_core::ProblemDetails>> {
         Box::pin(async move {
             self.1.get_or_init(|| ctx.clone());
             let c = ctx.clone();
@@ -76,7 +76,7 @@ impl EgressPort for Gateway {
     fn send_signed_or_pinned_request<'a>(
         &'a self,
         r: &'a EgressRequest,
-    ) -> BoxFuture<'a, Result<EgressResponse, kernel::ProblemDetails>> {
+    ) -> BoxFuture<'a, Result<EgressResponse, aifina_core::ProblemDetails>> {
         Box::pin(async move {
             let body: Value =
                 serde_json::from_slice(r.body_bytes.as_deref().expect("body")).expect("JCS");
@@ -106,7 +106,7 @@ impl EgressPort for Gateway {
                     })
                 }
                 _ => {
-                    return Err(kernel::ProblemDetails::from_code(
+                    return Err(aifina_core::ProblemDetails::from_code(
                         "aifina.bank.ambiguous",
                         "no acknowledgement",
                     ));
@@ -180,7 +180,7 @@ async fn wait_for(host: &SqliteLifecycleHost, sql: &'static str) -> Result<(), E
     Ok(())
 }
 
-fn install_journal_tables(db: &store_sqlite::rusqlite::Connection) -> Result<(), Error> {
+fn install_journal_tables(db: &aifina_store_sqlite::rusqlite::Connection) -> Result<(), Error> {
     // Use the shipped definitions, including the journal and draft constraints.
     let baseline =
         include_str!("../../../../migrations/sqlite/0003_sdk_baseline_tables_strict.sql");
@@ -291,12 +291,12 @@ async fn setup_with_provider(
     tx.commit()?;
     let mut state = ApiState::new(ApiConfig::default(), Default::default());
     let store = Arc::new(SqliteBankStore(host.clone(), Arc::new(RwLock::new(seal))));
-    let mut keys = licensing::TrustedKeyRing::empty();
+    let mut keys = aifina_licensing::TrustedKeyRing::empty();
     keys.insert(provider, sk.verifying_key());
     let gateway = Arc::new(Gateway::default());
     state.bank = Some(Arc::new(BankRuntime {
         payment_mfa_keys: {
-            let mut issuers = licensing::TrustedKeyRing::empty();
+            let mut issuers = aifina_licensing::TrustedKeyRing::empty();
             issuers.insert("operator-mfa", sk.verifying_key());
             issuers
         },
@@ -433,7 +433,7 @@ async fn bank_smoke_router_queue_ticket_webhook_and_refresh_cas() -> Result<(), 
         connection: conn,
         provider: "tochka".into(),
         credential: "sec_01J00000000000000000000001".to_string().try_into()?,
-        lease: treasury::RefreshLease {
+        lease: aifina_treasury::RefreshLease {
             expected_generation: 0,
             fencing_token_seq: 1,
         },

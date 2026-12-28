@@ -5,10 +5,10 @@ pub(crate) const MIGRATION: &str = include_str!("../../sql/treasury/bank.sql");
 use crate::{
     PerOrgTokenBucket, PgStoreError, PlacementRouter, adapters::tax::transaction::Transaction,
 };
-use kernel::{ProblemDetails, TenantCtx};
-use ports::BoxFuture;
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::BoxFuture;
 use std::sync::Arc;
-use treasury::sync_worker::{BankWorkStore, Progress, Transition};
+use aifina_treasury::sync_worker::{BankWorkStore, Progress, Transition};
 /// Worker store using the placement writer, its scoped TenantTx and commit fence.
 pub struct PgBankStore(pub Arc<PlacementRouter>, pub Arc<PerOrgTokenBucket>);
 impl BankWorkStore for PgBankStore {
@@ -29,7 +29,7 @@ impl BankWorkStore for PgBankStore {
                     move |tx| {
                         let (ctx, step) = (owned.clone(), step.clone());
                         Box::pin(async move {
-                            store_sqlite::engines::bank::storage::transition(
+                            aifina_store_sqlite::engines::bank::storage::transition(
                                 &mut Transaction(tx.conn()),
                                 &ctx,
                                 step,
@@ -128,8 +128,8 @@ impl BankWorkStore for PgBankStore {
     fn find_draft_job<'a>(
         &'a self,
         ctx: &'a TenantCtx,
-        order_id: &'a kernel::PaymentId,
-    ) -> BoxFuture<'a, Result<Option<treasury::sync_worker::DraftJobRef>, ProblemDetails>> {
+        order_id: &'a aifina_core::PaymentId,
+    ) -> BoxFuture<'a, Result<Option<aifina_treasury::sync_worker::DraftJobRef>, ProblemDetails>> {
         Box::pin(async move {
             let org_id = ctx.org_id.as_str().to_owned();
             let id = order_id.as_str().to_owned();
@@ -153,7 +153,7 @@ impl BankWorkStore for PgBankStore {
                             .await
                             .map_err(|e| PgStoreError::Backend(e.to_string()))?;
                             Ok(row.map(|(job_id, request_key, state)| {
-                                treasury::sync_worker::DraftJobRef {
+                                aifina_treasury::sync_worker::DraftJobRef {
                                     job_id,
                                     request_key,
                                     state,
@@ -169,7 +169,7 @@ impl BankWorkStore for PgBankStore {
     }
 }
 
-impl store_sqlite::engines::bank::statement::StatementStore for Transaction<'_> {
+impl aifina_store_sqlite::engines::bank::statement::StatementStore for Transaction<'_> {
     const PACK_HEX: &'static str = "encode(i.pack_bytes,'hex')";
     const BANK_LEDGER_ACCOUNT: &'static str = forecast_repo::BANK_LEDGER_ACCOUNT;
     async fn lock_budget(&mut self, org: &str, id: &str) -> Result<(), ProblemDetails> {
@@ -183,14 +183,14 @@ impl store_sqlite::engines::bank::statement::StatementStore for Transaction<'_> 
             .bind(format!("public.{name}"))
             .fetch_one(&mut *self.0)
             .await
-            .map_err(tax::adapters::storage::failure)
+            .map_err(aifina_tax::adapters::storage::failure)
     }
     async fn account_balance(
         &mut self,
         org: &str,
         code: &str,
-        currency: kernel::CurrencyCode,
-        day: kernel::BusinessDate,
+        currency: aifina_core::CurrencyCode,
+        day: aifina_core::BusinessDate,
     ) -> Result<i64, ProblemDetails> {
         sqlx::query_scalar(include_str!("../../sql/fx_revaluation/spot_balance.sql"))
             .bind(org)
@@ -200,23 +200,23 @@ impl store_sqlite::engines::bank::statement::StatementStore for Transaction<'_> 
             .bind(day.to_string())
             .fetch_one(&mut *self.0)
             .await
-            .map_err(tax::adapters::storage::failure)
+            .map_err(aifina_tax::adapters::storage::failure)
     }
     async fn create_payment_order_tx(
         &mut self,
         ctx: &TenantCtx,
         body: &str,
     ) -> Result<(), ProblemDetails> {
-        store_sqlite::engines::bank::payment_orders::create(self, ctx, body)
+        aifina_store_sqlite::engines::bank::payment_orders::create(self, ctx, body)
             .await
             .map(|_| ())
     }
     async fn load_statement_row_tx(
         &mut self,
         ctx: &TenantCtx,
-        id: &kernel::PrefixedUlid,
-    ) -> Result<Option<treasury::dedup::StatementRow>, ProblemDetails> {
-        Ok(treasury::adapters::sql::statement_rows::load(
+        id: &aifina_core::PrefixedUlid,
+    ) -> Result<Option<aifina_treasury::dedup::StatementRow>, ProblemDetails> {
+        Ok(aifina_treasury::adapters::sql::statement_rows::load(
             self,
             ctx,
             "AND id=$2",
@@ -228,10 +228,10 @@ impl store_sqlite::engines::bank::statement::StatementStore for Transaction<'_> 
     async fn commit_posting_group_tx(
         &mut self,
         ctx: &TenantCtx,
-        group: ledger::domain::journal::PostingGroup,
+        group: aifina_ledger::domain::journal::PostingGroup,
         key: &str,
         now: i64,
-    ) -> Result<ledger::domain::journal::sealed::SealedGroup, ProblemDetails> {
+    ) -> Result<aifina_ledger::domain::journal::sealed::SealedGroup, ProblemDetails> {
         crate::adapters::journal::commit_document(self.0, ctx, group, key, now).await
     }
 }

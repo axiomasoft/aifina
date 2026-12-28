@@ -3,12 +3,12 @@
 #[macro_use]
 #[path = "support/journal_host.rs"]
 mod journal_host;
-use client_bridge::api::*;
+use aifina_client_bridge::api::*;
 use journal_host::*;
-use kernel::{OrgId, TenantCtx, TenantId, canonicalize_jcs_string};
+use aifina_core::{OrgId, TenantCtx, TenantId, canonicalize_jcs_string};
 use serde_json::json;
-use store_sqlite::{adapters::apply_data_plane_migrations, rusqlite::Connection};
-use testkit::{
+use aifina_store_sqlite::{adapters::apply_data_plane_migrations, rusqlite::Connection};
+use aifina_testkit::{
     archive_evidence_scenario::SCHEDULE,
     archive_retention_scenario::{LONG, PARENTS, PREDECESSOR, Res, VIEW},
     archive_upgrade_scenario::*,

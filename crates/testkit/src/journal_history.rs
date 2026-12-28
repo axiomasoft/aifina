@@ -1,5 +1,5 @@
 //! Shared predecessor catalog and immutable history for both database upgrade tests.
-use schema_gen::{
+use aifina_schema_gen::{
     DualDbDdlCompiler, rls_manifest::pre_tax_table_specs, settlement_tables,
     universal_journal_tables,
 };
@@ -9,16 +9,16 @@ use std::collections::BTreeSet;
 pub fn predecessor_schema(postgres: bool) -> Result<String, String> {
     let new: BTreeSet<_> = universal_journal_tables::new_tables()
         .into_iter()
-        .chain(schema_gen::period_tables::new_tables())
+        .chain(aifina_schema_gen::period_tables::new_tables())
         .map(|t| t.name)
         .collect();
     let mut ddl = String::new();
     for mut table in pre_tax_table_specs() {
         if new.contains(table.name)
             || settlement_tables::is_settlement_table(table.name)
-            || schema_gen::fx_revaluation_tables::is_fx_revaluation_table(table.name)
-            || schema_gen::month_close_tables::is_month_close_table(table.name)
-            || schema_gen::payroll_tables::is_payroll_table(table.name)
+            || aifina_schema_gen::fx_revaluation_tables::is_fx_revaluation_table(table.name)
+            || aifina_schema_gen::month_close_tables::is_month_close_table(table.name)
+            || aifina_schema_gen::payroll_tables::is_payroll_table(table.name)
         {
             continue;
         }

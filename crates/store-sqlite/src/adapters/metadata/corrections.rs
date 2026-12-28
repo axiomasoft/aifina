@@ -1,7 +1,7 @@
 use super::{Repository, db, invalid};
-use kernel::ProblemDetails;
-use kernel::{DocumentId, PrefixedUlid, QtyScaled11};
-use ledger::domain::documents::Correction;
+use aifina_core::ProblemDetails;
+use aifina_core::{DocumentId, PrefixedUlid, QtyScaled11};
+use aifina_ledger::domain::documents::Correction;
 use rusqlite::OptionalExtension;
 impl Repository<'_> {
     pub(super) async fn reversal_draft(&mut self, c: &Correction) -> Result<(), ProblemDetails> {

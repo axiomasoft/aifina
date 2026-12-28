@@ -1,7 +1,7 @@
 //! Physical replay in a second PGDATA inside the one disposable container.
 use super::*;
 use std::process::Command;
-use store_pg::{PgSemanticQuery, PgStoreError, ReadRouteTarget};
+use aifina_store_pg::{PgSemanticQuery, PgStoreError, ReadRouteTarget};
 
 pub(super) fn postgres(pg: &TestPg19, script: &str) -> Check {
     let out = Command::new("docker")

@@ -1,7 +1,7 @@
 //! Position-by-position fact sequence comparison before any balance or sum calculation.
 use std::collections::BTreeMap;
 
-use kernel::BusinessDate;
+use aifina_core::BusinessDate;
 
 use super::{FactType, ValidatedFact, posting::ProjectionError};
 

@@ -1,7 +1,7 @@
 //! Pinned statutory policy and CoA roles shared by month-close domain tests.
 
-use kernel::{BusinessDate, RationalRate, RoundingMode};
-use ledger::domain::periods::statutory_policy::{MonthCloseAccountRoles, PinnedMonthClosePolicy};
+use aifina_core::{BusinessDate, RationalRate, RoundingMode};
+use aifina_ledger::domain::periods::statutory_policy::{MonthCloseAccountRoles, PinnedMonthClosePolicy};
 
 pub(crate) fn policy() -> PinnedMonthClosePolicy {
     let r = |n, d| RationalRate::new(n, d).unwrap_or_else(|_| unreachable!());

@@ -2,8 +2,8 @@
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, atomic::AtomicU8};
 use std::time::{Duration, Instant};
-use tax_host::tax_pack_host::TaxPackHost;
-use wasm_host::{
+use aifina_tax_host::tax_pack_host::TaxPackHost;
+use aifina_wasm_host::{
     DeploymentProfile, WasmHostRuntime, WorkloadClass, create_sandboxed_store, validate_wasm_policy,
 };
 
@@ -11,7 +11,7 @@ const ORG: &str = "org_01J00000000000000000000001";
 
 #[test]
 fn signed_source_stream_matches_compact_output() -> Result<(), Box<dyn std::error::Error>> {
-    let wasm = testkit::tax_bundle::country_component()?;
+    let wasm = aifina_testkit::tax_bundle::country_component()?;
     validate_wasm_policy(&wasm, 16 << 20, true)?;
     let sha = hex::encode(Sha256::digest(&wasm));
     let mut guest = TaxPackHost::from_verified_source(&wasm, &sha, ORG, 1000)?;
@@ -41,7 +41,7 @@ fn signed_source_stream_matches_compact_output() -> Result<(), Box<dyn std::erro
     }
     for len in [2, 2001] {
         let j = serde_json::json!({"input":{"rows":vec![1;len]},"deltas":[]});
-        let input = kernel::canonicalize_jcs_string(&j)?;
+        let input = aifina_core::canonicalize_jcs_string(&j)?;
         let out = guest.compile_filing("general", "1", "2026-03", &[("net".into(), -7)], &input)?;
         assert_eq!(out, b"<return>-7</return>");
     }

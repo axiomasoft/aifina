@@ -2,16 +2,16 @@
 //! redacted HR PII verification, restricted direction payroll summary isolation,
 //! late rollback snapshot comparison, and real P3.6 predecessor upgrade.
 
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, PrefixedUlid, SessionId, TenantCtx, TenantId,
 };
 use serde_json::json;
-use store_sqlite::{
+use aifina_store_sqlite::{
     apply_journal_migration, apply_month_close_migration, apply_settlement_migration,
     rusqlite::{Connection, params},
     standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection},
 };
-use testkit::month_close_scenario::{
+use aifina_testkit::month_close_scenario::{
     RAW_HIRE_PII_TOKENS, predecessor_p36_schema, seed_p36_journal_and_fx_history_sql,
 };
 use zeroize::Zeroizing;
@@ -26,7 +26,7 @@ pub(super) struct SqliteRollbackSnap {
 }
 
 fn dump_ordered_rows(conn: &Connection, sql: &str, org: &str) -> Result<Vec<String>, String> {
-    use store_sqlite::rusqlite::types::ValueRef;
+    use aifina_store_sqlite::rusqlite::types::ValueRef;
     let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
     let ncols = stmt.column_count();
     let rows = stmt
@@ -40,7 +40,7 @@ fn dump_ordered_rows(conn: &Connection, sql: &str, org: &str) -> Result<Vec<Stri
                     ValueRef::Null => out.push_str("NULL"),
                     ValueRef::Integer(v) => out.push_str(&v.to_string()),
                     ValueRef::Real(_) => {
-                        return Err(store_sqlite::rusqlite::Error::InvalidQuery);
+                        return Err(aifina_store_sqlite::rusqlite::Error::InvalidQuery);
                     }
                     ValueRef::Text(b) => out.push_str(&String::from_utf8_lossy(b)),
                     ValueRef::Blob(b) => out.push_str(&hex::encode(b)),
@@ -289,7 +289,7 @@ pub(super) fn assert_restricted_direction_payroll_summary(
         operational_unit_id: None,
         scope_attrs: Default::default(),
     };
-    let page = store_sqlite::adapters::payroll::reads::query(
+    let page = aifina_store_sqlite::adapters::payroll::reads::query(
         conn,
         &restricted,
         "payroll.summary.read",
@@ -331,9 +331,9 @@ pub(super) fn verify_p36_sqlite_upgrade() -> Result<(), String> {
     conn.execute_batch(&base_ddl).map_err(|e| e.to_string())?;
     {
         let tx = conn
-            .transaction_with_behavior(store_sqlite::rusqlite::TransactionBehavior::Immediate)
+            .transaction_with_behavior(aifina_store_sqlite::rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
-        store_sqlite::adapters::coa::apply_coa_dimensions_migration(&tx)
+        aifina_store_sqlite::adapters::coa::apply_coa_dimensions_migration(&tx)
             .map_err(|e| e.to_string())?;
         tx.execute_batch(&seed_p36_journal_and_fx_history_sql(false))
             .map_err(|e| e.to_string())?;

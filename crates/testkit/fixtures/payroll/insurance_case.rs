@@ -1,14 +1,14 @@
 //! Shared authenticated command sequence, operator and durable oracles for the two hosts.
-use kernel::{
+use aifina_core::{
     ActorKind, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_bytes, jcs_sha256_hex,
 };
-use ports::{
+use aifina_ports::{
     BoxFuture, DetachedCadesBesSignature, EgressPort, EgressRequest, EgressResponse,
     GostCertificateSummary, GostSignerPort, HumanActorProof, OneTimeSignChallenge, SigningSurface,
 };
 use serde_json::json;
 use std::sync::Arc;
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::payroll::{
         benefit_case::{EVENT, REPLY},
         delivery_claim::Admission,
@@ -21,7 +21,7 @@ use store_sqlite::{
         tks::delivery::OperatorEndpoint,
     },
 };
-use testkit::{
+use aifina_testkit::{
     document_scenario::Call, month_close_fixtures::rub_json, payroll_egress::ReceiptJournal,
 };
 pub(super) type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -60,7 +60,7 @@ pub(super) async fn open(ctx: &TenantCtx, send: &impl AsyncFn(Call) -> Outcome) 
     let c = event("certificate.open", "10910", "opened");
     assert_eq!(send(c.clone()).await, denied());
     let mut wrong = ctx.clone();
-    wrong.org_id = kernel::OrgId::generate();
+    wrong.org_id = aifina_core::OrgId::generate();
     assert_eq!(inbound(&wrong, c.clone(), send).await, denied());
     assert_eq!(inbound(ctx, c, send).await, Ok(false));
 }
@@ -197,7 +197,7 @@ pub(super) async fn replay(ctx: &TenantCtx, send: &impl AsyncFn(Call) -> Outcome
     assert_eq!(
         inbound(ctx, mismatch, send).await,
         Err((
-            testkit::document_scenario::idempotency_mismatch_status(code),
+            aifina_testkit::document_scenario::idempotency_mismatch_status(code),
             code.into()
         ))
     );
@@ -235,7 +235,7 @@ impl EgressPort for Fault<'_> {
     }
     fn lookup_delivery_receipt<'a>(
         &'a self,
-        _: &'a kernel::OrgId,
+        _: &'a aifina_core::OrgId,
         key: &'a str,
     ) -> BoxFuture<'a, Result<Option<EgressResponse>, ProblemDetails>> {
         Box::pin(async move {
@@ -281,7 +281,7 @@ pub(super) async fn race(
 ) -> Check {
     let org = &ctx.org_id;
     let wrong = store
-        .claim(&kernel::OrgId::generate(), key)
+        .claim(&aifina_core::OrgId::generate(), key)
         .await
         .err()
         .ok_or("wrong organization")?;

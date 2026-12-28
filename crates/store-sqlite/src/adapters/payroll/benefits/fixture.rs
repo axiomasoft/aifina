@@ -1,13 +1,13 @@
 use super::store::{
     adapters::payroll::{delivery_claim::Admission, dispatch},
-    licensing::{SqliteEntitlementStore, SqliteLicensingConfig, apply_sqlite_licensing_migrations},
+    aifina_licensing::{SqliteEntitlementStore, SqliteLicensingConfig, apply_sqlite_licensing_migrations},
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
 };
 use aifina_config_payroll::{adapters::PayrollHandler, application::hr::HrVaultKeys};
-use kernel::{ActorKind, PrefixedUlid, TenantCtx, jcs_sha256_hex};
+use aifina_core::{ActorKind, PrefixedUlid, TenantCtx, jcs_sha256_hex};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use testkit::license::{signed_license, test_signing_key};
+use aifina_testkit::license::{signed_license, test_signing_key};
 pub(super) type Error = Box<dyn std::error::Error>;
 pub(super) const NOW: i64 = 1_800_000_000;
 pub(super) struct Fixture {
@@ -19,7 +19,7 @@ pub(super) struct Fixture {
 fn activate(db: &Connection, ctx: &TenantCtx) -> Result<(), Error> {
     apply_sqlite_licensing_migrations(db)?;
     let key = test_signing_key();
-    let mut keys = licensing::TrustedKeyRing::empty();
+    let mut keys = aifina_licensing::TrustedKeyRing::empty();
     keys.insert("axioma-lic-ed25519-2026-q4", key.verifying_key());
     let store = SqliteEntitlementStore::try_new(SqliteLicensingConfig {
         verifying_keys: keys,
@@ -56,29 +56,29 @@ impl Fixture {
             0,
         )?;
         let ctx = TenantCtx {
-            tenant_id: kernel::TenantId::generate(),
-            org_id: kernel::OrgId::generate(),
-            actor_id: kernel::ActorId::generate(),
-            session_id: kernel::SessionId::generate(),
+            tenant_id: aifina_core::TenantId::generate(),
+            org_id: aifina_core::OrgId::generate(),
+            actor_id: aifina_core::ActorId::generate(),
+            session_id: aifina_core::SessionId::generate(),
             actor_kind: ActorKind::Human,
             active_role_id: "standalone_owner".into(),
             visible_direction_ids: PrefixedUlid::generate("dir")?.to_string(),
             read_sensitive: true,
             policy_epoch: 1,
             staff_epoch: 0,
-            correlation_id: kernel::CommandReceiptId::generate(),
+            correlation_id: aifina_core::CommandReceiptId::generate(),
             operational_unit_id: None,
             scope_attrs: Default::default(),
         };
         let tx = host.begin_immediate_write().await?;
         let db = tx.conn()?;
-        for spec in schema_gen::baseline_table_specs() {
-            db.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+        for spec in aifina_schema_gen::baseline_table_specs() {
+            db.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
                 &spec,
             )?)?;
         }
         super::store::apply_month_close_migration(db)?;
-        db.execute_batch(org::SQLITE_STRICT_PII_VAULT_DDL)?;
+        db.execute_batch(aifina_org::SQLITE_STRICT_PII_VAULT_DDL)?;
         db.execute_batch(include_str!("../../../../sql/sys_outbox.sql"))?;
         db.execute("INSERT INTO core_organization(id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings,tenant_account_id)
         VALUES(?1,1,'Company',?2,'RUB','LEGAL_ENTITY',1,'ACTIVE','{}',?3)",(ctx.org_id.as_str(),PrefixedUlid::generate("jur")?.as_str(),ctx.tenant_id.as_str()))?;
@@ -96,7 +96,7 @@ impl Fixture {
             params![PrefixedUlid::generate("cal")?.as_str(),format!("2026-06-{date}"),kind,PrefixedUlid::generate("src")?.as_str(),ctx.org_id.as_str()])?;
         }
 
-        let hired = kernel::BusinessDate::parse(hired_on)?;
+        let hired = aifina_core::BusinessDate::parse(hired_on)?;
         let signed_on = hired.checked_add_days(-1)?;
         if hired_on != "2026-06-12" {
             db.execute("INSERT INTO ref_production_calendar(id,jurisdiction_id,created_at,valid_from,recorded_at,cal_date,day_kind,year,legal_source_id)

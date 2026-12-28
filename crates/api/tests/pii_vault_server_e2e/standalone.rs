@@ -197,7 +197,7 @@ async fn live_axum_pii_vault_423_ai_403_sanitizer_422_person_surrogate_and_sched
     else {
         return Err("expected standalone sqlite store".to_owned());
     };
-    let committed_act = org::pii_vault::PiiVaultStore::load_destruction_act(
+    let committed_act = aifina_org::pii_vault::PiiVaultStore::load_destruction_act(
         sqlite_store.as_ref(),
         org_id.as_str(),
         &held_sid,
@@ -206,7 +206,7 @@ async fn live_axum_pii_vault_423_ai_403_sanitizer_422_person_surrogate_and_sched
     .await
     .map_err(|e| e.to_string())?
     .ok_or("missing committed act")?;
-    let sig_ref = ports::CustodyBlobRef(
+    let sig_ref = aifina_ports::CustodyBlobRef(
         committed_act
             .ukep_signature_id
             .clone()
@@ -221,7 +221,7 @@ async fn live_axum_pii_vault_423_ai_403_sanitizer_422_person_surrogate_and_sched
     assert_eq!(sig_json["signerActorId"], shred_actor.as_str());
     assert_eq!(
         sig_json["certificateThumbprint"],
-        org::pii_vault::Rkn179Signer::certificate_thumbprint_for_key(&officer_sk.verifying_key())
+        aifina_org::pii_vault::Rkn179Signer::certificate_thumbprint_for_key(&officer_sk.verifying_key())
     );
     assert_ne!(
         sig_json["verifyingKeyHex"],
@@ -294,7 +294,7 @@ async fn live_axum_pii_vault_423_ai_403_sanitizer_422_person_surrogate_and_sched
     assert!(reports[0].shredded_subject_ids.contains(&exp_sid));
     assert!(!reports[0].shredded_subject_ids.contains(&held_sid));
 
-    let (exp_after, _, _, _) = org::pii_vault::PiiVaultStore::load_subject_state(
+    let (exp_after, _, _, _) = aifina_org::pii_vault::PiiVaultStore::load_subject_state(
         sqlite_store.as_ref(),
         org_id.as_str(),
         &exp_sid,
@@ -312,7 +312,7 @@ async fn live_axum_pii_vault_423_ai_403_sanitizer_422_person_surrogate_and_sched
                 [&exp_sid],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
-            .map_err(|e| org::pii_vault::PiiVaultError::Storage(e.to_string()))
+            .map_err(|e| aifina_org::pii_vault::PiiVaultError::Storage(e.to_string()))
         })
         .map_err(|e| e.to_string())?;
     assert_eq!(ak, "service");

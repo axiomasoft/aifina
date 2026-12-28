@@ -1,20 +1,20 @@
 //! Single-document Enterprise starter. Check, dev, pack and MCP share one input snapshot.
 use super::sha256_hex;
 use crate::{Result, invalid, parse};
-use docs::posting_sandbox::{PostingEvent, PostingSandbox};
-use kernel::{Money, canonicalize_jcs_bytes};
+use aifina_docs::posting_sandbox::{PostingEvent, PostingSandbox};
+use aifina_core::{Money, canonicalize_jcs_bytes};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
 };
-use studio::{
+use aifina_studio::{
     application::overlay_sandbox::{RevisionCommand, effect_topic, local_operation},
     domain::key_ledger_reconciler::{IrKeyLedger, physical_name},
     ui_plugin_l1::{ContributionRegistry, PluginTrustTier, UiPluginContributionV1},
 };
-use wasm_host::{DeploymentProfile, WasmHostRuntime};
+use aifina_wasm_host::{DeploymentProfile, WasmHostRuntime};
 
 mod output;
 const IR: &str = "addon.json";
@@ -226,7 +226,7 @@ fn check(files: &Files) -> Result<(Value, Value)> {
     let bundle = cmd.bundle()?.ok_or_else(|| invalid("Missing IR"))?;
     let doc = &ast["documents"][0];
     let hook = &doc["proCodeHooks"][0];
-    wasm_host::validate_posting_hook_module(&files[WASM])?;
+    aifina_wasm_host::validate_posting_hook_module(&files[WASM])?;
     if ast["storageTier"] != "zero_ddl_cst"
         || ast["documents"].as_array().map(Vec::len) != Some(1)
         || doc["proCodeHooks"].as_array().map(Vec::len) != Some(1)
@@ -240,7 +240,7 @@ fn check(files: &Files) -> Result<(Value, Value)> {
     let mut tables = BTreeSet::new();
     for (uid, entry) in ledger.entries() {
         let name = physical_name(&module, uid)?;
-        schema_gen::promote_ddl::validate_plg_table_name(&name).map_err(invalid)?;
+        aifina_schema_gen::promote_ddl::validate_plg_table_name(&name).map_err(invalid)?;
         if entry.promotion.is_some()
             || (matches!(entry.kind.as_str(), "document" | "catalog") && !tables.insert(name))
         {
@@ -252,7 +252,7 @@ fn check(files: &Files) -> Result<(Value, Value)> {
     let registry = ContributionRegistry::default();
     let mut slot = None;
     let extension_ulid =
-        serde_json::from_value::<kernel::ExtensionId>(fixture["extensionId"].clone())
+        serde_json::from_value::<aifina_core::ExtensionId>(fixture["extensionId"].clone())
             .map_err(invalid)?;
     for page in ast["pages"].as_array().ok_or_else(|| invalid("pages"))? {
         let children = page["ui_nodes"]

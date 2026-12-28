@@ -2,10 +2,10 @@
 use super::super::{coa::SqliteCoaRepository, tax::transaction::Transaction};
 use super::*;
 use crate::engines::vat::rounded_advance::RegisteredAdvance;
-use bridges::finbridge::{Movement, PostingDimensions};
+use aifina_bridges::finbridge::{Movement, PostingDimensions};
 use futures_util::FutureExt;
-use kernel::{BusinessDate, Money, QtyMicro, domain::temporal::TemporalSlice};
-use ledger::{
+use aifina_core::{BusinessDate, Money, QtyMicro, domain::temporal::TemporalSlice};
+use aifina_ledger::{
     domain::{
         coa::{BookScope, LegInput, LegSide},
         dimensions::HotDimensionSlots,
@@ -38,7 +38,7 @@ pub trait JournalTx: crate::engines::usn::UsnStore {
     fn reclassify_vat(
         &mut self,
         ctx: &TenantCtx,
-        batch: &ledger::domain::settlement::SettlementBatch,
+        batch: &aifina_ledger::domain::settlement::SettlementBatch,
         key: &str,
     ) -> impl Future<Output = Result<()>> + Send;
     /// Apply statutory registers using the same scoped transaction.
@@ -61,7 +61,7 @@ pub trait JournalTx: crate::engines::usn::UsnStore {
     fn reverse(
         &mut self,
         ctx: &TenantCtx,
-        cmd: ledger::application::red_storno_service::ReverseCommand,
+        cmd: aifina_ledger::application::red_storno_service::ReverseCommand,
         key: &str,
         now: i64,
     ) -> impl Future<Output = Result<SealedGroup>> + Send;
@@ -100,7 +100,7 @@ pub struct JournalEvent<'a> {
     /// Independent movement pairs.
     pub movements: &'a [Movement],
     /// Verified organization functional currency.
-    pub currency: kernel::CurrencyCode,
+    pub currency: aifina_core::CurrencyCode,
 }
 
 impl<D: JournalTx> FinBridgeStore<D> {
@@ -258,7 +258,7 @@ impl JournalTx for Transaction<'_> {
     fn reclassify_vat(
         &mut self,
         ctx: &TenantCtx,
-        batch: &ledger::domain::settlement::SettlementBatch,
+        batch: &aifina_ledger::domain::settlement::SettlementBatch,
         key: &str,
     ) -> impl Future<Output = Result<()>> + Send {
         let driver = crate::adapters::ru_vat::SqliteVatDriver::with_ctx(self.0, ctx, key);
@@ -291,7 +291,7 @@ impl JournalTx for Transaction<'_> {
     fn reverse(
         &mut self,
         ctx: &TenantCtx,
-        cmd: ledger::application::red_storno_service::ReverseCommand,
+        cmd: aifina_ledger::application::red_storno_service::ReverseCommand,
         key: &str,
         now: i64,
     ) -> impl Future<Output = Result<SealedGroup>> + Send {
@@ -301,12 +301,12 @@ impl JournalTx for Transaction<'_> {
                 ctx,
                 now,
                 soft_override: false,
-                request_hash: kernel::jcs_sha256_hex(&cmd).map_err(|e| {
-                    kernel::ProblemDetails::from_code("aifina.finbridge.storage", e.to_string())
+                request_hash: aifina_core::jcs_sha256_hex(&cmd).map_err(|e| {
+                    aifina_core::ProblemDetails::from_code("aifina.finbridge.storage", e.to_string())
                 })?,
                 key,
             };
-            ledger::application::red_storno_service::RedStornoService::reverse(&mut repo, cmd, now)
+            aifina_ledger::application::red_storno_service::RedStornoService::reverse(&mut repo, cmd, now)
                 .now_or_never()
                 .ok_or_else(|| invalid("SQLite reversal yielded"))?
         })())

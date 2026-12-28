@@ -1,7 +1,7 @@
 //! Sealed documents and independent expectations shared by the two archive hosts.
 use crate::{document_scenario::Call, journal_fixture::*};
-use kernel::{BusinessDate, CommandReceiptId, OrgId, canonicalize_jcs_bytes};
-use ports::{CustodyBlobRef, CustodyHoldMode, custody::ArchiveCustodyPort};
+use aifina_core::{BusinessDate, CommandReceiptId, OrgId, canonicalize_jcs_bytes};
+use aifina_ports::{CustodyBlobRef, CustodyHoldMode, custody::ArchiveCustodyPort};
 use serde_json::{Value, json};
 
 /// Errors from both native and hosted tests.
@@ -122,7 +122,7 @@ VALUES ('{org}','{party}',1000,'person','{name}','{}','{{}}',TRUE,FALSE,'/','{su
             CASH_VERSION,
             RECEIVABLE_VERSION,
         );
-        entry.document = Some(kernel::DocumentId::parse(DOC)?);
+        entry.document = Some(aifina_core::DocumentId::parse(DOC)?);
         sql += &entry.sql()?.complete();
         sql+=&format!("INSERT INTO sys_audit_record(org_id,id,created_at,actor_kind,actor_id,action,object_type,object_id,reason,correlation_id)
  VALUES('{org}','aud_01J00000000000000000000011',1000,'HUMAN','{actor}','seal','document','{DOC}','retention','cmd_01J00000000000000000000011');");

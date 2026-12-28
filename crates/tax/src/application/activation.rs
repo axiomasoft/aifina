@@ -1,5 +1,5 @@
 //! Activation decisions made under the organization and pack lock.
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use semver::{Version, VersionReq};
 use std::collections::BTreeSet;
 /// Signed base and overlay compatibility at the instant of activation.

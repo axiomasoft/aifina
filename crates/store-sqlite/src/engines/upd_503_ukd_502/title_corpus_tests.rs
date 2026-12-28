@@ -1,14 +1,14 @@
 use super::title_specimens::{exchange_specimens, load_bundled_xsds, primary_doc, seller_title};
 use super::{SELLER_SCHEMA, Title, exchange, offline_validator, original, upd, validate};
 use aifina_pack_ru_wasm::edo::upd_503_ukd_502 as wasm_edo;
-use docs::model::PrimaryKind;
+use aifina_docs::model::PrimaryKind;
 use ed25519_dalek::{Signature, Signer, SigningKey};
-use ports::{XsdValidationReport, XsdValidator};
+use aifina_ports::{XsdValidationReport, XsdValidator};
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Write as _};
 use std::time::Instant;
-use tax::domain::pack::Archive;
-use xml_xsd::{
+use aifina_tax::domain::pack::Archive;
+use aifina_xml_xsd::{
     AIFINA_RS_ERR_ZIP_BOMB_OR_PATH_TRAVERSAL as BAD_ZIP, Libxml2XsdValidator, ZipGuardPolicy,
     inspect_zip_archive, transcode_cp1251_xml, validate_shadow_uppsala,
 };
@@ -263,7 +263,7 @@ fn negative_retired_formats_xxe_and_disallowed_archive_entries() {
 }
 
 fn assemble_signed_pack(ver: &str, guest: Vec<u8>, key: &SigningKey, dt: DateTime) -> Archive {
-    let rel = testkit::ru_harness::release_candidate::prepare_release(ver, guest).expect("rel");
+    let rel = aifina_testkit::ru_harness::release_candidate::prepare_release(ver, guest).expect("rel");
     let sig = key.sign(&rel.manifest).to_bytes().to_vec();
     let opts = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Stored)
@@ -280,7 +280,7 @@ fn assemble_signed_pack(ver: &str, guest: Vec<u8>, key: &SigningKey, dt: DateTim
         z.write_all(&data).expect("write");
     }
     let bytes = z.finish().expect("finish").into_inner();
-    let u = tax_host::atcp_archive::read_pack(&bytes).expect("read_pack");
+    let u = aifina_tax_host::atcp_archive::read_pack(&bytes).expect("read_pack");
     let arc = Archive {
         bytes,
         manifest: u.manifest,

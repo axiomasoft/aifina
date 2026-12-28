@@ -9,15 +9,15 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use authz::{
+use aifina_authz::{
     AbacContext, AiForbiddenCommitGuard, BankAccountLatchState, BoundaryFreePayloadValidator,
     BreakGlassInput, ExecutionPhase, OperationProofBinding, PersonaId, PreparedAuthzCommand,
     SodAuditRecord, SodExecutionContext, SodGovernanceMode, WriteTier, lookup_ability,
 };
-use kernel::{OrgId, ProblemDetails, TenantCtx, jcs_sha256_hex};
-use ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, HumanActorProof};
+use aifina_core::{OrgId, ProblemDetails, TenantCtx, jcs_sha256_hex};
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, HumanActorProof};
 use serde_json::{Value, json};
-use store_pg::{
+use aifina_store_pg::{
     PgTx2Hook, PlacementRouter, insert_sys_audit_record_in_tx, with_authz_valid_until_ms,
     with_pg_pre_commit_guard, with_pg_tx_hook,
 };
@@ -69,7 +69,7 @@ impl AuthzCommandBus {
 }
 
 pub(crate) fn map_command_to_ability(command_key: &str) -> Option<&'static str> {
-    if let Some(ability) = store_sqlite::adapters::scenario::ability(command_key)
+    if let Some(ability) = aifina_store_sqlite::adapters::scenario::ability(command_key)
         .or_else(|| crate::adapters::metadata::command_ability(command_key))
     {
         return Some(ability);
@@ -216,7 +216,7 @@ impl CommandBus for AuthzCommandBus {
             // M2: Co-commit SoD exception audit INSIDE the exact same PG mutation TX via
             // `with_pg_tx_hook`, while holding CP `FOR SHARE` locks + `axioma.authz_valid_until`!
             let db_audit_written = Arc::new(AtomicBool::new(false));
-            use treasury::adapters::sql::treasury_requests as treasury;
+            use aifina_treasury::adapters::sql::treasury_requests as treasury;
             let treasury_auth = if matches!(
                 cmd.command_key.as_str(),
                 treasury::CREATE

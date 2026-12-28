@@ -1,8 +1,8 @@
 //! Billium producer contract (thin Layer-1 adapter over `axioma-integrations`).
 use super::{FinBridgeProducerProfile, SubscriptionSource, adapters};
 use crate::finbridge::FactError;
-use axioma_integrations::facts::FactTopic;
-use kernel::{CurrencyCode, canonicalize_jcs_bytes};
+use erp_sdk_integrations::facts::FactTopic;
+use aifina_core::{CurrencyCode, canonicalize_jcs_bytes};
 use serde::{Deserialize, Serialize};
 
 pub(super) const FACT_SCHEMA_PREFIX: &str = "billium.accounting.fact.v";
@@ -350,7 +350,7 @@ mod tests {
     use crate::finbridge::TrustedSource;
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-    use kernel::{OrgId, TenantId};
+    use aifina_core::{OrgId, TenantId};
     use serde_json::json;
 
     fn test_source(key: &SigningKey) -> SubscriptionSource {
@@ -559,8 +559,8 @@ mod tests {
         let body = v["canonicalBody"].as_str().unwrap();
         let wire: serde_json::Value = serde_json::from_str(body).unwrap();
         assert_eq!(wire["schema"], profile().wakeup_schema);
-        assert_eq!(kernel::canonicalize_jcs_string(&wire).unwrap(), body);
-        assert_eq!(kernel::jcs_sha256_hex(&wire).unwrap(), v["idempotencyKey"]);
+        assert_eq!(aifina_core::canonicalize_jcs_string(&wire).unwrap(), body);
+        assert_eq!(aifina_core::jcs_sha256_hex(&wire).unwrap(), v["idempotencyKey"]);
         let key = URL_SAFE_NO_PAD
             .decode(v["publicKey"].as_str().unwrap())
             .unwrap();

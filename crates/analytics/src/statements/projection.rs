@@ -1,13 +1,13 @@
 //! Statutory source data from the sealed journal and annual filing lock.
 use super::mapping::StatementSpec;
 use super::{Selection, full_scope, invalid};
-use assets::bfo_balancer::{BalanceLine, balance_statement};
-use assets::bfo_balancer::{MaturitySplit, net_reclassifier::net_capex_advance};
-use kernel::{BusinessDate, Money, ProblemDetails, RoundingMode, TaxId, TenantCtx};
+use aifina_assets::bfo_balancer::{BalanceLine, balance_statement};
+use aifina_assets::bfo_balancer::{MaturitySplit, net_reclassifier::net_capex_advance};
+use aifina_core::{BusinessDate, Money, ProblemDetails, RoundingMode, TaxId, TenantCtx};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use tax::domain::cel::{Predicate, RuleError};
-use tax::ports::TaxStorePort;
+use aifina_tax::domain::cel::{Predicate, RuleError};
+use aifina_tax::ports::TaxStorePort;
 
 /// Computed statement line values across `[current, prior, opening]` columns.
 pub type Lines = BTreeMap<String, [i64; 3]>;
@@ -92,7 +92,7 @@ pub async fn source(
     if !(2026..=9999).contains(&req.year) {
         return Err(invalid("invalid reporting year"));
     }
-    tax::adapters::dispatch::verify_org(db, ctx).await?;
+    aifina_tax::adapters::dispatch::verify_org(db, ctx).await?;
     let org = ctx.org_id.as_str();
     let year = req.year.to_string();
     let rows = db
@@ -253,7 +253,7 @@ pub async fn source(
     })
 }
 
-fn asset_problem(e: assets::model::AssetError) -> ProblemDetails {
+fn asset_problem(e: aifina_assets::model::AssetError) -> ProblemDetails {
     invalid(format!("{e:?}"))
 }
 
@@ -267,7 +267,7 @@ pub fn statement(
     let zero = Money::zero(spec.currency);
     let round = |m: Money| -> Result<i64, ProblemDetails> {
         i64::try_from(
-            kernel::div_rounded(i128::from(m.minor), 100_000, RoundingMode::HalfUp)
+            aifina_core::div_rounded(i128::from(m.minor), 100_000, RoundingMode::HalfUp)
                 .map_err(invalid)?,
         )
         .map_err(invalid)

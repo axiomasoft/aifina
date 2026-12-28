@@ -13,17 +13,17 @@ pub mod support;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use api::{ApiConfig, ApiState, BearerSession};
+use aifina_api::{ApiConfig, ApiState, BearerSession};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
-use kernel::{ActorId, ActorKind, OrgId, PrefixedUlid, SessionId, TenantId};
-use ports::{CommandBus, SemanticQuery};
-use schema_gen::{baseline_table_specs, compile_all_sqlite_migration};
+use aifina_core::{ActorId, ActorKind, OrgId, PrefixedUlid, SessionId, TenantId};
+use aifina_ports::{CommandBus, SemanticQuery};
+use aifina_schema_gen::{baseline_table_specs, compile_all_sqlite_migration};
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgPool, Row};
-use store_pg::{
+use aifina_store_pg::{
     DATA_PLANE_IDEMPOTENCY_DDL_SQL, DataPlanePoolFactory, MAX_OLTP_STATEMENT_TIMEOUT_MS,
     PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL, PerOrgTokenBucket,
     PgCommandBus, PgSemanticQuery, PgStoreError, PlacementRouter, PoolFactoryConfig, PoolProfile,

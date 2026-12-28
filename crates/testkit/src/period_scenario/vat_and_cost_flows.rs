@@ -3,7 +3,7 @@
 use super::statutory_flows::money;
 use super::tax_pack_seed::{TEST_PACK_SHA256, TEST_POLICY_SNAPSHOT_HASH};
 use crate::document_scenario::Call;
-use kernel::{DocumentId, PartyId, PrefixedUlid};
+use aifina_core::{DocumentId, PartyId, PrefixedUlid};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 

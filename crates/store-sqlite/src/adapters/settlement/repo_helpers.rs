@@ -2,10 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{JournalEntryId, PartyId, PrefixedUlid, ProblemDetails};
-use ledger::adapters::settlement_queries::MAX_PAGE_SIZE;
-use ledger::domain::coa::BookScope;
-use ledger::domain::settlement::{
+use aifina_core::{JournalEntryId, PartyId, PrefixedUlid, ProblemDetails};
+use aifina_ledger::adapters::settlement_queries::MAX_PAGE_SIZE;
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::settlement::{
     SettlementAccountMap, SettlementBatch, SettlementBatchWithLegs, SettlementLeg,
 };
 use rusqlite::{Connection, OptionalExtension};

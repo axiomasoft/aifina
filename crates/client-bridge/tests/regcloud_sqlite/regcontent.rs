@@ -1,9 +1,9 @@
 //! Native publication through the same encrypted host as legacy imports.
 use super::*;
-use kernel::TaxId;
+use aifina_core::TaxId;
 use rusqlite::ffi;
-use testkit::regcloud::{TABLES, changes, insert};
-use testkit::regcloud_import::{Series, evidence_sql};
+use aifina_testkit::regcloud::{TABLES, changes, insert};
+use aifina_testkit::regcloud_import::{Series, evidence_sql};
 
 pub(super) const FAULT: &str = "CREATE TRIGGER reject_draft BEFORE INSERT ON regcloud_tuf_ceremony BEGIN SELECT RAISE(ABORT,'draft fault'); END;";
 

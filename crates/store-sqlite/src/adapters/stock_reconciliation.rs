@@ -7,14 +7,14 @@ use super::{
     stock_storage::*,
 };
 use aifina_config_trade::{TradePolicy, stocktake::*, unbilled::*};
-use kernel::*;
+use aifina_core::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use stock::{
+use aifina_stock::{
     shortage::{ShortCover, ShortPosition},
     *,
 };
-use tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
+use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
 
 #[derive(Default)]
 pub(super) struct Effects {
@@ -382,7 +382,7 @@ pub(super) async fn command(
             let mut params = dimensions(&p);
             params.extend([snapshot.into(), seq.into()]);
             let movements=db.rows("SELECT m.id,m.basis_id,CAST(m.qty_micro AS TEXT) AS qty,CAST(s.seq AS TEXT) AS seq FROM inv_movement_sequence s JOIN inv_stock_movement m ON m.org_id=s.org_id AND m.id=s.movement_id WHERE m.org_id=$1 AND m.item_id=$2 AND m.item_variant_id=$3 AND m.warehouse_id=$4 AND m.custody=$5 AND s.seq>$6 AND s.seq<=$7",params).await?.iter().map(|m|Ok((field(m,"seq")?,Movement{id:field(m,"id")?,basis:field(m,"basis_id")?,qty:QtyMicro(field(m,"qty")?),position:p.clone()}))).collect::<Result<Vec<_>>>()?;
-            let variance = stock::stocktake::reconcile(
+            let variance = aifina_stock::stocktake::reconcile(
                 &p,
                 snapshot,
                 seq,
@@ -462,7 +462,7 @@ pub(super) async fn query(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
     filters: &Value,
-) -> Result<ports::QueryPage> {
+) -> Result<aifina_ports::QueryPage> {
     verify_org(db, ctx).await?;
     let id: Count = serde_json::from_value(filters.clone()).map_err(invalid)?;
     let org = ctx.org_id.as_str();
@@ -473,7 +473,7 @@ pub(super) async fn query(
     )
     .await?;
     let state = sheet_audit::load_state(db, org, id.stocktake_id.as_str()).await?;
-    Ok(ports::QueryPage {
+    Ok(aifina_ports::QueryPage {
         data: sheet_audit::project_view(org, &r, &state)?,
         next_cursor: None,
     })
@@ -483,7 +483,7 @@ pub(super) async fn list(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
     filters: &Value,
-) -> Result<ports::QueryPage> {
+) -> Result<aifina_ports::QueryPage> {
     verify_org(db, ctx).await?;
     let org = ctx.org_id.as_str();
     let status_filter = filters
@@ -538,7 +538,7 @@ pub(super) async fn list(
         items.push(view);
     }
     let next = has_more.then_some(next_cursor).flatten();
-    Ok(ports::QueryPage {
+    Ok(aifina_ports::QueryPage {
         data: json!({
             "orgId": org,
             "permissionsVersion": format!("p{}", ctx.policy_epoch),

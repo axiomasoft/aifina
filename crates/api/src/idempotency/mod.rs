@@ -12,8 +12,8 @@ pub(crate) use fingerprint::{key_or_receipt, required_key, unique_key};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 
-use kernel::{CommandReceiptId, ProblemDetails, jcs_sha256_hex};
-use ports::CustodyBlobRef;
+use aifina_core::{CommandReceiptId, ProblemDetails, jcs_sha256_hex};
+use aifina_ports::CustodyBlobRef;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

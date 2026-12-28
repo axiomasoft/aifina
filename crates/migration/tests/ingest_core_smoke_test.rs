@@ -1,11 +1,11 @@
 //! In-custody byte sources through the production normalization entry points.
 
-use kernel::{CurrencyCode, Money, PrefixedUlid};
-use migration::ingest::*;
+use aifina_core::{CurrencyCode, Money, PrefixedUlid};
+use aifina_migration::ingest::*;
 use serde_json::{Value, json};
 
 use extractor_archive::{afmig, archive};
-use testkit::extractor_archive;
+use aifina_testkit::extractor_archive;
 
 type Error = Box<dyn std::error::Error>;
 const ORG: &str = "org_01J00000000000000000000000";
@@ -22,7 +22,7 @@ fn batch_digest(out: &NormalizedImport) -> Result<String, Error> {
         }
         batches.push(rows);
     }
-    Ok(kernel::jcs_sha256_hex(&batches)?)
+    Ok(aifina_core::jcs_sha256_hex(&batches)?)
 }
 
 #[test]
@@ -207,7 +207,7 @@ fn operational_registers_produce_balanced_opening_equity() -> Result<(), Error> 
         .ok_or("unexpected acceptance")?;
     assert_eq!(err.ffi_status_code(), 61);
     assert!(
-        matches!(err,xml_xsd::XmlXsdError::AfmigContainerInvalid(s) if s=="expected operational-only donor")
+        matches!(err,aifina_xml_xsd::XmlXsdError::AfmigContainerInvalid(s) if s=="expected operational-only donor")
     );
     Ok(())
 }

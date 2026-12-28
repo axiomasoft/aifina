@@ -4,19 +4,19 @@ mod journal_host;
 use pg_session::client as seat_client;
 #[path = "support/pg_session.rs"]
 mod pg_session;
-use kernel::TenantCtx;
-use ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
+use aifina_core::TenantCtx;
+use aifina_ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
 use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock};
-use store_pg::{PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, PlacementRouter};
-use testkit::{
+use aifina_store_pg::{PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, PlacementRouter};
+use aifina_testkit::{
     TestPg19,
     document_scenario::{Call, exercise},
 };
 
 #[path = "support/placement.rs"]
 mod placement;
-use store_pg::metadata_database as database;
+use aifina_store_pg::metadata_database as database;
 #[path = "metadata_restart/http.rs"]
 mod http;
 #[path = "metadata_restart/http_host.rs"]
@@ -25,7 +25,7 @@ mod http_host;
 mod stripes;
 const DB: &str = "metadata_restart";
 fn ctx() -> TenantCtx {
-    testkit::human_ctx("owner")
+    aifina_testkit::human_ctx("owner")
 }
 async fn open(
     pg: &TestPg19,

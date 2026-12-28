@@ -8,7 +8,7 @@ use axum::{
     routing::post,
 };
 use ed25519_dalek::{Signature, VerifyingKey};
-use kernel::{BusinessDate, ProblemDetails, canonicalize_jcs_bytes, scan_json_strict};
+use aifina_core::{BusinessDate, ProblemDetails, canonicalize_jcs_bytes, scan_json_strict};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

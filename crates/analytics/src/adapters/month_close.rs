@@ -3,8 +3,8 @@ use crate::month_close::{
     mc_predicates_16_to_26_tax_pack_bridge::{MonthCloseRules, RULE_FILE},
     month_close_copilot_service::MonthCloseSnapshot,
 };
-use kernel::{CurrencyCode, ProblemDetails};
-use ledger::{
+use aifina_core::{CurrencyCode, ProblemDetails};
+use aifina_ledger::{
     domain::month_close::{inputs::PrecheckFacts, precheck::PrecheckAuditEngine},
     ports::month_close::MonthCloseStageData,
 };
@@ -22,7 +22,7 @@ pub const PACK_SQL: &str = "SELECT i.pack_bytes FROM tax_pack_install i
 /// Require the period's complete control schedules before resolving its pack.
 pub fn schedule(
     sd: &MonthCloseStageData,
-) -> Result<&ledger::ports::month_close::controls::CopilotSchedule, ProblemDetails> {
+) -> Result<&aifina_ledger::ports::month_close::controls::CopilotSchedule, ProblemDetails> {
     sd.copilot.as_ref().ok_or_else(|| {
         ProblemDetails::from_code(
             "aifina.copilot.invalid_month_close_inputs",
@@ -58,14 +58,14 @@ pub struct MonthCloseFindingRow {
     /// Control rule identifier.
     pub rule_code: String,
     /// Finding severity level.
-    pub severity: ledger::domain::month_close::precheck::PrecheckSeverity,
+    pub severity: aifina_ledger::domain::month_close::precheck::PrecheckSeverity,
     /// Referenced domain object key.
     pub object_ref: String,
     /// Human-readable diagnostic message.
     pub message: String,
     /// Optional versioned v2 provenance reference preserving origin across catalog translation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub finding_ref: Option<ledger::domain::month_close::finding_ref::FindingReferenceV2>,
+    pub finding_ref: Option<aifina_ledger::domain::month_close::finding_ref::FindingReferenceV2>,
 }
 
 /// Typed month-close copilot report returned to store adapters.
@@ -123,14 +123,14 @@ pub fn findings_with_scope(
         .ok_or_else(|| invalid("missing period copilot schedules"))?;
     let rules = load_rules(&schedule.pack_sha256, bytes, read_files)?;
     let schedule_digest =
-        kernel::jcs_sha256_hex(&schedule).map_err(|_| invalid("invalid schedule digest"))?;
+        aifina_core::jcs_sha256_hex(&schedule).map_err(|_| invalid("invalid schedule digest"))?;
     for facts in schedule.tax.values() {
         for (key, value) in facts {
             rules.validate_fact_unit(
                 key,
                 matches!(
                     value,
-                    ledger::ports::month_close::controls::ControlValue::Money(_)
+                    aifina_ledger::ports::month_close::controls::ControlValue::Money(_)
                 ),
             )?;
         }
@@ -145,14 +145,14 @@ pub fn findings_with_scope(
         statements: controls.statements,
         tax: controls.tax,
     };
-    let scope = ledger::domain::month_close::finding_ref::FindingScope {
+    let scope = aifina_ledger::domain::month_close::finding_ref::FindingScope {
         org_id,
         book_code,
         posting_period: period,
         check_version: &schedule_digest,
     };
     let outcome = snapshot.evaluate_with_scope(period, &rules, &scope)?;
-    let to_row = |f: ledger::domain::month_close::precheck::PrecheckFinding| MonthCloseFindingRow {
+    let to_row = |f: aifina_ledger::domain::month_close::precheck::PrecheckFinding| MonthCloseFindingRow {
         rule_code: f.rule_code,
         severity: f.severity,
         object_ref: f.object_ref,

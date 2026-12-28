@@ -10,27 +10,27 @@
 use std::path::Path;
 use std::time::Instant;
 
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, DocumentId, Money, OrgId,
     PartyId, PrefixedUlid, SessionId, TenantCtx, TenantId, WireMoney, canonicalize_jcs_string,
     jcs_sha256_hex,
 };
-use ledger::application::coa_profile_loader::{CoaLoaderConfig, CoaProfileLoader};
-use ledger::application::periods::late_posting_by_decision::{
+use aifina_ledger::application::coa_profile_loader::{CoaLoaderConfig, CoaProfileLoader};
+use aifina_ledger::application::periods::late_posting_by_decision::{
     LateDocumentPostingOutcome, PostLateDocumentByDecisionCommand,
 };
-use ledger::domain::coa::BookScope;
-use ledger::domain::dimensions::HotDimensionSlots;
-use ledger::domain::periods::late_date_decision::{
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::dimensions::HotDimensionSlots;
+use aifina_ledger::domain::periods::late_date_decision::{
     LATE_DATE_DECISION_SCHEMA_V2, LateDateDecisionOutcome, LateDateDecisionPermissions,
     LateDateResolution, LateDocumentDateDecisionCommand, LateDocumentPostByDecisionCommand,
     lookup_decision_for_comparison,
 };
-use ledger::domain::periods::statutory_policy::{PinnedStatutoryPolicy, StatutoryAccountRoles};
-use ledger::domain::settlement::PeriodLockState;
-use schema_gen::{DualDbDdlCompiler, baseline_table_specs};
+use aifina_ledger::domain::periods::statutory_policy::{PinnedStatutoryPolicy, StatutoryAccountRoles};
+use aifina_ledger::domain::settlement::PeriodLockState;
+use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs};
 use serde_json::json;
-use store_sqlite::adapters::{
+use aifina_store_sqlite::adapters::{
     apply_data_plane_migrations,
     coa::SqliteCoaRepository,
     metadata,
@@ -42,10 +42,10 @@ use store_sqlite::adapters::{
         read_late_posting_link_by_external_part,
     },
 };
-use store_sqlite::rusqlite::{Connection, params};
-use store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
+use aifina_store_sqlite::rusqlite::{Connection, params};
+use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
 use tempfile::TempDir;
-use testkit::month_close_fixtures::{
+use aifina_testkit::month_close_fixtures::{
     seed_month_close_tax_pack_sql, seed_weekday_production_calendar_sql,
 };
 

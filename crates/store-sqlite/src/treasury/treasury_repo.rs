@@ -1,5 +1,5 @@
 use super::*;
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 pub(super) fn lock(
     tx: &mut Transaction<'_>,
     org: &str,

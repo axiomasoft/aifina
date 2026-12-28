@@ -66,7 +66,7 @@ pub(super) fn expected_code(state: &str) -> i32 {
 }
 
 pub(super) fn populated_parent_upgrade() -> Check {
-    use store_sqlite::standalone_db_opener::{
+    use aifina_store_sqlite::standalone_db_opener::{
         DeviceProfile, SyncProfile, open_hardened_connection,
     };
     let root = tempfile::tempdir()?;
@@ -86,7 +86,7 @@ pub(super) fn populated_parent_upgrade() -> Check {
         db.execute_batch(before)?;
         db.execute_batch(after)?;
         db.execute_batch(&history(org.as_str(), TenantId::generate().as_str()))?;
-        store_sqlite::encrypted_vacuum_backup::create_encrypted_vacuum_snapshot(&db, &path, &key)?;
+        aifina_store_sqlite::encrypted_vacuum_backup::create_encrypted_vacuum_snapshot(&db, &path, &key)?;
     }
     for pass in 0..2 {
         let (mut db, _lock) = open_hardened_connection(
@@ -107,7 +107,7 @@ pub(super) fn populated_parent_upgrade() -> Check {
             );
         }
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        store_sqlite::adapters::apply_data_plane_migrations(&tx)?;
+        aifina_store_sqlite::adapters::apply_data_plane_migrations(&tx)?;
         tx.commit()?;
         catalog(&db)?;
         reject_imports(&db, org.as_str())?;

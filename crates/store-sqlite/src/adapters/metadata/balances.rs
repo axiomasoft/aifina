@@ -1,6 +1,6 @@
 use super::{Repository, db, invalid};
-use kernel::ProblemDetails;
-use ledger::domain::balance::{Resource, SLOT_COUNT, distribute, probe_slot};
+use aifina_core::ProblemDetails;
+use aifina_ledger::domain::balance::{Resource, SLOT_COUNT, distribute, probe_slot};
 impl Repository<'_> {
     pub(super) async fn adjust_slots(
         &mut self,

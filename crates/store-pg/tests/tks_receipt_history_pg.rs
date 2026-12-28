@@ -13,12 +13,12 @@ pub mod support;
 
 use std::time::Instant;
 
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, PrefixedUlid, SessionId, TenantCtx, TenantId,
 };
 use pg_databases::TestDatabases;
 use sqlx::{AssertSqlSafe, PgPool, postgres::PgPoolOptions};
-use store_pg::{
+use aifina_store_pg::{
     TenantPrologueCtx,
     adapters::ru_tks::{
         apply_ru_tks_receipt_history_migration,
@@ -85,7 +85,7 @@ fn prologue(ctx: &TenantCtx) -> TenantPrologueCtx {
 async fn setup_db(db_name: &'static str) -> Res<(PgPool, PgPool)> {
     let dbs = TestDatabases::create("aifina_j25b_pg", db_name, None, async |pool| {
         apply_dp_ddl(pool).await?;
-        let tks_ddl = schema_gen::ru_tks_tables::upgrade_sql(true).map_err(|e| e.to_string())?;
+        let tks_ddl = aifina_schema_gen::ru_tks_tables::upgrade_sql(true).map_err(|e| e.to_string())?;
         sqlx::raw_sql(AssertSqlSafe(tks_ddl))
             .execute(pool)
             .await
@@ -343,7 +343,7 @@ async fn pg19_tks_receipt_history_z177_z178_rls_and_recovery() -> Res {
     .await?;
 
     // Interrupted migration must leave zero partial schema behind.
-    let mig_sql = schema_gen::ru_tks_receipt_history_tables::upgrade_sql(true)?;
+    let mig_sql = aifina_schema_gen::ru_tks_receipt_history_tables::upgrade_sql(true)?;
     let mut bad_tx = admin.begin().await?;
     sqlx::raw_sql(AssertSqlSafe(mig_sql))
         .execute(&mut *bad_tx)

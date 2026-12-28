@@ -9,17 +9,17 @@ use seat_client::license as licensed_bus;
 #[path = "support/pg_session.rs"]
 mod pg_session;
 use journal_host::*;
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
 use licensed_bus::{activate_license, licensed_bus};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::{Arc, OnceLock};
-use store_pg::{
+use aifina_store_pg::{
     metadata_database as database,
     tenant_tx::{begin_read_tx, begin_write_tx},
     *,
 };
-use testkit::{
+use aifina_testkit::{
     TestPg19,
     archive_evidence_scenario::SCHEDULE,
     archive_retention_scenario::{LOCKED, LONG, PARENTS, PREDECESSOR, Res, VIEW},
@@ -100,7 +100,7 @@ async fn upgrade(pg: &TestPg19, all: [&TenantCtx; 3]) -> Res<Vec<String>> {
         check_original(&pool, c).await?;
     }
     // Exercise the generated upgrade before the full baseline can recreate these tables.
-    store_pg::adapters::tax::migrate(&admin).await?;
+    aifina_store_pg::adapters::tax::migrate(&admin).await?;
     for _ in 0..2 {
         database::apply_dp_ddl(&admin).await?;
         assert_eq!(schema(&pool).await?, clean);
@@ -304,7 +304,7 @@ async fn runtime_archive_upgrade_and_replay() -> Res {
     let gate = tokio::sync::Barrier::new(2);
     let r = concurrent(&bus, &q, &owner, async |call| {
         let mut writer = owner.clone();
-        writer.session_id = kernel::SessionId::generate();
+        writer.session_id = aifina_core::SessionId::generate();
         gate.wait().await;
         Ok(send(&bus, &writer, &call).await)
     })

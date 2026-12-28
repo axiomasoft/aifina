@@ -3,10 +3,10 @@ use super::{
     Error, ORG, REGION, RUB, custody, prepare_catering_region, prepare_release, seed_with_archives,
     shift,
 };
-use kernel::{CommandReceiptId, Money, SessionId, TenantCtx};
-use ports::{CommandEnvelope, CommandReceipt};
+use aifina_core::{CommandReceiptId, Money, SessionId, TenantCtx};
+use aifina_ports::{CommandEnvelope, CommandReceipt};
 use serde_json::{Value, json};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{
         catering::{Admission, INVENTORY, KITCHEN, SHIFT, STATUS, VALUATE, local_write},
         coa, journal, settlement, tax,
@@ -44,8 +44,8 @@ async fn pending_valuation_to_posted_idempotent_and_conflict() -> Result<(), Err
     )?;
     let tx = host.begin_immediate_write().await?;
     let db = tx.conn()?;
-    for t in schema_gen::baseline_table_specs() {
-        db.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(&t)?)?;
+    for t in aifina_schema_gen::baseline_table_specs() {
+        db.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(&t)?)?;
     }
     tax::migrate(db)?;
     db.execute_batch(include_str!(
@@ -60,12 +60,12 @@ async fn pending_valuation_to_posted_idempotent_and_conflict() -> Result<(), Err
     let dispatch = async |key: &'static str,
                           idem: &str,
                           payload: Value|
-           -> Result<CommandReceipt, kernel::ProblemDetails> {
+           -> Result<CommandReceipt, aifina_core::ProblemDetails> {
         let mut c = ctx.clone();
         c.correlation_id = CommandReceiptId::generate();
         let adm = Admission::verify(&c, "pos".into(), key, &payload, &cas).await?;
-        let unavail = |e: store_sqlite::standalone_db_opener::SqliteOpenError| {
-            kernel::ProblemDetails::from_code("aifina.store.unavailable", e.to_string())
+        let unavail = |e: aifina_store_sqlite::standalone_db_opener::SqliteOpenError| {
+            aifina_core::ProblemDetails::from_code("aifina.store.unavailable", e.to_string())
         };
         let tx = host.begin_immediate_write().await.map_err(unavail)?;
         let env = CommandEnvelope {

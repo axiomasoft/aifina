@@ -1,6 +1,6 @@
 use super::{LocalCoreEngine, problem_from_core};
 use crate::api::{CommandEnvelopeDto, CommandReceiptDto, ProblemDetailsDto};
-use kernel::{CommandReceiptId, ProblemDetails, scan_json_strict};
+use aifina_core::{CommandReceiptId, ProblemDetails, scan_json_strict};
 use serde_json::Value;
 
 const ENVELOPE_MARKER: &str = "__aifina_cmd_envelope_v1";
@@ -137,7 +137,7 @@ impl LocalCoreEngine {
         }
 
         let approval = if envelope.command_type
-            == store_sqlite::adapters::ru_tks::submission_orchestrator::SUBMIT
+            == aifina_store_sqlite::adapters::ru_tks::submission_orchestrator::SUBMIT
         {
             Some(
                 super::tks_approval::verify(self, &ctx, &envelope, &payload_val)
@@ -147,7 +147,7 @@ impl LocalCoreEngine {
         } else {
             None
         };
-        let draft_approval = if envelope.command_type == treasury::adapters::bank::DRAFT {
+        let draft_approval = if envelope.command_type == aifina_treasury::adapters::bank::DRAFT {
             let approval = super::tks_approval::payment(&ctx, &envelope, &payload_val)
                 .map_err(problem_from_core)?;
             if crate::BANK_CONNECTOR.try_with(|_| ()).is_err() {
@@ -163,10 +163,10 @@ impl LocalCoreEngine {
         } else {
             None
         };
-        let prediction = if envelope.command_type == treasury::adapters::bank::statement::CATEGORIZE
+        let prediction = if envelope.command_type == aifina_treasury::adapters::bank::statement::CATEGORIZE
             && let Some(id) = payload_val["txId"].as_str().and_then(|s| s.parse().ok())
         {
-            treasury::adapters::bank::model::Prediction::request(
+            aifina_treasury::adapters::bank::model::Prediction::request(
                 &crate::adapters::NativeSemanticQuery(self.host.clone()),
                 &ctx,
                 &id,
@@ -191,7 +191,7 @@ impl LocalCoreEngine {
                 .map_err(problem_from_core)?;
             Ok::<_, ProblemDetailsDto>(receipt)
         };
-        let receipt = store_sqlite::engines::bank::proxyma::DRAFT_APPROVAL
+        let receipt = aifina_store_sqlite::engines::bank::proxyma::DRAFT_APPROVAL
             .scope(draft_approval, run)
             .await?;
         Ok(CommandReceiptDto {
@@ -211,26 +211,26 @@ impl LocalCoreEngine {
 
     async fn deliver_after_commit(
         &self,
-        ctx: &kernel::TenantCtx,
+        ctx: &aifina_core::TenantCtx,
         envelope: &CommandEnvelopeDto,
         replay: bool,
     ) -> Result<(), ProblemDetails> {
-        if store_sqlite::engines::edo_commands::command_ability(&envelope.command_type).is_some() {
+        if aifina_store_sqlite::engines::edo_commands::command_ability(&envelope.command_type).is_some() {
             self.deliver_edo(ctx, &envelope.idempotency_key).await?;
         }
         if matches!(
             envelope.command_type.as_str(),
-            treasury::adapters::bank::QR
-                | treasury::adapters::bank::statement::SYNC
-                | treasury::statement_import::REQUEST_SYNC_COMMAND
-                | treasury::adapters::bank::DRAFT
+            aifina_treasury::adapters::bank::QR
+                | aifina_treasury::adapters::bank::statement::SYNC
+                | aifina_treasury::statement_import::REQUEST_SYNC_COMMAND
+                | aifina_treasury::adapters::bank::DRAFT
         ) && let Ok(proxy) = crate::BANK_CONNECTOR.try_with(std::sync::Arc::clone)
         {
             let store =
-                store_sqlite::treasury::SqliteBankStore(self.host.clone(), self.authority.clone());
+                aifina_store_sqlite::treasury::SqliteBankStore(self.host.clone(), self.authority.clone());
             let result = async {
-                if replay && envelope.command_type == treasury::adapters::bank::DRAFT {
-                    store_sqlite::engines::bank::proxyma::reconcile_draft(
+                if replay && envelope.command_type == aifina_treasury::adapters::bank::DRAFT {
+                    aifina_store_sqlite::engines::bank::proxyma::reconcile_draft(
                         &store,
                         &proxy,
                         ctx,
@@ -239,7 +239,7 @@ impl LocalCoreEngine {
                     )
                     .await?;
                 }
-                store_sqlite::engines::bank::proxyma::deliver(
+                aifina_store_sqlite::engines::bank::proxyma::deliver(
                     &store,
                     proxy.as_ref(),
                     ctx,
@@ -259,8 +259,8 @@ impl LocalCoreEngine {
 impl LocalCoreEngine {
     pub(super) fn activate_bank(
         &self,
-        ctx: kernel::TenantCtx,
-        proxy: std::sync::Arc<store_sqlite::engines::bank::proxyma::Proxyma>,
+        ctx: aifina_core::TenantCtx,
+        proxy: std::sync::Arc<aifina_store_sqlite::engines::bank::proxyma::Proxyma>,
     ) {
         use std::sync::Arc;
         self.bank_worker.get_or_init(|| {
@@ -276,8 +276,8 @@ impl LocalCoreEngine {
                     else {
                         break;
                     };
-                    let store = store_sqlite::treasury::SqliteBankStore(host, authority);
-                    if let Err(e) = treasury::sync_worker::sweep(
+                    let store = aifina_store_sqlite::treasury::SqliteBankStore(host, authority);
+                    if let Err(e) = aifina_treasury::sync_worker::sweep(
                         &store,
                         proxy.as_ref(),
                         &ctx,

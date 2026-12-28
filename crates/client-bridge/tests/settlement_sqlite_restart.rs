@@ -7,10 +7,10 @@ mod fx;
 #[path = "settlement_sqlite_restart/fx_atomicity.rs"]
 mod fx_atomicity;
 
-use client_bridge::api::*;
-use kernel::{CommandReceiptId, OrgId, canonicalize_jcs_string};
+use aifina_client_bridge::api::*;
+use aifina_core::{CommandReceiptId, OrgId, canonicalize_jcs_string};
 use serde_json::Value;
-use testkit::{
+use aifina_testkit::{
     document_scenario::Call,
     license::{signed_license, write_test_axlic_keys},
     settlement_scenario::exercise_before_restart,
@@ -188,7 +188,7 @@ async fn settlement_survives_encrypted_native_restart_and_enforces_sqlite_guards
         )
         .await?;
     verify_page_envelope(callbacks!(query, reopened)).await?;
-    let fx_state = testkit::settlement_scenario::fx::exercise_fx_before_restart(
+    let fx_state = aifina_testkit::settlement_scenario::fx::exercise_fx_before_restart(
         callbacks!(dispatch, reopened, org),
         callbacks!(query, reopened),
         &scenario.dir,

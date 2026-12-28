@@ -7,10 +7,10 @@
 #[path = "support/journal_host.rs"]
 mod journal_host;
 include!("support/primary_sqlite.rs");
-use docs::workbench::{Edit, PendingPosts};
-use kernel::{CommandReceiptId, ProblemDetails};
-use ports::{QueryRequest, SemanticQuery};
-use testkit::{
+use aifina_docs::workbench::{Edit, PendingPosts};
+use aifina_core::{CommandReceiptId, ProblemDetails};
+use aifina_ports::{QueryRequest, SemanticQuery};
+use aifina_testkit::{
     license::{signed_license, test_signing_key},
     workbench_receipts_scenario as scenario,
 };
@@ -58,7 +58,7 @@ async fn isolation(h: &Native, posted: bool) -> Res {
         let control = reads.execute(&owner, request(key, filter)).await?.data;
         let scoped = reads.execute(&peer, request(key, filter)).await?.data;
         if posted {
-            kernel::JournalEntryId::parse(control["journalEntryId"].as_str().ok_or("journal")?)?;
+            aifina_core::JournalEntryId::parse(control["journalEntryId"].as_str().ok_or("journal")?)?;
             assert_eq!(scoped, json!({"journalEntryId":null}));
         } else {
             assert_eq!(control["items"][0]["id"], DOC);
@@ -75,7 +75,7 @@ async fn isolation(h: &Native, posted: bool) -> Res {
             (403, "aifina.auth.org_mismatch")
         );
         let c = stock()?;
-        let attempt = ports::CommandEnvelope {
+        let attempt = aifina_ports::CommandEnvelope {
             command_key: c.key.into(),
             idempotency_key: c.idempotency,
             payload: c.body,
@@ -94,7 +94,7 @@ async fn isolation(h: &Native, posted: bool) -> Res {
         let admitted = bus
             .dispatch(
                 &peer,
-                ports::CommandEnvelope {
+                aifina_ports::CommandEnvelope {
                     command_key: "lic.envelope.override".into(),
                     idempotency_key: format!("license-{}", peer.org_id),
                     payload: serde_json::from_str(&signed_license(&test_signing_key())?)?,

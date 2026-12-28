@@ -7,10 +7,10 @@
 #[path = "support/journal_host.rs"]
 mod journal_host;
 include!("support/primary_sqlite.rs");
-use docs::commands::PrimaryDocHandlers;
-use kernel::{ActorId, CommandReceiptId};
-use ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
-use testkit::license::{signed_license, test_signing_key};
+use aifina_docs::commands::PrimaryDocHandlers;
+use aifina_core::{ActorId, CommandReceiptId};
+use aifina_ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
+use aifina_testkit::license::{signed_license, test_signing_key};
 
 const V_DOC: &str = "doc_00000000000000000000000051";
 const V_LINE_1: &str = "lin_00000000000000000000000051";

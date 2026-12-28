@@ -1,5 +1,5 @@
 //! Shared write, rollback, replay and restart contract for both metadata hosts.
-use kernel::{DocumentId, PrefixedUlid};
+use aifina_core::{DocumentId, PrefixedUlid};
 use serde_json::{Value, json};
 
 /// Command key, stable idempotency key and boundary-free input.

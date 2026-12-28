@@ -1,10 +1,10 @@
-//! Thin RU bank wrapper delegating to `treasury::adapters::sql::forecast`.
+//! Thin RU bank wrapper delegating to `aifina_treasury::adapters::sql::forecast`.
 pub(crate) mod cockpit;
 
 use crate::engines::bank::{ru_ens_piggy_bank as ens, statement::StatementStore};
-use kernel::{BusinessDate, Money, ProblemDetails, TenantCtx};
-pub use treasury::adapters::sql::forecast::{GENERATE, VIEW, read};
-use treasury::{
+use aifina_core::{BusinessDate, Money, ProblemDetails, TenantCtx};
+pub use aifina_treasury::adapters::sql::forecast::{GENERATE, VIEW, read};
+use aifina_treasury::{
     adapters::sql::forecast::ForecastTaxRules,
     forecast::{query::WorkCalendar, tax_piggy_bank::ScheduledOutflow},
 };
@@ -44,7 +44,7 @@ pub(crate) async fn generate<S: StatementStore>(
     ctx: &TenantCtx,
     raw: &str,
 ) -> Result<String, ProblemDetails> {
-    treasury::adapters::sql::forecast::generate(
+    aifina_treasury::adapters::sql::forecast::generate(
         db,
         ctx,
         raw,

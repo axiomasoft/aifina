@@ -1,12 +1,12 @@
 //! Pure Layer 0 domain & infrastructure ports facade for AiFina 2.0 (`#![forbid(unsafe_code)]`).
 //!
-//! Re-exports all universal Layer 0 ports from [`axioma_ports`] (`0 axum`, `0 sqlx`,
+//! Re-exports all universal Layer 0 ports from [`erp_sdk_ports`] (`0 axum`, `0 sqlx`,
 //! `0 rusqlite`, `0 tokio`) and adds AiFina-only accounting/statutory/RU port contracts
 //! (`bank`, `crypto`, `edo`, `render`, `tabular` bank extensions, `tax_submission`, `ports::payroll`).
 
 #![forbid(unsafe_code)]
 
-pub use axioma_ports::{
+pub use erp_sdk_ports::{
     BoxFuture, assistant_metering, cqrs, custody, db_error, egress, entitlement, hitl, human_proof,
     ocr, os_secret_store, pack_catalog, retention_keyring, scenario, signing, sql, sync_contract,
     xsd,
@@ -22,7 +22,7 @@ pub mod tabular;
 pub mod tax_submission;
 pub mod wire;
 
-pub use axioma_ports::{
+pub use erp_sdk_ports::{
     ATCP_V2_SCHEMA_VERSION, AtcpV2Manifest, CadesLevel, CasBlobEntry, ChunkedDictIndexEntry,
     CmsSignature, CommandBus, CommandEnvelope, CommandReceipt, ConfirmationPort, CustodyBlobRef,
     CustodyHoldMode, CustodyHoldReceipt, CustodyIntegrityVerdict, CustodyPutReceipt,
@@ -68,7 +68,7 @@ pub use tax_submission::{
 };
 
 /// Crate identifier.
-pub const CRATE_NAME: &str = "ports";
+pub const CRATE_NAME: &str = "aifina-ports";
 
 /// Runtime-independent licensing contracts.
 pub mod licensing {

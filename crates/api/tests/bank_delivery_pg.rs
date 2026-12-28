@@ -23,20 +23,20 @@ mod schedule;
 
 use bank_lease::{CONN, Check, qr};
 use journal_host::*;
-use kernel::{TenantCtx, TenantId};
+use aifina_core::{TenantCtx, TenantId};
 use licensed_bus::*;
-use ports::{CommandBus, CommandEnvelope};
+use aifina_ports::{CommandBus, CommandEnvelope};
 use role_tx::role_tx;
 use serde_json::json;
 use sqlx::AssertSqlSafe;
 use std::sync::{Arc, OnceLock};
-use store_pg::{
+use aifina_store_pg::{
     PerOrgTokenBucket, PgPool, PgStoreError, metadata_database as database, treasury::PgBankStore,
     with_pg_pre_commit_guard,
 };
-use store_sqlite::engines::bank::storage::CONNECTIONS;
-use testkit::TestPg19;
-use treasury::sync_worker::*;
+use aifina_store_sqlite::engines::bank::storage::CONNECTIONS;
+use aifina_testkit::TestPg19;
+use aifina_treasury::sync_worker::*;
 
 static PG: OnceLock<Result<TestPg19, String>> = OnceLock::new();
 const DB: &str = "delivery_live";
@@ -78,7 +78,7 @@ impl Host<'_> {
         Ok(())
     }
     async fn state(&self, c: &TenantCtx) -> Check<schedule::State> {
-        use store_pg::{TenantPrologueCtx, TenantTx, TenantTxPrologue};
+        use aifina_store_pg::{TenantPrologueCtx, TenantTx, TenantTxPrologue};
         let ctx = TenantPrologueCtx::from_verified_tenant_ctx(c, self.placement_epoch, false)?;
         let mut tx = TenantTx::begin(&self.pool, TenantTxPrologue::read(ctx)).await?;
         let row = sqlx::query_as(schedule::ROTATION)
@@ -193,7 +193,7 @@ async fn live_ticket_restart_and_refresh_matrix() -> Check {
     pool.close().await;
     for _ in 0..2 {
         let admin = PgPool::connect(&pg.dsn(DB, "postgres", "metadata_admin")).await?;
-        store_pg::adapters::tax::migrate(&admin).await?;
+        aifina_store_pg::adapters::tax::migrate(&admin).await?;
         admin.close().await;
     }
     let (pool, base, reads) = open(pg, &contexts).await?;

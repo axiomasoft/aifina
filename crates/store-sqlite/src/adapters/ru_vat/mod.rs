@@ -14,8 +14,8 @@ use crate::engines::vat::codec::map_db_error as db_err;
 use crate::engines::vat::row_codec::query_view;
 use crate::engines::vat::sql_repo::SqlRuVatRepo;
 use futures_util::FutureExt;
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use ports::QueryPage;
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_ports::QueryPage;
 use rusqlite::Connection;
 use serde_json::Value;
 
@@ -36,7 +36,7 @@ pub fn command(
     if conn.is_autocommit() {
         return Err(db_err("active transaction required"));
     }
-    tax::adapters::dispatch::authorize(ctx, Some(ability), true)?;
+    aifina_tax::adapters::dispatch::authorize(ctx, Some(ability), true)?;
     if key == "ru.vat.advance.clear"
         && let Some(doc) = payload["sourceDocId"].as_str()
         && conn
@@ -104,7 +104,7 @@ pub fn query(
     key: &str,
     filters: &Value,
 ) -> Result<QueryPage, ProblemDetails> {
-    tax::adapters::dispatch::authorize(ctx, query_ability(key), true)?;
+    aifina_tax::adapters::dispatch::authorize(ctx, query_ability(key), true)?;
     let mut drv = SqliteVatDriver::with_ctx(conn, ctx, "");
     let data = query_view(&mut drv, key, filters)
         .now_or_never()

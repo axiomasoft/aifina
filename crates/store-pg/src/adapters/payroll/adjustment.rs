@@ -2,10 +2,10 @@
 use super::{PgPayrollRepo, ProblemDetails};
 use crate::adapters::tax::transaction::Transaction;
 use aifina_config_payroll::payroll_adjustment::AdjustmentTransaction;
-use bridges::finbridge::lock_close;
-use ports::ports::payroll::{AsyncRepoAdapter, PayrollRepo};
-use tax::ports::TaxStorePort;
-use tax_host::CountryPackHost;
+use aifina_bridges::finbridge::lock_close;
+use aifina_ports::ports::payroll::{AsyncRepoAdapter, PayrollRepo};
+use aifina_tax::ports::TaxStorePort;
+use aifina_tax_host::CountryPackHost;
 
 impl AdjustmentTransaction for PgPayrollRepo<'_> {
     type Host = CountryPackHost;

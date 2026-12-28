@@ -12,14 +12,14 @@ pub(super) async fn authenticate_and_verify_persona(
     (
         TenantCtx,
         Option<crate::partner_runtime::ActivePartnerContext>,
-        Option<(store_pg::EpochPair, store_pg::EpochPair)>,
+        Option<(aifina_store_pg::EpochPair, aifina_store_pg::EpochPair)>,
     ),
     ProblemDetails,
 > {
     if path.starts_with("/api/v1/metadata/commands/")
         && let Ok(Path(key)) = Path::<String>::from_request_parts(parts, state).await
     {
-        store_sqlite::adapters::sibling::admit_unsigned_command(&key)?;
+        aifina_store_sqlite::adapters::sibling::admit_unsigned_command(&key)?;
     }
     // Read-only KS-2 financial result lookup (`C68c`) uses Sibling / Bearer / BFF auth
     // (never `wire_seam:{kid}` service context, so `doc.primary.read` and `policy_epoch` apply).
@@ -40,7 +40,7 @@ pub(super) async fn authenticate_and_verify_persona(
             && !matches!(parts.method, Method::GET | Method::HEAD)
         {
             return Err(
-                bridges::sibling::denied().with_hint("Use the registered Sibling seam for writes.")
+                aifina_bridges::sibling::denied().with_hint("Use the registered Sibling seam for writes.")
             );
         }
         let ctx = wire::sibling(state, parts, path, raw_body, correlation_id).await?;
@@ -93,7 +93,7 @@ pub(super) async fn authenticate_and_verify_persona(
         .get("X-Partner-Assertion")
         .and_then(|h| h.to_str().ok())
     {
-        let signed: partners::assertion::SignedPartnerAssertion =
+        let signed: aifina_partners::assertion::SignedPartnerAssertion =
             serde_json::from_str(assertion_hdr).map_err(|e| {
                 ProblemDetails::from_code(
                     "aifina.auth.unauthenticated",
@@ -133,7 +133,7 @@ pub(super) async fn authenticate_and_verify_persona(
             Some(Err(e)) => return Err(e.to_problem_details()),
             Some(Ok(())) => {}
             None => {
-                use partners::staff_epoch_revoker::PartnerEpochRepository as _;
+                use aifina_partners::staff_epoch_revoker::PartnerEpochRepository as _;
                 let live = epoch_repo
                     .get_live_epochs(
                         &payload.partner_firm_id,
@@ -143,7 +143,7 @@ pub(super) async fn authenticate_and_verify_persona(
                     .await
                     .map_err(|e| e.to_problem_details())?
                     .ok_or_else(|| {
-                        partners::PartnerError::Revoked(
+                        aifina_partners::PartnerError::Revoked(
                             "no active partner firm/staff/grant/pool binding".to_owned(),
                         )
                         .to_problem_details()
@@ -199,7 +199,7 @@ pub(super) async fn authenticate_and_verify_persona(
             Some(Ok(())) => {}
             None => {
                 if let Some(ref epoch_repo) = state.partner_epoch_repo {
-                    use partners::staff_epoch_revoker::PartnerEpochRepository as _;
+                    use aifina_partners::staff_epoch_revoker::PartnerEpochRepository as _;
                     let live = epoch_repo
                         .get_live_epochs(
                             &binding.partner_firm_id,
@@ -209,7 +209,7 @@ pub(super) async fn authenticate_and_verify_persona(
                         .await
                         .map_err(|e| e.to_problem_details())?
                         .ok_or_else(|| {
-                            partners::PartnerError::Revoked(
+                            aifina_partners::PartnerError::Revoked(
                                 "no active partner firm/staff/grant/pool binding".to_owned(),
                             )
                             .to_problem_details()
@@ -236,7 +236,7 @@ pub(super) async fn authenticate_and_verify_persona(
                             binding.engagement_epoch,
                             binding
                                 .lane_role
-                                .map(partners::conveyor::ConveyorRole::as_str),
+                                .map(aifina_partners::conveyor::ConveyorRole::as_str),
                         )
                         .await
                         .map_err(|e| e.to_problem_details())?;

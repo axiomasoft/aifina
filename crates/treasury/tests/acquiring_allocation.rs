@@ -1,9 +1,9 @@
 //! Candidate eligibility before allocation and independently computed signed balances.
 #![forbid(unsafe_code)]
-use kernel::{BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid};
-use ports::{AcquiringSlip, AcquiringSlipRegistry, tabular::*};
+use aifina_core::{BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid};
+use aifina_ports::{AcquiringSlip, AcquiringSlipRegistry, tabular::*};
 use std::collections::BTreeMap;
-use treasury::{
+use aifina_treasury::{
     acquiring::{AcquiringError, reconciliation_engine::*},
     dedup::StatementScope,
 };
@@ -20,7 +20,7 @@ fn signed_payout_preserves_debt_and_rejects_negative_credit() -> Test {
     );
     assert_eq!(
         payout(i64::MAX, 0, [0, 0, 1, 0, 0, 0, 0]),
-        Err(AcquiringError::Money(kernel::MoneyError::Overflow))
+        Err(AcquiringError::Money(aifina_core::MoneyError::Overflow))
     );
     Ok(())
 }

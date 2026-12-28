@@ -1,8 +1,8 @@
 //! Exercise the real read plan and audit with large groups of tied sort keys.
 use super::*;
 use crate::adapters::journal::analytics::LedgerRead;
-use schema_gen::{DualDbDdlCompiler, baseline_table_specs};
-use testkit::report_delivery_scenario::card;
+use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs};
+use aifina_testkit::report_delivery_scenario::card;
 
 type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -70,8 +70,8 @@ fn pinned_card_seeks_past_fifty_thousand_tied_lines() -> Check {
     for t in baseline_table_specs() {
         conn.execute_batch(&DualDbDdlCompiler::compile_sqlite_strict(&t)?)?;
     }
-    let ctx = testkit::human_ctx("owner");
-    let other = testkit::human_ctx("owner");
+    let ctx = aifina_testkit::human_ctx("owner");
+    let other = aifina_testkit::human_ctx("owner");
     for c in [&ctx, &other] {
         conn.execute_batch(&cash_and_receivable_accounts(c.org_id.as_str(), "USD"))?;
     }
@@ -178,7 +178,7 @@ fn pinned_card_seeks_past_fifty_thousand_tied_lines() -> Check {
 #[test]
 fn single_row_batches_preserve_statements_and_signed_membership() -> Check {
     use crate::adapters::tax::transaction::Transaction;
-    use analytics::adapters::reports::{JournalScan, Report};
+    use aifina_analytics::adapters::reports::{JournalScan, Report};
     use futures_util::FutureExt;
     use std::num::NonZeroU16;
 
@@ -187,7 +187,7 @@ fn single_row_batches_preserve_statements_and_signed_membership() -> Check {
     for t in baseline_table_specs() {
         conn.execute_batch(&DualDbDdlCompiler::compile_sqlite_strict(&t)?)?;
     }
-    let ctx = testkit::human_ctx("owner");
+    let ctx = aifina_testkit::human_ctx("owner");
     conn.execute_batch(&cash_and_receivable_accounts(ctx.org_id.as_str(), "USD"))?;
     for day in ["2026-02-10", "2026-03-20", "2026-03-05"] {
         post(&conn, &ctx, day, None)?;

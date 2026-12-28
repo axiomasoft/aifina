@@ -1,7 +1,7 @@
 //! Typed command inputs and effects for a single lease transaction.
 use super::{LeaseKey, LeaseTerms, lifecycle_service::Lease};
 use crate::commands::{EffectiveChange, JournalEffect};
-use kernel::BusinessDate;
+use aifina_core::BusinessDate;
 
 /// Recognize the lease at commencement (M00).
 #[derive(Clone, Debug)]

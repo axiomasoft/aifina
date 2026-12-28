@@ -17,7 +17,7 @@ use crate::{
     },
     ports::periods::PeriodRoutingRepository,
 };
-use kernel::{BusinessDate, DocumentId, JournalEntryId, Money, PrefixedUlid, ProblemDetails};
+use aifina_core::{BusinessDate, DocumentId, JournalEntryId, Money, PrefixedUlid, ProblemDetails};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

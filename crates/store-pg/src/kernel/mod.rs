@@ -1,4 +1,4 @@
-//! PostgreSQL 19 storage kernel facade over [`axioma_store_pg::kernel`].
+//! PostgreSQL 19 storage kernel facade over [`erp_sdk_store_pg::kernel`].
 
 pub mod safe_migrator;
 
@@ -7,7 +7,7 @@ pub use crate::placement_router;
 pub use crate::pool_factory;
 pub use crate::tenant_tx;
 pub use crate::token_bucket;
-pub use axioma_store_pg::kernel::{
+pub use erp_sdk_store_pg::kernel::{
     CAS_OID_HEX_LEN, compute_tenant_cas_oid, derive_tenant_cas_salt, hmac_cas_oid,
     sanitize_sqlx_error, sanitize_sqlx_error_without_sql, sanitized_error, scrub_pg_driver_message,
     tenant_cas_object_path,

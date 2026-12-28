@@ -7,34 +7,34 @@
 use std::path::Path;
 use std::time::Instant;
 
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, CurrencyCode, JournalEntryId, OrgId, PrefixedUlid,
     SessionId, TenantCtx, TenantId, WireMoney,
 };
-use ledger::adapters::month_close::MonthCloseQuery;
-use ledger::domain::coa::BookScope;
-use ledger::domain::month_close::CloseRunStatus;
-use ledger::domain::month_close::consent::{
+use aifina_ledger::adapters::month_close::MonthCloseQuery;
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::month_close::CloseRunStatus;
+use aifina_ledger::domain::month_close::consent::{
     BudgetSliceRef, CLOSE_CONSENT_SCHEMA_V2, CloseAdmissionDecision, CloseConfirmationV2,
     CloseReceiptV2, reject_incompatible_write_version, validate_close_confirmation,
     verify_supersede_entry_sets,
 };
-use ledger::domain::month_close::readiness::{
+use aifina_ledger::domain::month_close::readiness::{
     MonthCloseReadinessV2, ProviderReadinessSnapshot, ProviderState, ReadBoundary,
     ReadinessPermissions, ReadinessProviderKind, evaluate_readiness,
 };
-use ledger::ports::month_close::CloseRunOutcomeKind;
-use schema_gen::{DualDbDdlCompiler, baseline_table_specs, month_close_history_tables};
-use store_sqlite::adapters::month_close::history::{
+use aifina_ledger::ports::month_close::CloseRunOutcomeKind;
+use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs, month_close_history_tables};
+use aifina_store_sqlite::adapters::month_close::history::{
     ConfirmedAttemptReceiptInput, LateDocPostingLinkInput, load_history_by_intent_key,
     load_history_by_run_id, record_confirmed_attempt_receipt, record_late_doc_posting_link,
 };
-use store_sqlite::adapters::month_close::{
+use aifina_store_sqlite::adapters::month_close::{
     apply_month_close_history_migration, apply_month_close_migration, query as month_close_query,
 };
-use store_sqlite::adapters::{journal, settlement};
-use store_sqlite::rusqlite::{Connection, params};
-use store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
+use aifina_store_sqlite::adapters::{journal, settlement};
+use aifina_store_sqlite::rusqlite::{Connection, params};
+use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -407,8 +407,8 @@ async fn z167_file_upgrade_interrupt_retry_reopen_and_legacy_isolation() -> Res 
         let org_a_c = org_a.clone();
         let legacy_a_c = legacy_a.clone();
         host.with_reader(move |conn| {
-            let be = |e: store_sqlite::rusqlite::Error| {
-                store_sqlite::standalone_db_opener::SqliteOpenError::Backend(e.to_string())
+            let be = |e: aifina_store_sqlite::rusqlite::Error| {
+                aifina_store_sqlite::standalone_db_opener::SqliteOpenError::Backend(e.to_string())
             };
             let exists_after_abort: bool = conn
                 .query_row(
@@ -1527,7 +1527,7 @@ async fn z164_interrupted_c2_predecessor_guards_replay_and_old_reader() -> Res {
     drop(host);
     let host = open_host(&path)?;
     host.with_reader(move |conn| {
-        let be = |e: String| store_sqlite::standalone_db_opener::SqliteOpenError::Backend(e);
+        let be = |e: String| aifina_store_sqlite::standalone_db_opener::SqliteOpenError::Backend(e);
         let m1_after = load_history_by_run_id(conn, &ctx_a, &m1)
             .map_err(|e| be(e.to_string()))?
             .ok_or_else(|| be("missing m1".into()))?;

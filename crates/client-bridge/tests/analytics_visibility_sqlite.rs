@@ -7,11 +7,11 @@
 )]
 #[path = "support/journal_host.rs"]
 mod journal_host;
-use client_bridge::api::*;
+use aifina_client_bridge::api::*;
 use journal_host::{envelope, initialize_for};
-use kernel::{OrgId, TenantCtx, TenantId};
-use ports::SemanticQuery;
-use store_sqlite::{
+use aifina_core::{OrgId, TenantCtx, TenantId};
+use aifina_ports::SemanticQuery;
+use aifina_store_sqlite::{
     adapters::{
         self,
         journal::{self, analytics},
@@ -21,7 +21,7 @@ use store_sqlite::{
         DeviceProfile, SqliteLifecycleHost, SyncProfile, open_hardened_connection,
     },
 };
-use testkit::{
+use aifina_testkit::{
     analytics_visibility_scenario::*,
     document_scenario::Call,
     journal_compaction_scenario::{Check, Issued, LEGACY, OWNER, replay},
@@ -241,7 +241,7 @@ async fn scoped_cohorts_and_durable_audit() -> Check {
             db.execute_batch(&setup(&p.org_id)?)?;
         }
         for (p, n) in others.iter().zip([11, 17]) {
-            let entry = kernel::JournalEntryId::generate();
+            let entry = aifina_core::JournalEntryId::generate();
             let mut fact = JournalFixture::new(
                 p.org_id.as_str(),
                 p.actor_id.as_str(),

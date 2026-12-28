@@ -1,5 +1,5 @@
 use super::*;
-use store_sqlite::rusqlite::{Connection, Transaction, TransactionBehavior, ffi};
+use aifina_store_sqlite::rusqlite::{Connection, Transaction, TransactionBehavior, ffi};
 
 pub(super) fn inspect(dir: &str, f: impl FnOnce(&Connection) -> Check) -> Check {
     Ok(encrypted_connection::with_encrypted_conn(
@@ -88,7 +88,7 @@ async fn populated_predecessors_preserve_pending_and_links() -> Check {
         {
             let db = Connection::open_in_memory()?;
             predecessor(&db, &c, pending)?;
-            store_sqlite::encrypted_vacuum_backup::create_encrypted_vacuum_snapshot(
+            aifina_store_sqlite::encrypted_vacuum_backup::create_encrypted_vacuum_snapshot(
                 &db, &path, &key,
             )?;
         }

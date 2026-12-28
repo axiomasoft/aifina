@@ -1,5 +1,5 @@
 [package]
-name = "store-pg"
+name = "aifina-store-pg"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,33 +12,33 @@ publish.workspace = true
 test-support = []
 
 [dependencies]
-assets.workspace = true
-bridges.workspace = true
+aifina-assets.workspace = true
+aifina-bridges.workspace = true
 aifina-config-construction.workspace = true
 aifina-config-enterprise.workspace = true
 aifina-config-payroll.workspace = true
-migration = { workspace = true, features = ["opening"] }
-parser-worker.workspace = true
-analytics.workspace = true
-docs.workspace = true
-treasury.workspace = true
-axioma-mode-migration.workspace = true
-axioma-store-pg.workspace = true
-tax.workspace = true
-tax-host.workspace = true
-ledger.workspace = true
-stock.workspace = true
-parties.workspace = true
-studio.workspace = true
-kernel = { workspace = true }
-licensing = { workspace = true }
-org = { workspace = true }
-partners = { workspace = true }
-reghub = { workspace = true }
-ports = { workspace = true }
-authz = { workspace = true }
-schema-gen = { workspace = true }
-store-sqlite = { workspace = true }
+aifina-migration = { workspace = true, features = ["opening"] }
+aifina-parser-worker.workspace = true
+aifina-analytics.workspace = true
+aifina-docs.workspace = true
+aifina-treasury.workspace = true
+erp-sdk-mode-migration.workspace = true
+erp-sdk-store-pg.workspace = true
+aifina-tax.workspace = true
+aifina-tax-host.workspace = true
+aifina-ledger.workspace = true
+aifina-stock.workspace = true
+aifina-parties.workspace = true
+aifina-studio.workspace = true
+aifina-core = { workspace = true }
+aifina-licensing = { workspace = true }
+aifina-org = { workspace = true }
+aifina-partners = { workspace = true }
+aifina-reghub = { workspace = true }
+aifina-ports = { workspace = true }
+aifina-authz = { workspace = true }
+aifina-schema-gen = { workspace = true }
+aifina-store-sqlite = { workspace = true }
 sqlx = { workspace = true }
 rusqlite = { workspace = true }
 jiff = { workspace = true }
@@ -61,13 +61,13 @@ tracing = { workspace = true }
 jsonschema.workspace = true
 sea-query = { workspace = true }
 sea-query-sqlx = { workspace = true }
-client-bridge.workspace = true
+aifina-client-bridge.workspace = true
 tempfile.workspace = true
-store-sqlite = { workspace = true, features = ["finbridge-test-fixtures"] }
+aifina-store-sqlite = { workspace = true, features = ["finbridge-test-fixtures"] }
 zip = { workspace = true }
-testkit = { workspace = true, features = ["finbridge", "ru-harness"] }
-api = { workspace = true }
-schema-gen = { workspace = true }
+aifina-testkit = { workspace = true, features = ["finbridge", "ru-harness"] }
+aifina-api = { workspace = true }
+aifina-schema-gen = { workspace = true }
 axum = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true }

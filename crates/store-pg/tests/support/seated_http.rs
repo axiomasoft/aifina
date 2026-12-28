@@ -1,14 +1,14 @@
 //! Attach a production grant to test HTTP writes. Cutovers fence old placement epochs.
-use api::{ApiState, BearerSession};
+use aifina_api::{ApiState, BearerSession};
 use axum::{
     Router,
     extract::Request,
     http::{HeaderValue, StatusCode},
     middleware::Next,
 };
-use kernel::{CommandReceiptId, SessionId, TenantCtx, canonicalize_jcs_string};
+use aifina_core::{CommandReceiptId, SessionId, TenantCtx, canonicalize_jcs_string};
 use std::{collections::HashMap, sync::Arc};
-use store_pg::{PgStoreError, PlacementRouter};
+use aifina_store_pg::{PgStoreError, PlacementRouter};
 use tokio::sync::Mutex;
 #[path = "../../../api/tests/support/journal_command.rs"]
 mod journal_host;

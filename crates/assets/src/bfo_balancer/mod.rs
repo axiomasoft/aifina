@@ -9,9 +9,9 @@ pub use thousand_rub_balancer::{
 };
 
 #[cfg(test)]
-fn rub(minor: i64) -> kernel::Money {
-    kernel::Money {
+fn rub(minor: i64) -> aifina_core::Money {
+    aifina_core::Money {
         minor,
-        currency: kernel::CurrencyCode::RUB,
+        currency: aifina_core::CurrencyCode::RUB,
     }
 }

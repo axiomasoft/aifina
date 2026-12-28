@@ -29,14 +29,14 @@ mod role_tx;
 use bank_day::{ACCOUNT, Check, ENP, INVALID, order};
 use delivery::*;
 use journal_host::*;
-use kernel::{TenantCtx, canonicalize_jcs_bytes};
+use aifina_core::{TenantCtx, canonicalize_jcs_bytes};
 use licensed_bus::*;
 use role_tx::role_tx;
 use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock, atomic::Ordering::SeqCst};
-use store_pg::{PerOrgTokenBucket, PgPool, metadata_database as database};
-use store_sqlite::engines::bank::payment_orders::VIEW;
-use testkit::TestPg19;
+use aifina_store_pg::{PerOrgTokenBucket, PgPool, metadata_database as database};
+use aifina_store_sqlite::engines::bank::payment_orders::VIEW;
+use aifina_testkit::TestPg19;
 use tower::ServiceExt;
 static PG: OnceLock<Result<TestPg19, String>> = OnceLock::new();
 const DB: &str = "recovery";
@@ -76,7 +76,7 @@ async fn lost_upload_response_is_recovered_by_two_hosts_without_replay() -> Chec
     std::fs::write(file, canonicalize_jcs_bytes(&snapshot)?)?;
     let bank = Arc::new(Gateway::default());
     bank.lose_ack.store(true, SeqCst);
-    let vault = Arc::new(store_sqlite::os_secret_store::InMemoryOsSecretStore::new());
+    let vault = Arc::new(aifina_store_sqlite::os_secret_store::InMemoryOsSecretStore::new());
     let (pool, base, _) = open(pg, &[&c]).await?;
     let bus = pg_session::SessionBus::new(base, placement(&pool, &[&c]))?;
     let author = TenantCtx {
@@ -150,14 +150,14 @@ async fn lost_upload_response_is_recovered_by_two_hosts_without_replay() -> Chec
 
 async fn recover_poll(
     pool: &PgPool,
-    base: store_pg::PgCommandBus,
+    base: aifina_store_pg::PgCommandBus,
     c: &TenantCtx,
     bank: &Arc<Gateway>,
 ) -> Check {
-    use treasury::sync_worker::*;
+    use aifina_treasury::sync_worker::*;
     let router = placement(pool, &[c]);
     let bus = pg_session::SessionBus::new(base, router.clone())?;
-    let store = store_pg::treasury::PgBankStore(router, Arc::new(PerOrgTokenBucket::new()));
+    let store = aifina_store_pg::treasury::PgBankStore(router, Arc::new(PerOrgTokenBucket::new()));
     let (job, _) = command(&bus, c, poll("lost")).await?;
     let now = 2_000_000_000_000;
     let proxy = bank.proxy();

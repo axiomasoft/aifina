@@ -1,9 +1,9 @@
 //! Test-only transaction view. Receipts and originals use the org/ref key of the real port.
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DateRange, DocumentId, Money, OrgId, PartyId, PrefixedUlid,
     ProblemDetails, RationalRate, RoundingMode, TenantId, UnitOfWork,
 };
-use ledger::domain::settlement::PeriodLockState;
+use aifina_ledger::domain::settlement::PeriodLockState;
 use std::collections::BTreeMap;
 
 use super::*;
@@ -22,7 +22,7 @@ pub(super) fn owner() -> AccountingScope {
 }
 pub(super) fn rule(code: &str, num: i64, den: i64) -> VatRule {
     VatRule {
-        pinned: ledger::domain::periods::statutory_policy::PinnedTaxRate {
+        pinned: aifina_ledger::domain::periods::statutory_policy::PinnedTaxRate {
             rule_version_id: PrefixedUlid::parse("tax_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
             pack_sha256: jcs_sha256_hex(&json!("offline test policy")).unwrap(),
             rule_snapshot_hash: jcs_sha256_hex(&json!([code, num, den])).unwrap(),

@@ -5,7 +5,7 @@ use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use kernel::{canonicalize_jcs_bytes, jcs_sha256_hex, scan_json_strict};
+use aifina_core::{canonicalize_jcs_bytes, jcs_sha256_hex, scan_json_strict};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
@@ -237,7 +237,7 @@ mod tests {
         let mut jl = String::new();
         for m in [drv::REVIEWER_ASTRA, drv::REVIEWER_CARBON] {
             jl.push_str(
-                &kernel::canonicalize_jcs_string(&drv::ReviewReceipt::approved_p12_6(
+                &aifina_core::canonicalize_jcs_string(&drv::ReviewReceipt::approved_p12_6(
                     m, &head, &dig,
                 ))
                 .map_err(pe)?,

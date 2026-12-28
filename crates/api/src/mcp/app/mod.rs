@@ -10,7 +10,7 @@ use crate::{
     middleware::PipelineRequestContext,
     wire::{jcs_json_response, jcs_problem_response},
 };
-use app_mcp::{
+use aifina_app_mcp::{
     approval::{Binding, denied},
     catalog::{ACTIVE, COMMIT, discovery},
     policy::{self, SafePageBuilder, ZeroRawNumberValidator},
@@ -21,8 +21,8 @@ use axum::{
     extract::{Path, State},
     http::{Response, StatusCode},
 };
-use kernel::{ActorKind, ProblemDetails, TenantCtx, canonicalize_jcs_bytes, jcs_sha256_hex};
-use ports::{CommandEnvelope, QueryRequest};
+use aifina_core::{ActorKind, ProblemDetails, TenantCtx, canonicalize_jcs_bytes, jcs_sha256_hex};
+use aifina_ports::{CommandEnvelope, QueryRequest};
 pub(crate) use runtime::Runtime;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -148,7 +148,7 @@ impl Call<'_> {
         }
         catalog::context_keys::validate(p, "")?;
         JcsBudget::Arguments.encode(args).map_err(budget_problem)?;
-        if !app_mcp::catalog::accepts(&name, args) {
+        if !aifina_app_mcp::catalog::accepts(&name, args) {
             return Err(invalid("arguments do not match tool schema"));
         }
         match name.as_str() {

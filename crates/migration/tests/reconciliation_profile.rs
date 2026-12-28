@@ -1,6 +1,6 @@
 //! Keep this reducer measurement in a single-test process.
 use arrow::array::{ArrayRef, Int64Array, RecordBatch, StringArray};
-use migration::{OpenItemRow, OsvBalanceRow, run_3gate_reconciliation};
+use aifina_migration::{OpenItemRow, OsvBalanceRow, run_3gate_reconciliation};
 use std::{sync::Arc, time::Instant};
 
 #[cfg(target_os = "linux")]

@@ -1,5 +1,5 @@
 use super::{CashGapForecastQuery, ForecastInputs};
-use kernel::{BusinessDate, CurrencyCode, Money, OrgId};
+use aifina_core::{BusinessDate, CurrencyCode, Money, OrgId};
 use std::error::Error;
 
 pub(super) fn cash(n: i64) -> Money {

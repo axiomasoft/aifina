@@ -14,25 +14,25 @@ mod launch;
 #[path = "support/sibling_host.rs"]
 mod sibling_host;
 
-use api::{
+use aifina_api::{
     ApiState, DelegatedReadGrant, build_router,
     production::{
         BackgroundAuthorProfile, LeaderMode, LiveSeatLease, WriteAdmissionRequest,
         sibling_write_guard::{SEAT_GRANT_HEADER, WRITE_ADMISSION_HEADER},
     },
 };
-use authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use axum::{
     body::{Body, to_bytes},
     http::Request,
 };
-use bridges::sibling::{DELEGATED_READ_PROFILE_V1, body_sha256_hex};
+use aifina_bridges::sibling::{DELEGATED_READ_PROFILE_V1, body_sha256_hex};
 use ed25519_dalek::SigningKey;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, PrefixedUlid, ProblemDetails, TenantCtx,
     canonicalize_jcs_bytes, canonicalize_jcs_string,
 };
-use ports::{
+use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery,
     licensing::seat_lease::SeatLeaseGrant,
 };
@@ -137,7 +137,7 @@ fn make_ctx(
     role: &str,
     p: u64,
 ) -> TestResult<TenantCtx> {
-    let mut ctx = testkit::human_ctx(role);
+    let mut ctx = aifina_testkit::human_ctx(role);
     ctx.tenant_id = TENANT.parse()?;
     ctx.org_id = OrgId::parse(org_id)?;
     ctx.actor_id = ActorId::parse(actor_id)?;

@@ -8,16 +8,16 @@ use crate::{
 };
 use axum::extract::{Extension, State};
 use axum::{Router, http::StatusCode, response::Response, routing::post};
-use kernel::{
+use aifina_core::{
     ActorKind, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_bytes, jcs_sha256_hex,
 };
-use ports::{CustodyBlobRef, EgressPort, EntitlementPort, HumanActorProof, OneTimeSignChallenge};
+use aifina_ports::{CustodyBlobRef, EgressPort, EntitlementPort, HumanActorProof, OneTimeSignChallenge};
 use serde::Deserialize;
 use serde_json::json;
 use std::{path::PathBuf, sync::Arc};
-use store_pg::adapters::payroll::delivery_claim::{Admission, PgClaims};
-use store_sqlite::adapters::payroll::delivery_claim::{Signer, evidence};
-use store_sqlite::engines::{
+use aifina_store_pg::adapters::payroll::delivery_claim::{Admission, PgClaims};
+use aifina_store_sqlite::adapters::payroll::delivery_claim::{Signer, evidence};
+use aifina_store_sqlite::engines::{
     sedo::{
         approval::{self, Authority},
         delivery::deliver,
@@ -183,7 +183,7 @@ async fn sign(
     req: &ReplyRequest,
     bytes: &[u8],
     op: &str,
-    factors: (&HumanActorProof, &authz::TrustedMfaEvidence),
+    factors: (&HumanActorProof, &aifina_authz::TrustedMfaEvidence),
     now: i64,
 ) -> Result<approval::SignedReply> {
     let key = format!("statutory.authority/{}/{op}", ctx.session_id);

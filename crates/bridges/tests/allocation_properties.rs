@@ -2,9 +2,9 @@
 #![cfg(test)]
 #![forbid(unsafe_code)]
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use bridges::finbridge::*;
+use aifina_bridges::finbridge::*;
 use ed25519_dalek::SigningKey;
-use kernel::{RoundingMode, canonicalize_jcs_bytes, jcs_sha256_hex};
+use aifina_core::{RoundingMode, canonicalize_jcs_bytes, jcs_sha256_hex};
 use proptest::test_runner::{Config, RngSeed, TestRunner};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -200,7 +200,7 @@ fn canonical_evidence_matches_the_statutory_vectors() -> Result<(), Box<dyn std:
             .ok_or("missing input")?,
     )?;
     assert_eq!(
-        kernel::canonicalize_jcs_string(&input)?,
+        aifina_core::canonicalize_jcs_string(&input)?,
         utf["expected_registers"]["expectedCanonicalJcs"]
     );
     assert_eq!(
@@ -218,7 +218,7 @@ fn canonical_evidence_matches_the_statutory_vectors() -> Result<(), Box<dyn std:
         expected["expectedSourceFactRef"]
     );
     assert_eq!(
-        kernel::canonicalize_jcs_string(&envelope)?,
+        aifina_core::canonicalize_jcs_string(&envelope)?,
         expected["expectedEnvelopeJcs"]
     );
     envelope["digest"] = expected["expectedEnvelopeDigest"].clone();
@@ -242,7 +242,7 @@ fn canonical_evidence_matches_the_statutory_vectors() -> Result<(), Box<dyn std:
     let row = |effect| BalanceRow {
         scope: &scope,
         origin: "finbridge",
-        currency: kernel::CurrencyCode::RUB,
+        currency: aifina_core::CurrencyCode::RUB,
         cursor: 10450,
         effect,
     };

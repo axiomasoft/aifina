@@ -1,7 +1,7 @@
 //! Typed selectors shared by native and server read routes.
 use crate::adapters::coa::CoaQuery;
 use crate::domain::balance::Resource;
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, CustomRecordId, DocumentId, PartyId, PrefixedUlid, ProblemDetails,
     domain::temporal::TemporalSlice,
 };

@@ -11,14 +11,14 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
         .await
         .map_err(backend)?;
     let legacy:bool=sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='tax_rule' AND column_name='rule_key') AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='tax_rule' AND column_name='org_id')").fetch_one(&mut *tx).await.map_err(backend)?;
-    let mut ddl = schema_gen::tax_tables::catalog_upgrade_sql(true, legacy)
+    let mut ddl = aifina_schema_gen::tax_tables::catalog_upgrade_sql(true, legacy)
         .map_err(|e| PgStoreError::Backend(e.to_string()))?;
     ddl.push_str(
-        &schema_gen::primary_doc_tables::upgrade_sql(true)
+        &aifina_schema_gen::primary_doc_tables::upgrade_sql(true)
             .map_err(|e| PgStoreError::Backend(e.to_string()))?,
     );
     ddl.push_str(
-        &schema_gen::edo_tables::upgrade_sql(true)
+        &aifina_schema_gen::edo_tables::upgrade_sql(true)
             .map_err(|e| PgStoreError::Backend(e.to_string()))?,
     );
     ddl.push_str("ALTER TABLE doc_edo_envelope ALTER COLUMN document_id DROP NOT NULL;");
@@ -27,7 +27,7 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
     );
     ddl.push_str("ALTER TABLE ru_tks_demand ADD COLUMN IF NOT EXISTS fns_authority_code TEXT COLLATE \"C\" CHECK (length(fns_authority_code)=4);");
     ddl.push_str(
-        &schema_gen::archive_tables::upgrade_sql(true)
+        &aifina_schema_gen::archive_tables::upgrade_sql(true)
             .map_err(|e| PgStoreError::Backend(e.to_string()))?,
     );
     // Pre-VAT installations need the parent of the acquiring fee invoice FK
@@ -37,12 +37,12 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
         .await
         .map_err(backend)?
     {
-        let invoice = schema_gen::ru_vat_tables::new_tables()
+        let invoice = aifina_schema_gen::ru_vat_tables::new_tables()
             .into_iter()
             .find(|t| t.name == "ru_vat_invoice")
             .ok_or_else(|| PgStoreError::Backend("missing VAT invoice spec".into()))?;
         ddl.push_str(
-            &schema_gen::DualDbDdlCompiler::compile_pg19(&invoice)
+            &aifina_schema_gen::DualDbDdlCompiler::compile_pg19(&invoice)
                 .map_err(|e| PgStoreError::Backend(e.to_string()))?,
         );
     }
@@ -56,27 +56,27 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
     .await
     .map_err(backend)?;
     if needs_receipts {
-        let receipt = schema_gen::bank_tables::tables()
+        let receipt = aifina_schema_gen::bank_tables::tables()
             .into_iter()
             .find(|t| t.name == "bnk_acquiring_receipt")
             .ok_or_else(|| PgStoreError::Backend("missing acquiring receipt spec".into()))?;
         ddl.push_str(
-            &schema_gen::DualDbDdlCompiler::compile_pg19(&receipt)
+            &aifina_schema_gen::DualDbDdlCompiler::compile_pg19(&receipt)
                 .map_err(|e| PgStoreError::Backend(e.to_string()))?,
         );
     }
-    ddl.push_str(&schema_gen::bank_tables::acquiring_pg_upgrade());
-    ddl.push_str(&schema_gen::bank_tables::payment_pg_upgrade());
-    for column in schema_gen::bank_tables::connection_upgrades() {
+    ddl.push_str(&aifina_schema_gen::bank_tables::acquiring_pg_upgrade());
+    ddl.push_str(&aifina_schema_gen::bank_tables::payment_pg_upgrade());
+    for column in aifina_schema_gen::bank_tables::connection_upgrades() {
         ddl.push_str(&format!(
             "ALTER TABLE IF EXISTS public.bnk_connection ADD COLUMN IF NOT EXISTS {};",
-            schema_gen::DualDbDdlCompiler::pg19_column(&column)
+            aifina_schema_gen::DualDbDdlCompiler::pg19_column(&column)
         ));
     }
-    for column in schema_gen::bank_tables::job_upgrades() {
+    for column in aifina_schema_gen::bank_tables::job_upgrades() {
         ddl.push_str(&format!(
             "ALTER TABLE IF EXISTS public.bnk_sync_job ADD COLUMN IF NOT EXISTS {};",
-            schema_gen::DualDbDdlCompiler::pg19_column(&column)
+            aifina_schema_gen::DualDbDdlCompiler::pg19_column(&column)
         ));
     }
     ddl.push_str(crate::treasury::MIGRATION);

@@ -48,14 +48,14 @@ async fn outbox_cursor_includes_late_concurrent_commits() -> Result<(), String> 
     };
     assert!(ev_1.event_id.as_str() < ev_2.event_id.as_str());
 
-    let mut tx1 = store_pg::begin_write_tx(&rt_pool, &prologue)
+    let mut tx1 = aifina_store_pg::begin_write_tx(&rt_pool, &prologue)
         .await
         .map_err(|e| e.to_string())?;
     enqueue_outbox_event_on_conn(tx1.conn(), &ev_1)
         .await
         .map_err(|e| e.to_string())?;
 
-    let mut tx2 = store_pg::begin_write_tx(&rt_pool, &prologue)
+    let mut tx2 = aifina_store_pg::begin_write_tx(&rt_pool, &prologue)
         .await
         .map_err(|e| e.to_string())?;
     enqueue_outbox_event_on_conn(tx2.conn(), &ev_2)
@@ -65,7 +65,7 @@ async fn outbox_cursor_includes_late_concurrent_commits() -> Result<(), String> 
 
     // While tx1 is still open, tx2's row MUST NOT be returned (prevents advancing cursor past tx1!)
     {
-        let mut rtx = store_pg::begin_read_tx(&rt_pool, &prologue)
+        let mut rtx = aifina_store_pg::begin_read_tx(&rt_pool, &prologue)
             .await
             .map_err(|e| e.to_string())?;
         let mid_page = list_pending_outbox_dynamic(
@@ -89,7 +89,7 @@ async fn outbox_cursor_includes_late_concurrent_commits() -> Result<(), String> 
     let mut case_a_ids = Vec::new();
     let deadline_a = Instant::now() + Duration::from_secs(5);
     while case_a_ids.len() < 2 && Instant::now() < deadline_a {
-        let mut rtx = store_pg::begin_read_tx(&rt_pool, &prologue)
+        let mut rtx = aifina_store_pg::begin_read_tx(&rt_pool, &prologue)
             .await
             .map_err(|e| e.to_string())?;
         let page = list_pending_outbox_dynamic(
@@ -138,7 +138,7 @@ async fn outbox_cursor_includes_late_concurrent_commits() -> Result<(), String> 
     assert!(ev_small_late.event_id.as_str() < ev_large_early.event_id.as_str());
 
     // Process 2 inserts & commits ev_large_early FIRST
-    let mut tx_b2 = store_pg::begin_write_tx(&rt_pool, &prologue)
+    let mut tx_b2 = aifina_store_pg::begin_write_tx(&rt_pool, &prologue)
         .await
         .map_err(|e| e.to_string())?;
     enqueue_outbox_event_on_conn(tx_b2.conn(), &ev_large_early)
@@ -150,7 +150,7 @@ async fn outbox_cursor_includes_late_concurrent_commits() -> Result<(), String> 
     let mut first_cursor: Option<OutboxCursor> = None;
     let deadline_b1 = Instant::now() + Duration::from_secs(5);
     while first_cursor.is_none() && Instant::now() < deadline_b1 {
-        let mut rtx = store_pg::begin_read_tx(&rt_pool, &prologue)
+        let mut rtx = aifina_store_pg::begin_read_tx(&rt_pool, &prologue)
             .await
             .map_err(|e| e.to_string())?;
         let (page, cur) = list_pending_outbox_with_cursor(
@@ -174,7 +174,7 @@ async fn outbox_cursor_includes_late_concurrent_commits() -> Result<(), String> 
     let cursor_after_large = first_cursor.ok_or("expected ev_large_early to be polled")?;
 
     // NOW Process 1 inserts & commits its SMALLER event_id (`ev_small_late < ev_large_early`)
-    let mut tx_b1 = store_pg::begin_write_tx(&rt_pool, &prologue)
+    let mut tx_b1 = aifina_store_pg::begin_write_tx(&rt_pool, &prologue)
         .await
         .map_err(|e| e.to_string())?;
     enqueue_outbox_event_on_conn(tx_b1.conn(), &ev_small_late)
@@ -189,7 +189,7 @@ async fn outbox_cursor_includes_late_concurrent_commits() -> Result<(), String> 
     let deadline_b2 = Instant::now() + Duration::from_secs(5);
     while (delivered_typed.is_empty() || delivered_plain.is_empty()) && Instant::now() < deadline_b2
     {
-        let mut rtx = store_pg::begin_read_tx(&rt_pool, &prologue)
+        let mut rtx = aifina_store_pg::begin_read_tx(&rt_pool, &prologue)
             .await
             .map_err(|e| e.to_string())?;
         let (p_typed, _) = list_pending_outbox_with_cursor(

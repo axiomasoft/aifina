@@ -145,7 +145,7 @@ fn populated_predecessor_installs_the_fresh_schema_twice() -> TestResult {
             );
             assert_eq!(triggers(&tx)?, expected, "{table}");
         }
-        for spec in schema_gen::finbridge_tables::tables() {
+        for spec in aifina_schema_gen::finbridge_tables::tables() {
             let (strict,refs):(bool,i64)=tx.query_row("SELECT strict,(SELECT count(*) FROM pragma_foreign_key_list($1)) FROM pragma_table_list WHERE name=$1",[spec.name],|r|Ok((r.get(0)?,r.get(1)?)))?;
             assert!(strict && refs > 0);
         }

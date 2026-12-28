@@ -247,7 +247,7 @@ async fn rls_isolation_fencing_and_reused_pool() -> Result<(), String> {
     // and any subsequent writer MUST fail with 55000 AXIOMA_PLACEMENT_FENCED (0 writes after fence closes!).
     let p_fence = TenantPrologueCtx::from_verified_tenant_ctx(&fence_ctx, 2, false)
         .map_err(|e| e.to_string())?;
-    let mut active_writer_tx = store_pg::begin_write_tx(&dp_rw, &p_fence)
+    let mut active_writer_tx = aifina_store_pg::begin_write_tx(&dp_rw, &p_fence)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -294,7 +294,7 @@ async fn rls_isolation_fencing_and_reused_pool() -> Result<(), String> {
     assert!(freeze_done_flag.load(std::sync::atomic::Ordering::SeqCst));
 
     // Any writer attempted AFTER the local fence closed MUST fail with 55000 AXIOMA_PLACEMENT_FENCED!
-    let post_freeze_writer = store_pg::begin_write_tx(&dp_rw, &p_fence).await;
+    let post_freeze_writer = aifina_store_pg::begin_write_tx(&dp_rw, &p_fence).await;
     assert!(
         matches!(post_freeze_writer, Err(PgStoreError::PlacementFenced(_))),
         "writer after local fence freeze must fail with PlacementFenced"
@@ -376,7 +376,7 @@ async fn rls_isolation_fencing_and_reused_pool() -> Result<(), String> {
     let restricted_prologue =
         TenantPrologueCtx::from_verified_tenant_ctx(&restricted_ctx, 1, false)
             .map_err(|e| e.to_string())?;
-    let mut rtx = store_pg::begin_read_tx(&dp_rw, &restricted_prologue)
+    let mut rtx = aifina_store_pg::begin_read_tx(&dp_rw, &restricted_prologue)
         .await
         .map_err(|e| e.to_string())?;
     let visible_ids: Vec<String> =

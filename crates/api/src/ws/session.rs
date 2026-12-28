@@ -101,7 +101,7 @@ pub(super) async fn drive_ws_session(
     let (mut sink, mut stream) = socket.split();
     // Subscribe to live event channel BEFORE any backlog read (deduped via `ev.seq <= last_sent_seq`).
     let mut event_rx = hub.event_tx.subscribe();
-    let mut studio = studio::application::overlay_sandbox::schema_reloaded();
+    let mut studio = aifina_studio::application::overlay_sandbox::schema_reloaded();
     let shutdown = hub.shutdown_token.clone();
 
     let allowed_org_prefix = format!("org.{}.", rec.org_id);

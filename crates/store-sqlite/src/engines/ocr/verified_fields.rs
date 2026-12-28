@@ -14,16 +14,16 @@ use super::{
 use crate::adapters::tax::transaction::Transaction;
 use crate::engines::archive::jcs;
 use crate::engines::upd_503_ukd_502::invalid;
-use docs::ocr::scan_edo_dedup::{DealIdentity, DedupAction, OriginalSource, ScanEdoDedupEngine};
-use kernel::{
+use aifina_docs::ocr::scan_edo_dedup::{DealIdentity, DedupAction, OriginalSource, ScanEdoDedupEngine};
+use aifina_core::{
     ActorId, DocumentId, PartyId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string,
 };
-use ports::{CustodyBlobRef, OcrExtractionResult, QueryPage};
+use aifina_ports::{CustodyBlobRef, OcrExtractionResult, QueryPage};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use tax::{
+use aifina_tax::{
     adapters::dispatch::{authorize, verify_org},
     ports::TaxStorePort,
 };
@@ -333,7 +333,7 @@ pub(crate) fn check_receipt_value(value: &Value) -> Result<(), ProblemDetails> {
 /// Rejects stale `expected_revision` with `409` without modifying the draft when
 /// called directly. The `CommandBus` handler [`command_confirm_field`] durably
 /// commits `pendingUnacceptedEdit` and `OCR_FIELD_EDIT_CONFLICT` with
-/// `outcome = "DRAFT_REVISION_CONFLICT"`, then `tax::check_receipt` translates the
+/// `outcome = "DRAFT_REVISION_CONFLICT"`, then `aifina_tax::check_receipt` translates the
 /// committed receipt back to `409` post-commit and on replay.
 #[expect(
     clippy::too_many_arguments,
@@ -893,7 +893,7 @@ struct EvaluateArrivalCommand {
 ///
 /// On stale-revision conflicts, persists `pendingUnacceptedEdit` and
 /// `OCR_FIELD_EDIT_CONFLICT` and returns `Ok` with `outcome = "DRAFT_REVISION_CONFLICT"`
-/// so the transaction commits durable conflict evidence before `tax::check_receipt`
+/// so the transaction commits durable conflict evidence before `aifina_tax::check_receipt`
 /// translates the receipt to `409`.
 pub(crate) async fn command_confirm_field(
     db: &mut impl TaxStorePort,

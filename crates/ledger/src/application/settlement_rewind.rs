@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::{BusinessDate, Money, PrefixedUlid, ProblemDetails, RoundingMode};
+use aifina_core::{BusinessDate, Money, PrefixedUlid, ProblemDetails, RoundingMode};
 
 use crate::application::posting_pipeline::PostingPipeline;
 use crate::application::settlement_allocation_engine::SettlementAllocationEngine;

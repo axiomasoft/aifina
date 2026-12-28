@@ -33,7 +33,7 @@ impl Codec {
         let mut bytes = Zeroizing::new(vec![0; 32]);
         getrandom::fill(&mut bytes).map_err(invalid)?;
         let digest = self.digest(&bytes);
-        bytes.extend(kernel::canonicalize_jcs_bytes(state).map_err(invalid)?);
+        bytes.extend(aifina_core::canonicalize_jcs_bytes(state).map_err(invalid)?);
         let mut nonce = [0; 24];
         getrandom::fill(&mut nonce).map_err(invalid)?;
         let cipher = XChaCha20Poly1305::new((&*self.0).into());

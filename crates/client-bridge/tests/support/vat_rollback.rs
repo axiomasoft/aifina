@@ -1,8 +1,8 @@
 use super::with_encrypted_conn;
-use kernel::OrgId;
+use aifina_core::OrgId;
 use std::{collections::BTreeMap, path::Path};
-use store_sqlite::rusqlite::types::Value;
-use testkit::vat_scenario::rollback;
+use aifina_store_sqlite::rusqlite::types::Value;
+use aifina_testkit::vat_scenario::rollback;
 
 pub(super) async fn verify(
     path: &Path,

@@ -1,10 +1,10 @@
 //! Every subset of the six policy facts, plus the two overriding guards.
 #![forbid(unsafe_code)]
-use authz::PiiScrubber;
-use kernel::SessionId;
-use ports::{BankStatementEntryStatus, RawBankStatementEntry};
+use aifina_authz::PiiScrubber;
+use aifina_core::SessionId;
+use aifina_ports::{BankStatementEntryStatus, RawBankStatementEntry};
 use serde_json::json;
-use treasury::categorizer::{
+use aifina_treasury::categorizer::{
     rule_engine::{Category, RuleFacts},
     tainted_ai::TaintedAiCategorizer,
 };

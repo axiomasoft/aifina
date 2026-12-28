@@ -1,5 +1,5 @@
 //! Structural filing checks against the pinned raw mirror.
-use ci::{CiError, discover_repo_root, statutory_gate::validate_filing};
+use aifina_ci::{CiError, discover_repo_root, statutory_gate::validate_filing};
 use sha2::{Digest, Sha256};
 const SCHEMAS: [&str; 8] = [
     "NO_NDFL6.2_1_231_00_05_05_01",
@@ -16,10 +16,10 @@ fn mirrored_filing_pairs() -> Result<(), Box<dyn std::error::Error>> {
     let repo = discover_repo_root()?;
     let dir = repo.join("tools/statutory_harness");
     let index = include_bytes!("filings/index.jcs.json");
-    kernel::scan_json_strict(index)?;
+    aifina_core::scan_json_strict(index)?;
     let hashes: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>> =
         serde_json::from_slice(index)?;
-    assert_eq!(kernel::canonicalize_jcs_bytes(&hashes)?, index);
+    assert_eq!(aifina_core::canonicalize_jcs_bytes(&hashes)?, index);
     assert_eq!(hashes.len(), SCHEMAS.len());
     for stem in SCHEMAS {
         let path = repo.join("crates/ci/tests/filings").join(stem);

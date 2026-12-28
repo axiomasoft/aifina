@@ -63,7 +63,7 @@ async fn logout_without_license_and_under_authority_fence() -> Res {
             .header("Sec-Fetch-Site", "same-origin")
     };
     for fenced in [false, true] {
-        ctx.session_id = kernel::SessionId::generate();
+        ctx.session_id = aifina_core::SessionId::generate();
         let token = jwt(&key, "k1", &ctx, (1, 1, 1, 1))?;
         let (status, body, set) = req(post("session").bearer_auth(token)).await?;
         assert_eq!(status, 201);
@@ -88,7 +88,7 @@ async fn logout_without_license_and_under_authority_fence() -> Res {
         assert_eq!(status, 200, "{}", result["code"]);
         assert_eq!(result, json!({"loggedOut":true}));
         assert!(cleared.contains("Max-Age=0"));
-        store_pg::apply_control_plane_migrations(&admin).await?;
+        aifina_store_pg::apply_control_plane_migrations(&admin).await?;
         check_permissions(&admin).await?;
         let revoked: Option<i64> =
             sqlx::query_scalar("SELECT revoked_at FROM aifina_cp.bff_session WHERE session_id=$1")

@@ -12,13 +12,13 @@ mod bank_day;
 #[path = "payment_delivery.rs"]
 mod delivery;
 
-use authz::SodGovernanceMode;
+use aifina_authz::SodGovernanceMode;
 use bank_day::{BANK, Check};
-use kernel::{ActorId, OrgId, PaymentId, canonicalize_jcs_bytes};
+use aifina_core::{ActorId, OrgId, PaymentId, canonicalize_jcs_bytes};
 use serde_json::{Value, json};
 use std::path::Path;
-use store_sqlite::engines::bank::treasury_requests::*;
-use testkit::{document_scenario::Call, vat_scenario::fixtures::BUYER_PARTY};
+use aifina_store_sqlite::engines::bank::treasury_requests::*;
+use aifina_testkit::{document_scenario::Call, vat_scenario::fixtures::BUYER_PARTY};
 
 pub(super) const MAIN: &str = "dir_01J00000000000000000000001";
 pub(super) const OTHER: &str = "dir_01J00000000000000000000002";
@@ -211,7 +211,7 @@ pub(super) fn effects(winner: u64, paid: i64) -> Check<Vec<(String, i64)>> {
         (format!("SELECT count(*) FROM trs_payment_request WHERE limit_id='{NORMAL}' AND state='ESCALATED_CFO' AND paid_minor=0"),10),
         (format!("SELECT count(*) FROM trs_payment_request WHERE limit_id='{PRIVATE}' AND state='APPROVED_IN_CALENDAR'"),20),
         (format!("SELECT count(*) FROM trs_payment_request WHERE id='{}' AND state='BEC_HOLD' AND bec_quarantine_hold=1",pay(HELD)),1),
-        (format!("SELECT count(*) FROM trs_payment_request WHERE id='{}' AND state='{state}' AND paid_minor={paid} AND settled_rows_jcs='{}'",pay(winner),kernel::canonicalize_jcs_string(&rows)?),1),
+        (format!("SELECT count(*) FROM trs_payment_request WHERE id='{}' AND state='{state}' AND paid_minor={paid} AND settled_rows_jcs='{}'",pay(winner),aifina_core::canonicalize_jcs_string(&rows)?),1),
         ("SELECT count(*) FROM trs_payment_instruction".into(),42),
         ("SELECT count(*) FROM bnk_payment_order_58n".into(),31),
         ("SELECT count(*) FROM bnk_payment_order_58n o JOIN trs_payment_request p ON p.org_id=o.org_id AND p.id=o.id WHERE p.state IN ('APPROVED_IN_CALENDAR','PARTIALLY_PAID','PAID') AND o.amount_minor=100 AND o.currency_code='RUB'".into(),31),

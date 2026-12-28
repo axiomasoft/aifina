@@ -1,7 +1,7 @@
 //! Effective threshold state at a business date, using committed and reversing events.
 use super::storage::{Row, amount, field, missing};
 use crate::ports::{TaxStorePort, contracts::AsOf};
-use kernel::{BusinessDate, CurrencyCode, Money, ProblemDetails, TenantCtx};
+use aifina_core::{BusinessDate, CurrencyCode, Money, ProblemDetails, TenantCtx};
 use serde::Serialize;
 
 pub use crate::ports::contracts::ThresholdEvaluation;
@@ -65,7 +65,7 @@ pub async fn project<T: Serialize>(
             },
         );
     }
-    kernel::canonicalize_jcs_string(&result).map_err(missing)
+    aifina_core::canonicalize_jcs_string(&result).map_err(missing)
 }
 
 fn accrual(r: &Row) -> Result<ThresholdEvaluation, ProblemDetails> {

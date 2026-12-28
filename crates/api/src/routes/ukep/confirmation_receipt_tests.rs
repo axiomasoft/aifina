@@ -6,12 +6,12 @@ use crate::routes::action_results::ActionAttemptRecord;
 use crate::routes::ukep::device::Devices;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
-use store_sqlite::{engines::ukep::Runtime, local_vault_cas_adapter::LocalVaultCasAdapter};
+use aifina_store_sqlite::{engines::ukep::Runtime, local_vault_cas_adapter::LocalVaultCasAdapter};
 
 #[tokio::test]
 async fn ukep_confirmation_mandate_revocation_receipt_reading_and_compatibility()
 -> Result<(), Error> {
-    use testkit::signature_claims_scenario::{DIGEST, ENV, Services, VAULT, provision};
+    use aifina_testkit::signature_claims_scenario::{DIGEST, ENV, Services, VAULT, provision};
 
     const ORIGIN: &str = "https://sign.test";
     const DENY: &str = "aifina.authz.access_denied";
@@ -110,7 +110,7 @@ async fn ukep_confirmation_mandate_revocation_receipt_reading_and_compatibility(
         });
         f.state.authz.register_verified_mfa(
             tok,
-            authz::TrustedMfaEvidence {
+            aifina_authz::TrustedMfaEvidence {
                 actor_user_id: sess.actor_id.clone(),
                 session_id: sess.session_id.clone(),
                 factor_kind: "webauthn_passkey".into(),
@@ -149,7 +149,7 @@ async fn ukep_confirmation_mandate_revocation_receipt_reading_and_compatibility(
         actor_kind: ActorKind::Human,
         active_role_id: session.active_role_id.clone(),
         session_id: session.session_id.clone(),
-        correlation_id: kernel::CommandReceiptId::generate(),
+        correlation_id: aifina_core::CommandReceiptId::generate(),
         policy_epoch: session.policy_epoch,
         staff_epoch: 0,
         visible_direction_ids: "*".into(),
@@ -479,7 +479,7 @@ async fn ukep_confirmation_mandate_revocation_receipt_reading_and_compatibility(
         )
         .await?
         .blob_ref;
-    let replaced_refs_jcs = kernel::canonicalize_jcs_string(&[replaced_blob])?;
+    let replaced_refs_jcs = aifina_core::canonicalize_jcs_string(&[replaced_blob])?;
     {
         let tx = f.host.begin_immediate_write().await?;
         tx.conn()?.execute(
@@ -732,7 +732,7 @@ async fn ukep_confirmation_mandate_revocation_receipt_reading_and_compatibility(
     );
     f.state.action_attempts.record_pending(ActionAttemptRecord {
         org_id: f.org.to_string(),
-        command_key: store_sqlite::engines::ukep::SUBMIT.into(),
+        command_key: aifina_store_sqlite::engines::ukep::SUBMIT.into(),
         idempotency_command_key: http_cmd_key.into(),
         attempt_key: unknown_key.into(),
         actor_id: session.actor_id.to_string(),

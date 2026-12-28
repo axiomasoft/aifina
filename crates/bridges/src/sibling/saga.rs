@@ -1,7 +1,7 @@
 //! Frozen Sibling closing requests and their cross-runtime receipt keys.
 use super::{VerifiedLaunch, deal::invalid, denied, uuid_v7};
-use kernel::{ActorId, OrgId, PrefixedUlid, ProblemDetails, TenantCtx, TenantId, jcs_sha256_hex};
-use ports::scenario::Direction;
+use aifina_core::{ActorId, OrgId, PrefixedUlid, ProblemDetails, TenantCtx, TenantId, jcs_sha256_hex};
+use aifina_ports::scenario::Direction;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -28,10 +28,10 @@ impl Subject {
         }
     }
 
-    /// Converts this bridge subject into the product-agnostic `axioma_integrations` subject.
+    /// Converts this bridge subject into the product-agnostic `erp_sdk_integrations` subject.
     #[must_use]
-    pub fn to_admitted_subject(&self) -> axioma_integrations::sibling::AdmittedSubject {
-        axioma_integrations::sibling::AdmittedSubject {
+    pub fn to_admitted_subject(&self) -> erp_sdk_integrations::sibling::AdmittedSubject {
+        erp_sdk_integrations::sibling::AdmittedSubject {
             external_system: self.external_system.clone(),
             subject_id: self.subject_id.clone(),
             sibling_policy_epoch: self.sibling_policy_epoch,
@@ -39,8 +39,8 @@ impl Subject {
     }
 }
 
-impl From<axioma_integrations::sibling::AdmittedSubject> for Subject {
-    fn from(s: axioma_integrations::sibling::AdmittedSubject) -> Self {
+impl From<erp_sdk_integrations::sibling::AdmittedSubject> for Subject {
+    fn from(s: erp_sdk_integrations::sibling::AdmittedSubject) -> Self {
         Self {
             external_system: s.external_system,
             subject_id: s.subject_id,

@@ -1,16 +1,16 @@
 //! Execute sealed VAT examples and the two-country holding on the production tax adapters.
 use crate::{CiError, read_utf8_file};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, DocumentId, Money, OrgId, PrefixedUlid,
     SessionId, TenantCtx, TenantId, canonicalize_jcs_string,
 };
-use licensing::versioned::{TrustedKeyRing, axlic_issuer::sign_payload_value_as_axlic};
+use aifina_licensing::versioned::{TrustedKeyRing, axlic_issuer::sign_payload_value_as_axlic};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::Path;
-use tax::{
+use aifina_tax::{
     application::engine::{TaxEngine, UniversalTaxEngine},
     domain::quote::total,
     ports::contracts::{BundleMetadata, InstallRequest, ProvisionRequest, TaxContext},
@@ -90,7 +90,7 @@ impl Example {
         struct Vector {
             doc_type: String,
             date: BusinessDate,
-            basis: tax::domain::quote::Basis,
+            basis: aifina_tax::domain::quote::Basis,
             expected: Money,
         }
         let vectors: Vec<Vector> =
@@ -112,7 +112,7 @@ impl Example {
         &self,
         engine: &UniversalTaxEngine<'_>,
         ctx: &TenantCtx,
-        unit: &kernel::TaxId,
+        unit: &aifina_core::TaxId,
     ) -> Result<String, CiError> {
         let quote = engine
             .quote(
@@ -140,7 +140,7 @@ impl Example {
                 self.id, self.expected, sum, functional
             )));
         }
-        kernel::jcs_sha256_hex(&quote).map_err(fail)
+        aifina_core::jcs_sha256_hex(&quote).map_err(fail)
     }
 }
 
@@ -247,7 +247,7 @@ impl Holding {
                 "ru",
                 "2026.4.1",
                 BASE,
-                Some(testkit::vat_scenario::fixtures::resolve_ru_wasm_bytes().map_err(fail)?),
+                Some(aifina_testkit::vat_scenario::fixtures::resolve_ru_wasm_bytes().map_err(fail)?),
             )?,
             overlay: Release::load(root, "ru", "2026.4.1", OVERLAY, None)?,
             emirates: Release::load(
@@ -293,7 +293,7 @@ async fn provision(
     pack: &str,
     preset: &str,
     (period, start, end): (&str, &str, &str),
-) -> Result<kernel::TaxId, CiError> {
+) -> Result<aifina_core::TaxId, CiError> {
     engine
         .provision_filing_unit(
             ctx,
@@ -333,14 +333,14 @@ impl Holding {
             );
         }
         for (country, currency, num) in [("RU", "RUB", "643"), ("AE", "AED", "784")] {
-            let jur = kernel::TaxId::generate();
+            let jur = aifina_core::TaxId::generate();
             let cur = PrefixedUlid::generate("cur").map_err(fail)?;
             sql += &format!("INSERT INTO ref_currency(id,code,numeric_code,minor_exponent,rounding_mode_amount,rounding_mode_price,created_at) VALUES('{cur}','{currency}','{num}',2,'HALF_UP','HALF_UP',1) ON CONFLICT(code) DO NOTHING;
             INSERT INTO tax_jurisdiction(id,iso_code,level,name,currency_code,valid_from) VALUES('{jur}','{country}','COUNTRY','{country}','{currency}','2020-01-01');");
         }
         let tenant = &self.ru.tenant_id;
-        let signing_key = testkit::license::test_signing_key();
-        let template = testkit::license::signed_license_for_account(
+        let signing_key = aifina_testkit::license::test_signing_key();
+        let template = aifina_testkit::license::signed_license_for_account(
             &signing_key,
             tenant.as_str(),
             1,

@@ -1,12 +1,12 @@
 use super::*;
-use kernel::{ActorId, ActorKind, PaymentId};
+use aifina_core::{ActorId, ActorKind, PaymentId};
 use std::sync::RwLock;
-use store_sqlite::{
+use aifina_store_sqlite::{
     engines::bank::{statement, treasury_requests as requests},
     local_authority_anchor::{AuthoritySealPayload, LocalAuthorityAnchor},
     treasury::SqliteBankStore,
 };
-use treasury::sync_worker::{BankWorkStore, Progress, Reply, Transition};
+use aifina_treasury::sync_worker::{BankWorkStore, Progress, Reply, Transition};
 const RESOLVE: &str = "bank.statement.resolve_shield_incident";
 const HARD: &str = "ledger.period.hard_close";
 const GAP: &str = "aifina.ledger.period_close_blocked_by_bank_gap";

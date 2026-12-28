@@ -317,7 +317,7 @@ mod tests {
     use rusqlite::Connection;
     use serde_json::Value;
     use std::collections::BTreeMap;
-    use store_sqlite::migration_cdc::read_sqlite_table_canonical_rows;
+    use aifina_store_sqlite::migration_cdc::read_sqlite_table_canonical_rows;
 
     pub(super) fn baseline() -> rusqlite::Result<Connection> {
         let db = Connection::open_in_memory()?;

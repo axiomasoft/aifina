@@ -15,19 +15,19 @@ mod journal_host;
 mod native_bootstrap;
 
 use cases::*;
-use client_bridge::api::*;
+use aifina_client_bridge::api::*;
 use journal_host::*;
-use kernel::{OrgId, TenantId, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_core::{OrgId, TenantId, canonicalize_jcs_string, jcs_sha256_hex};
 use scenario::*;
 use serde_json::{Value, json};
 use std::path::Path;
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::apply_data_plane_migrations,
     rusqlite::{self, Connection, params},
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SqliteOpenError, SyncProfile},
     three_slot_keystore::ThreeSlotKeystoreFile,
 };
-use testkit::document_scenario::Call;
+use aifina_testkit::document_scenario::Call;
 const PASSWORD: &str = "StoreTesting#2026!";
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

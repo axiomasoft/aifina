@@ -1,9 +1,9 @@
 //! Frozen pre-RegCloud archive and checks common to tenant evidence migrations.
 use super::{TestRes, ctx, database, role_tx};
-use kernel::{OrgId, TenantCtx, TenantId};
+use aifina_core::{OrgId, TenantCtx, TenantId};
 use sqlx::AssertSqlSafe;
-use store_pg::{self as pg, PgPool, adapters::ru_vat};
-use testkit::{
+use aifina_store_pg::{self as pg, PgPool, adapters::ru_vat};
+use aifina_testkit::{
     regcloud::*,
     vat_scenario::fixtures::{self, P41_ORG_ID as ORG},
 };

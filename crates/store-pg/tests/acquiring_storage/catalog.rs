@@ -1,6 +1,6 @@
 //! Frozen historical schemas and literal catalog contracts shared by both stores.
 use super::{Test, seed::*};
-use kernel::{OrgId, TenantId};
+use aifina_core::{OrgId, TenantId};
 pub(super) const HISTORIES: [&str; 3] = ["parent_only", "register_only", "before_channels"];
 const OTHER_ACCOUNT: &str = "pay_01J00000000000000000000021";
 const OLD_BATCH: &str = "pay_01J00000000000000000000014";

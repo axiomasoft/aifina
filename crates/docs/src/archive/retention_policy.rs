@@ -1,6 +1,6 @@
 //! Calendar-year retention measured from the close of the relevant period.
 
-use kernel::{BusinessDate, ProblemDetails};
+use aifina_core::{BusinessDate, ProblemDetails};
 use serde::{Deserialize, Serialize};
 
 /// Rule selected by the archive classification policy.
@@ -57,7 +57,7 @@ pub fn extend_hold(
     proposed: Option<BusinessDate>,
 ) -> Result<Option<BusinessDate>, ProblemDetails> {
     if proposed.is_some_and(|end| current.is_none_or(|old| end < old)) {
-        return Err(kernel::problem_from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.archive.legal_hold_locked",
             "retention horizon cannot be shortened",
         )

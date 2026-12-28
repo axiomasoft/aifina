@@ -25,15 +25,15 @@ mod signed_setup;
 
 use ed25519_dalek::SigningKey;
 use finbridge_host::{FixtureDb, Host};
-use kernel::{
+use aifina_core::{
     ActorKind, CommandReceiptId, PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex,
 };
-use ports::{CommandBus, CommandEnvelope, CommandReceipt};
+use aifina_ports::{CommandBus, CommandEnvelope, CommandReceipt};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::Arc;
-use store_pg::{PgStoreError, PgTx2Hook, with_pg_tx_hook};
-use store_sqlite::adapters::finbridge::{
+use aifina_store_pg::{PgStoreError, PgTx2Hook, with_pg_tx_hook};
+use aifina_store_sqlite::adapters::finbridge::{
     fixtures::{
         Case, Database,
         facts::{change_identity, signed_fact, source},

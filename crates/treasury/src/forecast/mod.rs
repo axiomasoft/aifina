@@ -12,7 +12,7 @@ pub use cash_gap_engine::CashGapForecastEngine;
 pub use owner_liquidity::{OwnerLiquidity, owner_liquidity};
 pub use query::{CashGapForecast, CashGapForecastQuery, ForecastInputPort, ForecastInputs};
 
-use kernel::{ProblemDetails, TenantCtx};
+use aifina_core::{ProblemDetails, TenantCtx};
 
 /// Load a consistent input snapshot and project it for the authenticated organization.
 pub async fn forecast(
@@ -41,8 +41,8 @@ mod tests {
         tax_piggy_bank::{OutflowKind, ScheduledOutflow},
     };
     use crate::{payment_calendar::AccountRestriction, payment_request::PaymentRequestState};
-    use kernel::{CurrencyCode, OrgId, PrefixedUlid, RoundingMode, canonicalize_jcs_bytes};
-    use ports::QueryRequest;
+    use aifina_core::{CurrencyCode, OrgId, PrefixedUlid, RoundingMode, canonicalize_jcs_bytes};
+    use aifina_ports::QueryRequest;
     use std::error::Error;
 
     type TestResult = Result<(), Box<dyn Error>>;

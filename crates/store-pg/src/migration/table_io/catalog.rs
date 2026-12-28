@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 pub use super::dag::MIGRATION_TABLE_DAG;
 use super::operational_tables::extra_table_metas;
 use crate::pool_factory::PgStoreError;
-use schema_gen::{DialectScope, LogicalType, MutabilityPolicy, baseline_table_specs};
+use aifina_schema_gen::{DialectScope, LogicalType, MutabilityPolicy, baseline_table_specs};
 
 /// Logical SQL binding type for schema-driven PG/SQLite row I/O.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

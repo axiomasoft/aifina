@@ -1,7 +1,7 @@
 //! Separate budget request/execution limits and BDR/BDDS register reconciliation.
 use std::collections::BTreeMap;
 
-use kernel::{CurrencyCode, Money, OrgId, PrefixedUlid, ProblemDetails};
+use aifina_core::{CurrencyCode, Money, OrgId, PrefixedUlid, ProblemDetails};
 use serde::{Deserialize, Serialize};
 
 use crate::bdds_guard::{LimitPolicy, Reservation, invalid};

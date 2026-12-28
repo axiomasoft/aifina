@@ -1,5 +1,5 @@
 [package]
-name = "release-gate"
+name = "aifina-release-gate"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,13 +13,13 @@ name = "aifina-release-gate"
 path = "src/main.rs"
 
 [dependencies]
-ci.workspace = true
-kernel.workspace = true
-launcher.workspace = true
-parser-sandbox.workspace = true
-ports.workspace = true
-studio.workspace = true
-wasm-host.workspace = true
+aifina-ci.workspace = true
+aifina-core.workspace = true
+aifina-launcher.workspace = true
+aifina-parser-sandbox.workspace = true
+aifina-ports.workspace = true
+aifina-studio.workspace = true
+aifina-wasm-host.workspace = true
 ed25519-dalek.workspace = true
 hex.workspace = true
 semver.workspace = true

@@ -4,9 +4,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ports::BoxFuture;
+use aifina_ports::BoxFuture;
 use serde_json::Value;
-use store_pg::{
+use aifina_store_pg::{
     CutoverOutcome, ExternalEffectGatewayPort, ExternalEffectSendRequest, ExternalGatewayOutcome,
     FaultInjectionHooks, MigrationDirection, MigrationEndpoint, OnlineModeMigrationOrchestrator,
     PgStoreError, PoolProfile, TenantPrologueCtx, TenantTx, TenantTxPrologue,

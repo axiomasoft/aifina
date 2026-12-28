@@ -7,11 +7,11 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, Response},
 };
-use kernel::TenantCtx;
-use ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
+use aifina_core::TenantCtx;
+use aifina_ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
 use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock};
-use store_sqlite::standalone_db_opener::SqliteLifecycleHost;
+use aifina_store_sqlite::standalone_db_opener::SqliteLifecycleHost;
 use tower::ServiceExt;
 type Error = Box<dyn std::error::Error>;
 const IDS: [&str; 3] = [
@@ -46,7 +46,7 @@ impl SemanticQuery for ObservedQuery {
         &'a self,
         ctx: &'a TenantCtx,
         _: QueryRequest,
-    ) -> BoxFuture<'a, Result<QueryPage, kernel::ProblemDetails>> {
+    ) -> BoxFuture<'a, Result<QueryPage, aifina_core::ProblemDetails>> {
         Box::pin(async move {
             assert!(self.0.set(ctx.clone()).is_ok());
             Ok(QueryPage {
@@ -82,7 +82,7 @@ async fn setup() -> Result<Fixture, Error> {
     state.sibling.policy.allowed_issuers = vec!["urn:customer:directory".into()];
     state.sibling_verifying_keys = signed(45, 1).1;
     state.set_clock_override_epoch_secs(Some(NOW));
-    state.set_policy_epoch(&kernel::OrgId::parse("org_01J00000000000000000000001")?, 42);
+    state.set_policy_epoch(&aifina_core::OrgId::parse("org_01J00000000000000000000001")?, 42);
     let dispatched = Arc::new(ObservedQuery::default());
     state.semantic_query = dispatched.clone();
     let app = build_router(Arc::new(state));

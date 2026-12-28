@@ -18,8 +18,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
-use api::{ApiConfig, ApiState, BearerSession};
-use authz::{
+use aifina_api::{ApiConfig, ApiState, BearerSession};
+use aifina_authz::{
     McpToolDescriptor, McpToolRegistry, PayrollAccrualInput, SodGovernanceMode, TrustedMfaEvidence,
     UserRoleAssignment,
 };
@@ -27,8 +27,8 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
-use kernel::{ActorId, ActorKind, OrgId, SessionId, TenantId, canonicalize_jcs_string};
-use ports::HumanActorProof;
+use aifina_core::{ActorId, ActorKind, OrgId, SessionId, TenantId, canonicalize_jcs_string};
+use aifina_ports::HumanActorProof;
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
@@ -203,7 +203,7 @@ async fn persona_switch_p99_boundary_mcp_and_human_proof_e2e() -> Result<(), Str
 
     // Startup MCP registration guard rejects all 9 ai_forbidden tools.
     let mut reg = McpToolRegistry::default();
-    for forbidden in authz::AI_FORBIDDEN_KEYS {
+    for forbidden in aifina_authz::AI_FORBIDDEN_KEYS {
         let res = reg.register_tool(McpToolDescriptor {
             name: format!("bad.{forbidden}"),
             ability_key: (*forbidden).to_owned(),
@@ -236,7 +236,7 @@ async fn persona_switch_p99_boundary_mcp_and_human_proof_e2e() -> Result<(), Str
         .ok_or_else(|| "missing tools array".to_owned())?;
     assert!(tools.iter().all(|t| {
         let name = t["name"].as_str().unwrap_or("");
-        !authz::is_ai_forbidden_key(name) && !name.contains("push_payment_order_draft")
+        !aifina_authz::is_ai_forbidden_key(name) && !name.contains("push_payment_order_draft")
     }));
 
     // Direct MCP invocation of ai_forbidden tool -> 403 even with fresh proof!

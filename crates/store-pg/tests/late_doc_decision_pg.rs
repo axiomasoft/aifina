@@ -16,25 +16,25 @@ pub mod support;
 
 use std::time::Instant;
 
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, DocumentId, Money, OrgId,
     PartyId, PrefixedUlid, SessionId, TenantCtx, TenantId, WireMoney, jcs_sha256_hex,
 };
-use ledger::application::coa_profile_loader::{CoaLoaderConfig, CoaProfileLoader};
-use ledger::application::periods::late_posting_by_decision::{
+use aifina_ledger::application::coa_profile_loader::{CoaLoaderConfig, CoaProfileLoader};
+use aifina_ledger::application::periods::late_posting_by_decision::{
     LateDocumentPostingOutcome, PostLateDocumentByDecisionCommand,
 };
-use ledger::domain::coa::BookScope;
-use ledger::domain::dimensions::HotDimensionSlots;
-use ledger::domain::periods::late_date_decision::{
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::dimensions::HotDimensionSlots;
+use aifina_ledger::domain::periods::late_date_decision::{
     LATE_DATE_DECISION_SCHEMA_V2, LateDateDecisionOutcome, LateDateDecisionPermissions,
     LateDateResolution, LateDocumentDateDecisionCommand, LateDocumentPostByDecisionCommand,
 };
-use ledger::domain::periods::statutory_policy::{PinnedStatutoryPolicy, StatutoryAccountRoles};
+use aifina_ledger::domain::periods::statutory_policy::{PinnedStatutoryPolicy, StatutoryAccountRoles};
 use pg_databases::TestDatabases;
 use serde_json::json;
 use sqlx::{AssertSqlSafe, PgPool, postgres::PgPoolOptions};
-use store_pg::{
+use aifina_store_pg::{
     TenantPrologueCtx,
     adapters::{
         coa::PgCoaRepository,
@@ -49,7 +49,7 @@ use store_pg::{
     begin_read_tx, begin_write_tx,
 };
 use support::metadata_database::{apply_dp_ddl, seed_pg_org_and_accounts};
-use testkit::month_close_fixtures::{
+use aifina_testkit::month_close_fixtures::{
     seed_month_close_tax_pack_sql, seed_weekday_production_calendar_sql,
 };
 
@@ -305,7 +305,7 @@ async fn seed_org(
     .execute(&mut *atx)
     .await?;
     let pol_id = PrefixedUlid::generate("cfg")?;
-    let pol_jcs = kernel::canonicalize_jcs_string(&sample_policy()?)?;
+    let pol_jcs = aifina_core::canonicalize_jcs_string(&sample_policy()?)?;
     sqlx::query(include_str!("../sql/periods/queries/insert_policy.sql"))
         .bind(org.as_str())
         .bind(pol_id.as_str())

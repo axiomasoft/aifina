@@ -30,20 +30,20 @@ use guards_and_upgrade::{
 };
 use http_and_upgrade::{http_post_as, open_http_host_with_owner, verify_p36_pg_upgrade};
 use http_body_util::BodyExt;
-use kernel::PrefixedUlid;
+use aifina_core::PrefixedUlid;
 use payroll_checks::exercise_pg_egress_and_direction_summary;
-use ports::ports::payroll::PayrollCommandHandler;
+use aifina_ports::ports::payroll::PayrollCommandHandler;
 use serde_json::{Value, json};
-use store_pg::{PgStoreError, TenantPrologueCtx, TenantTx, TenantTxPrologue, with_pg_tx_hook};
-use testkit::TestPg19;
-use testkit::document_scenario::Call;
-use testkit::month_close_fixtures::{
+use aifina_store_pg::{PgStoreError, TenantPrologueCtx, TenantTx, TenantTxPrologue, with_pg_tx_hook};
+use aifina_testkit::TestPg19;
+use aifina_testkit::document_scenario::Call;
+use aifina_testkit::month_close_fixtures::{
     december_stage_data, march_stage_data, primary_memo_payload, rub_json,
 };
-use testkit::month_close_scenario::exercise_month_close_and_payroll;
+use aifina_testkit::month_close_scenario::exercise_month_close_and_payroll;
 use tower::ServiceExt;
 
-use store_pg::metadata_database as database;
+use aifina_store_pg::metadata_database as database;
 #[path = "support/journal_host.rs"]
 mod journal_host;
 use journal_host::*;
@@ -60,7 +60,7 @@ fn shared_pg() -> Result<&'static TestPg19, String> {
 }
 
 fn payroll_handler(
-    eg: Arc<testkit::payroll_egress::ReceiptJournal>,
+    eg: Arc<aifina_testkit::payroll_egress::ReceiptJournal>,
 ) -> Arc<dyn PayrollCommandHandler> {
     Arc::new(
         PayrollHandler::new(HrVaultKeys::derive_from_host_secret(&TEST_HOST_SECRET))
@@ -75,7 +75,7 @@ async fn month_close_pbu18_hr_lite_http_lease_and_rls_survive_pg_restart() -> Re
     let (lic_epoch, period_epoch) = (42_i64, 7_i64);
     let admin = ensure_schema_and_orgs(pg, &[&owner, &foreign], lic_epoch, period_epoch).await?;
 
-    let journal = Arc::new(testkit::payroll_egress::ReceiptJournal::default());
+    let journal = Arc::new(aifina_testkit::payroll_egress::ReceiptJournal::default());
     let (pool, bus, reads) = open_with_payroll(pg, &[&owner, &foreign], journal.clone()).await?;
     let scenario = exercise_month_close_and_payroll(
         async |c| command(&bus, &owner, c).await,
@@ -176,7 +176,7 @@ async fn month_close_pbu18_hr_lite_http_lease_and_rls_survive_pg_restart() -> Re
     let (unchecked_pool, unchecked_bus, _) = open(pg, &[&owner]).await?;
     // Satisfy the seat gate to test the independent license admission check.
     let grant = bus.grant(&owner).await.map_err(|e| e.to_string())?;
-    let missing = store_pg::licensing::seat_lease_repo::with_seat_grant(
+    let missing = aifina_store_pg::licensing::seat_lease_repo::with_seat_grant(
         Some(grant),
         command(
             &unchecked_bus,
@@ -371,7 +371,7 @@ async fn concurrent_close_replacement_fault_rollback_and_journal_schema_upgrade(
     )
     .await?;
     let pre_snap = capture_pg_rollback_snap(&admin, org_c.org_id.as_str(), "2026-03").await?;
-    let fault: store_pg::PgTx2Hook =
+    let fault: aifina_store_pg::PgTx2Hook =
         Arc::new(|_| Box::pin(async { Err(PgStoreError::Backend("injected_late_fault".into())) }));
     let fail = with_pg_tx_hook(
         fault,

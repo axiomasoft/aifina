@@ -1,10 +1,10 @@
 //! Filing profile and registry decisions, independent of the availability of a certified device.
-use crypto_gost::{CprrStatus, CprrThreeFieldEvidence, Mchd003ValidationInput, MchdParentLink};
+use aifina_crypto_gost::{CprrStatus, CprrThreeFieldEvidence, Mchd003ValidationInput, MchdParentLink};
 use encoding_rs::WINDOWS_1251;
-use kernel::{PrefixedUlid, ProblemDetails};
-use parser_sandbox::{SandboxedParserHost, resolve_parser_worker_binary};
-use ports::*;
-use store_sqlite::engines::{
+use aifina_core::{PrefixedUlid, ProblemDetails};
+use aifina_parser_sandbox::{SandboxedParserHost, resolve_parser_worker_binary};
+use aifina_ports::*;
+use aifina_store_sqlite::engines::{
     mchd_003_validator::validate_mchd_003, tks::authority::validate_vat_recipient,
 };
 
@@ -97,17 +97,17 @@ impl CryptoProvider for Factors {
         _: SignRequest,
         _: &HumanActorProof,
     ) -> Result<CmsSignature, ProblemDetails> {
-        Err(store_sqlite::engines::ukep::unavailable())
+        Err(aifina_store_sqlite::engines::ukep::unavailable())
     }
     fn inspect_cms_metadata(&self, _: &CmsSignature) -> Result<CmsMetadata, ProblemDetails> {
-        Err(store_sqlite::engines::ukep::unavailable())
+        Err(aifina_store_sqlite::engines::ukep::unavailable())
     }
     fn enhance_cades(
         &self,
         _: &CmsSignature,
         _: CadesLevel,
     ) -> Result<CmsSignature, ProblemDetails> {
-        Err(store_sqlite::engines::ukep::unavailable())
+        Err(aifina_store_sqlite::engines::ukep::unavailable())
     }
 }
 

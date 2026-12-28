@@ -1,8 +1,8 @@
 use super::*;
 use crate::core::LocalCoreEngine;
-use kernel::TenantCtx;
-use store_sqlite::standalone_db_opener::LocalImmediateTx;
-use testkit::vat_scenario::fixtures::{BUYER_CONTRACT, BUYER_PARTY};
+use aifina_core::TenantCtx;
+use aifina_store_sqlite::standalone_db_opener::LocalImmediateTx;
+use aifina_testkit::vat_scenario::fixtures::{BUYER_CONTRACT, BUYER_PARTY};
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 pub(super) fn position(tx: &LocalImmediateTx, ref_id: &str) -> TestResult<(i64, i64, i64, i64)> {
@@ -31,7 +31,7 @@ pub(super) async fn lifecycle(
     mixed: bool,
 ) -> TestResult {
     let bus = engine.command_bus.as_ref();
-    let dispatch = async |payload: Value| -> Result<Value, kernel::ProblemDetails> {
+    let dispatch = async |payload: Value| -> Result<Value, aifina_core::ProblemDetails> {
         Ok(service.dispatch(bus, ctx, INGEST, payload).await?.data)
     };
     let owner = engine.local_tenant_context(CommandReceiptId::generate())?;
@@ -42,11 +42,11 @@ pub(super) async fn lifecycle(
     let ship = &docs[0].0;
     for (doc, (kind, num, external, day, amount, vat)) in &docs {
         db.execute("INSERT INTO doc_header(id,org_id,created_at,doc_type,number,doc_date,economic_date,status,currency,total_minor,total_tax_minor,origin,ext,posted_at,posted_by,draft_revision,party_id,contract_id,direction_id) VALUES(?1,?2,1,?3,?4,1,?5,'POSTED','RUB',?6,?7,'finbridge','{\"articleId\":\"art_01J00000000000000000000002\"}',1,'operator',1,?8,?9,?10)",(doc.as_str(),org,kind,num,day,amount,vat,BUYER_PARTY,BUYER_CONTRACT,"dir_01J00000000000000000000002"))?;
-        db.execute("INSERT INTO ext_identity_link(id,org_id,external_system,entity_kind,external_id,internal_id,created_at) VALUES(?1,?2,'SUBLEDGER','document',?3,?4,1)",(kernel::PrefixedUlid::generate("ext")?.as_str(),org,external,doc.as_str()))?;
+        db.execute("INSERT INTO ext_identity_link(id,org_id,external_system,entity_kind,external_id,internal_id,created_at) VALUES(?1,?2,'SUBLEDGER','document',?3,?4,1)",(aifina_core::PrefixedUlid::generate("ext")?.as_str(),org,external,doc.as_str()))?;
     }
     if service.simplified_tax {
         db.execute_batch(include_str!("finbridge_settlement_cash_setup.sql"))?;
-        db.execute_batch(store_sqlite::adapters::finbridge::fixtures::sql::JULY_CASH)?;
+        db.execute_batch(aifina_store_sqlite::adapters::finbridge::fixtures::sql::JULY_CASH)?;
     }
     let tiny = source(&delivery(signer, 0, |_| {}));
     assert_eq!(position(&tx, &tiny)?, (1, 1, 0, 0));
@@ -75,7 +75,7 @@ pub(super) async fn lifecycle(
                 service,
                 &f,
                 &canonicalize_jcs_string(&proof)?,
-                store_sqlite::adapters::finbridge::QuarantineIdentity::Economic(reference, digest),
+                aifina_store_sqlite::adapters::finbridge::QuarantineIdentity::Economic(reference, digest),
             )
             .await?;
             tx.commit()?;
@@ -178,7 +178,7 @@ pub(super) async fn lifecycle(
                 r.get(0)
             })?;
     tx.commit()?;
-    let claim = ports::CommandEnvelope {
+    let claim = aifina_ports::CommandEnvelope {
         command_key: "ru.vat.advance.clear".into(),
         idempotency_key: "reused-settlement-leg".into(),
         payload: serde_json::from_str(&reused)?,

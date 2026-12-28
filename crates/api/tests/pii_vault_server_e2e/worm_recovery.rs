@@ -20,10 +20,10 @@ pub(super) async fn verify(fixture: &VaultFixture) -> Result<(), String> {
     // destruction timestamp MUST fail closed at boot admission!
     let intact_worm_bytes = std::fs::read(&fixture.worm_path).map_err(|e| e.to_string())?;
     let worm_sk =
-        api::pii_vault_runtime::load_or_init_external_signing_key(&fixture.worm_key_path, false)
+        aifina_api::pii_vault_runtime::load_or_init_external_signing_key(&fixture.worm_key_path, false)
             .map_err(|e| e.to_string())?;
     let stale_history =
-        org::pii_vault::SignedWormActHistory::build_signed((now_secs - 3600) * 1000, &[], &worm_sk)
+        aifina_org::pii_vault::SignedWormActHistory::build_signed((now_secs - 3600) * 1000, &[], &worm_sk)
             .map_err(|e| e.to_string())?;
     stale_history
         .save_atomic_jcs(&fixture.worm_path)
@@ -109,7 +109,7 @@ pub(super) async fn verify(fixture: &VaultFixture) -> Result<(), String> {
         .pii_vault
         .resolve_responsible_signer(fixture.admin_actor.as_str())
         .map_err(|e| e.to_string())?;
-    let api::pii_vault_runtime::ResolvedPiiVaultStore::Pg(pg_store) = state3
+    let aifina_api::pii_vault_runtime::ResolvedPiiVaultStore::Pg(pg_store) = state3
         .pii_vault
         .store_for_ctx(&boot_ctx)
         .map_err(|e| e.to_string())?
@@ -124,7 +124,7 @@ pub(super) async fn verify(fixture: &VaultFixture) -> Result<(), String> {
             signer.signing_key.clone(),
         )
         .map_err(|e| e.to_string())?;
-    let crash_authz = org::pii_vault::PiiVaultAuthzContext {
+    let crash_authz = aifina_org::pii_vault::PiiVaultAuthzContext {
         org_id: fixture.org_id.clone(),
         actor_id: fixture.admin_actor.to_string(),
         actor_kind: ActorKind::Human,
@@ -140,16 +140,16 @@ pub(super) async fn verify(fixture: &VaultFixture) -> Result<(), String> {
         }),
         now_epoch_secs: now_secs,
     };
-    let crash_res = store_pg::with_pg_custody_context(
+    let crash_res = aifina_store_pg::with_pg_custody_context(
         boot_ctx.clone(),
         false,
         crash_svc.shred_subject_all_keys(
             &crash_authz,
             &crash_pg_sid,
-            org::pii_vault::DestructionReasonCode::RetentionExpired,
+            aifina_org::pii_vault::DestructionReasonCode::RetentionExpired,
             vec![signer.to_rkn179_signer()],
             "cmd_pg_crash_after_worm",
-            Some(org::pii_vault::CrashBoundary::AfterWormBeforeDbCommit),
+            Some(aifina_org::pii_vault::CrashBoundary::AfterWormBeforeDbCommit),
         ),
     )
     .await;

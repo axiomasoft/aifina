@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{CurrencyCode, MoneyError, ProblemDetails, WireMoney};
+use aifina_core::{CurrencyCode, MoneyError, ProblemDetails, WireMoney};
 
 use super::MonthCloseStageData;
 use crate::domain::month_close::inputs::*;

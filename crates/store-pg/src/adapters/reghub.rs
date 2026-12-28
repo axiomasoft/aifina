@@ -1,8 +1,8 @@
 //! PostgreSQL 19 `TenantTx` adapter for `RegHub` `plg_module_epoch` (`GREATEST`) and
 //! `work_step_log` Barrier-4 parking & reconciliation.
 
-use kernel::OrgId;
-use reghub::{
+use aifina_core::OrgId;
+use aifina_reghub::{
     KillReason, ModuleEpochRecord, ModuleEpochState, RegHubStoreError, WorkStepParkSummary,
     WorkStepState,
 };

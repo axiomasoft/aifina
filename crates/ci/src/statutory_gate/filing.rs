@@ -1,7 +1,7 @@
 //! Offline structural validation. Distribution provenance is a separate qualification.
 use super::{CiError, Path, fail};
-use parser_sandbox::{SandboxedParserHost, resolve_parser_worker_binary};
-use ports::XsdValidator;
+use aifina_parser_sandbox::{SandboxedParserHost, resolve_parser_worker_binary};
+use aifina_ports::XsdValidator;
 
 /// Check one filing against an exact, pinned mirror filename including its suffix.
 pub fn validate_filing(harness: &Path, file: &str, xml: &[u8]) -> Result<(), CiError> {

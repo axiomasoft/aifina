@@ -3,17 +3,17 @@ mod custody;
 pub mod mapping;
 pub mod projection;
 
-use kernel::{
+use aifina_core::{
     BusinessDate, ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string,
     canonicalize_jcs_value, jcs_sha256_hex,
 };
 pub use mapping::{ReportMappingEntry, ReportMappings, StatementSpec, parse_report_mappings};
-use ports::{FileCustodyPort, QueryPage, QueryRequest, SemanticQuery};
+use aifina_ports::{FileCustodyPort, QueryPage, QueryRequest, SemanticQuery};
 use projection::{Lines, Source};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use tax::ports::{Param, TaxStorePort};
+use aifina_tax::ports::{Param, TaxStorePort};
 
 /// Generate an unsigned, validated annual statement.
 pub const GENERATE: &str = "tax.generate_bfo";
@@ -333,9 +333,9 @@ pub async fn seal_commands(
     xsd_sha: &str,
 ) -> Result<(TaxId, Vec<String>), ProblemDetails> {
     full_scope(ctx)?;
-    tax::adapters::dispatch::verify_org(db, ctx).await?;
+    aifina_tax::adapters::dispatch::verify_org(db, ctx).await?;
     let req: Seal = serde_json::from_str(raw).map_err(invalid)?;
-    if ctx.actor_kind != kernel::ActorKind::Human || req.owners_resolution.trim().is_empty() {
+    if ctx.actor_kind != aifina_core::ActorKind::Human || req.owners_resolution.trim().is_empty() {
         return Err(invalid("human approval and owners' resolution required").with_status(403));
     }
     let rows = db

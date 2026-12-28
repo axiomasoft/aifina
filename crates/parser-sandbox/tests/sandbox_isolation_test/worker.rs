@@ -44,7 +44,7 @@ fn test_sandbox_preflight_xsd_and_tabular_calamine_live() -> Result<(), String> 
         )
         .map_err(|e| e.detail)?;
     assert!(ok_rep.valid, "violations: {:?}", ok_rep.violations);
-    assert_eq!(ok_rep.engine, xml_xsd::Libxml2XsdValidator::ENGINE);
+    assert_eq!(ok_rep.engine, aifina_xml_xsd::Libxml2XsdValidator::ENGINE);
 
     let bad_rep = host
         .validate_xml_inline_xsd(

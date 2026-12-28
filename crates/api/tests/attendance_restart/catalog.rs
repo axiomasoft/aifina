@@ -1,6 +1,6 @@
 use super::*;
 use std::{fmt::Write, fs, process::Command};
-use testkit::month_close_fixtures::seed_p36_journal_and_fx_history_sql;
+use aifina_testkit::month_close_fixtures::seed_p36_journal_and_fx_history_sql;
 
 const TABLES: &str = "('seam_attendance_inbox','pay_timesheet_t13','pay_retro_recalc_queue')";
 const HISTORY:&str="SELECT count(*) FROM fin_posting_group g JOIN fin_entry_seal e ON e.org_id=g.org_id AND e.entry_id=g.entry_id

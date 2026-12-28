@@ -1,7 +1,7 @@
 //! Generate a fresh schedule for each actual credential generation. No simulated lock or quota.
 use super::{CONN, Check, Host, TenantCtx, schedule::RACE};
-use kernel::{ProblemDetails, canonicalize_jcs_bytes};
-use ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
+use aifina_core::{ProblemDetails, canonicalize_jcs_bytes};
+use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
 use proptest::{
     prelude::*,
     strategy::ValueTree,
@@ -12,9 +12,9 @@ use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering::SeqCst},
 };
-use store_sqlite::engines::bank::proxyma::Proxyma;
+use aifina_store_sqlite::engines::bank::proxyma::Proxyma;
 use tokio::{sync::Barrier, task::JoinSet};
-use treasury::sync_worker::*;
+use aifina_treasury::sync_worker::*;
 
 const SEED: u64 = 0x5EED_1600_1000;
 struct Journal {

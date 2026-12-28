@@ -2,9 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::{ProblemDetails, TenantCtx};
+use aifina_core::{ProblemDetails, TenantCtx};
 use serde_json::{Value, json};
-use tax::{
+use aifina_tax::{
     domain::pack::PackData,
     ports::{Param, TaxStorePort},
 };

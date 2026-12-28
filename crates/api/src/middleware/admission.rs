@@ -1,7 +1,7 @@
 mod human_proof;
 use super::*;
-use bridges::sibling::saga::Subject;
-use store_sqlite::adapters::sibling::with_system;
+use aifina_bridges::sibling::saga::Subject;
+use aifina_store_sqlite::adapters::sibling::with_system;
 
 pub(super) async fn execute_barriers_2_to_9(
     state: Arc<ApiState>,
@@ -189,12 +189,12 @@ pub(super) async fn execute_barriers_2_to_9(
                 );
             }
         };
-        if let Err(error) = store_sqlite::adapters::finbridge::service::authorize(&tenant_ctx, &key)
+        if let Err(error) = aifina_store_sqlite::adapters::finbridge::service::authorize(&tenant_ctx, &key)
         {
             return jcs_problem_response(&error);
         }
         if key == "coa.profile.bootstrap"
-            && let Err(error) = store_sqlite::adapters::tax::authorize(
+            && let Err(error) = aifina_store_sqlite::adapters::tax::authorize(
                 &tenant_ctx,
                 Some("ledger.coa.manage"),
                 false,
@@ -207,10 +207,10 @@ pub(super) async fn execute_barriers_2_to_9(
         {
             return jcs_problem_response(&problem);
         }
-        if key == store_pg::adapters::ru_tks::submission_orchestrator::SUBMIT {
-            return jcs_problem_response(&store_pg::adapters::ru_tks::approval::forbidden());
+        if key == aifina_store_pg::adapters::ru_tks::submission_orchestrator::SUBMIT {
+            return jcs_problem_response(&aifina_store_pg::adapters::ru_tks::approval::forbidden());
         }
-        if let Some(ability) = docs::adapters::legal_evidence::command_ability(&key) {
+        if let Some(ability) = aifina_docs::adapters::legal_evidence::command_ability(&key) {
             match state.authz.evaluate_and_record_trace(
                 &tenant_ctx,
                 ability,
@@ -295,7 +295,7 @@ pub(super) async fn execute_barriers_2_to_9(
         {
             Ok(res) => res,
             Err((prob, retry_after)) => {
-                let is_fenced = kernel::is_problem_code(&prob.code, "aifina.sys.placement_fenced");
+                let is_fenced = aifina_core::is_problem_code(&prob.code, "aifina.sys.placement_fenced");
                 let mut resp = jcs_problem_response_with_headers(
                     &prob
                         .with_instance(path)
@@ -409,7 +409,7 @@ pub(super) async fn execute_barriers_2_to_9(
         preserved_fenced_claim,
         now_secs,
     );
-    let dispatch = Box::pin(store_pg::with_pg_sandbox_mode(
+    let dispatch = Box::pin(aifina_store_pg::with_pg_sandbox_mode(
         sandbox,
         placement_guard::with_expected_placement_epoch(placement_epoch, f),
     ));

@@ -5,9 +5,9 @@
 //! Never substitutes the currently active `SUCCEEDED` run or live ledger balances when a snapshot
 //! is missing or carries `LEGACY_V1_UNKNOWN` origin. All monetary fields emit `WireMoney`.
 
-use kernel::{CurrencyCode, PrefixedUlid, ProblemDetails, TenantCtx, WireMoney};
-use ledger::domain::coa::BookScope;
-use ledger::domain::month_close::consent::{
+use aifina_core::{CurrencyCode, PrefixedUlid, ProblemDetails, TenantCtx, WireMoney};
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::month_close::consent::{
     CloseReceiptV2, LEGACY_CLOSE_SCHEMA_V1, LEGACY_ORIGIN_UNKNOWN,
 };
 use serde::Serialize;
@@ -457,11 +457,11 @@ async fn build_snapshot_from_row(
             .map_err(db_err)?;
         if let Some(ref mut rec) = receipt_v2 {
             rec.status = match status.as_str() {
-                "RUNNING" => ledger::domain::month_close::CloseRunStatus::Running,
-                "SUCCEEDED" => ledger::domain::month_close::CloseRunStatus::Succeeded,
-                "SUPERSEDED" => ledger::domain::month_close::CloseRunStatus::Superseded,
+                "RUNNING" => aifina_ledger::domain::month_close::CloseRunStatus::Running,
+                "SUCCEEDED" => aifina_ledger::domain::month_close::CloseRunStatus::Succeeded,
+                "SUPERSEDED" => aifina_ledger::domain::month_close::CloseRunStatus::Superseded,
                 "FAILED_ROLLED_BACK" => {
-                    ledger::domain::month_close::CloseRunStatus::FailedRolledBack
+                    aifina_ledger::domain::month_close::CloseRunStatus::FailedRolledBack
                 }
                 other => return Err(db_err(format!("unknown close run status: {other}"))),
             };

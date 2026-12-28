@@ -1,5 +1,5 @@
 [package]
-name = "launcher"
+name = "aifina-launcher"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,14 +13,14 @@ name = "aifina-launcher"
 path = "src/main.rs"
 
 [dependencies]
-kernel = { workspace = true }
-axioma-launcher = { workspace = true }
+aifina-core = { workspace = true }
+erp-sdk-launcher = { workspace = true }
 semver = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 url = { workspace = true }
 zeroize = { workspace = true }
-store-sqlite = { workspace = true }
+aifina-store-sqlite = { workspace = true }
 hex = { workspace = true }
 sha2 = { workspace = true }
 zip = { workspace = true }

@@ -1,9 +1,9 @@
-//! Thin product facade over [`axioma_launcher`] (4-role Ed25519 TUF `tough >= 0.24.1`,
+//! Thin product facade over [`erp_sdk_launcher`] (4-role Ed25519 TUF `tough >= 0.24.1`,
 //! `Slot A / Slot B` atomic launcher, sovereign TLS, and WYSIWYS Native Messaging signing seam).
 
 #![forbid(unsafe_code)]
 
-pub use axioma_launcher::{
+pub use erp_sdk_launcher::{
     MAX_NATIVE_MESSAGING_FRAME_BYTES, NativeSigningBridgeRequest, NativeSigningBridgeResponse,
     SovereignTlsConfig, SovereignTlsError, SovereignTlsReadiness, WYSIWYS_LOOPBACK_ADDR,
     WysiwysBridgeError, build_sovereign_tls_client_config, canonical_intent_signing_bytes,
@@ -12,4 +12,4 @@ pub use axioma_launcher::{
 };
 
 /// Crate identifier.
-pub const CRATE_NAME: &str = "launcher";
+pub const CRATE_NAME: &str = "aifina-launcher";

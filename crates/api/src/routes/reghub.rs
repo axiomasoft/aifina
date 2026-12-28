@@ -8,8 +8,8 @@ use axum::body::Body;
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::{Response, StatusCode};
 use axum::routing::{get, post};
-use kernel::{ProblemDetails, TenantCtx};
-use reghub::FourBarrierKillSwitchCoordinator;
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_reghub::FourBarrierKillSwitchCoordinator;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -302,7 +302,7 @@ async fn handle_list_plugins(
 ) -> Response<Body> {
     let ctx = &pctx.tenant_ctx;
     let now = current_epoch_secs(&state);
-    let persona = match authz::PersonaId::for_navigation(&ctx.active_role_id) {
+    let persona = match aifina_authz::PersonaId::for_navigation(&ctx.active_role_id) {
         Some(p) => p,
         None => return jcs_problem_response(&plugin_denied("Unsupported persona")),
     };
@@ -310,7 +310,7 @@ async fn handle_list_plugins(
         Ok(s) => s,
         Err(_) => return jcs_problem_response(&plugin_denied("Assignment expired or revoked")),
     };
-    let instance_scope = persona == authz::PersonaId::InstanceAdmin;
+    let instance_scope = persona == aifina_authz::PersonaId::InstanceAdmin;
     let expected_scope = if instance_scope { "instance" } else { "org" };
     if let Some(req_scope) = q.scope.as_deref().map(str::trim).filter(|s| !s.is_empty())
         && req_scope != expected_scope
@@ -376,11 +376,11 @@ async fn handle_plugin_compatibility(
 ) -> Response<Body> {
     let ctx = &pctx.tenant_ctx;
     let now = current_epoch_secs(&state);
-    let persona = match authz::PersonaId::for_navigation(&ctx.active_role_id) {
+    let persona = match aifina_authz::PersonaId::for_navigation(&ctx.active_role_id) {
         Some(p) => p,
         None => return jcs_problem_response(&plugin_denied("Unsupported persona")),
     };
-    if persona != authz::PersonaId::InstanceAdmin {
+    if persona != aifina_authz::PersonaId::InstanceAdmin {
         return jcs_problem_response(&plugin_denied(
             "Instance admin persona required for compatibility check",
         ));
@@ -495,13 +495,13 @@ pub(crate) mod fixture;
 mod tests {
     use super::*;
 
-    use reghub::{FLAG_ACTIVE, PluginSlotState};
+    use aifina_reghub::{FLAG_ACTIVE, PluginSlotState};
     use std::sync::atomic::{AtomicU8, AtomicU32};
 
     use std::collections::HashMap;
     #[tokio::test]
     async fn minting_drops_expired_digests() -> Result<(), Box<dyn std::error::Error>> {
-        let ctx = testkit::human_ctx("org_admin");
+        let ctx = aifina_testkit::human_ctx("org_admin");
         let slot = PluginSlotState::Active {
             generation: 1,
             artifact_sha256: [3; 32],

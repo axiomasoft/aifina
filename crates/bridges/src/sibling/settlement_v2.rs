@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use jiff::Timestamp;
-use kernel::{CurrencyCode, DocumentId, OrgId, PrefixedUlid, ProblemDetails, WireMoney};
+use aifina_core::{CurrencyCode, DocumentId, OrgId, PrefixedUlid, ProblemDetails, WireMoney};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;

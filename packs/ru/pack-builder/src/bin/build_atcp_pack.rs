@@ -3,8 +3,8 @@
 #![forbid(unsafe_code)]
 
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::{canonicalize_jcs_bytes, scan_json_strict};
-use parser_sandbox::atcp_archive::read_pack;
+use aifina_core::{canonicalize_jcs_bytes, scan_json_strict};
+use aifina_parser_sandbox::atcp_archive::read_pack;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -15,7 +15,7 @@ use std::{
     io::{Cursor, Write},
     path::{Component, Path, PathBuf},
 };
-use tax::{
+use aifina_tax::{
     application::trust::{BundleMetadata, TrustState},
     domain::pack::Archive,
 };
@@ -245,7 +245,7 @@ fn companion(country: &str, packs: &Path) -> Result<String> {
             .join("wasm32-wasip2/release/aifina_pack_ae_wasm.wasm")
     };
     let bytes = fs::read(file)?;
-    wasm_host::validate_wasm_policy(&bytes, 16 << 20, true)?;
+    aifina_wasm_host::validate_wasm_policy(&bytes, 16 << 20, true)?;
     let digest = sha(&bytes);
     if country == "ae" && fs::read(packs.join("ae/ae.wasm"))? != bytes {
         return Err(format!("AE detached component differs from build {digest}").into());

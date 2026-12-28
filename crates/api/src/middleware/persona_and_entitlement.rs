@@ -1,7 +1,7 @@
 //! Barrier 4 helper resolving `|active_persona| == 1` and server-derived `read_sensitive`
 //! against `AuthzRuntime` with `0 TTL` revocation semantics (strictly fail-closed for all sessions).
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 
 use crate::router::{ApiState, BearerSession};
 

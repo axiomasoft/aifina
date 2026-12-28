@@ -1,7 +1,7 @@
 //! Contract tests for `MonthCloseReadinessV2` (Z158, Z159, Z160, and v1/v2 compatibility).
 
-use ledger::domain::month_close::precheck::{PrecheckFinding, PrecheckReport, PrecheckSeverity};
-use ledger::domain::month_close::readiness::{
+use aifina_ledger::domain::month_close::precheck::{PrecheckFinding, PrecheckReport, PrecheckSeverity};
+use aifina_ledger::domain::month_close::readiness::{
     ExceptionStatus, LEGACY_V1_MISSING_COMPLETENESS, ProviderReadinessSnapshot, ProviderState,
     READINESS_SCHEMA_V2, ReadBoundary, ReadinessAction, ReadinessException, ReadinessPermissions,
     ReadinessProviderKind, WarningAcknowledgement, apply_warning_acknowledgement,

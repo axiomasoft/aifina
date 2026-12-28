@@ -1,12 +1,12 @@
 //! Customer-supplied tolling inventory over `aifina-stock` and `OffBalanceBridge`.
 
-use kernel::{
+use aifina_core::{
     CurrencyCode, Money, PrefixedUlid, ProblemDetails, QtyMicro, RationalRate, RoundingMode,
     StockId, apply_rational_rate,
 };
-use ledger::domain::coa::{LegInput, LegSide, OffBalanceBridge};
+use aifina_ledger::domain::coa::{LegInput, LegSide, OffBalanceBridge};
 use serde::{Deserialize, Serialize};
-use stock::{Custody, LockedItem, Method, Pool, Posting, PostingPlan, Receipt, StockError};
+use aifina_stock::{Custody, LockedItem, Method, Pool, Posting, PostingPlan, Receipt, StockError};
 
 use super::{bad, err, me, money, same_cur};
 

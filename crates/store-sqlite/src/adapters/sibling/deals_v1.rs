@@ -1,19 +1,19 @@
 //! Snapshot-bound F1 v1 deal invoice list and single-invoice read projections (`C17a`, `C17b`).
 use std::collections::BTreeMap;
 
-use bridges::sibling::{
+use aifina_bridges::sibling::{
     deal::{
         CursorScopeV1, DealInvoicesV1, F1_CONTRACT_VERSION, F1_MAX_PAGE_LIMIT, InvoiceDetailV1,
         InvoiceRowV1, decode_cursor_v1, encode_cursor_v1, hidden, invalid, snapshot_stale,
     },
     unavailable, uuid_v7,
 };
-use docs::storage;
-use kernel::{CurrencyCode, DocumentId, ProblemDetails, TenantCtx, WireMoney};
-use ports::QueryPage;
+use aifina_docs::storage;
+use aifina_core::{CurrencyCode, DocumentId, ProblemDetails, TenantCtx, WireMoney};
+use aifina_ports::QueryPage;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tax::{adapters::storage::failure, ports::TaxStorePort};
+use aifina_tax::{adapters::storage::failure, ports::TaxStorePort};
 
 const SNAPSHOT_SQL: &str = "SELECT d.id,CAST(d.draft_revision AS TEXT) AS rev,d.status,d.currency,COALESCE(d.number,'') AS number,d.doc_type,d.economic_date,CAST(d.total_minor AS TEXT) AS total_minor,
  (SELECT CAST(COALESCE(-SUM(l.delta_amount_minor),0) AS TEXT)

@@ -4,8 +4,8 @@ use crate::{
     router::{ApiState, dispatch_idempotent_command, serve_artifact},
     wire::jcs_problem_response,
 };
-use docs::{commands::GET, storage};
-use kernel::{DocumentId, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_docs::{commands::GET, storage};
+use aifina_core::{DocumentId, ProblemDetails, TenantCtx, canonicalize_jcs_string};
 
 use axum::{
     Router,
@@ -14,8 +14,8 @@ use axum::{
     response::Response,
     routing::post,
 };
-use ports::QueryRequest;
-use render::StampMode;
+use aifina_ports::QueryRequest;
+use aifina_render::StampMode;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -85,7 +85,7 @@ pub(crate) fn admit(
     now: i64,
 ) -> Result<(), ProblemDetails> {
     let ability = match (method, template) {
-        (_, super::ukep::PREPARE | super::ukep::SUBMIT) => store_sqlite::engines::ukep::SUBMIT,
+        (_, super::ukep::PREPARE | super::ukep::SUBMIT) => aifina_store_sqlite::engines::ukep::SUBMIT,
         (_, super::ukep::VALIDATE) => "edo.mchd.manage",
         (
             _,
@@ -106,7 +106,7 @@ pub(crate) fn admit(
             | super::migration::DIFF
             | super::migration::SCREEN
             | super::migration_ingest::PATH,
-        ) => migration::ingest::staging::ABILITY,
+        ) => aifina_migration::ingest::staging::ABILITY,
         (_, ROOT | INTAKE | CONFIRM_FIELD | REPLACE_SOURCE | PAIR_RESOLVE) | ("POST", HANDOFF) => {
             "doc.primary.draft"
         }
@@ -115,7 +115,7 @@ pub(crate) fn admit(
             "doc.primary.read"
         }
         (_, POST | SEAL | HANDOFF_RETURN) => "doc.primary.post",
-        (_, MANIFEST) => store_sqlite::engines::archive::EXPORT,
+        (_, MANIFEST) => aifina_store_sqlite::engines::archive::EXPORT,
         _ => return Ok(()),
     };
     if let Some(p) = s
@@ -176,14 +176,14 @@ pub(crate) async fn get(
     Extension(c): Extension<PipelineRequestContext>,
     Path(id): Path<String>,
 ) -> Response {
-    use ports::SemanticQuery;
-    let repo = docs::transaction::CqrsRepository {
+    use aifina_ports::SemanticQuery;
+    let repo = aifina_docs::transaction::CqrsRepository {
         commands: s.command_bus.as_ref(),
         queries: s.semantic_query.as_ref(),
     };
     super::personas::query_response(
         &c,
-        docs::commands::PrimaryDocHandlers(repo)
+        aifina_docs::commands::PrimaryDocHandlers(repo)
             .execute(&c.tenant_ctx, document_query(GET, &id))
             .await,
     )
@@ -223,7 +223,7 @@ pub(crate) async fn render(
             .map_err(bad)?
             .unwrap_or(StampMode::None);
         let projection = canonicalize_jcs_string(&page.data).map_err(bad)?;
-        store_sqlite::engines::primary_print::render_saved(&projection, stamp)
+        aifina_store_sqlite::engines::primary_print::render_saved(&projection, stamp)
             .await
             .map(|p| p.pdf_bytes)
     }
@@ -241,13 +241,13 @@ pub(crate) async fn intake(
 ) -> Response {
     let ctx = c.tenant_ctx.clone();
     let bus = s.command_bus.clone();
-    store_sqlite::engines::ocr::audited(
+    aifina_store_sqlite::engines::ocr::audited(
         bus.as_ref(),
         &ctx,
         dispatch_idempotent_command(
             s,
             c,
-            store_sqlite::engines::ocr::INTAKE,
+            aifina_store_sqlite::engines::ocr::INTAKE,
             StatusCode::CREATED,
             |_| json!({}),
         ),
@@ -261,7 +261,7 @@ pub(crate) async fn draft(
     Extension(c): Extension<PipelineRequestContext>,
     Path(id): Path<String>,
 ) -> Response {
-    super::personas::execute_query_view(s, c, store_sqlite::engines::ocr::GET, json!({"id":id}))
+    super::personas::execute_query_view(s, c, aifina_store_sqlite::engines::ocr::GET, json!({"id":id}))
         .await
 }
 
@@ -274,7 +274,7 @@ pub(crate) async fn verified_draft(
     super::personas::execute_query_view(
         s,
         c,
-        store_sqlite::engines::ocr::GET_VERIFIED_DRAFT,
+        aifina_store_sqlite::engines::ocr::GET_VERIFIED_DRAFT,
         json!({"id":id}),
     )
     .await
@@ -288,7 +288,7 @@ pub(crate) async fn confirm_field(
     dispatch_idempotent_command(
         s,
         c,
-        store_sqlite::engines::ocr::CONFIRM_FIELD,
+        aifina_store_sqlite::engines::ocr::CONFIRM_FIELD,
         StatusCode::OK,
         |v| json!({"aggregateId":v["draftId"]}),
     )
@@ -303,7 +303,7 @@ pub(crate) async fn replace_source(
     dispatch_idempotent_command(
         s,
         c,
-        store_sqlite::engines::ocr::REPLACE_SOURCE,
+        aifina_store_sqlite::engines::ocr::REPLACE_SOURCE,
         StatusCode::OK,
         |v| json!({"aggregateId":v["draftId"]}),
     )
@@ -328,7 +328,7 @@ pub(crate) async fn ocr_attempt(
     if let Some(ver) = q.client_contract_version {
         filters["clientContractVersion"] = json!(ver);
     }
-    super::personas::execute_query_view(s, c, store_sqlite::engines::ocr::GET_ATTEMPT, filters)
+    super::personas::execute_query_view(s, c, aifina_store_sqlite::engines::ocr::GET_ATTEMPT, filters)
         .await
 }
 
@@ -340,7 +340,7 @@ pub(crate) async fn resolve_pair(
     dispatch_idempotent_command(
         s,
         c,
-        store_sqlite::engines::ocr::RESOLVE_PAIR,
+        aifina_store_sqlite::engines::ocr::RESOLVE_PAIR,
         StatusCode::OK,
         |v| json!({"aggregateId":v["existingDocumentId"]}),
     )
@@ -363,7 +363,7 @@ pub(crate) async fn pair_resolution(
     super::personas::execute_query_view(
         s,
         c,
-        store_sqlite::engines::ocr::GET_PAIR_RESOLUTION,
+        aifina_store_sqlite::engines::ocr::GET_PAIR_RESOLUTION,
         json!({
             "existingDocumentId": q.existing_document_id,
             "candidateDocumentId": q.candidate_document_id,
@@ -381,7 +381,7 @@ pub(crate) async fn manifest(
     super::personas::execute_query_view(
         s,
         c,
-        store_sqlite::engines::archive::MANIFEST,
+        aifina_store_sqlite::engines::archive::MANIFEST,
         json!({"id":id}),
     )
     .await
@@ -394,7 +394,7 @@ pub(crate) async fn seal(
     dispatch_idempotent_command(
         s,
         c,
-        store_sqlite::engines::archive::SEAL,
+        aifina_store_sqlite::engines::archive::SEAL,
         StatusCode::CREATED,
         |v| json!({"aggregateId":v["docId"]}),
     )

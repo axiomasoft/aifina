@@ -1,6 +1,6 @@
 //! Asset identity, effective estimates and immutable posting facts.
-pub use kernel::AssetId;
-use kernel::{
+pub use aifina_core::AssetId;
+use aifina_core::{
     BusinessDate, Money, MoneyError, OrgId, QtyScaled11, domain::temporal::ValidInterval,
 };
 

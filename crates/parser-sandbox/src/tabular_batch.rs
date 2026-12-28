@@ -1,11 +1,11 @@
 //! Isolated, single-frame workbook intake.
 use crate::{MAX_IPC_FRAME_BYTES, SandboxedParserHost, WorkerRequest, WorkerResponse};
-use kernel::ProblemDetails;
-use ports::SandboxQuota;
+use aifina_core::ProblemDetails;
+use aifina_ports::SandboxQuota;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
-use xml_xsd::{
+use aifina_xml_xsd::{
     XmlXsdError,
     spreadsheet_calamine::{CalamineParseOptions, CellValue, parse_calamine_bounded},
     zip_bomb_guard::{ZipGuardPolicy, stream_zip_reader},
@@ -111,7 +111,7 @@ pub(crate) fn response(
     } else {
         body
     };
-    let inner = xml_xsd::zip_bomb_guard::inspect_zip_archive(bytes, &policy)?;
+    let inner = aifina_xml_xsd::zip_bomb_guard::inspect_zip_archive(bytes, &policy)?;
     let has = |name| inner.entries.iter().any(|e| e.name == name);
     if !matches!(
         (expected, has("xl/workbook.xml"), has("xl/workbook.bin")),
@@ -196,7 +196,7 @@ pub(crate) fn response(
 mod tests {
     use super::*;
     use std::io::Write;
-    use xml_xsd::encoding_1c::parse_decimal_to_minor_i64;
+    use aifina_xml_xsd::encoding_1c::parse_decimal_to_minor_i64;
     fn archive(files: &[(&str, &[u8])]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for &(name, data) in files {

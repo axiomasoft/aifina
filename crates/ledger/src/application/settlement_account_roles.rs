@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use kernel::{ProblemDetails, domain::temporal::TemporalSlice};
+use aifina_core::{ProblemDetails, domain::temporal::TemporalSlice};
 
 use crate::application::settlement_allocation_engine::SettlementAllocationEngine;
 use crate::application::settlement_commands::{

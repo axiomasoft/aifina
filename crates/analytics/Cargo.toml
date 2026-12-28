@@ -1,5 +1,5 @@
 [package]
-name = "analytics"
+name = "aifina-analytics"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,15 +9,15 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-tax.workspace = true
+aifina-tax.workspace = true
 cel.workspace = true
-kernel.workspace = true
-ledger.workspace = true
+aifina-core.workspace = true
+aifina-ledger.workspace = true
 base64.workspace = true
 hmac.workspace = true
 sha2.workspace = true
-ports.workspace = true
-assets.workspace = true
+aifina-ports.workspace = true
+aifina-assets.workspace = true
 hex.workspace = true
 serde_json.workspace = true
 serde.workspace = true

@@ -156,7 +156,7 @@ pub(super) async fn seed_receipt(
     stream: &str,
     index: usize,
     group: &str,
-) -> TestResult<bridges::finbridge::ValidatedFact> {
+) -> TestResult<aifina_bridges::finbridge::ValidatedFact> {
     let db = tx.conn()?;
     let tenant = owner.tenant_id.as_str();
     let org = owner.org_id.as_str();

@@ -1,8 +1,8 @@
 //! Signed release, savepoint refusal and reversal on a reopened encrypted store.
-use client_bridge::api::*;
-use kernel::canonicalize_jcs_string;
-use testkit::tax_guards;
-use testkit::{document_scenario::Call, tax_reconcile::PackSet, tax_scenario};
+use aifina_client_bridge::api::*;
+use aifina_core::canonicalize_jcs_string;
+use aifina_testkit::tax_guards;
+use aifina_testkit::{document_scenario::Call, tax_reconcile::PackSet, tax_scenario};
 #[macro_use]
 #[path = "support/journal_host.rs"]
 mod journal_host;
@@ -83,7 +83,7 @@ async fn tax_survives_encrypted_restart() -> Result<(), String> {
         matches!(locked, Err(ref e) if e.contains("aifina.tax.period_locked")),
         "{locked:?}"
     );
-    let foreign_org = kernel::OrgId::generate();
+    let foreign_org = aifina_core::OrgId::generate();
     assert!(
         dispatch_command(&core, envelope(&foreign_org, evidence.commit.clone())?)
             .await
@@ -136,7 +136,7 @@ async fn tax_survives_encrypted_restart() -> Result<(), String> {
     })?;
     let core = reopen().await?;
     let (wr, rd) = (callbacks!(dispatch, core, org), callbacks!(query, core));
-    let ov_snap = testkit::tax_reconcile::exercise_coverage_and_overlays(
+    let ov_snap = aifina_testkit::tax_reconcile::exercise_coverage_and_overlays(
         &packs.overlays,
         &evidence.unit,
         wr,
@@ -162,9 +162,9 @@ async fn tax_survives_encrypted_restart() -> Result<(), String> {
         assert!(jcs.contains("\"reg_exempt\""), "{jcs}");
         Ok(())
     })?;
-    let sk = testkit::license::write_test_axlic_keys(&path)?;
+    let sk = aifina_testkit::license::write_test_axlic_keys(&path)?;
     let core = reopen().await?;
-    let raw = testkit::license::signed_license_until(&sk, 2, "2026-02-01T00:00:00Z")?;
+    let raw = aifina_testkit::license::signed_license_until(&sk, 2, "2026-02-01T00:00:00Z")?;
     dispatch_command(&core, license_envelope(&org, "expired-entitlement", raw)?)
         .await
         .map_err(|e| e.to_string())?;
@@ -192,11 +192,11 @@ async fn tax_survives_encrypted_restart() -> Result<(), String> {
 
 #[test]
 fn upgrade_preserves_historical_ids_and_foreign_keys() -> Result<(), Box<dyn std::error::Error>> {
-    use store_sqlite::standalone_db_opener::{
+    use aifina_store_sqlite::standalone_db_opener::{
         DeviceProfile, SyncProfile, open_hardened_connection,
     };
-    use store_sqlite::{adapters::tax, rusqlite::TransactionBehavior};
-    use testkit::tax_history;
+    use aifina_store_sqlite::{adapters::tax, rusqlite::TransactionBehavior};
+    use aifina_testkit::tax_history;
     let dir = tempfile::tempdir()?;
     let key = zeroize::Zeroizing::new([7; 32]);
     let (mut conn, _lock) = open_hardened_connection(
@@ -210,7 +210,7 @@ fn upgrade_preserves_historical_ids_and_foreign_keys() -> Result<(), Box<dyn std
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(&tax_history::seed(false))?;
     tx.commit()?;
-    let evidence = |db: &store_sqlite::rusqlite::Connection| {
+    let evidence = |db: &aifina_store_sqlite::rusqlite::Connection| {
         db.prepare(tax_history::EVIDENCE)?
             .query_map([], |r| r.get::<_, String>("evidence"))?
             .collect::<Result<Vec<_>, _>>()

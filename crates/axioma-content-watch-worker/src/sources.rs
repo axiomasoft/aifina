@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::process::Command;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use kernel::{OrgId, ProblemDetails};
-use ports::{
+use aifina_core::{OrgId, ProblemDetails};
+use aifina_ports::{
     BoxFuture, EgressHttpMethod, EgressPort, EgressRequest, EgressResponse, FileCustodyPort,
 };
 use serde::Deserialize;

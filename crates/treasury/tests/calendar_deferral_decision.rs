@@ -2,12 +2,12 @@
 
 use std::time::Instant;
 
-use kernel::{ActorId, BusinessDate, CurrencyCode, Money, OrgId, PaymentId, PrefixedUlid};
-use treasury::calendar_deferral::{
+use aifina_core::{ActorId, BusinessDate, CurrencyCode, Money, OrgId, PaymentId, PrefixedUlid};
+use aifina_treasury::calendar_deferral::{
     CalendarDeferralService, DeferralPermissions, DeferralRequestInput, DeferralStatus,
     ScheduleProjectionInput, rebuild_schedule_projection,
 };
-use treasury::calendar_deferral_decision::{DeferralDecisionInput, decide_deferral};
+use aifina_treasury::calendar_deferral_decision::{DeferralDecisionInput, decide_deferral};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 

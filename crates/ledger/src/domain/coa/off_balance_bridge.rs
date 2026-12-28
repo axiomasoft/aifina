@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{Money, PrefixedUlid, ProblemDetails};
+use aifina_core::{Money, PrefixedUlid, ProblemDetails};
 
 use super::types::{AccountClass, AccountKind, AccountVersion, LegInput, LegSide};
 use crate::domain::dimensions::HotDimensionSlots;

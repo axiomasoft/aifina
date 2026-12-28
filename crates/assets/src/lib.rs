@@ -18,7 +18,7 @@ mod asset_core_smoke {
         capex_and_commissioning::*, commands::*, depreciation_engine::*, model::*,
         temporal_revision::*,
     };
-    use kernel::{
+    use aifina_core::{
         BusinessDate, CurrencyCode, Money, OrgId, QtyScaled11, domain::temporal::ValidInterval,
     };
 
@@ -124,7 +124,7 @@ mod asset_core_smoke {
         let old = revision()?;
         let mut row = CipCostItem {
             key: old.key.clone(),
-            id: kernel::PrefixedUlid::from_parts("cip", 1, 0, 3)
+            id: aifina_core::PrefixedUlid::from_parts("cip", 1, 0, 3)
                 .map_err(|_| AssetError::Invalid("fixture id"))?,
             cost: rub(12_000_000),
         };
@@ -182,7 +182,7 @@ mod asset_core_smoke {
                 valuation: Valuation::Revalue {
                     fair_value,
                     destination: TaxDestination::Oci83,
-                    tax_rate: kernel::RationalRate::new(1, 4)?,
+                    tax_rate: aifina_core::RationalRate::new(1, 4)?,
                 },
             },
         )?;
@@ -226,7 +226,7 @@ mod asset_core_smoke {
         asset.estimate.method = DepreciationMethod::Diminishing;
         let end = BusinessDate::new(2026, 1, 31)?;
         let entry = depreciate(&asset, end, Production::default())?;
-        use ledger::ports::month_close::{AssetDepreciationClosePort, MonthCloseStageData};
+        use aifina_ledger::ports::month_close::{AssetDepreciationClosePort, MonthCloseStageData};
         let stage = MonthCloseStageData {
             assets: vec![entry.close_input()],
             ..Default::default()

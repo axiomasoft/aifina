@@ -2,7 +2,7 @@
 use super::tax::transaction::Transaction;
 use crate::engines::ukep;
 use futures_util::FutureExt;
-use kernel::{ProblemDetails, TenantCtx};
+use aifina_core::{ProblemDetails, TenantCtx};
 use rusqlite::Connection;
 use serde_json::Value;
 pub(crate) fn command(
@@ -14,5 +14,5 @@ pub(crate) fn command(
 ) -> Result<String, ProblemDetails> {
     ukep::command(&mut Transaction(conn), ctx, key, payload, now)
         .now_or_never()
-        .ok_or_else(|| tax::adapters::storage::failure("SQLite signing command yielded"))?
+        .ok_or_else(|| aifina_tax::adapters::storage::failure("SQLite signing command yielded"))?
 }

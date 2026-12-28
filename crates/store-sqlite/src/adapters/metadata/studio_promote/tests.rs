@@ -2,10 +2,10 @@ use super::*;
 use crate::adapters::metadata::apply_metadata_migration;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::canonicalize_jcs_bytes;
+use aifina_core::canonicalize_jcs_bytes;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::Instant};
-use studio::{
+use aifina_studio::{
     application::{bundle_service::AxiomaIrBundle, custom_report_compiler::CustomReport},
     promote::{
         DualWriteStorageRouter, PluginPhysicalPackageEmitter, PromoteStartRequest,

@@ -4,8 +4,8 @@
 use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
 
-use kernel::{ActorId, ActorKind, CurrencyCode, Money, OrgId, PaymentId, PrefixedUlid};
-use treasury::{
+use aifina_core::{ActorId, ActorKind, CurrencyCode, Money, OrgId, PaymentId, PrefixedUlid};
+use aifina_treasury::{
     bdds_guard::LimitPolicy,
     budget_limits::{BudgetKind, BudgetLimitPool},
     execution_limit_guard::{ExecutionLimitGuard, HandoffOutcome, HandoffRequest},

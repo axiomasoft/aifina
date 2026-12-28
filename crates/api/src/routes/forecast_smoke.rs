@@ -1,7 +1,7 @@
 use super::*;
-use kernel::{AccountId, JournalEntryId, PrefixedUlid};
-use store_sqlite::rusqlite::Connection;
-use testkit::journal_fixture::JournalFixture;
+use aifina_core::{AccountId, JournalEntryId, PrefixedUlid};
+use aifina_store_sqlite::rusqlite::Connection;
+use aifina_testkit::journal_fixture::JournalFixture;
 
 fn post_tax_credit(db: &Connection, org: &str, code: &str, amount: i64) -> Result<(), Error> {
     let account = AccountId::generate();
@@ -13,7 +13,7 @@ fn post_tax_credit(db: &Connection, org: &str, code: &str, amount: i64) -> Resul
     )?;
     db.execute("INSERT INTO fin_account_version(org_id,id,created_at,account_id,code,account_class,account_kind,is_postable,name_i18n,parent_path,valid_from,recorded_at)
         VALUES(?1,?2,1,?3,?4,'balance','active',TRUE,'{}','/','2026-01-01',1)",[org,version.as_str(),account.as_str(),code])?;
-    let credit = testkit::journal_fixture::CASH_VERSION;
+    let credit = aifina_testkit::journal_fixture::CASH_VERSION;
     let entry = JournalEntryId::generate();
     let mut posting = JournalFixture::new(
         org,
@@ -49,7 +49,7 @@ async fn forecast_snapshot_http_reads_exact_immutable_quantiles() -> Result<(), 
     )?;
     db.execute("INSERT INTO bnk_daily_balance(org_id,id,account_id,balance_date,currency_code,opening_minor,inflow_minor,outflow_minor,closing_minor,gl_closing_minor,movement_variance_minor,variance_minor,status)
         VALUES(?1,?2,?3,'2026-06-05','RUB',40000000,0,0,40000000,40000000,0,0,'RECONCILED')",[org,PaymentId::generate().as_str(),f.account.as_str()])?;
-    db.execute_batch(&testkit::journal_fixture::cash_and_receivable_accounts(
+    db.execute_batch(&aifina_testkit::journal_fixture::cash_and_receivable_accounts(
         org, "RUB",
     ))?;
     db.execute("INSERT INTO info_register_version(org_id,id,resource_id,valid_from,recorded_at,value_json)
@@ -185,7 +185,7 @@ async fn day_composition_http_pins_snapshot_guards_and_returns_pages() -> Result
     )?;
     db.execute("INSERT INTO bnk_daily_balance(org_id,id,account_id,balance_date,currency_code,opening_minor,inflow_minor,outflow_minor,closing_minor,gl_closing_minor,movement_variance_minor,variance_minor,status)
         VALUES(?1,?2,?3,'2026-06-05','RUB',40000000,0,0,40000000,40000000,0,0,'RECONCILED')",[org,PaymentId::generate().as_str(),f.account.as_str()])?;
-    db.execute_batch(&testkit::journal_fixture::cash_and_receivable_accounts(
+    db.execute_batch(&aifina_testkit::journal_fixture::cash_and_receivable_accounts(
         org, "RUB",
     ))?;
     db.execute("INSERT INTO info_register_version(org_id,id,resource_id,valid_from,recorded_at,value_json)
@@ -229,7 +229,7 @@ async fn day_composition_http_pins_snapshot_guards_and_returns_pages() -> Result
         .to_owned();
 
     // Owner persona (treasury.calendar.read without doc.primary.read) can read day composition.
-    let owner_session = super::treasury::persona_session(&f, authz::PersonaId::Owner)?;
+    let owner_session = super::treasury::persona_session(&f, aifina_authz::PersonaId::Owner)?;
     let epoch = owner_session.policy_epoch;
     let scope_tok = owner_session.visible_direction_ids.clone();
     f.state.register_bearer_session("operator", owner_session);

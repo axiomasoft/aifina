@@ -3,15 +3,15 @@
 use pg_session::client as seat_client;
 #[path = "support/pg_session.rs"]
 mod pg_session;
-use api::authz_runtime::AuthzRuntime;
+use aifina_api::authz_runtime::AuthzRuntime;
 use axum::{Router, body::Body, http::Request};
 use http_body_util::BodyExt;
-use kernel::{TenantCtx, canonicalize_jcs_bytes};
-use ports::{CustodyBlobRef, FileCustodyPort};
+use aifina_core::{TenantCtx, canonicalize_jcs_bytes};
+use aifina_ports::{CustodyBlobRef, FileCustodyPort};
 use serde_json::Value;
 use std::sync::{Arc, OnceLock};
-use store_pg::{PgPool, metadata_database as database, with_pg_custody_context};
-use testkit::TestPg19;
+use aifina_store_pg::{PgPool, metadata_database as database, with_pg_custody_context};
+use aifina_testkit::TestPg19;
 use tower::ServiceExt;
 #[path = "support/agent_evidence.rs"]
 mod evidence;
@@ -103,17 +103,17 @@ async fn exercise(
     let org = c.org_id.as_str();
     let (pool, app, _) = host(pg, c, root).await?;
     let bus = pg_session::SessionBus::new(
-        store_pg::PgCommandBus::new(
+        aifina_store_pg::PgCommandBus::new(
             journal_host::placement_in(&pool, contexts, UPGRADED),
-            Arc::new(store_pg::PerOrgTokenBucket::new()),
+            Arc::new(aifina_store_pg::PerOrgTokenBucket::new()),
         ),
         journal_host::placement_in(&pool, contexts, UPGRADED),
     )?;
     for (size, status, code) in ARGUMENT_LIMITS {
         error(&rpc(&app, malformed(size)?, status).await?, status, code)?;
     }
-    let prologue = store_pg::TenantPrologueCtx::from_verified_tenant_ctx(c, 1, false)?;
-    let mut tx = store_pg::begin_write_tx(&pool, &prologue).await?;
+    let prologue = aifina_store_pg::TenantPrologueCtx::from_verified_tenant_ctx(c, 1, false)?;
+    let mut tx = aifina_store_pg::begin_write_tx(&pool, &prologue).await?;
     for sql in ACCOUNTS {
         assert_eq!(
             sqlx::query(sql)
@@ -128,7 +128,7 @@ async fn exercise(
     post(&bus, c, "before").await?;
     assert_eq!(rpc(&app, preview(11), 200).await?, REPLY);
     let before = observe(admin, org, 1).await?;
-    let mut tx = store_pg::begin_write_tx(&pool, &prologue).await?;
+    let mut tx = aifina_store_pg::begin_write_tx(&pool, &prologue).await?;
     assert_eq!(
         sqlx::query(CLOSE)
             .bind(org)
@@ -216,10 +216,10 @@ async fn exercise(
 
     assert_eq!(report_reads().await?, reads_before);
     let router = journal_host::placement_in(&pool, contexts, UPGRADED);
-    let q = store_pg::PgSemanticQuery::new(router.clone());
+    let q = aifina_store_pg::PgSemanticQuery::new(router.clone());
     projection(&q, c, &uri, &claim_before, "aifina.auth.permission_denied").await?;
     let custody =
-        store_pg::PgFileCustody::new(router, Arc::new(store_pg::PerOrgTokenBucket::new()));
+        aifina_store_pg::PgFileCustody::new(router, Arc::new(aifina_store_pg::PerOrgTokenBucket::new()));
     let blob = CustodyBlobRef(claim_before["uri"].as_str().ok_or("vault URI")?.into());
     let bytes = with_pg_custody_context(
         c.clone(),
@@ -264,12 +264,12 @@ async fn authenticated_reports_survive_upgrade_abort_and_reopen() -> Check {
         .map_err(Clone::clone)?;
     let c = journal_host::ctx();
     let sibling = TenantCtx {
-        org_id: kernel::OrgId::generate(),
+        org_id: aifina_core::OrgId::generate(),
         ..c.clone()
     };
     let other = TenantCtx {
-        tenant_id: kernel::TenantId::generate(),
-        org_id: kernel::OrgId::generate(),
+        tenant_id: aifina_core::TenantId::generate(),
+        org_id: aifina_core::OrgId::generate(),
         ..c.clone()
     };
     let contexts = [&c, &sibling, &other];
@@ -282,7 +282,7 @@ async fn authenticated_reports_survive_upgrade_abort_and_reopen() -> Check {
 
 #[test]
 fn escaped_jcs_limits_include_utf8_and_string_delimiters() -> Check {
-    use api::mcp::pagination::{JcsBudget, PageError};
+    use aifina_api::mcp::pagination::{JcsBudget, PageError};
     for (budget, limit) in [
         (JcsBudget::Arguments, 262_144),
         (JcsBudget::Result, 1_048_576),
@@ -306,7 +306,7 @@ fn escaped_jcs_limits_include_utf8_and_string_delimiters() -> Check {
 
 #[test]
 fn listing_resumes_at_every_authorized_descriptor_once() -> Check {
-    use api::mcp::pagination::SafePageBuilder;
+    use aifina_api::mcp::pagination::SafePageBuilder;
     let builder = SafePageBuilder::new(&[8; 32], b"session:reports")?;
     let description = "é\"\n".repeat(55);
     let descriptors: Vec<_> = (0..10000)

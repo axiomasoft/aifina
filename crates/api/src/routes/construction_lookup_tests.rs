@@ -11,16 +11,16 @@ use crate::{
     ApiConfig, BearerSession, build_router,
     wire::{WireSignatureInput, sibling_host, sibling_test_token},
 };
-use authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use axum::{
     Router,
     body::{Body, to_bytes},
     http::Request,
 };
-use kernel::{ActorId, ActorKind, OrgId, ProblemDetails, SessionId, TenantCtx};
-use ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryPage, SemanticQuery};
+use aifina_core::{ActorId, ActorKind, OrgId, ProblemDetails, SessionId, TenantCtx};
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryPage, SemanticQuery};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use testkit::license::test_signing_key;
+use aifina_testkit::license::test_signing_key;
 use tower::ServiceExt;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -52,7 +52,7 @@ impl CommandBus for CountingCommandBus {
         _cmd: CommandEnvelope,
     ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
         self.dispatches.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { Err(bridges::sibling::unavailable("lookup must never write")) })
+        Box::pin(async { Err(aifina_bridges::sibling::unavailable("lookup must never write")) })
     }
 }
 

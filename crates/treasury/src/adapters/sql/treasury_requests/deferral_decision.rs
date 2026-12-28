@@ -4,8 +4,8 @@
 //! via [`super::deferral_guards`], updates `trs_payment_request.planned_day` on approval without
 //! creating a second expense, preserves all prior dates in immutable obligation history, appends
 //! audit metadata to `sys_audit_record`, and rebuilds the live B32 calendar projection.
-use kernel::{PaymentId, PrefixedUlid, ProblemDetails, TenantCtx};
-use ports::DualDbSqlTx;
+use aifina_core::{PaymentId, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ports::DualDbSqlTx;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -130,7 +130,7 @@ fn calendar_json(summary: &DeferralCalendarSummary) -> Value {
 }
 
 fn seed_domain_service(
-    org_id: &kernel::OrgId,
+    org_id: &aifina_core::OrgId,
     record: &DeferralRecord,
 ) -> Result<(CalendarDeferralService, PrefixedUlid), ProblemDetails> {
     let mut svc = CalendarDeferralService::default();

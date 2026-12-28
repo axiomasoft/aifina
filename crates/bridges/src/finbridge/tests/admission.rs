@@ -56,7 +56,7 @@ fn authenticate_future_revision_and_preserve_oversized_credits_before_orphan_dec
     let DeliveryRecord::OutsideLedger(fact, _) = overflow.record() else {
         panic!("expected bounded-money refusal")
     };
-    assert_eq!(fact.details().money.minor, kernel::MAX_GL_MINOR + 1);
+    assert_eq!(fact.details().money.minor, aifina_core::MAX_GL_MINOR + 1);
     let tx = snapshot::Snapshot::new(fact, snapshot::rule("VAT_22", 22, 122));
     assert!(matches!(project(fact, &tx), Err(ProjectionError::Money(_))));
     credit["specRevision"] = json!("2027-02");
@@ -81,7 +81,7 @@ fn signed_capture_at_gl_ceiling_plans_both_cash_and_advance_vat() {
     assert_eq!(
         moves,
         [
-            ("51", "62.02", kernel::MAX_GL_MINOR),
+            ("51", "62.02", aifina_core::MAX_GL_MINOR),
             ("76.АВ", "68.02", 180_327_868_852_459)
         ]
     );
@@ -110,14 +110,14 @@ fn authenticated_refusal_requires_the_entire_order_and_exact_container_framing()
     page["facts"] = json!([wire(0), middle, tail]);
     let signed = |p: &Value, archive: bool, lf: bool| {
         let mut header = p.clone();
-        let mut body = kernel::canonicalize_jcs_string(p).unwrap();
+        let mut body = aifina_core::canonicalize_jcs_string(p).unwrap();
         let mut manifest = None;
         if archive {
             body = p["facts"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .map(|f| format!("{}\n", kernel::canonicalize_jcs_string(f).unwrap()))
+                .map(|f| format!("{}\n", aifina_core::canonicalize_jcs_string(f).unwrap()))
                 .collect();
             if !lf {
                 body.pop();
@@ -192,15 +192,15 @@ fn authenticated_refusal_requires_the_entire_order_and_exact_container_framing()
 
 #[test]
 fn cursor_reader_bounds_historical_numbers_and_requires_canonical_strings() {
-    for n in [0, kernel::IJSON_MAX_SAFE_INT] {
+    for n in [0, aifina_core::IJSON_MAX_SAFE_INT] {
         assert_eq!(cursor_wire::deserialize(json!(n)).unwrap(), n);
     }
-    for n in [0, kernel::IJSON_MAX_SAFE_INT + 1, i64::MAX] {
+    for n in [0, aifina_core::IJSON_MAX_SAFE_INT + 1, i64::MAX] {
         assert_eq!(cursor_wire::deserialize(json!(n.to_string())).unwrap(), n);
     }
     for v in [
         json!(-1),
-        json!(kernel::IJSON_MAX_SAFE_INT + 1),
+        json!(aifina_core::IJSON_MAX_SAFE_INT + 1),
         json!("01"),
         json!("+1"),
         json!("-0"),

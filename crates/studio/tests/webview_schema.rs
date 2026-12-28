@@ -1,6 +1,6 @@
 //! Exercise the facade's actual Studio schema and named-slot composition.
 use serde_json::{Value, json};
-use studio::domain::schema_builder::{Contribution, FormSchema};
+use aifina_studio::domain::schema_builder::{Contribution, FormSchema};
 
 const EXT: &str = "ext_01J00000000000000000000051";
 const SLOT: &str = "doc.preview.tabs";
@@ -10,7 +10,7 @@ fn compose(
     resource: &str,
     height: i32,
     slot: &str,
-) -> Result<Vec<u8>, kernel::ProblemDetails> {
+) -> Result<Vec<u8>, aifina_core::ProblemDetails> {
     let nodes = json!([{
         "id":"widget","component":"AfWebViewSlot","extensionId":extension,
         "resourceUri":resource,"minHeightPx":height
@@ -19,13 +19,13 @@ fn compose(
         EXT.into(),
         0,
         slot.into(),
-        &kernel::canonicalize_jcs_bytes(&nodes).map_err(studio::domain::invalid)?,
+        &aifina_core::canonicalize_jcs_bytes(&nodes).map_err(aifina_studio::domain::invalid)?,
     )?;
     FormSchema::new(
         "docs.preview",
         "cst_01J00000000000000000000052"
             .parse()
-            .map_err(studio::domain::invalid)?,
+            .map_err(aifina_studio::domain::invalid)?,
         "docs.preview",
     )
     .title("Preview")

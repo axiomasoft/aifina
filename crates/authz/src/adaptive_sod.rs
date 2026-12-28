@@ -7,8 +7,8 @@ mod latches;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::{ActorId, ActorKind, OrgId, ProblemDetails, ProblemViolation, SessionId};
-use ports::HumanActorProof;
+use aifina_core::{ActorId, ActorKind, OrgId, ProblemDetails, ProblemViolation, SessionId};
+use aifina_ports::HumanActorProof;
 use serde::{Deserialize, Serialize};
 
 use crate::human_actor_proof::{
@@ -178,7 +178,7 @@ impl AdaptiveSodEngine {
                 }
             }
             if distinct_inns.len() > 1 || distinct_orgs.len() > 1 {
-                return Err(kernel::problem_from_code(
+                return Err(aifina_core::problem_from_code(
                     "aifina.auth.tax_hygiene_cross_inn_ban",
                     "SOD-08 (Art. 86 NK RF): batch signing across multiple legal entity INNs is prohibited in all modes",
                 )
@@ -194,7 +194,7 @@ impl AdaptiveSodEngine {
             && let Some(retain_until) = ctx.statutory_retain_until_secs
             && retain_until > ctx.now_secs
         {
-            return Err(kernel::problem_from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.archive.legal_hold_locked",
                 format!(
                     "SOD-10: statutory retention deadline ({retain_until} > {}) is binding and cannot be bypassed",

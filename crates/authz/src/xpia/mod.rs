@@ -2,7 +2,7 @@
 
 mod three_layer_xpia_barrier;
 
-pub use ports::HitlDecision;
+pub use aifina_ports::HitlDecision;
 pub use three_layer_xpia_barrier::{
     ConfirmedDecision, FrozenPlanBounds, PendingDecision, SpotlightedData, SpotlightingEncoder,
     TwoSessionTaintAirlock,
@@ -12,11 +12,11 @@ pub use three_layer_xpia_barrier::{
 mod tests {
     use super::*;
     use crate::TrustedMfaEvidence;
-    use kernel::{
+    use aifina_core::{
         ActorId, ActorKind, CommandReceiptId, CurrencyCode, Money, OrgId, PrefixedUlid,
         RationalRate, RoundingMode, SessionId, TenantCtx, TenantId, jcs_sha256_hex,
     };
-    use ports::{HumanActorProof, Proposal, StructuredDiffPreview};
+    use aifina_ports::{HumanActorProof, Proposal, StructuredDiffPreview};
 
     fn plan() -> FrozenPlanBounds {
         FrozenPlanBounds::freeze(Proposal {

@@ -55,10 +55,10 @@ pub struct DialectParityReport {
     pub sqlite_only: Vec<(&'static str, SyncOwner)>,
 }
 
-/// Returns the explicit wire-level tag corresponding to `schema_gen::SyncClass`.
+/// Returns the explicit wire-level tag corresponding to `aifina_schema_gen::SyncClass`.
 ///
 /// `aifina-schema-gen` does not depend on `aifina-ports` to preserve acyclic layering;
-/// adapters map these stable tags onto `ports::SyncClass` at the wire boundary.
+/// adapters map these stable tags onto `aifina_ports::SyncClass` at the wire boundary.
 #[must_use]
 pub const fn wire_sync_class_tag(class: SyncClass) -> &'static str {
     match class {

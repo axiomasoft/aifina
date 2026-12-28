@@ -3,14 +3,14 @@ use crate::router::BearerSession;
 use arc_swap::ArcSwap;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use ed25519_dalek::{Signature, Signer, SigningKey as Sk, VerifyingKey as Vk};
-use kernel::{ActorId, ActorKind, OrgId, ProblemDetails as P, SessionId, TenantId};
+use aifina_core::{ActorId, ActorKind, OrgId, ProblemDetails as P, SessionId, TenantId};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
 };
-use store_pg::EpochPair as Ep;
+use aifina_store_pg::EpochPair as Ep;
 use tokio::sync::Mutex as AsyncMutex;
 /// Immutable Ed25519 verifying key ring swapped atomically via `ArcSwap`.
 #[derive(Debug, Clone, Default)]

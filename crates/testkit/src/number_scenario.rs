@@ -1,6 +1,6 @@
 //! Gapless allocation after both accepted and rejected postings.
 use crate::document_scenario::Call;
-use kernel::{DocumentId, PrefixedUlid};
+use aifina_core::{DocumentId, PrefixedUlid};
 use serde_json::{Value, json};
 
 /// Build one draft document without invoking the allocator.

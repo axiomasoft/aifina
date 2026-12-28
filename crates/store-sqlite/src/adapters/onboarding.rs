@@ -1,6 +1,6 @@
 //! SQLite helpers for offline onboarding and demo template inspection.
 
-use kernel::{PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx};
 pub use rusqlite::Connection;
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};

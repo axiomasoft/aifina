@@ -7,17 +7,17 @@ pub(crate) mod storage_guards;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use kernel::{ActorId, ActorKind, OrgId, SessionId};
-use org::pii_vault::{
+use aifina_core::{ActorId, ActorKind, OrgId, SessionId};
+use aifina_org::pii_vault::{
     PiiVaultAuthzContext, Rkn179EntityDetails, Rkn179Signer, Rkn179SignerEvidenceMode,
 };
-use org::{PG19_PII_VAULT_DDL, SQLITE_STRICT_HIERARCHY_DDL, SQLITE_STRICT_PII_VAULT_DDL};
-use ports::HumanActorProof;
+use aifina_org::{PG19_PII_VAULT_DDL, SQLITE_STRICT_HIERARCHY_DDL, SQLITE_STRICT_PII_VAULT_DDL};
+use aifina_ports::HumanActorProof;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{AssertSqlSafe, PgPool};
-use store_pg::{PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL};
-use store_sqlite::pii_vault_sqlite::SqlitePiiVaultStore;
-use store_sqlite::rusqlite::Connection;
+use aifina_store_pg::{PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL};
+use aifina_store_sqlite::pii_vault_sqlite::SqlitePiiVaultStore;
+use aifina_store_sqlite::rusqlite::Connection;
 
 const CLUSTER_INIT_SQL: &str =
     include_str!("../../../../infra/pg19/init/00_cluster_roles_and_extensions.sql");
@@ -168,10 +168,10 @@ pub(crate) fn now_utc_secs() -> i64 {
 }
 
 #[allow(dead_code)]
-pub(crate) fn make_cas(tag: &str) -> Result<Arc<dyn ports::FileCustodyPort>, String> {
+pub(crate) fn make_cas(tag: &str) -> Result<Arc<dyn aifina_ports::FileCustodyPort>, String> {
     let dir = std::env::temp_dir().join(format!("aifina-p25-cas-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let cas = store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter::new(
+    let cas = aifina_store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter::new(
         dir,
         zeroize::Zeroizing::new([0x55u8; 32]),
     )
@@ -184,9 +184,9 @@ pub(crate) fn test_human_tenant_ctx(
     tenant_id: &str,
     org_id: &str,
     actor_id: &str,
-) -> Result<kernel::TenantCtx, String> {
-    Ok(kernel::TenantCtx {
-        tenant_id: kernel::TenantId::parse(tenant_id).map_err(|e| e.to_string())?,
+) -> Result<aifina_core::TenantCtx, String> {
+    Ok(aifina_core::TenantCtx {
+        tenant_id: aifina_core::TenantId::parse(tenant_id).map_err(|e| e.to_string())?,
         org_id: OrgId::parse(org_id).map_err(|e| e.to_string())?,
         actor_id: ActorId::parse(actor_id).map_err(|e| e.to_string())?,
         actor_kind: ActorKind::Human,
@@ -195,7 +195,7 @@ pub(crate) fn test_human_tenant_ctx(
         active_role_id: "chief_accountant".to_owned(),
         policy_epoch: 1,
         staff_epoch: 1,
-        correlation_id: kernel::CommandReceiptId::parse("cmd_01J00000000000000000000301")
+        correlation_id: aifina_core::CommandReceiptId::parse("cmd_01J00000000000000000000301")
             .map_err(|e| e.to_string())?,
         visible_direction_ids: "*".to_owned(),
         read_sensitive: false,

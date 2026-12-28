@@ -23,14 +23,14 @@ pub use signatures::verify_axioma_wire_signature;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use authz::BoundaryFreePayloadValidator;
+use aifina_authz::BoundaryFreePayloadValidator;
 use axum::body::Body;
 use axum::http::header::{ALLOW, CONTENT_TYPE, RETRY_AFTER};
 use axum::http::{HeaderMap, HeaderValue, Response, StatusCode};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ed25519_dalek::{Signature, VerifyingKey};
-use kernel::{
+use aifina_core::{
     CommandReceiptId, LexicalJsonError, OrgId, ProblemDetails, canonicalize_jcs_bytes,
     scan_json_strict,
 };
@@ -45,11 +45,11 @@ pub fn verify_sibling_token(
     policy_epoch_for_org: impl FnOnce(&OrgId) -> u64,
     now_epoch_secs: i64,
 ) -> Result<VerifiedSiblingIdentity, ProblemDetails> {
-    use bridges::sibling::{Identity, invalid, verify};
+    use aifina_bridges::sibling::{Identity, invalid, verify};
     let verified = verify(
         compact_jws,
         verifying_keys,
-        &bridges::sibling::SiblingPolicy::default(),
+        &aifina_bridges::sibling::SiblingPolicy::default(),
         now_epoch_secs,
     )?;
     let Identity::Local(tenant_id, org_id, actor_id) = verified.identity() else {
@@ -60,8 +60,8 @@ pub fn verify_sibling_token(
     replay_store
         .check_and_insert(&claims.jti, now_epoch_secs)
         .map_err(|e| match e.status {
-            401 => bridges::sibling::replayed(),
-            _ => bridges::sibling::unavailable(e.detail),
+            401 => aifina_bridges::sibling::replayed(),
+            _ => aifina_bridges::sibling::unavailable(e.detail),
         })?;
     Ok(VerifiedSiblingIdentity {
         tenant_id: tenant_id.clone(),
@@ -435,7 +435,7 @@ mod close_tests {
     use super::*;
     #[tokio::test]
     async fn quarantine_refusal_preserves_reason_and_repair_hint() {
-        let p = ledger::domain::month_close::precheck::SubledgerDebt::Quarantine.refusal();
+        let p = aifina_ledger::domain::month_close::precheck::SubledgerDebt::Quarantine.refusal();
         let response = jcs_problem_response(&p);
         assert_eq!(response.status(), StatusCode::CONFLICT);
         assert_eq!(response.headers()[CONTENT_TYPE], PROBLEM_JSON_CONTENT_TYPE);

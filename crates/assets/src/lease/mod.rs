@@ -5,7 +5,7 @@ pub mod fixed_discount_math;
 pub mod lifecycle_service;
 
 use crate::model::{AssetError, AssetKey};
-use kernel::{BusinessDate, Money, PrefixedUlid, RationalRate, RoundingMode};
+use aifina_core::{BusinessDate, Money, PrefixedUlid, RationalRate, RoundingMode};
 
 /// Measurement election supplied by the accounting policy.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq)]

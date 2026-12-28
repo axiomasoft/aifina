@@ -13,7 +13,7 @@ use crate::{
     },
     ports::DocumentRepository,
 };
-use kernel::{CurrencyCode, Money, ProblemDetails};
+use aifina_core::{CurrencyCode, Money, ProblemDetails};
 use std::num::NonZeroUsize;
 
 /// Operational draft editing limit and writer subseries.

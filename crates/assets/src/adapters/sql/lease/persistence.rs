@@ -9,10 +9,10 @@ use crate::{
     },
     model::AssetError,
 };
-use kernel::{BusinessDate, TenantCtx, canonicalize_jcs_string};
-use ports::DualDbSqlTx;
+use aifina_core::{BusinessDate, TenantCtx, canonicalize_jcs_string};
+use aifina_ports::DualDbSqlTx;
 use serde_json::{Value, json};
-use treasury::{
+use aifina_treasury::{
     acquiring::posting_service::Posting,
     adapters::sql::acquiring_journal::{AcquiringJournal, JournalMapping},
 };

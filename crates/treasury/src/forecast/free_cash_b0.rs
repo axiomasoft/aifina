@@ -1,7 +1,7 @@
 //! Unrestricted cash at the opening of the forecast.
 use super::query::{CashGapForecastQuery, Quantiles, TraceEntry, signed, unsigned};
 use crate::{bdds_guard::invalid, payment_calendar::AccountRestriction};
-use kernel::{Money, PrefixedUlid, ProblemDetails, WireMoney};
+use aifina_core::{Money, PrefixedUlid, ProblemDetails, WireMoney};
 use serde::Serialize;
 use std::collections::BTreeSet;
 
@@ -157,7 +157,7 @@ impl FreeCashB0Calculator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel::{BusinessDate, CurrencyCode};
+    use aifina_core::{BusinessDate, CurrencyCode};
 
     fn query() -> CashGapForecastQuery {
         CashGapForecastQuery {

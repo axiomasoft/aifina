@@ -1,10 +1,10 @@
 //! One isolated Studio SDK check, shared by both qualification commands.
 use super::{Result, TASK_ID, digest, execute, invalid, parse_json};
-use ci::CiError;
+use aifina_ci::CiError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
-use studio::adapters::yaml_loader;
+use aifina_studio::adapters::yaml_loader;
 
 const FIXTURES: &str = "crates/qualification/fixtures";
 const FORM: &str = "studio/page.aifina.yaml";
@@ -75,7 +75,7 @@ fn check(form: &Path, output: &[u8]) -> Result<Report> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel::canonicalize_jcs_bytes;
+    use aifina_core::canonicalize_jcs_bytes;
     use serde_json::json;
 
     fn sdk_output() -> Result<Vec<u8>> {

@@ -34,11 +34,11 @@ pub mod upd_503_ukd_502;
 pub mod usn;
 pub mod vat;
 
-use kernel::{ProblemDetails, TenantCtx, scan_json_strict};
+use aifina_core::{ProblemDetails, TenantCtx, scan_json_strict};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use tax::domain::quote::Rule;
+use aifina_tax::domain::quote::Rule;
 
 pub use ports::{
     AdvanceSfLink, Art170CatalogConfig, Kkt1199Entry, KvoCatalogEntry, RuVatAdvanceLedgerKind,
@@ -69,9 +69,9 @@ pub(crate) fn load_pack_asset(rel_path: &str) -> Result<Vec<u8>, ProblemDetails>
 /// Enforce whole-register access before accepting a new command or replaying its receipt.
 pub fn check_register_scope(ctx: &TenantCtx, key: &str) -> Result<(), ProblemDetails> {
     if bfo::ability(key).is_some() {
-        analytics::statements::full_scope(ctx)?;
+        aifina_analytics::statements::full_scope(ctx)?;
     }
-    if assets::adapters::sql::command_ability(key).is_some()
+    if aifina_assets::adapters::sql::command_ability(key).is_some()
         || bank::storage::command_ability(key).is_some()
     {
         bank::storage::full_scope(ctx)?;
@@ -150,7 +150,7 @@ impl RuVatPackConfig {
         use sha2::{Digest, Sha256};
         scan_json_strict(pack_data_jcs.as_bytes()).map_err(bad_pack)?;
         scan_json_strict(manifest_jcs.as_bytes()).map_err(bad_pack)?;
-        let data: tax::domain::pack::PackData =
+        let data: aifina_tax::domain::pack::PackData =
             serde_json::from_str(pack_data_jcs).map_err(bad_pack)?;
         let manifest_val: serde_json::Value =
             serde_json::from_str(manifest_jcs).map_err(bad_pack)?;

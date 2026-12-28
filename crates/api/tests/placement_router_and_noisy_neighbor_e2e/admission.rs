@@ -225,7 +225,7 @@ pub(super) async fn verify(db: &Database, tenants: &Tenants, grant: String) -> R
             let prob: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
             assert_eq!(prob["code"], json!("axioma.infra.rate_limited"));
             assert_eq!(prob["status"], json!(429));
-            let recanon = kernel::canonicalize_jcs_bytes(&prob).map_err(|e| e.to_string())?;
+            let recanon = aifina_core::canonicalize_jcs_bytes(&prob).map_err(|e| e.to_string())?;
             assert_eq!(
                 body, recanon,
                 "429 response body must be canonical RFC 8785 JCS"

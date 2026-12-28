@@ -1,5 +1,5 @@
 //! One emitter for the installed catalog and predecessor fixtures.
-use schema_gen::{LogicalType, TableSpec};
+use aifina_schema_gen::{LogicalType, TableSpec};
 use std::fmt::Write as _;
 
 #[derive(Clone, Copy)]

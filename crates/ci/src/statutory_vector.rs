@@ -1,6 +1,6 @@
 //! Sealed statutory corpus, checked against the exact on-disk family inventory.
 use crate::CiError;
-use kernel::{BusinessDate, Money, canonicalize_jcs_bytes, scan_json_strict};
+use aifina_core::{BusinessDate, Money, canonicalize_jcs_bytes, scan_json_strict};
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -119,7 +119,7 @@ fn verify_jcs_example(v: &Value) -> Result<(), CiError> {
     let facts = &v["commands"][0]["facts"];
     let oracle = &v["expected_registers"];
     if oracle["expectedOutcome"] == "REJECT" {
-        use kernel::jcs::LexicalJsonError;
+        use aifina_core::jcs::LexicalJsonError;
         let cases = facts["invalidInputsJsonText"]
             .as_array()
             .filter(|a| !a.is_empty())

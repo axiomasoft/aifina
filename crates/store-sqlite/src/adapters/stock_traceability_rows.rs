@@ -8,11 +8,11 @@ use super::{
 };
 use crate::engines::trade_traceability::{self as trade, Evidence, Profile, WithdrawalTask};
 use aifina_config_trade::marking::DayKind;
-use kernel::*;
+use aifina_core::*;
 use serde::Serialize;
 use std::collections::BTreeMap;
-use stock::{Pool, PostingPlan};
-use tax::ports::TaxStorePort;
+use aifina_stock::{Pool, PostingPlan};
+use aifina_tax::ports::TaxStorePort;
 
 pub(super) async fn profile(db: &mut impl TaxStorePort, org: &OrgId) -> Result<Profile> {
     let sql = "SELECT settings FROM core_organization WHERE id=$1";

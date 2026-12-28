@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use serde_json::Value;
 
 use crate::worker::WorkerExtension;

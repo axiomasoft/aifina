@@ -2,11 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use kernel::canonicalize_jcs_bytes;
+use aifina_core::canonicalize_jcs_bytes;
 use rusqlite::{Connection, TransactionBehavior, params};
-use schema_gen::{DualDbDdlCompiler, baseline_table_specs};
+use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs};
 use serde::Serialize;
-use store_sqlite::adapters::apply_data_plane_migrations;
+use aifina_store_sqlite::adapters::apply_data_plane_migrations;
 
 use crate::ports::{DialectJournalLine, DialectSealedEntry, SimDialectBackend};
 

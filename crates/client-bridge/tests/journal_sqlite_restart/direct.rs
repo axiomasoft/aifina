@@ -1,6 +1,6 @@
 //! Exercise seal constraints through the same SQL used by the store on a real connection.
 use serde_json::Value;
-use testkit::journal_probe::{Probe, omitted_tax_line, snapshot};
+use aifina_testkit::journal_probe::{Probe, omitted_tax_line, snapshot};
 macro_rules! query {
     ($name:literal) => {
         include_str!(concat!(
@@ -10,7 +10,7 @@ macro_rules! query {
         ))
     };
 }
-use store_sqlite::rusqlite::{Connection, params};
+use aifina_store_sqlite::rusqlite::{Connection, params};
 pub(super) fn exercise(
     conn: &Connection,
     original: &Value,
@@ -26,7 +26,7 @@ pub(super) fn exercise(
     ] {
         let (id, raw) = snapshot(original, case)?;
         conn.execute_batch("BEGIN IMMEDIATE")?;
-        let result = (|| -> store_sqlite::rusqlite::Result<()> {
+        let result = (|| -> aifina_store_sqlite::rusqlite::Result<()> {
             stage(conn, org, &id, &raw, case)?;
             conn.execute_batch("COMMIT")
         })();
@@ -71,7 +71,7 @@ fn stage(
     id: &str,
     raw: &str,
     case: Probe,
-) -> store_sqlite::rusqlite::Result<()> {
+) -> aifina_store_sqlite::rusqlite::Result<()> {
     let seq: i64 = conn.query_row(query!("next_sequence"), [org], |r| r.get(0))?;
     conn.execute(
         query!("insert_group"),

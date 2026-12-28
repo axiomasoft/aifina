@@ -10,7 +10,7 @@ use rusqlite::{
     ffi::{SQLITE_CONSTRAINT_CHECK, SQLITE_CONSTRAINT_FOREIGNKEY},
 };
 use shapes::*;
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::tax,
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
 };
@@ -42,9 +42,9 @@ async fn payment_checks_after_encrypted_restart() -> Test {
         let host = open()?;
         let tx = host.begin_immediate_write().await?;
         let db = tx.conn()?;
-        for spec in schema_gen::baseline_table_specs() {
+        for spec in aifina_schema_gen::baseline_table_specs() {
             if spec.name != "bnk_payment_order_58n" {
-                db.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+                db.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
                     &spec,
                 )?)?;
             }

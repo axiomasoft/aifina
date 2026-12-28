@@ -5,9 +5,9 @@ use axum::{
     http::{Request, StatusCode},
 };
 use http_body_util::BodyExt;
-use kernel::{JournalEntryId, TenantCtx};
+use aifina_core::{JournalEntryId, TenantCtx};
 use serde_json::{Value, json};
-use testkit::TestPg19;
+use aifina_testkit::TestPg19;
 use tower::ServiceExt;
 pub(super) async fn exercise(pg: &TestPg19, ctx: &TenantCtx, manual: &Value) -> Result<(), String> {
     let (pool, app) = host(pg, ctx).await?;

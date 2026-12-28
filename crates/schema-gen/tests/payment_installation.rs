@@ -1,5 +1,5 @@
 //! Keep the generated payment table identical across upgrade and bootstrap paths.
-use schema_gen::{DualDbDdlCompiler, bank_tables};
+use aifina_schema_gen::{DualDbDdlCompiler, bank_tables};
 
 #[test]
 fn payment_table_matches_all_installers() -> Result<(), Box<dyn std::error::Error>> {

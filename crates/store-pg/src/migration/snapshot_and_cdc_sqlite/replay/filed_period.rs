@@ -1,7 +1,7 @@
 use super::{replay_transaction, restore_snapshot_rows, tests::read_tables};
 use rusqlite::Connection;
-use store_sqlite::migration_cdc::read_sqlite_table_canonical_rows;
-use testkit::{tax_history, vat_scenario::fixtures};
+use aifina_store_sqlite::migration_cdc::read_sqlite_table_canonical_rows;
+use aifina_testkit::{tax_history, vat_scenario::fixtures};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -16,7 +16,7 @@ fn store() -> TestResult<Connection> {
     tx.commit()?;
     db.execute_batch(&guards)?;
     let tx = db.transaction()?;
-    store_sqlite::apply_ru_vat_migration(&tx)?;
+    aifina_store_sqlite::apply_ru_vat_migration(&tx)?;
     tx.commit()?;
     db.execute(
         "INSERT INTO fin_tax_period_lock(org_id,tax_regime,period_id,lock_status,lock_epoch)
@@ -30,16 +30,16 @@ fn store() -> TestResult<Connection> {
 fn tax_pack_bytes_survive_snapshot_and_change_capture() -> TestResult {
     use crate::migration::table_io_sqlite::upsert_sqlite_row;
     use serde_json::{Value, json};
-    use store_sqlite::migration_cdc::{
+    use aifina_store_sqlite::migration_cdc::{
         enable_sqlite_cdc_capture_drained, seed_sqlite_org_authority_and_epoch,
     };
 
     let mut db = store()?;
     let org = fixtures::P41_ORG_ID;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    store_sqlite::adapters::apply_data_plane_migrations(&tx)?;
+    aifina_store_sqlite::adapters::apply_data_plane_migrations(&tx)?;
     tx.commit()?;
-    db.execute_batch(store_sqlite::SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL)?;
+    db.execute_batch(aifina_store_sqlite::SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL)?;
     db.execute(
         "INSERT INTO core_organization(id,created_at,name,country_jurisdiction_id,functional_currency,
            org_kind,tenant_account_id,placement_epoch,write_fence_state,settings)
@@ -55,7 +55,7 @@ fn tax_pack_bytes_survive_snapshot_and_change_capture() -> TestResult {
         .into_iter()
         .enumerate()
     {
-        let id = kernel::TaxId::generate();
+        let id = aifina_core::TaxId::generate();
         row["id"] = json!(id.as_str());
         row["pack_code"] = json!(format!("test.bytes.{i}"));
         row["pack_bytes"] = json!(r"\x00ff");

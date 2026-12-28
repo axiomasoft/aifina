@@ -3,12 +3,12 @@
 use aifina_pack_ru_wasm::edo::universal_messages_us as guest;
 use encoding_rs::WINDOWS_1251;
 use guest::UniversalMessageCode as GuestCode;
-use ports::{
+use aifina_ports::{
     XsdValidator,
     edo::UniversalMessageCode::{self, *},
 };
-use store_sqlite::engines::universal_messages_us::UniversalMessage;
-use xml_xsd::Libxml2XsdValidator;
+use aifina_store_sqlite::engines::universal_messages_us::UniversalMessage;
+use aifina_xml_xsd::Libxml2XsdValidator;
 
 #[path = "operator_messages/dispatch.rs"]
 mod dispatch;
@@ -142,7 +142,7 @@ fn validator_must_attest_to_requested_schema() {
             &self,
             xml: &[u8],
             _: &str,
-        ) -> Result<ports::XsdValidationReport, kernel::ProblemDetails> {
+        ) -> Result<aifina_ports::XsdValidationReport, aifina_core::ProblemDetails> {
             validator().validate(xml, SCHEMA)
         }
     }

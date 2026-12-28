@@ -1,10 +1,10 @@
 //! Persistent review-mode bank sync intent binding and post-drop recovery.
 use crate::engines::bank::storage::{encode, encode_value, invalid, optional_row};
-use kernel::{ActorId, DateRange, OrgId, PaymentId, ProblemDetails, TenantCtx, jcs_sha256_hex};
+use aifina_core::{ActorId, DateRange, OrgId, PaymentId, ProblemDetails, TenantCtx, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tax::ports::TaxStorePort;
-use treasury::statement_import::{ClientChannel, INTERACTIVE_IMPORT_VERSION, ImportContractPolicy};
+use aifina_tax::ports::TaxStorePort;
+use aifina_treasury::statement_import::{ClientChannel, INTERACTIVE_IMPORT_VERSION, ImportContractPolicy};
 
 /// Marker distinguishing review-only pull intents from legacy auto-apply polls.
 pub(crate) const REVIEW_ONLY_MODE: &str = "REVIEW_ONLY";
@@ -66,8 +66,8 @@ pub(crate) struct StagedReviewReply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) original_intent: Option<ReviewSyncIntent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) raw_batch: Option<ports::RawBankStatementBatch>,
-    pub(crate) attempt: treasury::statement_import::ImportAttemptView,
+    pub(crate) raw_batch: Option<aifina_ports::RawBankStatementBatch>,
+    pub(crate) attempt: aifina_treasury::statement_import::ImportAttemptView,
 }
 
 /// Check whether a persisted `request_jcs` represents a review-mode pull intent.
@@ -99,7 +99,7 @@ pub(crate) async fn stage_worker_reply(
     job_id: &PaymentId,
     intent_key: &str,
     intent: &ReviewSyncIntent,
-    batch: &ports::RawBankStatementBatch,
+    batch: &aifina_ports::RawBankStatementBatch,
 ) -> Result<String, ProblemDetails> {
     if batch.account20 != intent.account20 || batch.period != intent.period {
         return Err(invalid("unexpected statement scope"));
@@ -124,7 +124,7 @@ pub(crate) async fn stage_worker_reply(
         vec![ctx.org_id.as_str().into(), account.id.as_str().into()],
     )
     .await?;
-    let scope = treasury::dedup::StatementScope {
+    let scope = aifina_treasury::dedup::StatementScope {
         org: ctx.org_id.clone(),
         account: account.id.clone(),
     };
@@ -140,13 +140,13 @@ pub(crate) async fn stage_worker_reply(
         &prior,
     )?;
     let batch_sha256 = jcs_sha256_hex(batch).map_err(invalid)?;
-    let attempt = treasury::statement_import::ImportAttemptView {
+    let attempt = aifina_treasury::statement_import::ImportAttemptView {
         contract_version: intent.contract_version.clone(),
         attempt_id: job_id.clone(),
         intent_key: intent_key.to_owned(),
         preview_version: 1,
-        state: treasury::statement_import::AttemptState::Parsed,
-        source_kind: treasury::statement_import::AttemptSourceKind::ApiPoll,
+        state: aifina_treasury::statement_import::AttemptState::Parsed,
+        source_kind: aifina_treasury::statement_import::AttemptSourceKind::ApiPoll,
         period: batch.period,
         connection_id: Some(connection.clone()),
         bank_timezone: Some(DEFAULT_BANK_TIMEZONE.to_owned()),

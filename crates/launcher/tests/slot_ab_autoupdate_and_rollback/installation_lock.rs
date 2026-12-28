@@ -20,7 +20,7 @@ async fn exclusive_lock_spans_migration_and_plaintext_wal_truncate_rollback() ->
 
     // Create a plaintext SQLite WAL DB with row 2 committed strictly in `-wal`.
     {
-        let conn = store_sqlite::rusqlite::Connection::open(&db_path).map_err(|e| e.to_string())?;
+        let conn = aifina_store_sqlite::rusqlite::Connection::open(&db_path).map_err(|e| e.to_string())?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA wal_autocheckpoint = 0;
@@ -29,9 +29,9 @@ async fn exclusive_lock_spans_migration_and_plaintext_wal_truncate_rollback() ->
              PRAGMA wal_checkpoint(TRUNCATE);",
         )
         .map_err(|e| e.to_string())?;
-        let reader = store_sqlite::rusqlite::Connection::open_with_flags(
+        let reader = aifina_store_sqlite::rusqlite::Connection::open_with_flags(
             &db_path,
-            store_sqlite::rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            aifina_store_sqlite::rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
         .map_err(|e| e.to_string())?;
         reader
@@ -134,7 +134,7 @@ exit 1
     assert!(
         matches!(
             lock_attempt,
-            Err(store_sqlite::storage_safety_gate::StorageSafetyError::LockContention(_))
+            Err(aifina_store_sqlite::storage_safety_gate::StorageSafetyError::LockContention(_))
         ),
         "B4 invariant: exclusive DB lock MUST stay held across snapshot + trial + migration, got {lock_attempt:?}"
     );
@@ -150,7 +150,7 @@ exit 1
     assert!(!wal_path.exists());
     assert!(!shm_path.exists());
     let _post_lock = StorageSafetyGate::check(&db_path, true).map_err(|e| e.to_string())?;
-    let conn = store_sqlite::rusqlite::Connection::open(&db_path).map_err(|e| e.to_string())?;
+    let conn = aifina_store_sqlite::rusqlite::Connection::open(&db_path).map_err(|e| e.to_string())?;
     let row2: String = conn
         .query_row("SELECT val FROM items WHERE id = 2;", [], |r| r.get(0))
         .map_err(|e| e.to_string())?;

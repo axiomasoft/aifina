@@ -1,6 +1,6 @@
 //! Draft identity, amount validation and late numbering.
 use super::balance::{Resource, invalid};
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, Money, PrefixedUlid, ProblemDetails, QtyScaled11,
 };
 use serde::{Deserialize, Serialize};

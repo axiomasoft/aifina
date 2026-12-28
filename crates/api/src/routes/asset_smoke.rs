@@ -1,5 +1,5 @@
 use super::*;
-use kernel::AssetId;
+use aifina_core::AssetId;
 
 #[tokio::test]
 async fn asset_wiring_smoke() -> Result<(), Error> {
@@ -172,7 +172,7 @@ async fn lease_router_openapi_and_canonical_wire() -> Result<(), Error> {
     let root = "/api/v1/leases";
     assert!(paths[root]["get"].is_object());
     assert!(paths[root]["post"].is_object());
-    let id = kernel::PrefixedUlid::generate("lse")?;
+    let id = aifina_core::PrefixedUlid::generate("lse")?;
     let payload = json!({"contractId":id,"assetId":AssetId::generate(),"effectiveOn":"2026-01-01","terms":{
         "start":"2026-01-01","timing":"ARREARS","mode":"SHORT_OR_LOW_VALUE_001","rounding":"HALF_UP",
         "discount":{"method":"MONTHLY_NOMINAL","value":{"num":0,"den":1}},

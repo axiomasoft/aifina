@@ -3,7 +3,7 @@ pub use crate::{
     regcloud::{SIBLING, TENANT},
     vat_scenario::fixtures::P41_ORG_ID as ORG,
 };
-use schema_gen::{regcloud_tables, ru_tks_tables};
+use aifina_schema_gen::{regcloud_tables, ru_tks_tables};
 use serde_json::{Value, json};
 
 /// Parent-first order for both the release and the writer.
@@ -293,7 +293,7 @@ pub fn package(org: &str) -> Value {
 }
 
 /// The two adapters return the same canonical command response.
-pub fn check_package(result: Result<String, kernel::ProblemDetails>, own: bool) {
+pub fn check_package(result: Result<String, aifina_core::ProblemDetails>, own: bool) {
     if own {
         assert_eq!(
             result.as_deref().ok(),

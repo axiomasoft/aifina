@@ -1,6 +1,6 @@
 //! Unit tests for promotion cutover thresholds, version guards, parity checks, and REPACK space.
 
-use studio::promote_cutover::{
+use aifina_studio::promote_cutover::{
     PROMOTE_THRESHOLD_P95_MS, PROMOTE_THRESHOLD_ROWS, ParitySampleResult, PromotionDecision,
     authorize_cleanup, check_repack_free_space, evaluate_promotion_thresholds,
     guard_version_advance, required_parity_sample_size, required_repack_free_bytes,

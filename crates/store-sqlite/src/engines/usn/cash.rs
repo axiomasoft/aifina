@@ -1,9 +1,9 @@
 use super::onboarding::{Decision, assessment_facts, income_windows};
 use super::*;
 use crate::engines::vat::codec::mk_money;
-use kernel::{BusinessDate, DocumentId, JournalEntryId, Money};
-use ledger::domain::periods::statutory_policy::PinnedTaxRate;
-use tax::{
+use aifina_core::{BusinessDate, DocumentId, JournalEntryId, Money};
+use aifina_ledger::domain::periods::statutory_policy::PinnedTaxRate;
+use aifina_tax::{
     adapters::records::{TaxContext, quote_document},
     domain::quote::{Rule, total},
 };
@@ -195,7 +195,7 @@ pub(super) async fn commit(
         }
         // The universal writer also updates turnover for accruals. Keep the cash-window projection intact.
         let prev=one(db,"SELECT CAST(gross_amount_minor AS TEXT) AS gross,CAST(tx_count AS TEXT) AS count,status,CAST(breached_at_ms AS TEXT) AS breached,CAST(updated_at_ms AS TEXT) AS updated FROM tax_threshold_state WHERE org_id=$1 AND filing_unit_id=$2 AND window_key=$3",vec![org.into(),unit.as_str().into(),window.into()]).await?;
-        let event = tax::adapters::events::commit(db, ctx, &input, idem, Some(window), now).await?;
+        let event = aifina_tax::adapters::events::commit(db, ctx, &input, idem, Some(window), now).await?;
         db.execute("UPDATE tax_threshold_state SET gross_amount_minor=$4,tx_count=$5,status=$6,breached_at_ms=CAST(NULLIF($7,'') AS BIGINT),updated_at_ms=$8 WHERE org_id=$1 AND filing_unit_id=$2 AND window_key=$3",vec![org.into(),unit.as_str().into(),window.into(),number(&prev,"gross")?.into(),number(&prev,"count")?.into(),field(&prev,"status")?.into(),prev.get("breached").cloned().unwrap_or_default().into(),number(&prev,"updated")?.into()]).await?;
         return canonicalize_jcs_string(&event).map(Some).map_err(invalid);
     }
@@ -237,7 +237,7 @@ pub(super) async fn commit(
                      cash.policy.rule_snapshot_hash.as_str().into(),date.to_string().into(),ccy.into(),
                      cash.income.minor.into(),field(source,"number")?.into(),now.into(),cash.policy.rule_version_id.as_str().into()]).await?;
             if field(&committed, "movement")? == "absent" {
-                let (_, quote) = tax::adapters::events::read_committed_quote(field(
+                let (_, quote) = aifina_tax::adapters::events::read_committed_quote(field(
                     &committed,
                     "context_snapshot_jcs",
                 )?)?;
@@ -327,7 +327,7 @@ pub(super) async fn commit(
     } else {
         decision.ytd_income_ex_vat.minor
     };
-    let event = tax::adapters::events::commit(db, ctx, &input, idem, Some(window), now).await?;
+    let event = aifina_tax::adapters::events::commit(db, ctx, &input, idem, Some(window), now).await?;
     let effective = decision.effective_from.to_string();
     book::Line {
         unit,

@@ -1,6 +1,6 @@
 //! Trade account roles and two-book postings on the current ledger repository.
-use kernel::PrefixedUlid;
-use ledger::domain::dimensions::{ExtraDimTypeCode, HotDimensionSlots};
+use aifina_core::PrefixedUlid;
+use aifina_ledger::domain::dimensions::{ExtraDimTypeCode, HotDimensionSlots};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 

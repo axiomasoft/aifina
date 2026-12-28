@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{BusinessDate, ProblemDetails, TaxId, TenantCtx};
+use aifina_core::{BusinessDate, ProblemDetails, TaxId, TenantCtx};
 
 use super::{
     install::InstallReceipt,

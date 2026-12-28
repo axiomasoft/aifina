@@ -6,8 +6,8 @@ use super::{
 use crate::planner::{
     expand_bifurcate_rollup::SettlementGrain, semantic_query_v2::AccountingLayer,
 };
-use kernel::{BusinessDate, DateRange};
-use ledger::domain::coa::BookScope;
+use aifina_core::{BusinessDate, DateRange};
+use aifina_ledger::domain::coa::BookScope;
 use std::collections::BTreeMap;
 
 /// Monthly on-balance accounts. The first and last month respect the exact
@@ -118,8 +118,8 @@ impl MonthlyLedger {
 mod tests {
     use super::*;
     use crate::reports::{Unit, tests::line, trial_balance_osv::trial_balance_osv};
-    use kernel::{CurrencyCode, Money, PartyId};
-    use ledger::domain::coa::{AccountKind, LegSide};
+    use aifina_core::{CurrencyCode, Money, PartyId};
+    use aifina_ledger::domain::coa::{AccountKind, LegSide};
 
     #[test]
     fn ledger_carries_each_party_across_empty_month_and_partial_windows()

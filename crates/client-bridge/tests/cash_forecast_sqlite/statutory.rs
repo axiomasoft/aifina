@@ -2,15 +2,15 @@
 use super::forecast_cases::*;
 use super::forecast_sources::*;
 use super::{PASSWORD, catalog, envelope, initialize, with_encrypted_conn};
-use client_bridge::api::*;
-use kernel::{CommandReceiptId, OrgId, TenantId, canonicalize_jcs_string};
+use aifina_client_bridge::api::*;
+use aifina_core::{CommandReceiptId, OrgId, TenantId, canonicalize_jcs_string};
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc};
-use store_sqlite::{
+use aifina_store_sqlite::{
     engines::bank::forecast::{GENERATE, VIEW},
     rusqlite::{Connection, Transaction, TransactionBehavior},
 };
-use testkit::document_scenario::Call;
+use aifina_testkit::document_scenario::Call;
 
 fn inspect<T>(dir: &str, f: impl FnOnce(&Connection) -> Check<T>) -> Check<T> {
     Ok(with_encrypted_conn(Path::new(dir), |db| {

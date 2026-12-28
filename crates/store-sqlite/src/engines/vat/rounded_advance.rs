@@ -9,14 +9,14 @@ use super::{
     vat_books_1137_service::vat_period_for_date,
 };
 use crate::engines::ports::RuVatInvoiceKind;
-use bridges::finbridge::{AppliedReceipt, FactType, ValidatedFact};
-use kernel::{
+use aifina_bridges::finbridge::{AppliedReceipt, FactType, ValidatedFact};
+use aifina_core::{
     DocumentId, JournalEntryId, PartyId, PrefixedUlid, ProblemDetails, TaxId, TenantCtx,
     apply_rational_rate, canonicalize_jcs_string,
 };
-use ledger::adapters::periods::storage::decode_tax_rate;
+use aifina_ledger::adapters::periods::storage::decode_tax_rate;
 use serde::{Deserialize, Serialize};
-use tax::adapters::dispatch::authorize;
+use aifina_tax::adapters::dispatch::authorize;
 
 type Result<T> = std::result::Result<T, ProblemDetails>;
 
@@ -42,7 +42,7 @@ pub struct RoundedAdvanceCapture<'a> {
 pub struct PaymentDocument {
     pub(super) document_id: DocumentId,
     pub(super) number: String,
-    pub(super) date: kernel::BusinessDate,
+    pub(super) date: aifina_core::BusinessDate,
     pub(super) source_fact_ref: String,
 }
 impl PaymentDocument {

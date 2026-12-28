@@ -13,10 +13,10 @@ description = "RU SKZI/UKEP/MChD 003 transport plugin implementing DocumentSigni
 workspace = true
 
 [dependencies]
-kernel = { workspace = true }
-crypto-gost = { workspace = true }
-parser-sandbox = { workspace = true }
-ports = { workspace = true }
+aifina-core = { workspace = true }
+aifina-crypto-gost = { workspace = true }
+aifina-parser-sandbox = { workspace = true }
+aifina-ports = { workspace = true }
 hex = { workspace = true }
 jiff = { workspace = true }
 serde = { workspace = true }

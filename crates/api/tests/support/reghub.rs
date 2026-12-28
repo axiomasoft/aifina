@@ -1,6 +1,6 @@
-use kernel::TenantCtx;
+use aifina_core::TenantCtx;
 use std::{path::Path, sync::Arc};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::metadata::apply_metadata_migration,
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
 };

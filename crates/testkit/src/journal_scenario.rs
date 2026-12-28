@@ -1,7 +1,7 @@
 //! Common statutory and management posting contract for both persistent hosts.
 mod ceilings;
 use crate::document_scenario::Call;
-use kernel::{PartyId, PrefixedUlid};
+use aifina_core::{PartyId, PrefixedUlid};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 

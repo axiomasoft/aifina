@@ -9,12 +9,12 @@
 
 use std::time::{Duration, Instant};
 
-use api::partner_runtime::revalidate_background_step_live_cp;
-use authz::{AbacContext, BackgroundJobStatus, BackgroundRunAsStep};
+use aifina_api::partner_runtime::revalidate_background_step_live_cp;
+use aifina_authz::{AbacContext, BackgroundJobStatus, BackgroundRunAsStep};
 use futures_util::StreamExt;
 use hyper::{Method, StatusCode};
-use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
-use ports::CommandEnvelope;
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
+use aifina_ports::CommandEnvelope;
 use serde_json::json;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 

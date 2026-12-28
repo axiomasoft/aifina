@@ -1,8 +1,8 @@
 //! Shared request vectors and independently calculated outcomes.
 use ed25519_dalek::Signer;
-use kernel::*;
+use aifina_core::*;
 use serde_json::{Value, json};
-use testkit::{document_scenario::Call, license::test_signing_key, month_close_fixtures::rub_json};
+use aifina_testkit::{document_scenario::Call, license::test_signing_key, month_close_fixtures::rub_json};
 pub(super) type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 pub(super) const CONFIRM: &str = "inventory.withdrawal.receipt";
 pub(super) const RECORD: &str = "inventory.stocktake.record";
@@ -273,7 +273,7 @@ impl Saved {
         changed.body["qtyMicro"] = json!("1000000");
         denied(
             send(changed).await,
-            testkit::document_scenario::idempotency_mismatch_status(code),
+            aifina_testkit::document_scenario::idempotency_mismatch_status(code),
             code,
         );
     }

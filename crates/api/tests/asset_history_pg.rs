@@ -17,18 +17,18 @@ mod licensed_host;
 mod pg_session;
 
 use journal_host::*;
-use kernel::{TenantCtx, canonicalize_jcs_bytes};
+use aifina_core::{TenantCtx, canonicalize_jcs_bytes};
 use licensed_bus::licensed_bus;
 use licensed_host::{ensure_schema_and_orgs, open_with_payroll};
-use ports::{CommandBus, CommandEnvelope};
+use aifina_ports::{CommandBus, CommandEnvelope};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::{Arc, OnceLock};
-use store_pg::{
+use aifina_store_pg::{
     PgPool, PgSemanticQuery, TenantPrologueCtx, metadata_database as database,
     tenant_tx::{begin_read_tx, begin_write_tx},
 };
-use testkit::{
+use aifina_testkit::{
     TestPg19,
     asset_history_scenario::{self as scenario, Host, Reply, Res, register::*},
     document_scenario::Call,
@@ -44,8 +44,8 @@ fn shared_pg() -> Res<&'static TestPg19> {
         .map_err(Clone::clone)?)
 }
 fn payroll_handler(
-    eg: Arc<testkit::payroll_egress::ReceiptJournal>,
-) -> Arc<dyn ports::ports::payroll::PayrollCommandHandler> {
+    eg: Arc<aifina_testkit::payroll_egress::ReceiptJournal>,
+) -> Arc<dyn aifina_ports::ports::payroll::PayrollCommandHandler> {
     use aifina_config_payroll::{adapters::PayrollHandler, application::hr::HrVaultKeys};
     Arc::new(PayrollHandler::new(HrVaultKeys::derive_from_host_secret(&[0x6B; 32])).with_egress(eg))
 }
@@ -175,8 +175,8 @@ impl<'a> Pg<'a> {
             reads,
         })
     }
-    fn vault(&self) -> store_pg::PgPiiVaultStore {
-        store_pg::PgPiiVaultStore::new(
+    fn vault(&self) -> aifina_store_pg::PgPiiVaultStore {
+        aifina_store_pg::PgPiiVaultStore::new(
             self.pool.clone(),
             self.actor.tenant_id.as_str(),
             self.actor.actor_id.as_str(),
@@ -318,7 +318,7 @@ async fn supersession_close_and_archive_on_runtime_role() -> Res {
         .await?;
     let release = fixtures::build_ru_vat_release(jiff::Timestamp::now().as_second())?;
     sqlx::raw_sql(AssertSqlSafe(
-        testkit::month_close_fixtures::seed_weekday_production_calendar_sql("RU", 2026)?,
+        aifina_testkit::month_close_fixtures::seed_weekday_production_calendar_sql("RU", 2026)?,
     ))
     .execute(&admin)
     .await?;

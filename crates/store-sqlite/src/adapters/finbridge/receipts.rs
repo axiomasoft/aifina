@@ -1,7 +1,7 @@
 use super::*;
-use bridges::finbridge::{AppliedReceipt, ValidatedFact, VatRule};
-use kernel::canonicalize_jcs_string;
-use ledger::domain::journal::sealed::SealedGroup;
+use aifina_bridges::finbridge::{AppliedReceipt, ValidatedFact, VatRule};
+use aifina_core::canonicalize_jcs_string;
+use aifina_ledger::domain::journal::sealed::SealedGroup;
 use serde::Deserialize;
 
 #[derive(Deserialize)]

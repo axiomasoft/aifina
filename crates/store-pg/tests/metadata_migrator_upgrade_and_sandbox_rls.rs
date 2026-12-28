@@ -1,16 +1,16 @@
 //! PostgreSQL 19 verification of non-superuser `aifina_migrator` metadata upgrade
 //! and `TO axioma_app` scoping of sandbox RLS policies on `cst_record` / `cst_module_link`.
 
-use kernel::{OrgId, TenantId};
+use aifina_core::{OrgId, TenantId};
 use sqlx::AssertSqlSafe;
 use std::sync::OnceLock;
-use store_pg::{
+use aifina_store_pg::{
     DATA_PLANE_IDEMPOTENCY_DDL_SQL, MigrationEndpoint, PG19_8GUC_AND_PAIRED_RLS_DDL_SQL,
     PG19_SDK_BASELINE_TABLES_RLS_SQL, PgPool, TenantPrologueCtx, TenantTx, TenantTxPrologue,
     adapters::metadata::apply_metadata_migration, apply_data_plane_p23_migrations,
     export_consistent_snapshot_with_boundary, import_snapshot_scoped,
 };
-use testkit::TestPg19;
+use aifina_testkit::TestPg19;
 
 pub mod support;
 use support::metadata_database as database;

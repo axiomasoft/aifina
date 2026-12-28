@@ -94,7 +94,7 @@ pub fn project(
     let details = fact.details();
     details.ledger_money()?;
     for advance in &details.settled_advance_refs {
-        kernel::Money::new(advance.settled_gross_minor, details.money.currency)?;
+        aifina_core::Money::new(advance.settled_gross_minor, details.money.currency)?;
     }
     if let Some(receipt) = tx.applied(&details.source_fact_ref)? {
         if receipt.economic_digest != fact.economic_content_sha256() {
@@ -150,11 +150,11 @@ mod tests {
     };
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use ed25519_dalek::{Signer, SigningKey};
-    use kernel::{
+    use aifina_core::{
         BusinessDate, CurrencyCode, DateRange, Money, OrgId, PartyId, PrefixedUlid, ProblemDetails,
         RationalRate, RoundingMode, TenantId, UnitOfWork, canonicalize_jcs_bytes, jcs_sha256_hex,
     };
-    use ledger::domain::{periods::statutory_policy::PinnedTaxRate, settlement::PeriodLockState};
+    use aifina_ledger::domain::{periods::statutory_policy::PinnedTaxRate, settlement::PeriodLockState};
     use serde_json::{Value, json};
     use std::{
         cell::Cell,

@@ -176,7 +176,7 @@ pub(super) fn page(
                             .dr
                             .checked_sub(row.closing.cr)
                             .ok_or_else(|| invalid("closing balance overflow"))?;
-                        let m = kernel::WireMoney::new(net, c);
+                        let m = aifina_core::WireMoney::new(net, c);
                         Some((m, m))
                     } else {
                         None

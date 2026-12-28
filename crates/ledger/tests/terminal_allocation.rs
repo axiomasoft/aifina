@@ -1,7 +1,7 @@
 //! A kit has two parents, then splits into a return and three final uses.
 #![forbid(unsafe_code)]
-use kernel::{CurrencyCode, Money, PrefixedUlid, QtyMicro};
-use ledger::{
+use aifina_core::{CurrencyCode, Money, PrefixedUlid, QtyMicro};
+use aifina_ledger::{
     application::periods::cost_adjustment::terminal_key,
     domain::periods::delta_costing_allocator::{DeltaCostingAllocator, LotTransfer},
 };

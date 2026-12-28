@@ -50,7 +50,7 @@ impl SqliteEntitlementStore {
             .map_err(|e| SqliteActivateReject::Problem(sqlite_err(e)))?
             .unwrap_or(0);
 
-        let clock_verdict = licensing::MonotonicClockGuard::evaluate(&ClockAnchorCheckInput {
+        let clock_verdict = aifina_licensing::MonotonicClockGuard::evaluate(&ClockAnchorCheckInput {
             os_now_epoch_secs: now_secs,
             stored_hwm_epoch_secs: existing_hwm,
             signed_receipt_utc_secs: None,
@@ -61,10 +61,10 @@ impl SqliteEntitlementStore {
             persisted_tamper_detected: false,
         });
         let next_hwm = match clock_verdict {
-            licensing::ClockGuardVerdict::Valid {
+            aifina_licensing::ClockGuardVerdict::Valid {
                 new_hwm_epoch_secs, ..
             } => new_hwm_epoch_secs,
-            licensing::ClockGuardVerdict::TamperRollbackDetected {
+            aifina_licensing::ClockGuardVerdict::TamperRollbackDetected {
                 hwm_epoch_secs,
                 problem,
                 ..
@@ -156,7 +156,7 @@ impl SqliteEntitlementStore {
                     mismatched_traits: eval.verdict.plane_a.hw_mismatched_traits.clone(),
                     reason: "HW_DRIFT".to_owned(),
                 };
-                Some(kernel::canonicalize_jcs_string(&req).map_err(|e| {
+                Some(aifina_core::canonicalize_jcs_string(&req).map_err(|e| {
                     SqliteActivateReject::Problem(ProblemDetails::from_code(
                         "aifina.validation.invalid_payload",
                         e.to_string(),

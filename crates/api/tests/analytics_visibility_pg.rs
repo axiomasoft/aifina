@@ -3,16 +3,16 @@
 use pg_session::client as seat_client;
 #[path = "support/pg_session.rs"]
 mod pg_session;
-use kernel::{OrgId, TenantCtx, canonicalize_jcs_bytes};
-use ports::{CommandBus, CommandEnvelope, SemanticQuery};
+use aifina_core::{OrgId, TenantCtx, canonicalize_jcs_bytes};
+use aifina_ports::{CommandBus, CommandEnvelope, SemanticQuery};
 use sqlx::AssertSqlSafe;
 use std::sync::OnceLock;
-use store_pg::{
+use aifina_store_pg::{
     PgPool, TenantPrologueCtx, TenantTx,
     adapters::journal::{self, analytics},
     begin_read_tx, begin_write_tx, metadata_database as database,
 };
-use testkit::{
+use aifina_testkit::{
     TestPg19,
     analytics_visibility_scenario::*,
     document_scenario::Call,
@@ -81,7 +81,7 @@ async fn http(app: &axum::Router, day: u8, status: u16, code: &str) -> Check {
     assert_eq!(actual.as_u16(), status, "{value}");
     if status == 200 {
         full(
-            ports::QueryPage {
+            aifina_ports::QueryPage {
                 data: value["data"].to_owned(),
                 next_cursor: None,
             },
@@ -165,7 +165,7 @@ async fn isolation(
         assert_eq!(counts(&mut tx, peer.org_id.as_str()).await?, (1, 2, 2, 0));
         assert_eq!(counts(&mut tx, OWNER).await?, (0, 0, 0, 0));
         let e=sqlx::query("SELECT axioma.fn_record_authz_read_audit($1,1,$2,$3,'human',NULL,'analytics','analytics.turnover','sensitive_article','semantic_query',1)")
-            .bind(kernel::PrefixedUlid::generate("aud")?.as_str()).bind(OWNER).bind(peer.actor_id.as_str())
+            .bind(aifina_core::PrefixedUlid::generate("aud")?.as_str()).bind(OWNER).bind(peer.actor_id.as_str())
             .execute(tx.conn()).await.err().ok_or("foreign audit accepted")?;
         assert_eq!(
             e.as_database_error().and_then(|e| e.code()).as_deref(),

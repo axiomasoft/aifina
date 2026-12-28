@@ -1,17 +1,17 @@
 //! Production pack installation and execution from the persisted companion.
 use ed25519_dalek::SigningKey;
-use kernel::*;
+use aifina_core::*;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{journal, tax},
     engines::marketplaces::*,
     licensing,
 };
-use tax::adapters::dispatch::{InstallRequest, PackHost};
-use tax_host::CountryPackHost;
-use testkit::{license, vat_scenario::fixtures};
+use aifina_tax::adapters::dispatch::{InstallRequest, PackHost};
+use aifina_tax_host::CountryPackHost;
+use aifina_testkit::{license, vat_scenario::fixtures};
 
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const NOW: i64 = 1_775_779_200_000;
@@ -45,11 +45,11 @@ fn installed_seller_component() -> Test {
     let day = jiff::Timestamp::now().as_second().div_euclid(86400) * 86400;
     let mut release = fixtures::build_ru_vat_release(day)?;
     db.execute_batch(&fixtures::seed_ru_vat_sql(&ctx.org_id, &release, false)?)?;
-    licensing::apply_sqlite_licensing_migrations(&db)?;
+    aifina_licensing::apply_sqlite_licensing_migrations(&db)?;
     let key = license::test_signing_key();
-    let mut keys = licensing::TrustedKeyRing::empty();
+    let mut keys = aifina_licensing::TrustedKeyRing::empty();
     keys.insert("axioma-lic-ed25519-2026-q4", key.verifying_key());
-    let store = licensing::SqliteEntitlementStore::try_new(licensing::SqliteLicensingConfig {
+    let store = aifina_licensing::SqliteEntitlementStore::try_new(aifina_licensing::SqliteLicensingConfig {
         verifying_keys: keys,
         custom_schema_json: None,
         local_instance_id: None,
@@ -65,7 +65,7 @@ fn installed_seller_component() -> Test {
         )
         .map_err(|e| format!("{e:?}"))?;
     let install =
-        |body: &Value| tax::command(&db, &ctx, "tax.install_pack", body, "seller-release", NOW);
+        |body: &Value| aifina_tax::command(&db, &ctx, "tax.install_pack", body, "seller-release", NOW);
     let module = release.request["module"].take();
     for bad in [Value::Null, json!("AGFzbQEAAAA=")] {
         release.request["module"] = bad;

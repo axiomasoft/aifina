@@ -1,7 +1,7 @@
 //! PostgreSQL 19 forward migration (`0020`), WORM receipt-event persistence, discrepancy logging,
 //! and RLS-scoped readers for external TKS receipt history (`J25b`).
 
-use schema_gen::ru_tks_receipt_history_tables;
+use aifina_schema_gen::ru_tks_receipt_history_tables;
 use sqlx::{AssertSqlSafe, PgConnection, PgPool, Row};
 
 use crate::PgStoreError;

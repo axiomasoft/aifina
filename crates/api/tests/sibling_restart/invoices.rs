@@ -1,5 +1,5 @@
 use super::*;
-use api::wire::{JtiReplayStore, WireSignatureInput, verify_axioma_wire_signature};
+use aifina_api::wire::{JtiReplayStore, WireSignatureInput, verify_axioma_wire_signature};
 use std::collections::BTreeSet;
 
 const KEY: &str = "invoice-replica-key";
@@ -79,7 +79,7 @@ pub(super) async fn replay(f: &Cluster, original: &Reply) -> Result {
 
 use local::ru_regimes::SqliteAusnOutboxRelay;
 use pg::adapters::ru_regimes::PgAusnOutboxRelay;
-use store_sqlite::engines::regimes::AusnOutboxRelayStore;
+use aifina_store_sqlite::engines::regimes::AusnOutboxRelayStore;
 
 pub(super) async fn delivery(
     f: &Cluster,
@@ -144,7 +144,7 @@ pub(super) async fn delivery(
     assert_eq!(
         received.insert((
             event.event_id.to_string(),
-            kernel::jcs_sha256_hex(&payload)?
+            aifina_core::jcs_sha256_hex(&payload)?
         )),
         !ack
     );
@@ -216,7 +216,7 @@ pub(super) async fn pages(f: &Cluster) -> Result {
     Ok(())
 }
 
-use testkit::{
+use aifina_testkit::{
     document_scenario::Call,
     vat_scenario::fixtures::{self, BUYER_CONTRACT, BUYER_PARTY, DOC_ADV_2026, DOC_SHP_2026},
 };
@@ -244,7 +244,7 @@ async fn write(f: &Cluster, call: Call, now: i64) -> Result<Value> {
         tx.commit()?;
         Ok(serde_json::from_str(&raw)?)
     } else {
-        let proof = ports::HumanActorProof {
+        let proof = aifina_ports::HumanActorProof {
             actor_user_id: c.actor_id.clone(),
             session_id: c.session_id.clone(),
             proof_token: "sibling-books".into(),
@@ -252,11 +252,11 @@ async fn write(f: &Cluster, call: Call, now: i64) -> Result<Value> {
             max_age_seconds: 300,
         };
         f.a.state.register_human_actor_proof(proof.clone());
-        let receipt = api::authz_cqrs::with_human_proof_ctx(
+        let receipt = aifina_api::authz_cqrs::with_human_proof_ctx(
             Some(proof),
             f.a.state.command_bus.dispatch(
                 &c,
-                ports::CommandEnvelope {
+                aifina_ports::CommandEnvelope {
                     command_key: key.into(),
                     idempotency_key: idempotency,
                     payload: body,
@@ -335,7 +335,7 @@ pub(super) async fn verify_books(f: &Cluster) -> Result {
 
 pub(super) async fn settlement(f: &Cluster) -> Result {
     use local::scenario::sibling::{LocalSaga, SETTLEMENT};
-    use ports::{QueryRequest, SemanticQuery};
+    use aifina_ports::{QueryRequest, SemanticQuery};
     let mut c = ctx()?;
     for scope in ["*", ""] {
         c.visible_direction_ids = scope.into();

@@ -1,9 +1,9 @@
 //! Shared Dual-DB SQL helpers, batching, and org-policy lookups for asset adapters.
 use crate::model::AssetError;
-use kernel::{PrefixedUlid, ProblemDetails, TenantCtx};
-use ledger::domain::coa::BookScope;
-pub(super) use ports::sql_batch::value_batches;
-use ports::{DualDbSqlTx, SqlRow};
+use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ledger::domain::coa::BookScope;
+pub(super) use aifina_ports::sql_batch::value_batches;
+use aifina_ports::{DualDbSqlTx, SqlRow};
 
 pub(super) type Result<T> = std::result::Result<T, ProblemDetails>;
 
@@ -25,7 +25,7 @@ pub(super) fn conflict(detail: &str) -> ProblemDetails {
 }
 
 pub(super) fn locked() -> ProblemDetails {
-    kernel::problem_from_code("aifina.ledger.period_closed", "asset period already closed")
+    aifina_core::problem_from_code("aifina.ledger.period_closed", "asset period already closed")
         .with_status(409)
 }
 

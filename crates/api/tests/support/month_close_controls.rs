@@ -1,5 +1,5 @@
-use analytics::month_close::month_close_copilot_service::MonthCloseSnapshot;
-use kernel::canonicalize_jcs_bytes;
+use aifina_analytics::month_close::month_close_copilot_service::MonthCloseSnapshot;
+use aifina_core::canonicalize_jcs_bytes;
 
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::json;
@@ -14,7 +14,7 @@ use zip::{ZipWriter, write::SimpleFileOptions};
 pub(crate) const RULES: &[u8] =
     include_bytes!("../../../../packs/ru/atcp/rules/month_close_mc16_mc26_cel.json");
 pub(crate) const PATH: &str =
-    analytics::month_close::mc_predicates_16_to_26_tax_pack_bridge::RULE_FILE;
+    aifina_analytics::month_close::mc_predicates_16_to_26_tax_pack_bridge::RULE_FILE;
 pub(crate) fn signed_pack(
     key: &SigningKey,
     rules: &[u8],

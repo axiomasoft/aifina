@@ -14,9 +14,9 @@ pub mod posting_hooks;
 pub mod pre_enrich;
 mod reads;
 mod registers;
-use kernel::{ProblemDetails, TenantCtx};
-use ledger::application::DocumentConfig;
-use parties::domain::contracts::IdentifierSchemeConfig;
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ledger::application::DocumentConfig;
+use aifina_parties::domain::contracts::IdentifierSchemeConfig;
 pub use reads::query_metadata;
 use serde_json::Value;
 
@@ -42,7 +42,7 @@ pub(super) struct Repository<'a> {
 pub(super) fn invalid(detail: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code("aifina.validation.invalid_payload", detail.to_string())
 }
-pub(super) use ledger::adapters::storage_errors::metadata as db;
+pub(super) use aifina_ledger::adapters::storage_errors::metadata as db;
 /// Execute metadata inside an admitted receipt transaction.
 pub fn dispatch(
     conn: &rusqlite::Connection,
@@ -62,7 +62,7 @@ pub fn dispatch(
             now,
             sandbox,
         };
-        let payload_json = kernel::canonicalize_jcs_string(v).map_err(invalid)?;
+        let payload_json = aifina_core::canonicalize_jcs_string(v).map_err(invalid)?;
         let ns = studio_revision::namespaces(
             &mut crate::adapters::tax::transaction::Transaction(repo.conn),
             ctx,
@@ -72,21 +72,21 @@ pub fn dispatch(
         )
         .await?;
         let allowed: Vec<_> = ns.iter().map(String::as_str).collect();
-        let node = if ledger::adapters::ability(key).is_some() {
+        let node = if aifina_ledger::adapters::ability(key).is_some() {
             repo.writer_node()?
         } else {
             String::from("MAIN")
         };
         let config = DocumentConfig::new(9000, &node)?;
-        let handled = if ledger::adapters::periods::lock_ability(key).is_some() {
+        let handled = if aifina_ledger::adapters::periods::lock_ability(key).is_some() {
             crate::adapters::periods::locks::apply(conn, ctx, key, &payload_json, now)?;
             true
         } else {
             false
         } || crate::adapters::coa::dispatch(conn, ctx, key, v, now)?.is_some()
-            || ledger::adapters::dispatch(&mut repo, &config, key, &payload_json, idempotency)
+            || aifina_ledger::adapters::dispatch(&mut repo, &config, key, &payload_json, idempotency)
                 .await?
-            || parties::adapters::dispatch(
+            || aifina_parties::adapters::dispatch(
                 &mut repo,
                 ctx,
                 &PARTY_IDENTIFIER_SCHEMES,
@@ -95,16 +95,16 @@ pub fn dispatch(
                 now,
             )
             .await?
-            || studio::adapters::dispatch(
+            || aifina_studio::adapters::dispatch(
                 &mut repo,
-                studio::application::StudioConfig {
+                aifina_studio::application::StudioConfig {
                     allowed_entity_namespaces: &allowed,
                 },
                 key,
                 v,
             )
             .await?
-            || org::adapters::dispatch(&mut repo, ctx, key, &payload_json, now).await?;
+            || aifina_org::adapters::dispatch(&mut repo, ctx, key, &payload_json, now).await?;
         if !handled {
             repo.register_command(key, v).await?;
         }
@@ -131,9 +131,9 @@ pub fn dispatch(
                         ctx.correlation_id.as_str(),
                         now,
                         idempotency,
-                        &*studio::application::overlay_sandbox::effect_topic(key, sandbox),
+                        &*aifina_studio::application::overlay_sandbox::effect_topic(key, sandbox),
                         aggregate,
-                        kernel::canonicalize_jcs_string(v).map_err(invalid)?
+                        aifina_core::canonicalize_jcs_string(v).map_err(invalid)?
                     ],
                 )
                 .map_err(db)?;

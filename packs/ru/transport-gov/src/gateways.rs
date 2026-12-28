@@ -1,13 +1,13 @@
-//! RU government submission gateways implementing [`axioma_submission::SubmissionGatewayPlugin`].
+//! RU government submission gateways implementing [`erp_sdk_submission::SubmissionGatewayPlugin`].
 
 use std::sync::Arc;
 
-use axioma_submission::{
+use erp_sdk_submission::{
     DeliveryEndpoint, SubmissionGatewayPlugin, SubmissionGatewayReceipt, SubmissionGatewayRegistry,
     SubmissionGatewayRequest,
 };
-use kernel::{PrefixedUlid, ProblemDetails, TenantCtx};
-use ports::{BoxFuture, EgressPort};
+use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ports::{BoxFuture, EgressPort};
 
 use crate::invalid;
 
@@ -18,7 +18,7 @@ pub struct RuGovGatewayConfig {
     pub gateway_code: &'static str,
     /// Protocol family (`tks`, `sedo`, `eaeu`).
     pub protocol_family: &'static str,
-    /// Upstream connector key passed on [`ports::EgressRequest`].
+    /// Upstream connector key passed on [`aifina_ports::EgressRequest`].
     pub connector_key: &'static str,
     /// Supported statutory form codes.
     pub supported_forms: &'static [&'static str],
@@ -61,7 +61,7 @@ impl SubmissionGatewayPlugin for RuGovGatewayPlugin {
     ) -> BoxFuture<'a, Result<SubmissionGatewayReceipt, ProblemDetails>> {
         Box::pin(async move {
             if req.org_id != ctx.org_id {
-                return Err(axioma_submission::approval::forbidden());
+                return Err(erp_sdk_submission::approval::forbidden());
             }
             let endpoint = self.config.endpoint.as_ref().ok_or_else(|| {
                 ProblemDetails::from_code(

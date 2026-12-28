@@ -1,20 +1,20 @@
 //! Shared SQL and primary-document operations on the host's receipt transaction.
-use bridges::sibling::{
+use aifina_bridges::sibling::{
     deal::{self, DealInvoices, InvoiceRow, hidden, invalid},
     uuid_v7,
 };
-use docs::{storage, transaction::PrimaryTransaction};
-use kernel::{
+use aifina_docs::{storage, transaction::PrimaryTransaction};
+use aifina_core::{
     DocumentId, PrefixedUlid, ProblemDetails, TenantCtx, WireMoney, canonicalize_jcs_string,
 };
-use org::{
+use aifina_org::{
     ExternalSystemCode,
     application::identity::{ExtIdentityLinkService, Registration},
     ports::IdentityRepository,
 };
-use ports::QueryPage;
+use aifina_ports::QueryPage;
 use serde_json::{Value, json};
-use tax::{
+use aifina_tax::{
     adapters::{dispatch::verify_org, storage::failure},
     ports::TaxStorePort,
 };
@@ -67,7 +67,7 @@ pub async fn create<T: PrimaryTransaction + IdentityRepository>(
         return Err(invalid("expected an invoice or UPD 5.03"));
     }
     let raw = canonicalize_jcs_string(&fields).map_err(invalid)?;
-    let result = docs::transaction::command(repo, ctx, storage::CREATE, &raw, key).await?;
+    let result = aifina_docs::transaction::command(repo, ctx, storage::CREATE, &raw, key).await?;
     let saved: Value = serde_json::from_str(&result).map_err(failure)?;
     let doc: DocumentId = serde_json::from_value(saved["aggregateId"].clone()).map_err(failure)?;
     let registration = Registration {
@@ -157,7 +157,7 @@ pub async fn query(
         let paid: i64 = field("paid")?.parse().map_err(failure)?;
         let (kind, gross, vat, sbp_qr_payload) =
             if r.get("doc_type").map(String::as_str) == Some("commercial_invoice_draft") {
-                let currency = kernel::CurrencyCode::parse(field("currency")?).map_err(failure)?;
+                let currency = aifina_core::CurrencyCode::parse(field("currency")?).map_err(failure)?;
                 let gross_minor: i64 = field("total_minor")?.parse().map_err(failure)?;
                 let tax_minor: i64 = field("total_tax_minor")?.parse().map_err(failure)?;
                 (
@@ -223,7 +223,7 @@ pub async fn query(
 }
 
 use crate::standalone_db_opener::SqliteLifecycleHost;
-use ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
 use rusqlite::{OptionalExtension, params};
 
 /// Standalone sibling CQRS on the same writer that admitted the token.
@@ -303,7 +303,7 @@ impl LocalDeals<'_> {
 pub struct LocalCommand<'a>(pub LocalDeals<'a>, pub &'a str);
 
 use crate::standalone_db_opener::LocalImmediateTx;
-use ports::{OutboxEvent, OutboxPort};
+use aifina_ports::{OutboxEvent, OutboxPort};
 use std::sync::Mutex;
 
 struct BoundOutbox(Mutex<LocalImmediateTx>);

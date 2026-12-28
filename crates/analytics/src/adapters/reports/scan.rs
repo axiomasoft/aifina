@@ -1,7 +1,7 @@
 //! SQL lower bounds are exclusive and always scoped to one authorized book.
 use super::*;
 use crate::reports::account_osv_and_card::position;
-use ports::{DualDbSqlTx, SqlParam};
+use aifina_ports::{DualDbSqlTx, SqlParam};
 use std::num::NonZeroU16;
 
 /// Selects the SQL/JSON constructor and the maximum batch for unpaged statements.

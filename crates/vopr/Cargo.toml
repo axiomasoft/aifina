@@ -1,5 +1,5 @@
 [package]
-name = "vopr"
+name = "aifina-vopr"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,11 +12,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-kernel.workspace = true
-ledger.workspace = true
-schema-gen.workspace = true
-stock.workspace = true
-store-sqlite.workspace = true
+aifina-core.workspace = true
+aifina-ledger.workspace = true
+aifina-schema-gen.workspace = true
+aifina-stock.workspace = true
+aifina-store-sqlite.workspace = true
 blake3.workspace = true
 jiff.workspace = true
 proptest.workspace = true

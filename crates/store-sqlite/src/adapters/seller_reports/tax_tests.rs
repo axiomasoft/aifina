@@ -5,8 +5,8 @@ use crate::local_vault_cas_adapter::LocalVaultCasAdapter;
 use aifina_config_marketplaces::report::{Report, fingerprint, retain_source};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::*;
-use ports::{
+use aifina_core::*;
+use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery,
 };
 use rusqlite::{Connection, TransactionBehavior, params};
@@ -91,7 +91,7 @@ struct SignedPackZip {
 fn signed_zip(signer: &SigningKey, signed: bool) -> Test<SignedPackZip> {
     let rel = aifina_pack_ru_pack_builder::release_candidate::prepare_release(
         "2026.10.0",
-        testkit::vat_scenario::fixtures::resolve_ru_wasm_bytes()?,
+        aifina_testkit::vat_scenario::fixtures::resolve_ru_wasm_bytes()?,
     )?;
     let sig = if signed {
         signer.sign(&rel.manifest).to_bytes().to_vec()
@@ -164,7 +164,7 @@ impl TaxFixture {
             PrefixedUlid::generate("cst")?,
         );
         let (key, pub_s) = (
-            testkit::license::test_signing_key(),
+            aifina_testkit::license::test_signing_key(),
             SigningKey::from_bytes(&[9u8; 32]),
         );
         let SignedPackZip {

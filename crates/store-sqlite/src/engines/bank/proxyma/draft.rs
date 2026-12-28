@@ -28,7 +28,7 @@ impl Connector<'_> {
         }
         let status = self.profile()?.draft_status();
         let url = self.draft_url()?;
-        let bytes = treasury::payments::draft_only_enforcer::DraftOnlyEgressEnforcer::prepare(
+        let bytes = aifina_treasury::payments::draft_only_enforcer::DraftOnlyEgressEnforcer::prepare(
             url.path(),
             form_jcs.as_bytes(),
             status,

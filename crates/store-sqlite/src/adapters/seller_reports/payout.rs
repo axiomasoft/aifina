@@ -1,7 +1,7 @@
 use super::*;
 use crate::engines::bank::statement::statement_row;
 use aifina_config_marketplaces::reconciliation::{BankDecision, reconcile_bank};
-use treasury::forecast::query::WorkCalendar;
+use aifina_treasury::forecast::query::WorkCalendar;
 
 pub(super) async fn link(
     db: &mut impl StatementStore,
@@ -30,7 +30,7 @@ pub(super) async fn link(
         .ok_or_else(|| invalid("statement has no posted journal"))?;
     let bank = row.entry;
     require(
-        bank.status == ports::BankStatementEntryStatus::PostedSettled
+        bank.status == aifina_ports::BankStatementEntryStatus::PostedSettled
             && !row.expired
             && bank.is_credit
             && bank.amount.minor > 0

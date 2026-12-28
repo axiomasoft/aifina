@@ -1,16 +1,16 @@
 use super::*;
 use base64::engine::general_purpose::STANDARD;
-use kernel::{DocumentId, PrefixedUlid};
-use store_sqlite::rusqlite::Connection;
+use aifina_core::{DocumentId, PrefixedUlid};
+use aifina_store_sqlite::rusqlite::Connection;
 
 pub(super) fn install(db: &Connection, org: &OrgId, tenant: &TenantId) -> Result<(), Error> {
-    for table in schema_gen::baseline_table_specs() {
-        db.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+    for table in aifina_schema_gen::baseline_table_specs() {
+        db.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
             &table,
         )?)?;
     }
-    store_sqlite::adapters::journal::apply_journal_migration(db)?;
-    store_sqlite::adapters::settlement::apply_settlement_migration(db)?;
+    aifina_store_sqlite::adapters::journal::apply_journal_migration(db)?;
+    aifina_store_sqlite::adapters::settlement::apply_settlement_migration(db)?;
     db.execute("INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,?2,0,'test','RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{}')",[org.as_str(),tenant.as_str()])?;
     accounts(
         db,
@@ -22,7 +22,7 @@ pub(super) fn install(db: &Connection, org: &OrgId, tenant: &TenantId) -> Result
 pub(super) fn accounts(db: &Connection, org: &OrgId, codes: &[&str]) -> Result<(), Error> {
     for book in ["RSBU", "MGMT"] {
         for &code in codes {
-            let id = kernel::AccountId::generate();
+            let id = aifina_core::AccountId::generate();
             db.execute("INSERT INTO fin_account(org_id,id,created_at,code,book_scope,kind,currency,opened_on) VALUES(?1,?2,1,?3,?4,'active','RUB','2026-01-01')",[org.as_str(),id.as_str(),code,book])?;
             db.execute("INSERT INTO fin_account_version(org_id,id,created_at,account_id,code,account_class,account_kind,is_postable,name_i18n,parent_path,valid_from,recorded_at) VALUES(?1,?2,1,?3,?4,'balance','active',TRUE,'{}','/','2026-01-01',1)",[org.as_str(),PrefixedUlid::generate("acv")?.as_str(),id.as_str(),code])?;
         }

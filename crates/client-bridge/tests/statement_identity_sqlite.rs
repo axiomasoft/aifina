@@ -31,22 +31,22 @@ mod transaction_inspection;
 
 use bank_catalog::*;
 use bank_day::*;
-use client_bridge::{BANK_CONNECTOR, api::*};
+use aifina_client_bridge::{BANK_CONNECTOR, api::*};
 use contract::*;
 use database::*;
 use journal_host::*;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,
 };
 use serde_json::{Value, json};
 use storage::*;
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::tax,
     engines::bank::statement::TRANSACTIONS,
     rusqlite::{Connection, TransactionBehavior, ffi},
 };
-use testkit::document_scenario::Call;
+use aifina_testkit::document_scenario::Call;
 use transaction_inspection::inspect;
 const PASSWORD: &str = "StoreTesting#2026!";
 

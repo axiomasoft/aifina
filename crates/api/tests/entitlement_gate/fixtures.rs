@@ -10,25 +10,25 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use api::{ApiConfig, ApiState, BearerSession, PgServerConfig};
-use authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_api::{ApiConfig, ApiState, BearerSession, PgServerConfig};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64_STANDARD;
-use ci::pg19_odyssey::IsolatedPg19WithOdyssey;
+use aifina_ci::pg19_odyssey::IsolatedPg19WithOdyssey;
 use ed25519_dalek::{Signer as _, SigningKey};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::{HeaderMap, Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, OrgId, SessionId, TenantId, canonicalize_jcs_bytes, canonicalize_jcs_string,
 };
-use ports::HumanActorProof;
+use aifina_ports::HumanActorProof;
 use serde_json::{Value, json};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{AssertSqlSafe, PgPool};
-use store_pg::control_plane::PodStatus;
-use store_pg::{
+use aifina_store_pg::control_plane::PodStatus;
+use aifina_store_pg::{
     DATA_PLANE_IDEMPOTENCY_DDL_SQL, ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL,
     ORG_LOCAL_EPOCH_CDC_TRIGGERS_DDL_SQL, ORG_LOCAL_EPOCH_COORDINATOR_HELPERS_DDL_SQL,
     PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL, PodCatalogEntry,

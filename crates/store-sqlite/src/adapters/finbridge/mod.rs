@@ -5,7 +5,7 @@ mod advance_reclassification;
 mod advance_register;
 pub use advance_register::AdvanceRegister;
 mod capture;
-use ledger::domain::journal::sealed::SealedGroup;
+use aifina_ledger::domain::journal::sealed::SealedGroup;
 mod checkpoint;
 pub use checkpoint::{
     LEGACY_TWO_OF_THREE_LABEL, StoredAdjustment, StoredDonorExposure, StoredExposureBasis,
@@ -15,7 +15,7 @@ pub use checkpoint::{
 mod configuration;
 mod evidence;
 mod history;
-pub use bridges::finbridge::{advance_fx_version, close_debt, lock_close};
+pub use aifina_bridges::finbridge::{advance_fx_version, close_debt, lock_close};
 mod exposure;
 mod journal;
 mod migration;
@@ -56,11 +56,11 @@ mod stream;
 use crate::standalone_db_opener::LocalImmediateTx;
 pub use accounting::{BalanceKind, Schedule};
 pub use evidence::{Quarantine, QuarantineIdentity};
-use kernel::{PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx};
 pub(crate) use migration::install;
 use std::collections::BTreeMap;
 pub use stream::{Delivery, StreamBinding, StreamProgress};
-use tax::{
+use aifina_tax::{
     adapters::dispatch::verify_org,
     ports::{Param, TaxStorePort},
 };
@@ -90,7 +90,7 @@ pub async fn storage<'a>(
 /// Transaction-bound storage. Roll back the caller’s unit of work on any error.
 pub struct FinBridgeStore<D> {
     db: D,
-    scope: bridges::finbridge::AccountingScope,
+    scope: aifina_bridges::finbridge::AccountingScope,
 }
 impl<D: TaxStorePort> FinBridgeStore<D> {
     /// Verify ownership on the supplied data-plane transaction.
@@ -98,7 +98,7 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
         verify_org(&mut db, ctx).await?;
         Ok(Self {
             db,
-            scope: bridges::finbridge::AccountingScope {
+            scope: aifina_bridges::finbridge::AccountingScope {
                 tenant_id: ctx.tenant_id.clone(),
                 org_id: ctx.org_id.clone(),
             },

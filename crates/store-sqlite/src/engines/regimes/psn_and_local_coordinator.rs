@@ -3,7 +3,7 @@
 
 #![forbid(unsafe_code)]
 
-use kernel::{ProblemDetails, TaxId};
+use aifina_core::{ProblemDetails, TaxId};
 use serde_json::{Value, json};
 
 use super::{

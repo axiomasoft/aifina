@@ -1,7 +1,7 @@
 //! Scope, integrity, historical replay, and archive isolation tests for `ru.tks.export`.
 
 use super::*;
-use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantId};
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantId};
 use serde_json::Value;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -328,11 +328,11 @@ async fn export_enforces_scope_integrity_history_and_archive_isolation() -> Test
     assert_eq!(err_archive.status, 422);
 
     // 6. Export grants neither signing nor archive export rights; zero submissions queued.
-    let owner_mask = authz::PersonaId::Owner.spec().ability_mask;
-    let sign_bit = authz::lookup_ability("tax.declaration.sign_submit")
+    let owner_mask = aifina_authz::PersonaId::Owner.spec().ability_mask;
+    let sign_bit = aifina_authz::lookup_ability("tax.declaration.sign_submit")
         .ok_or("missing sign_submit")?
         .bit_index;
-    let archive_bit = authz::lookup_ability("doc.archive.export_93nk")
+    let archive_bit = aifina_authz::lookup_ability("doc.archive.export_93nk")
         .ok_or("missing archive export")?
         .bit_index;
     assert!(!owner_mask.contains_bit(sign_bit));

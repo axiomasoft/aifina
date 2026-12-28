@@ -2,8 +2,8 @@
 use super::*;
 use crate::adapters::stock;
 use crate::adapters::stock_storage::{custody, item, method, new_id, pool};
-use kernel::{AccountId, CurrencyCode, Money, QtyMicro, StockId};
-use stock::{Balance, Position, Posting, Receipt};
+use aifina_core::{AccountId, CurrencyCode, Money, QtyMicro, StockId};
+use aifina_stock::{Balance, Position, Posting, Receipt};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -101,10 +101,10 @@ async fn restore_return(
     let cost = if next_qty == take_qty {
         remaining
     } else {
-        let share = kernel::div_rounded(
+        let share = aifina_core::div_rounded(
             i128::from(orig_cost) * i128::from(ret_qty),
             i128::from(take_qty),
-            kernel::RoundingMode::HalfUp,
+            aifina_core::RoundingMode::HalfUp,
         )
         .map_err(invalid)?;
         i64::try_from(share).map_err(invalid)?.min(remaining)
@@ -358,7 +358,7 @@ pub(super) async fn recognize_lots(
         let raw = pack
             .run_deltas(
                 db,
-                &tax_host::CountryPackHost,
+                &aifina_tax_host::CountryPackHost,
                 ctx,
                 now,
                 "RU_USN_KUDIR_LATTICE",
@@ -396,7 +396,7 @@ pub(super) async fn recognize_lots(
             *target = expense.recognized.minor;
             db.execute("INSERT INTO ru_usn_kudir_entry(org_id,id,filing_unit_id,lot_lattice_id,tax_event_id,source_entry_id,currency_code,book_section,tax_year,quarter_no,operation_date,primary_doc_ref_text,operation_content,entry_category,income_gr4_minor,expense_gr5_minor,ytd_income_minor)
               VALUES($1,$2,$3,$4,$5,$6,$7,'SEC1_USN',$8,$9,$10,$11,'SELLER_REPORT',$12,0,$13,0)",
-              bind![org,kernel::TaxId::generate().to_string(),unit,state["id"].as_str(),event["id"].as_str(),h["journal_entry_id"].as_str(),h["currency"].as_str(),i64::from(date.inner().year()),i64::from((date.inner().month()-1)/3+1),h["period_end"].as_str(),h["document_id"].as_str(),expense.category,amount]).await?;
+              bind![org,aifina_core::TaxId::generate().to_string(),unit,state["id"].as_str(),event["id"].as_str(),h["journal_entry_id"].as_str(),h["currency"].as_str(),i64::from(date.inner().year()),i64::from((date.inner().month()-1)/3+1),h["period_end"].as_str(),h["document_id"].as_str(),expense.category,amount]).await?;
         }
         let count=db.execute("UPDATE ru_usn_kudir_lot_lattice SET lattice_rev=lattice_rev+1,sold_qty_cum_micro=$4,recognized_net_cum_minor=$5,recognized_vat_cum_minor=$6 WHERE org_id=$1 AND id=$2 AND lattice_rev=$3",
             bind![org,state["id"].as_str(),field::<i64>(&state,"rev")?,sold,recognized_net,recognized_vat]).await?;

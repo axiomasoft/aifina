@@ -12,20 +12,20 @@ mod pg_session;
 use axum::{body::Body, http::Request};
 use http_body_util::BodyExt;
 use journal_host::{ctx, initialize, open, placement};
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::{
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
-use store_pg::{
+use aifina_store_pg::{
     PgPool, PgStoreError, TenantPrologueCtx, adapters::metadata::studio_index::build_on_pod,
     begin_read_tx, begin_write_tx, metadata_database as database, with_pg_sandbox_mode,
     with_pg_tx_hook,
 };
-use store_sqlite::adapters::metadata::studio_index as jobs;
-use testkit::{TestPg19, studio_indexes_scenario::*};
+use aifina_store_sqlite::adapters::metadata::studio_index as jobs;
+use aifina_testkit::{TestPg19, studio_indexes_scenario::*};
 use tower::ServiceExt;
 const DB: &str = "studio_recovery";
 fn pg() -> Res<&'static TestPg19> {
@@ -73,14 +73,14 @@ fn first_ast_digest() -> Res<String> {
         .as_object_mut()
         .and_then(|gates| gates.remove("attestation"))
         .ok_or("missing attestation")?;
-    let digest = format!("sha256:{}", kernel::jcs_sha256_hex(&ast)?);
+    let digest = format!("sha256:{}", aifina_core::jcs_sha256_hex(&ast)?);
     assert_eq!(attestation["bundleAstSha256"], digest);
     let world = &mut ast["documents"][0]["proCodeHooks"][0]["wasiWorld"];
     assert_eq!(world, "aifina:docs/doc-posting-hook@1.0.0");
     // Check the pre-rename ABI against its original digest as well.
     *world = "axioma:docs/doc-posting-hook@1.0.0".into();
     assert_eq!(
-        kernel::jcs_sha256_hex(&ast)?,
+        aifina_core::jcs_sha256_hex(&ast)?,
         "0447fabd0035060c083f639c3f9a271659629bda37e7a6bab5de7c713a8cadcb"
     );
     Ok(digest)
@@ -94,7 +94,7 @@ async fn projection(c: &TenantCtx, generation: i64) -> Res {
         |bus, _| Ok(bus),
         &[("publisher", "org_admin")],
         |s| {
-            s.register_human_actor_proof(ports::HumanActorProof {
+            s.register_human_actor_proof(aifina_ports::HumanActorProof {
                 actor_user_id: c.actor_id.clone(),
                 session_id: c.session_id.clone(),
                 proof_token: "studio-approval".into(),
@@ -143,7 +143,7 @@ async fn projection(c: &TenantCtx, generation: i64) -> Res {
             assert_eq!(ir["documents"][0]["headerFields"][0]["indexed"], false);
             assert_ne!(
                 data["schemaHash"],
-                api::build_canonical_openapi_document()["schemaHash"]
+                aifina_api::build_canonical_openapi_document()["schemaHash"]
             );
         }
     }
@@ -327,7 +327,7 @@ async fn scenario(c: &TenantCtx, serial: Option<bool>) -> Res<(bool, Vec<String>
                 assert_eq!((err.status,err.code.as_str()),(422,"aifina.studio.invalid_revision"));
                 // The Studio command resolves the sandbox branch. Exercise the
                 // production write guard separately with a non-overlay command.
-                let production = testkit::document_scenario::Call::new(
+                let production = aifina_testkit::document_scenario::Call::new(
                     "org.direction.create", &format!("direction-{n}"),
                     json!({"id":kernel::PrefixedUlid::generate("dir")?, "name":format!("direction {n}")}),
                 );

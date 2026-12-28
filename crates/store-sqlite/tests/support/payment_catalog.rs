@@ -1,6 +1,6 @@
 //! Signed payment directory fixture with inventory and signature verification.
-use kernel::canonicalize_jcs_bytes;
-use parser_sandbox::atcp_archive::PackArchive;
+use aifina_core::canonicalize_jcs_bytes;
+use aifina_parser_sandbox::atcp_archive::PackArchive;
 use serde_json::{Value, json};
 pub(super) const PATH: &str = "catalogs/payment_58n_rules.json";
 pub(super) fn signed(
@@ -26,7 +26,7 @@ pub(super) fn signed(
         zip.write_all(data)?;
     }
     let raw = zip.finish()?.into_inner();
-    let archive = parser_sandbox::atcp_archive::read_pack(&raw)?;
+    let archive = aifina_parser_sandbox::atcp_archive::read_pack(&raw)?;
     key.verifying_key().verify_strict(
         &archive.manifest,
         &Signature::from_slice(&archive.signature)?,

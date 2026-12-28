@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use kernel::{
+use aifina_core::{
     BusinessDate, OrgId, ProblemDetails, TaxId, domain::temporal::ValidInterval, jcs_sha256_hex,
 };
 use semver::{Version, VersionReq};

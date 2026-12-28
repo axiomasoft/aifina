@@ -1,10 +1,10 @@
 //! Shared native and hosted persona scenario. The native shell uses the current UTC date.
-use kernel::{BusinessDate, JournalEntryId, OrgId, TenantCtx, canonicalize_jcs_bytes};
-use ports::SemanticQuery;
+use aifina_core::{BusinessDate, JournalEntryId, OrgId, TenantCtx, canonicalize_jcs_bytes};
+use aifina_ports::SemanticQuery;
 use serde_json::Value;
 use std::fmt::Write;
-use studio::adapters::persona::resolve;
-use testkit::{
+use aifina_studio::adapters::persona::resolve;
+use aifina_testkit::{
     document_scenario::Call,
     journal_fixture::{CASH_VERSION, JournalFixture, cash_and_receivable_accounts},
 };

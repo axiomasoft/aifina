@@ -2,8 +2,8 @@
 use super::apply::{InventoryOrigin, StoredReceipt, conflict, prepare_stock_valuation};
 use super::*;
 use journal::CateringTransaction;
-use kernel::Money;
-use ports::DualDbSqlTx;
+use aifina_core::Money;
+use aifina_ports::DualDbSqlTx;
 use std::collections::BTreeMap;
 
 type Row = BTreeMap<String, String>;

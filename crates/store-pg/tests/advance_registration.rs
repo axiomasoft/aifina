@@ -19,23 +19,23 @@ mod signed_setup;
 
 use ed25519_dalek::SigningKey;
 use finbridge_host::{FixtureDb, Host};
-use kernel::{
+use aifina_core::{
     ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, DocumentId, Money, OrgId,
     ProblemDetails, RoundingMode, TaxId, TenantCtx, TenantId, jcs_sha256_hex,
 };
 use serde_json::{Value, json};
 use signed_setup::{SetupBus, seed};
 use std::collections::BTreeMap;
-use store_pg::{
+use aifina_store_pg::{
     TenantPrologueCtx, TenantTx,
     adapters::{ru_vat, settlement},
     begin_write_tx,
 };
-use store_sqlite::adapters::finbridge::{
+use aifina_store_sqlite::adapters::finbridge::{
     fixtures::{Case, Database, facts::*, service},
     service::INGEST,
 };
-use testkit::{
+use aifina_testkit::{
     finbridge::{AccountingSetup, SettlementSetup},
     vat_scenario::fixtures::{BUYER_CONTRACT, BUYER_PARTY},
 };
@@ -203,7 +203,7 @@ async fn verify(host: &Host, digest: &str) -> TestResult {
 }
 
 async fn verify_policy(host: &Host, digest: &str) -> TestResult {
-    use tax::domain::{pack::PackData, quote::rule_hash};
+    use aifina_tax::domain::{pack::PackData, quote::rule_hash};
     let (data, id, key, since, until): (String, String, String, String, Option<String>) = sqlx::query_as(
         "SELECT p.pack_data_jcs,r.id,r.rule_key,r.valid_from::text,r.valid_to::text FROM tax_pack_install p
         JOIN tax_rule r ON r.org_id=p.org_id AND r.pack_install_id=p.id
@@ -236,7 +236,7 @@ async fn verify_policy(host: &Host, digest: &str) -> TestResult {
         ("FB-ORD", 7_320_000, 1_320_000),
     ]) {
         assert_eq!(number, name);
-        let (rules, q) = tax::adapters::events::read_committed_quote(&raw)?;
+        let (rules, q) = aifina_tax::adapters::events::read_committed_quote(&raw)?;
         let [leg] = q.legs.as_slice() else {
             return Err("expected one taxable leg".into());
         };

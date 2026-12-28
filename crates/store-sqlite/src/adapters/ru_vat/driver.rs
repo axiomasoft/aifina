@@ -5,11 +5,11 @@ use crate::engines::vat::dispatch_dto::VatGlPosting;
 use crate::engines::vat::row_codec::{SqlParam, SqlRow};
 use crate::engines::vat::sql_repo::VatSqlDriver;
 use crate::standalone_db_opener::dual_db_sql::{decode_sqlite_rows, prepare_sql_params};
-use kernel::{CurrencyCode, DocumentId, JournalEntryId, OrgId, ProblemDetails, TaxId, TenantCtx};
-use ledger::application::posting_pipeline::PostingPipeline;
+use aifina_core::{CurrencyCode, DocumentId, JournalEntryId, OrgId, ProblemDetails, TaxId, TenantCtx};
+use aifina_ledger::application::posting_pipeline::PostingPipeline;
 use rusqlite::Connection;
-use tax::adapters::records::TaxContext;
-use tax::ports::TaxStorePort;
+use aifina_tax::adapters::records::TaxContext;
+use aifina_tax::ports::TaxStorePort;
 
 use crate::adapters::coa::SqliteCoaRepository;
 use crate::adapters::journal::Repository as SqliteJournalRepo;
@@ -99,7 +99,7 @@ impl VatSqlDriver for SqliteVatDriver<'_> {
             source_doc_id: doc.clone(),
         };
         Ok(
-            tax::adapters::events::commit(&mut tax_tx, ctx, &ctx_in, idem, period, now_ms)
+            aifina_tax::adapters::events::commit(&mut tax_tx, ctx, &ctx_in, idem, period, now_ms)
                 .await?
                 .aggregate_id,
         )

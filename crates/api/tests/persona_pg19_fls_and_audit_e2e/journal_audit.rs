@@ -78,7 +78,7 @@ async fn live_pg19_8guc_switch_fls_dual_leg_and_audit_read_delta1_rollback() -> 
             true,
         ),
     ] {
-        let mut fixture = testkit::journal_fixture::JournalFixture::new(
+        let mut fixture = aifina_testkit::journal_fixture::JournalFixture::new(
             &org_s,
             actor_owner.as_str(),
             entry,

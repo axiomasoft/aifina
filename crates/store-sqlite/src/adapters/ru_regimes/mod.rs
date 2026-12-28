@@ -16,12 +16,12 @@ use crate::engines::vat::{
     sql_repo::VatSqlDriver,
 };
 use futures_util::FutureExt;
-use kernel::{OrgId, PrefixedUlid, ProblemDetails, TenantCtx, TenantId, canonicalize_jcs_string};
-use ledger::domain::month_close::stages_tax::CurrentProfitTaxPlan;
-use ports::{OutboxEvent, QueryPage};
+use aifina_core::{OrgId, PrefixedUlid, ProblemDetails, TenantCtx, TenantId, canonicalize_jcs_string};
+use aifina_ledger::domain::month_close::stages_tax::CurrentProfitTaxPlan;
+use aifina_ports::{OutboxEvent, QueryPage};
 use rusqlite::{Connection, params};
 use serde_json::Value;
-use tax_host::tax_pack_host::TaxPackHost;
+use aifina_tax_host::tax_pack_host::TaxPackHost;
 
 use crate::adapters::ru_vat::driver::SqliteVatDriver;
 use crate::standalone_db_opener::{SqliteOpenError, verify_foreign_keys_barrier};
@@ -34,7 +34,7 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
         ));
     }
     let be = |e: rusqlite::Error| SqliteOpenError::Backend(e.to_string());
-    let sql = schema_gen::ru_regimes_tables::upgrade_sql(false)
+    let sql = aifina_schema_gen::ru_regimes_tables::upgrade_sql(false)
         .map_err(|e| SqliteOpenError::Backend(e.to_string()))?;
     conn.execute_batch(&sql).map_err(be)?;
     verify_foreign_keys_barrier(conn)
@@ -106,7 +106,7 @@ pub fn command(
     if conn.is_autocommit() {
         return Err(db_err("active transaction required"));
     }
-    tax::adapters::dispatch::authorize(ctx, Some(ab), true)?;
+    aifina_tax::adapters::dispatch::authorize(ctx, Some(ab), true)?;
     let raw = canonicalize_jcs_string(payload).map_err(db_err)?;
     let res = crate::engines::regimes::dispatch(
         &mut SqliteRegimesDriver { conn, ctx },
@@ -143,7 +143,7 @@ pub fn query(
     key: &str,
     filters: &Value,
 ) -> Result<QueryPage, ProblemDetails> {
-    tax::adapters::dispatch::authorize(ctx, query_ability(key), true)?;
+    aifina_tax::adapters::dispatch::authorize(ctx, query_ability(key), true)?;
     let data = crate::engines::regimes::query(&mut SqliteRegimesDriver { conn, ctx }, key, filters)
         .now_or_never()
         .ok_or_else(|| db_err("async query"))??;

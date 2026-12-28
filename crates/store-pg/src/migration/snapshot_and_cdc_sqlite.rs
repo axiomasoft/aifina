@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 
 use serde_json::Value;
-use store_sqlite::migration_cdc::SqliteSnapshotWithBoundary;
-use store_sqlite::standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection};
-use store_sqlite::storage_safety_gate::StorageSafetyGuard;
+use aifina_store_sqlite::migration_cdc::SqliteSnapshotWithBoundary;
+use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection};
+use aifina_store_sqlite::storage_safety_gate::StorageSafetyGuard;
 use tokio::sync::{Mutex as TokioMutex, OwnedMutexGuard};
 use zeroize::Zeroizing;
 
@@ -329,7 +329,7 @@ pub(crate) async fn enable_cdc_sqlite(
     let org = org_id.to_owned();
     tokio::task::spawn_blocking(move || {
         let guarded = open_sqlite_migrator(&path, dek_c.as_ref())?;
-        store_sqlite::migration_cdc::enable_sqlite_cdc_capture_drained(&guarded.conn, &org, now_ms)
+        aifina_store_sqlite::migration_cdc::enable_sqlite_cdc_capture_drained(&guarded.conn, &org, now_ms)
             .map_err(PgStoreError::Backend)
     })
     .await
@@ -346,7 +346,7 @@ pub(crate) async fn export_snapshot_sqlite(
     let org = org_id.to_owned();
     tokio::task::spawn_blocking(move || {
         let conn = open_sqlite_migrator_ro(&path, dek_c.as_ref())?;
-        store_sqlite::migration_cdc::export_sqlite_snapshot_with_sync_seq(
+        aifina_store_sqlite::migration_cdc::export_sqlite_snapshot_with_sync_seq(
             &conn,
             &org,
             MIGRATION_TABLE_DAG,
@@ -368,7 +368,7 @@ pub(crate) async fn poll_cdc_sqlite(
     let org = org_id.to_owned();
     let recs = tokio::task::spawn_blocking(move || {
         let conn = open_sqlite_migrator_ro(&path, dek_c.as_ref())?;
-        store_sqlite::migration_cdc::poll_sqlite_cdc_unapplied(&conn, &org, capped)
+        aifina_store_sqlite::migration_cdc::poll_sqlite_cdc_unapplied(&conn, &org, capped)
             .map_err(PgStoreError::Backend)
     })
     .await
@@ -402,7 +402,7 @@ pub(crate) async fn ack_cdc_sqlite(
     let seq_vec = seqs.to_vec();
     let recs = tokio::task::spawn_blocking(move || {
         let guarded = open_sqlite_migrator(&path, dek_c.as_ref())?;
-        store_sqlite::migration_cdc::ack_sqlite_cdc_batch(&guarded.conn, &org, &seq_vec, now_ms)
+        aifina_store_sqlite::migration_cdc::ack_sqlite_cdc_batch(&guarded.conn, &org, &seq_vec, now_ms)
             .map_err(PgStoreError::Backend)
     })
     .await

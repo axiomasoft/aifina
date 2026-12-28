@@ -7,12 +7,12 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, CurrencyCode, Money, OrgId, PrefixedUlid, SessionId,
     TenantCtx, TenantId,
 };
 use serde_json::json;
-use studio::adapters::pending_recovery::{
+use aifina_studio::adapters::pending_recovery::{
     AttemptOutcome, CommitOutcome, ContinuationStatus, FileRecoveryStore, OpenedRecovery,
     OwnerOutcome, PendingAttemptIntent, PendingChange, RECOVERY_FORMAT_V2, ReceiptIndexReconciler,
     RecoveredRowDraft, RecoveryEnvelope, RecoveryOwnerScope, RecoveryPayload,
@@ -121,7 +121,7 @@ fn build_envelope(
     .expect("seal envelope")
 }
 
-fn assert_no_leak(err: &kernel::ProblemDetails, forbidden: &[&str]) {
+fn assert_no_leak(err: &aifina_core::ProblemDetails, forbidden: &[&str]) {
     assert_eq!(err.status, 403);
     assert_eq!(err.code, "aifina.auth.permission_denied");
     let ref_id = err.decision_ref.as_deref().expect("decision_ref required");

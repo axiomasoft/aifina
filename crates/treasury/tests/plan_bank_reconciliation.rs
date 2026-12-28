@@ -1,14 +1,14 @@
 //! End-to-end plan and bank reconciliation checks on one forecast snapshot (Z120/Z121/Z125/Z126).
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, Money, OrgId, PartyId,
     PaymentId, PrefixedUlid, ProblemDetails, SessionId, TenantCtx, TenantId, WireMoney,
 };
-use ports::{
+use aifina_ports::{
     BankStatementEntryStatus, DualDbSqlTx, RawBankStatementEntry, SqlCell, SqlParam, SqlRow,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use treasury::{
+use aifina_treasury::{
     adapters::sql::forecast::{ForecastTaxRules, read_day_composition},
     bdds_guard::{BddsBudgetGuard, LimitPolicy},
     dedup::{StatementDedupEngine, StatementScope},
@@ -271,7 +271,7 @@ async fn z125_reconciled_r_and_u_with_file_and_api_replay_keep_min_minus_19m() -
     };
     let mut rent_req = PaymentRequestService::restore(
         draft,
-        treasury::payment_request::PaymentRequestState::ApprovedInCalendar,
+        aifina_treasury::payment_request::PaymentRequestState::ApprovedInCalendar,
         BTreeMap::new(),
     )?;
     let row_r = api_replay
@@ -297,7 +297,7 @@ async fn z125_reconciled_r_and_u_with_file_and_api_replay_keep_min_minus_19m() -
             due_day: due,
             outstanding: rub(36_000_000)?,
             kind: OutflowKind::Request(
-                treasury::payment_request::PaymentRequestState::ApprovedInCalendar,
+                aifina_treasury::payment_request::PaymentRequestState::ApprovedInCalendar,
             ),
         },
     ];
@@ -471,7 +471,7 @@ fn z126_e9_part_e9_full_e7_and_mixed_snapshot_rejection() -> Check {
                 due_day: d26,
                 outstanding: rub(44_000_000)?,
                 kind: OutflowKind::Request(
-                    treasury::payment_request::PaymentRequestState::ApprovedInCalendar,
+                    aifina_treasury::payment_request::PaymentRequestState::ApprovedInCalendar,
                 ),
             },
             ScheduledOutflow {
@@ -479,7 +479,7 @@ fn z126_e9_part_e9_full_e7_and_mixed_snapshot_rejection() -> Check {
                 due_day: d28,
                 outstanding: rub(10_000_000)?,
                 kind: OutflowKind::Request(
-                    treasury::payment_request::PaymentRequestState::ApprovedInCalendar,
+                    aifina_treasury::payment_request::PaymentRequestState::ApprovedInCalendar,
                 ),
             },
         ],
@@ -488,7 +488,7 @@ fn z126_e9_part_e9_full_e7_and_mixed_snapshot_rejection() -> Check {
     e7_in
         .acquiring
         .clearing
-        .push(treasury::forecast::b2c_projector::PendingSettlement {
+        .push(aifina_treasury::forecast::b2c_projector::PendingSettlement {
             source_id: id("clr", 29)?,
             value_day: d29,
             net: rub(23_000_000)?,

@@ -12,12 +12,12 @@
 
 use std::path::Path;
 
-use org::pii_vault::{CANONICAL_DESTRUCTION_METHOD, ISPDN_IDENTIFIER, scan_text_for_raw_pii};
-use org::{SQLITE_STRICT_HIERARCHY_DDL, SQLITE_STRICT_PII_VAULT_DDL};
+use aifina_org::pii_vault::{CANONICAL_DESTRUCTION_METHOD, ISPDN_IDENTIFIER, scan_text_for_raw_pii};
+use aifina_org::{SQLITE_STRICT_HIERARCHY_DDL, SQLITE_STRICT_PII_VAULT_DDL};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use store_sqlite::pii_vault_sqlite::SQLITE_PII_AUDIT_DDL;
+use aifina_store_sqlite::pii_vault_sqlite::SQLITE_PII_AUDIT_DDL;
 use walkdir::WalkDir;
 
 use crate::{CiError, read_utf8_file, relative_slash_path};

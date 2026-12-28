@@ -1,6 +1,6 @@
 //! Read-only impact preview adapter separating applicability, entitlement, and interval splits.
 
-use kernel::{BusinessDate, ProblemDetails, TaxId, TenantCtx};
+use aifina_core::{BusinessDate, ProblemDetails, TaxId, TenantCtx};
 use semver::Version;
 
 use super::{

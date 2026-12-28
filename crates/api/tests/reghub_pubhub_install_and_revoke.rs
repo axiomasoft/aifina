@@ -1,18 +1,18 @@
 //! Signed Tourism delivery, crash recovery and revocation on both production backends.
-use api::routes::reghub::CapabilityTokenStore as Store;
+use aifina_api::routes::reghub::CapabilityTokenStore as Store;
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use ed25519_dalek::{Signer, SigningKey};
 use http_body_util::BodyExt;
-use kernel::{TenantCtx, canonicalize_jcs_string as jcs};
-use reghub::{FLAG_HARD_REVOKED, KillReason};
+use aifina_core::{TenantCtx, canonicalize_jcs_string as jcs};
+use aifina_reghub::{FLAG_HARD_REVOKED, KillReason};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     sync::{OnceLock, atomic::Ordering},
     time::Instant,
 };
-use store_pg::{PgPool, metadata_database};
-use testkit::{TestPg19, human_ctx};
+use aifina_store_pg::{PgPool, metadata_database};
+use aifina_testkit::{TestPg19, human_ctx};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -266,7 +266,7 @@ async fn sqlite_restart() -> Res {
     drop((s, host));
     let host = local::open(&dir.path().join("books.db"))?;
     let tx = host.begin_immediate_write().await?;
-    store_sqlite::adapters::metadata::apply_metadata_migration(tx.conn()?)?;
+    aifina_store_sqlite::adapters::metadata::apply_metadata_migration(tx.conn()?)?;
     let fk: String = tx.conn()?.query_row(
         "PRAGMA foreign_key_list(reghub_capability_tokens)",
         [],
@@ -347,8 +347,8 @@ async fn postgres_restart() -> Res {
     };
     let pool = PgPool::connect(&dsn).await?;
     let saved = install(&store(&pool), &c, &d).await?;
-    let pro = store_pg::TenantPrologueCtx::from_verified_tenant_ctx(&c, 1, false)?;
-    let mut tx = store_pg::begin_write_tx(&pool, &pro).await?;
+    let pro = aifina_store_pg::TenantPrologueCtx::from_verified_tenant_ctx(&c, 1, false)?;
+    let mut tx = aifina_store_pg::begin_write_tx(&pool, &pro).await?;
     for sql in [RECORD, LINK] {
         sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(c.org_id.as_str())
@@ -358,16 +358,16 @@ async fn postgres_restart() -> Res {
     tx.commit().await?;
     pool.close().await;
     let pool = PgPool::connect(&dsn).await?;
-    let pro = store_pg::TenantPrologueCtx::from_verified_tenant_ctx(&other, 1, false)?;
-    let mut tx = store_pg::begin_read_tx(&pool, &pro).await?;
+    let pro = aifina_store_pg::TenantPrologueCtx::from_verified_tenant_ctx(&other, 1, false)?;
+    let mut tx = aifina_store_pg::begin_read_tx(&pool, &pro).await?;
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM reghub_capability_tokens")
         .fetch_one(tx.conn())
         .await?;
     assert_eq!(n, 0);
     tx.commit().await?;
     resume(&store(&pool), &c, &d, saved).await?;
-    let pro = store_pg::TenantPrologueCtx::from_verified_tenant_ctx(&c, 1, false)?;
-    let mut tx = store_pg::begin_write_tx(&pool, &pro).await?;
+    let pro = aifina_store_pg::TenantPrologueCtx::from_verified_tenant_ctx(&c, 1, false)?;
+    let mut tx = aifina_store_pg::begin_write_tx(&pool, &pro).await?;
     let title: String =
         sqlx::query_scalar("SELECT entity_type FROM axioma_ref_tombstone WHERE ref_id=$1")
             .bind(TARGET)

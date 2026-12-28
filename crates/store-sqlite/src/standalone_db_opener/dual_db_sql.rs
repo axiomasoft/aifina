@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
 
-use kernel::{ProblemDetails, TenantCtx};
-use ports::db_error::SanitizedDbError;
-use ports::sql::{DualDbSqlTx, SqlCell, SqlParam, SqlRow, VERIFY_ORG_SQL};
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::db_error::SanitizedDbError;
+use aifina_ports::sql::{DualDbSqlTx, SqlCell, SqlParam, SqlRow, VERIFY_ORG_SQL};
 use rusqlite::{Connection, Statement, ffi, types::ValueRef};
 
 use super::LocalImmediateTx;
@@ -149,7 +149,7 @@ fn outside_tenant() -> ProblemDetails {
 pub(super) fn verify_binding(
     conn: &Connection,
     ctx: &TenantCtx,
-    bootstrap: Option<&kernel::OrgId>,
+    bootstrap: Option<&aifina_core::OrgId>,
 ) -> Result<(), ProblemDetails> {
     let org = ctx.org_id.as_str();
     let tenant = ctx.tenant_id.as_str();

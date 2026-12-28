@@ -4,19 +4,19 @@ use crate::{
     adapters::payroll_egress::{PayrollGateway, PinnedGateway},
     mcp::McpServices,
 };
-use kernel::{ActorId, SessionId};
-use kernel::{
+use aifina_core::{ActorId, SessionId};
+use aifina_core::{
     ProblemDetails, TenantCtx, canonicalize_jcs_bytes, canonicalize_jcs_string, jcs_sha256_hex,
 };
-use licensing::assistant_window::AssistantTariff;
-use ports::{
+use aifina_licensing::assistant_window::AssistantTariff;
+use aifina_ports::{
     EgressHttpMethod, EgressPort, EgressRequest,
     assistant_metering::{MeteringIntent, ProviderDecision},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use store_sqlite::adapters::assistant_metering::{Change, Transition, operation};
+use aifina_store_sqlite::adapters::assistant_metering::{Change, Transition, operation};
 
 pub(crate) fn unavailable() -> ProblemDetails {
     ProblemDetails::from_code(
@@ -69,7 +69,7 @@ impl AssistantHost {
         raw: &[u8],
         open: impl FnOnce(&std::path::Path) -> Result<Box<dyn EgressPort>, ProblemDetails>,
     ) -> Result<Self, ProblemDetails> {
-        kernel::scan_json_strict(raw).map_err(|_| unavailable())?;
+        aifina_core::scan_json_strict(raw).map_err(|_| unavailable())?;
         let profile: Profile = serde_json::from_slice(raw).map_err(|_| unavailable())?;
         let gateway = match &profile {
             Profile::Airgap { .. } => None,
@@ -209,7 +209,7 @@ impl AssistantHost {
             text: String,
             usage: [i64; 5],
         }
-        kernel::scan_json_strict(bytes).map_err(|_| unavailable())?;
+        aifina_core::scan_json_strict(bytes).map_err(|_| unavailable())?;
         let reply: Reply = serde_json::from_slice(bytes).map_err(|_| unavailable())?;
         if reply.operation_key != key
             || reply.provider_id.is_empty()
@@ -236,7 +236,7 @@ impl AssistantHost {
 }
 /// Resolve expired unsent holds, durable observations, and provider acknowledgements.
 pub async fn recover(host: &McpServices<'_>, ctx: &TenantCtx) -> Result<(), ProblemDetails> {
-    use store_sqlite::adapters::{agent_events::project, assistant_metering::PENDING};
+    use aifina_store_sqlite::adapters::{agent_events::project, assistant_metering::PENDING};
     let pending = project(host.semantic_query, ctx, PENDING).await?;
     for row in pending.data.as_array().ok_or_else(unavailable)? {
         let field = |k: &str| row[k].as_str().ok_or_else(unavailable);

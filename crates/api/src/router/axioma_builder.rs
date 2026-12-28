@@ -1,4 +1,4 @@
-//! Composable `AxiomaRouterBuilder` over `axioma_api::AxiomaRouterBuilder`
+//! Composable `AxiomaRouterBuilder` over `erp_sdk_api::AxiomaRouterBuilder`
 //! (`utoipa_axum::router::OpenApiRouter` `.merge()` / `.nest()` + `split_for_parts()`)
 //! preserving the normative 9-barrier Tower order (`IdempotencyReplayProbe` strictly
 //! before `KillSwitchAndLicenseGate`).
@@ -11,15 +11,15 @@ use utoipa::OpenApi;
 use utoipa::openapi::OpenApi as OpenApiSpec;
 use utoipa_axum::router::OpenApiRouter;
 
-pub use axioma_api::{NINE_BARRIER_ORDER, verify_nine_barrier_order};
+pub use erp_sdk_api::{NINE_BARRIER_ORDER, verify_nine_barrier_order};
 
 use crate::middleware::{FencedWriteRetryLayer, nine_barrier_pipeline};
 use crate::openapi::AifinaOpenApi;
 use crate::router::ApiState;
 
-/// Composable HTTP + OpenAPI 3.1 router builder delegating to [`axioma_api::AxiomaRouterBuilder`].
+/// Composable HTTP + OpenAPI 3.1 router builder delegating to [`erp_sdk_api::AxiomaRouterBuilder`].
 pub struct AxiomaRouterBuilder {
-    inner: axioma_api::AxiomaRouterBuilder<Arc<ApiState>>,
+    inner: erp_sdk_api::AxiomaRouterBuilder<Arc<ApiState>>,
 }
 
 impl AxiomaRouterBuilder {
@@ -27,7 +27,7 @@ impl AxiomaRouterBuilder {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            inner: axioma_api::AxiomaRouterBuilder::with_openapi(AifinaOpenApi::openapi()),
+            inner: erp_sdk_api::AxiomaRouterBuilder::with_openapi(AifinaOpenApi::openapi()),
         }
     }
 

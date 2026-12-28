@@ -1,14 +1,14 @@
 //! Exercise the local production writer and its journal and reconciliation registers.
 use super::{journal_host, tax};
 use aifina_config_trade::{stocktake, unbilled::*};
-use kernel::*;
+use aifina_core::*;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use testkit::period_scenario::tax_pack_seed::*;
+use aifina_testkit::period_scenario::tax_pack_seed::*;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 const NOW: i64 = 1_800_000_000_000;
 const INVENTORY_CODE: &str = "Inventory";
-use testkit::month_close_fixtures::rub_json as money;
+use aifina_testkit::month_close_fixtures::rub_json as money;
 fn id(prefix: &str) -> Result<String> {
     Ok(PrefixedUlid::generate(prefix)?.to_string())
 }
@@ -153,9 +153,9 @@ impl Warehouse {
 #[tokio::test]
 async fn receipt_covers_short_once() -> Result {
     use crate::{standalone_db_opener::*, three_slot_keystore::ThreeSlotKeystoreFile};
-    use client_bridge::api::*;
+    use aifina_client_bridge::api::*;
     use journal_host::envelope;
-    use testkit::{document_scenario::Call, license};
+    use aifina_testkit::{document_scenario::Call, license};
     let (root, dir, seal, org, init) = journal_host::initialize().await?;
     let signer = license::test_signing_key();
     let license = license::signed_license_until(&signer, 2, "2029-12-31T23:59:59Z")?;
@@ -165,9 +165,9 @@ async fn receipt_covers_short_once() -> Result {
     signed["payload"]["planeCTariffler"]["activeSlots"] =
         json!(["app:accounting", "conf:trade_warehouse"]);
     let key = signed["keyId"].as_str().ok_or("key")?;
-    let mut ring = licensing::versioned::TrustedKeyRing::empty();
+    let mut ring = aifina_licensing::versioned::TrustedKeyRing::empty();
     ring.insert(key, signer.verifying_key());
-    use licensing::versioned::axlic_issuer::sign_payload_value_as_axlic;
+    use aifina_licensing::versioned::axlic_issuer::sign_payload_value_as_axlic;
     let signed_grant = sign_payload_value_as_axlic(key, &signer, &signed["payload"], &ring)?;
     signed["signatureEd25519"] = json!(signed_grant.envelope.signature_ed25519);
     dispatch_command(

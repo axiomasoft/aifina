@@ -1,5 +1,5 @@
 use super::*;
-use bridges::finbridge::ValidatedFact;
+use aifina_bridges::finbridge::ValidatedFact;
 use rusqlite::Connection;
 
 pub(super) async fn secondary_origin(

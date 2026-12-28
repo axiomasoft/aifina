@@ -71,7 +71,7 @@ pub(super) async fn replace(
     let cp = pool(st)?;
     let origin = origin(h)?;
     let (s, _, _, _, exp) = rec;
-    let claims = kernel::canonicalize_jcs_string(rec).map_err(unavailable)?;
+    let claims = aifina_core::canonicalize_jcs_string(rec).map_err(unavailable)?;
     let mut tx = cp.begin().await.map_err(unavailable)?;
     live_tx(&mut tx, rec).await?;
     // A verified OIDC sid can be exchanged only once, including after logout.

@@ -2,15 +2,15 @@
 #[cfg(test)]
 mod smoke;
 
-use bridges::sibling::{
+use aifina_bridges::sibling::{
     attendance::{AttendanceBatch, Payload, Summary, posting_date},
     deal::invalid,
 };
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, JournalEntryId, Money, PrefixedUlid, ProblemDetails, QtyMicro,
     domain::temporal::TemporalSlice,
 };
-use ledger::{
+use aifina_ledger::{
     application::{
         posting_pipeline::PostingPipeline,
         red_storno_service::{RedStornoService, ReverseCommand},
@@ -25,7 +25,7 @@ use ledger::{
     },
     ports::settlement::SettlementRepository,
 };
-use tax::ports::{DualDbSqlTx, TaxStorePort};
+use aifina_tax::ports::{DualDbSqlTx, TaxStorePort};
 
 /// A role and its analytics from the effective org policy.
 pub struct PayrollAccount {

@@ -1,12 +1,12 @@
 use super::*;
 use crate::engines::bank::acquiring::{JournalMapping, group};
-use docs::model::AdvanceInvoiceLink;
-use kernel::domain::temporal::TemporalSlice;
-use ledger::application::coa_profile_loader::{CoaLoaderConfig, CoaProfileLoader};
-use ledger::application::intern_dimension_set::{Blake3DimensionSetService, DimensionSetConfig};
-use ledger::application::posting_pipeline::PostingPipeline;
-use ledger::domain::coa::{BookScope, LegSide, OffBalanceBridge};
-use ledger::domain::dimensions::HotDimensionSlots;
+use aifina_docs::model::AdvanceInvoiceLink;
+use aifina_core::domain::temporal::TemporalSlice;
+use aifina_ledger::application::coa_profile_loader::{CoaLoaderConfig, CoaProfileLoader};
+use aifina_ledger::application::intern_dimension_set::{Blake3DimensionSetService, DimensionSetConfig};
+use aifina_ledger::application::posting_pipeline::PostingPipeline;
+use aifina_ledger::domain::coa::{BookScope, LegSide, OffBalanceBridge};
+use aifina_ledger::domain::dimensions::HotDimensionSlots;
 
 pub(super) enum Purpose {
     Security(Security),
@@ -113,7 +113,7 @@ async fn vat_command(
     now: i64,
 ) -> ResultOf<()> {
     let org = tx.org_id();
-    let idem = kernel::jcs_sha256_hex(&body).map_err(invalid)?;
+    let idem = aifina_core::jcs_sha256_hex(&body).map_err(invalid)?;
     let body = canonicalize_jcs_string(&body).map_err(invalid)?;
     vat::dispatch::dispatch(&mut tx.vat_books(), &org, key, &body, &idem, now)
         .await?
@@ -231,7 +231,7 @@ pub(super) async fn accept(
     if offset.minor > total.minor {
         return Err(invalid("advance exceeds accepted sale"));
     }
-    docs::scaled_qty_price::validate_document(doc)?;
+    aifina_docs::scaled_qty_price::validate_document(doc)?;
     title.igk = Some(contract["igk_code"].clone());
     let xml = xml::upd(doc, &title, xsd)?;
     let source = custody
@@ -306,7 +306,7 @@ pub(super) fn cost_basis(day: BusinessDate, rows: &[BTreeMap<String, String>]) -
             .iter()
             .map(|r| movement(r, key))
             .collect::<ResultOf<Vec<_>>>()?;
-        ledger::domain::registers::balance_as_of(day, None, facts)
+        aifina_ledger::domain::registers::balance_as_of(day, None, facts)
     };
     let bu = balance("bu")?;
     if rows.is_empty() || bu < 0 || bu != balance("nu")? {

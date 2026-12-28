@@ -4,9 +4,9 @@
 mod delivery_reconciliation;
 mod reservation;
 use super::{invalid, submission_orchestrator::TOPIC};
-use authz::{PersonaId, ability_catalog::lookup_ability};
-use kernel::{ActorKind, OrgId, ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string};
-use ports::{
+use aifina_authz::{PersonaId, ability_catalog::lookup_ability};
+use aifina_core::{ActorKind, OrgId, ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string};
+use aifina_ports::{
     CustodyHoldMode, EgressHttpMethod, EgressPort, EgressRequest, EgressResponse, FileCustodyPort,
     TksPdoReceipt,
 };
@@ -14,7 +14,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
+use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
 
 /// TLS-pinned operator ingress, provisioned by the host.
 #[derive(serde::Deserialize)]
@@ -309,7 +309,7 @@ impl EgressPort for AuthorizedRelay<'_> {
     fn send_signed_or_pinned_request<'a>(
         &'a self,
         request: &'a EgressRequest,
-    ) -> ports::BoxFuture<'a, Result<EgressResponse, ProblemDetails>> {
+    ) -> aifina_ports::BoxFuture<'a, Result<EgressResponse, ProblemDetails>> {
         Box::pin(async move {
             require_send_admission(self.ctx)?;
             if request.org_id != self.ctx.org_id
@@ -338,7 +338,7 @@ impl EgressPort for AuthorizedRelay<'_> {
         &'a self,
         org: &'a OrgId,
         key: &'a str,
-    ) -> ports::BoxFuture<'a, Result<Option<EgressResponse>, ProblemDetails>> {
+    ) -> aifina_ports::BoxFuture<'a, Result<Option<EgressResponse>, ProblemDetails>> {
         Box::pin(async move {
             require_reconcile_admission(self.ctx)?;
             if org != &self.ctx.org_id || key != self.id.as_str() {
@@ -397,9 +397,9 @@ pub async fn deliver(
     if !(200..300).contains(&response.status_code) {
         return Err(invalid("operator acceptance unresolved"));
     }
-    kernel::scan_json_strict(&response.body_bytes).map_err(invalid)?;
+    aifina_core::scan_json_strict(&response.body_bytes).map_err(invalid)?;
     let pdo: TksPdoReceipt = serde_json::from_slice(&response.body_bytes).map_err(invalid)?;
-    if kernel::canonicalize_jcs_bytes(&pdo).map_err(invalid)? != response.body_bytes {
+    if aifina_core::canonicalize_jcs_bytes(&pdo).map_err(invalid)? != response.body_bytes {
         return Err(invalid("noncanonical operator receipt"));
     }
     if pdo.submission_id != *id.as_prefixed() {

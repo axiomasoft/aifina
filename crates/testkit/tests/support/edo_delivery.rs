@@ -1,16 +1,16 @@
 //! Shared delivery schedule. Host adapters supply real command, read, writer and custody ports.
-use kernel::{OrgId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
-use ports::{
+use aifina_core::{OrgId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
+use aifina_ports::{
     edo::{EdoBoxId, EdoProviderPort, EdoSyncCursor},
     *,
 };
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc};
-use store_sqlite::engines::{
+use aifina_store_sqlite::engines::{
     edo_commands::{Change, EdoWorkStore},
     edo_sync_worker::EdoRuntime,
 };
-use testkit::{document_scenario::Call, edo_delivery_scenario::*};
+use aifina_testkit::{document_scenario::Call, edo_delivery_scenario::*};
 use tokio::sync::Barrier;
 #[path = "edo_delivery/operator.rs"]
 mod operator;
@@ -78,7 +78,7 @@ impl Ports<'_> {
             call.body["boxId"] = json!("serial");
             stage(self.bus, self.ctx, &call, false).await?;
             self.run(&rt, &call, self.cas).await?;
-            let worker = store_sqlite::engines::edo_sync_worker::EdoSyncWorker {
+            let worker = aifina_store_sqlite::engines::edo_sync_worker::EdoSyncWorker {
                 ctx: self.ctx,
                 custody: self.cas,
                 config,

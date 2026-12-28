@@ -10,9 +10,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hyper::{Method, StatusCode};
-use kernel::{ActorId, OrgId, PrefixedUlid, TenantId};
+use aifina_core::{ActorId, OrgId, PrefixedUlid, TenantId};
 use serde_json::json;
-use store_pg::{
+use aifina_store_pg::{
     CutoverOutcome, FaultInjectionHooks, MigrationDirection, MigrationEndpoint,
     OnlineModeMigrationOrchestrator, PlacementRouter, PoolProfile, enable_cdc_capture_drained,
     execute_4s_cutover, export_consistent_snapshot_with_boundary, hash_canonical_row_blake3,
@@ -332,9 +332,9 @@ async fn delayed_cas_crash_recovery_4500ms_503_one_bit_tamper_and_jcs_2_53() -> 
     .await
     .map_err(|e| e.to_string())?;
     {
-        let mut ttx = store_pg::TenantTx::begin(
+        let mut ttx = aifina_store_pg::TenantTx::begin(
             &mig_dst,
-            store_pg::TenantTxPrologue::write(store_pg::TenantPrologueCtx {
+            aifina_store_pg::TenantTxPrologue::write(aifina_store_pg::TenantPrologueCtx {
                 tenant_id: ten.as_str().to_owned(),
                 org_id: org.as_str().to_owned(),
                 actor_id: "sys:migrator".to_owned(),

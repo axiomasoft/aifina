@@ -88,8 +88,8 @@ impl<D: Database, F: AccountingSetup> Matrix<'_, D, F> {
                     VALUES('{org}','RSBU','{period}','OPEN',1,'books',1)")).await?;
             }
         }
-        let doc = kernel::DocumentId::generate();
-        let link = kernel::PrefixedUlid::generate("ext")?;
+        let doc = aifina_core::DocumentId::generate();
+        let link = aifina_core::PrefixedUlid::generate("ext")?;
         self.db.execute(&format!("INSERT INTO doc_header(id,org_id,created_at,doc_type,number,doc_date,economic_date,status,currency,total_minor,total_tax_minor,origin,ext,posted_at,posted_by,draft_revision,party_id,contract_id,direction_id)
             SELECT '{doc}',org_id,created_at,doc_type,'SHIP-365',doc_date,economic_date,status,currency,12000000,2640000,origin,ext,posted_at,posted_by,draft_revision,party_id,contract_id,direction_id
             FROM doc_header WHERE org_id='{org}' AND number='SHIP-1';

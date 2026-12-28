@@ -8,8 +8,8 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use kernel::ProblemDetails;
-use ports::SandboxQuota;
+use aifina_core::ProblemDetails;
+use aifina_ports::SandboxQuota;
 
 use crate::SandboxedParserHost;
 use crate::bwrap_runner::{BWRAP_MANDATORY_ARGS, SandboxRunOutcome, assert_bwrap_argv_hardened};

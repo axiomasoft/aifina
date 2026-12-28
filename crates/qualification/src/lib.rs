@@ -6,8 +6,8 @@ mod evidence;
 mod review;
 mod review_inputs;
 
-use ci::CiError;
-use kernel::{canonicalize_jcs_bytes, jcs_sha256_hex, scan_json_strict};
+use aifina_ci::CiError;
+use aifina_core::{canonicalize_jcs_bytes, jcs_sha256_hex, scan_json_strict};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{fs, io::Write, path::Path, process::Command};
 
@@ -125,7 +125,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
                 .filter(|path| !path.is_empty())
                 .ok_or_else(|| Error::Review("missing AIFINA_SUPERVISOR_STATE_DIR".into()))?;
             let result = review::verify(&root, Path::new(&state), sha, Path::new(file))?;
-            println!("{}", kernel::canonicalize_jcs_string(&result).map_err(invalid)?);
+            println!("{}", aifina_core::canonicalize_jcs_string(&result).map_err(invalid)?);
             Ok(())
         }
         _ => Err(CiError::InvalidArgs(

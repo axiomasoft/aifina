@@ -6,18 +6,18 @@ mod journal_host;
 mod jwt_harness;
 #[path = "support/pg_session.rs"]
 mod pg_session;
-use api::{ApiConfig, ApiState, BearerSession};
+use aifina_api::{ApiConfig, ApiState, BearerSession};
 use axum::{body::Body, http::Request, response::Response};
 use http_body_util::BodyExt;
 use jwt_harness::router as build_router;
-use kernel::{ActorId, ActorKind, ProblemDetails, SessionId, TenantCtx, canonicalize_jcs_bytes};
-use ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
+use aifina_core::{ActorId, ActorKind, ProblemDetails, SessionId, TenantCtx, canonicalize_jcs_bytes};
+use aifina_ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
-use testkit::journal_compaction_scenario::Check;
+use aifina_testkit::journal_compaction_scenario::Check;
 use tower::ServiceExt;
 #[path = "report_delivery/custody.rs"]
 mod custody;
@@ -27,7 +27,7 @@ mod live;
 mod placed;
 
 use std::sync::OnceLock;
-use testkit::TestPg19;
+use aifina_testkit::TestPg19;
 const DB: &str = "report_delivery";
 static INSTANCE: OnceLock<Result<TestPg19, String>> = OnceLock::new();
 
@@ -80,7 +80,7 @@ impl SemanticQuery for Pages {
             if start > 0 {
                 assert_eq!(q.filters["pinnedWatermark"], "250000");
                 if mode == "denied" {
-                    return Err(store_sqlite::adapters::reports::partial_error());
+                    return Err(aifina_store_sqlite::adapters::reports::partial_error());
                 }
             }
             let size = match mode {
@@ -114,14 +114,14 @@ impl SemanticQuery for Pages {
 }
 
 fn host(pages: Arc<Pages>) -> Check<(Arc<ApiState>, axum::Router)> {
-    let mut state = state_for(kernel::OrgId::generate())?;
+    let mut state = state_for(aifina_core::OrgId::generate())?;
     state.custody = Arc::new(custody::Counted(state.custody.clone(), pages.clone()));
     state.semantic_query = pages;
     let state = Arc::new(state);
     Ok((state.clone(), crate::jwt_harness::router(state)))
 }
 
-fn state_for(org: kernel::OrgId) -> Check<ApiState> {
+fn state_for(org: aifina_core::OrgId) -> Check<ApiState> {
     let mut state = ApiState::new(ApiConfig::default(), Default::default());
     state.default_org_id = org;
     authorize(&state, ActorId::generate(), SessionId::generate())?;
@@ -130,7 +130,7 @@ fn state_for(org: kernel::OrgId) -> Check<ApiState> {
 
 fn authorize(state: &ApiState, actor_id: ActorId, session_id: SessionId) -> Check {
     state.authz.grant_role(
-        authz::UserRoleAssignment {
+        aifina_authz::UserRoleAssignment {
             id: "asn_report".into(),
             org_id: state.default_org_id.clone(),
             user_id: actor_id.to_string(),
@@ -140,7 +140,7 @@ fn authorize(state: &ApiState, actor_id: ActorId, session_id: SessionId) -> Chec
             granted_by: "owner".into(),
             grant_reason: "report fixture".into(),
         },
-        authz::SodGovernanceMode::SoloFasttrack,
+        aifina_authz::SodGovernanceMode::SoloFasttrack,
     )?;
     crate::jwt_harness::on(state).reg(
         "reader",

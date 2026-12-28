@@ -1,11 +1,11 @@
 //! Real SQLite storage verification for single-shot full red storno (K16/K17/K18 + rollback).
 #![forbid(unsafe_code)]
 
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, JournalEntryId, Money, OrgId,
     PrefixedUlid, QtyMicro, SessionId, TenantCtx, TenantId, canonicalize_jcs_string,
 };
-use ledger::{
+use aifina_ledger::{
     adapters::{
         journal::{FullStornoDispatchPayload, RED_STORNO_ONCE},
         queries::query as parse_query,
@@ -24,11 +24,11 @@ use ledger::{
 };
 use rusqlite::params;
 use serde_json::{Value, json};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{journal, metadata::query_metadata},
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
 };
-use testkit::journal_fixture::{self, CASH_VERSION, RECEIVABLE_VERSION};
+use aifina_testkit::journal_fixture::{self, CASH_VERSION, RECEIVABLE_VERSION};
 use zeroize::Zeroizing;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -69,12 +69,12 @@ async fn open_seeded_db()
     let ctx = make_ctx(11, "standalone_owner");
     let tx = host.begin_immediate_write().await?;
     let db = tx.conn()?;
-    for spec in schema_gen::baseline_table_specs() {
-        db.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+    for spec in aifina_schema_gen::baseline_table_specs() {
+        db.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
             &spec,
         )?)?;
     }
-    store_sqlite::adapters::coa::apply_coa_dimensions_migration(db)?;
+    aifina_store_sqlite::adapters::coa::apply_coa_dimensions_migration(db)?;
     journal::apply_journal_migration(db)?;
     db.execute(
         "INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) \

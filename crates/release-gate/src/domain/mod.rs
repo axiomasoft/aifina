@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{canonicalize_jcs_bytes, jcs_sha256_hex};
+use aifina_core::{canonicalize_jcs_bytes, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
 
 use crate::ReleaseGateError;

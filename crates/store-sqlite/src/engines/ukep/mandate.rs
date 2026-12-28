@@ -1,10 +1,10 @@
 use super::*;
 use crate::engines::edo_commands as edo;
-use crypto_gost::{
+use aifina_crypto_gost::{
     CprrStatus, CprrThreeFieldEvidence, Mchd003ValidationInput, Mchd003Verdict, MchdParentLink,
 };
-use kernel::{BusinessDate, Money, OrgId, canonicalize_jcs_bytes};
-use ports::{
+use aifina_core::{BusinessDate, Money, OrgId, canonicalize_jcs_bytes};
+use aifina_ports::{
     CadesLevel, CmsSignature, CryptoProvider, EgressHttpMethod, EgressRequest, FileCustodyPort,
     VerificationReport,
 };
@@ -176,7 +176,7 @@ impl Runtime {
         if reply.status_code != 200 {
             return Err(unavailable());
         }
-        kernel::scan_json_strict(&reply.body_bytes).map_err(|_| unavailable())?;
+        aifina_core::scan_json_strict(&reply.body_bytes).map_err(|_| unavailable())?;
         let body: Value = serde_json::from_slice(&reply.body_bytes).map_err(|_| unavailable())?;
         if canonicalize_jcs_bytes(&body).map_err(|_| unavailable())? != reply.body_bytes {
             return Err(unavailable());
@@ -294,7 +294,7 @@ impl Runtime {
         ctx: &TenantCtx,
         (xml, filer): (&[u8], Option<(String, bool)>),
         signature: &CmsSignature,
-        attachment: Option<&ports::MchdAttachment>,
+        attachment: Option<&aifina_ports::MchdAttachment>,
         cas: &dyn FileCustodyPort,
         crypto: &dyn CryptoProvider,
     ) -> Result<Option<RegistryCheck>, ProblemDetails> {
@@ -330,7 +330,7 @@ impl Runtime {
         if file.format_version != "EMCHD_1_003" {
             return Err(denied());
         }
-        let digest = hex::encode(crypto_gost::streebog_256(xml));
+        let digest = hex::encode(aifina_crypto_gost::streebog_256(xml));
         let path = self
             .settings
             .mandate_dir

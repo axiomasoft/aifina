@@ -14,7 +14,7 @@ use crate::domain::{
     settlement::PeriodLockState,
 };
 use crate::ports::journal::JournalRepository;
-use kernel::{
+use aifina_core::{
     ActorKind, BusinessDate, CurrencyCode, DocumentId, PrefixedUlid, ProblemDetails, TenantCtx,
 };
 
@@ -41,7 +41,7 @@ pub struct LockCommand {
     /// Basis for the audit record (or owners' resolution reference for BFO seal).
     pub reason: String,
     /// Second actor authorizes this requester.
-    pub requester_id: Option<kernel::ActorId>,
+    pub requester_id: Option<aifina_core::ActorId>,
     /// Approval consumed at the bound epoch.
     pub approval_id: Option<PrefixedUlid>,
 }

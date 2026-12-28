@@ -3,7 +3,7 @@
 
 use super::query;
 use crate::adapters::{apply_data_plane_migrations, tax::transaction::Transaction};
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, PrefixedUlid, SessionId, TenantCtx, TenantId,
 };
 use rusqlite::Connection;

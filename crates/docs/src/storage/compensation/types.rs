@@ -1,8 +1,8 @@
 //! DTOs for single-shot stock receipt compensation, preflight, and K18 recovery.
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, JournalEntryId, Money, OrgId, PrefixedUlid, QtyMicro,
 };
-use ledger::domain::balance::Resource;
+use aifina_ledger::domain::balance::Resource;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

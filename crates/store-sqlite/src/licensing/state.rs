@@ -2,13 +2,13 @@
 
 mod activation;
 
-use kernel::{ActorKind, ProblemDetails, TenantCtx};
-use licensing::{
+use aifina_core::{ActorKind, ProblemDetails, TenantCtx};
+use aifina_licensing::{
     ClockAnchorCheckInput, EntitlementEvaluationInput, EntitlementStateMachine, EnvelopeSeqOutcome,
     HwRebindRequest, evaluate_envelope_seq, evaluate_tariffler_policy_epoch,
     verify_installed_axlic,
 };
-use ports::EntitlementMode;
+use aifina_ports::EntitlementMode;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 

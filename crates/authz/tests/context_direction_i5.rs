@@ -5,12 +5,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use authz::{
+use aifina_authz::{
     AbacContext, BasisAccessRequest, BasisDenialReason, ContextRecoveryAction, DecisionEffect, Pdp,
     PersonaId, PersonaRoleRegistry, ScopeCheckStage, SubjectSnapshot, UserRoleAssignment,
     ZeroTtlSnapshotCache, evaluate_basis_access, parse_direction_scope,
 };
-use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
 
 fn org_a() -> Result<OrgId, String> {
     OrgId::parse("org_01J000000000000000000000A1").map_err(|e| e.to_string())

@@ -1,17 +1,17 @@
 //! Byte limits on the finished transport and the pack's CP1251 wire envelope.
 #![forbid(unsafe_code)]
-use kernel::{BusinessDate, ProblemDetails};
-use render::art93_scan_normalizer::MAX_VOLUME_BYTES;
+use aifina_core::{BusinessDate, ProblemDetails};
+use aifina_render::art93_scan_normalizer::MAX_VOLUME_BYTES;
 use std::{
     collections::BTreeSet,
     io::{Cursor, Read},
 };
-use store_sqlite::engines::{
+use aifina_store_sqlite::engines::{
     on_docnpno_503_knd1184076::*, tax_demand_93nk_responder::response_deadlines,
     tks::demand_504_builder::DemandArticle,
 };
-use testkit::archive_evidence_scenario::SCHEMA;
-use xml_xsd::Libxml2XsdValidator;
+use aifina_testkit::archive_evidence_scenario::SCHEMA;
+use aifina_xml_xsd::Libxml2XsdValidator;
 
 type Res = Result<(), Box<dyn std::error::Error>>;
 fn invalid(e: ProblemDetails) {
@@ -98,8 +98,8 @@ use sha2::Digest;
 #[cfg(feature = "ci-shadow-uppsala")]
 #[test]
 fn sandbox_and_shadow_agree_on_inventory() -> Res {
-    use parser_sandbox::{SandboxedParserHost, resolve_parser_worker_binary};
-    use ports::XsdValidator;
+    use aifina_parser_sandbox::{SandboxedParserHost, resolve_parser_worker_binary};
+    use aifina_ports::XsdValidator;
     let dir = tempfile::tempdir()?;
     std::fs::write(dir.path().join(format!("{SCHEMA_ID}.xsd")), SCHEMA)?;
     let root = std::env::var_os("AIFINA_PRIMARY_XSD_DIR")
@@ -134,7 +134,7 @@ fn sandbox_and_shadow_agree_on_inventory() -> Res {
         input[i..i + to.len()].copy_from_slice(to.as_bytes());
         assert_eq!(host.validate(&input, SCHEMA_ID)?.valid, valid);
         assert_eq!(
-            xml_xsd::validate_shadow_uppsala(&input, &schema, SCHEMA_ID)?.valid,
+            aifina_xml_xsd::validate_shadow_uppsala(&input, &schema, SCHEMA_ID)?.valid,
             valid
         );
     }

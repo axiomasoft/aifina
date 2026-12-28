@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use ed25519_dalek::SigningKey;
 use jiff::Timestamp;
-use kernel::{PrefixedUlid, canonicalize_jcs_string};
-use ports::{DocumentRenderPort, ExternalRetentionKeyringPort, FileCustodyPort, SubjectKeySlotRef};
+use aifina_core::{PrefixedUlid, canonicalize_jcs_string};
+use aifina_ports::{DocumentRenderPort, ExternalRetentionKeyringPort, FileCustodyPort, SubjectKeySlotRef};
 use serde::{Deserialize, Serialize};
 
 use crate::pii_vault::envelope_crypto::PiiEnvelopeCrypto;

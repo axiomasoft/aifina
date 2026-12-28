@@ -3,12 +3,12 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
+use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
-use kernel::{ActorId, ActorKind, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId};
-use ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
+use aifina_core::{ActorId, ActorKind, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId};
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -140,8 +140,8 @@ fn law_watch_route_and_native_command_require_management() -> TestResult {
         Some("studio.package.publish_prod")
     );
     let manage =
-        authz::lookup_ability("tax.regcontent.manage").ok_or("missing tax.regcontent.manage")?;
-    let calc = authz::lookup_ability("tax.calculation.run").ok_or("missing tax.calculation.run")?;
+        aifina_authz::lookup_ability("tax.regcontent.manage").ok_or("missing tax.regcontent.manage")?;
+    let calc = aifina_authz::lookup_ability("tax.calculation.run").ok_or("missing tax.calculation.run")?;
     assert!(
         PersonaId::OrgAdmin
             .spec()

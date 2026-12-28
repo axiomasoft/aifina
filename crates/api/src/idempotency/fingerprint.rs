@@ -1,6 +1,6 @@
 use super::*;
 use axum::http::HeaderMap;
-use kernel::{JcsError, canonicalize_jcs_string};
+use aifina_core::{JcsError, canonicalize_jcs_string};
 
 /// Validates `Idempotency-Key` strictly against `^[\x21-\x7E]{16,128}$`.
 pub fn validate_idempotency_key(raw: Option<&str>) -> Result<&str, ProblemDetails> {
@@ -10,7 +10,7 @@ pub fn validate_idempotency_key(raw: Option<&str>) -> Result<&str, ProblemDetail
             "Idempotency-Key header is required on mutating requests",
         ));
     };
-    if key.len() < 16 || axioma_api::validate_idempotency_key(key).is_err() {
+    if key.len() < 16 || erp_sdk_api::validate_idempotency_key(key).is_err() {
         return Err(ProblemDetails::from_code(
             "aifina.idempotency.key_missing",
             "Idempotency-Key must be 16..=128 printable ASCII chars without whitespace",

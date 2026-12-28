@@ -81,7 +81,7 @@ async fn archive_retry_after_rollback_uses_original_membership_without_network_a
     let original = archive(&w.svc, &batch, "\n")?;
     let changed = archive(&w.svc, &batch[2..], "\n")?;
     let error =
-        store_pg::with_pg_tx_hook(super::failover::interrupt(8, false), w.ingest(&original))
+        aifina_store_pg::with_pg_tx_hook(super::failover::interrupt(8, false), w.ingest(&original))
             .await
             .unwrap_err();
     check(error, 500, STORAGE);

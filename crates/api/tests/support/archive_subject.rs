@@ -1,13 +1,13 @@
 //! Shared vault contract, run against each host's real store and immutable custody.
 //! Kept in integration support so testkit does not depend on the API worker.
-use api::workers::crypto_shredding_scheduler::run_expiry_sweep_for_org;
-use docs::archive::retention_policy::RetentionRule;
+use aifina_api::workers::crypto_shredding_scheduler::run_expiry_sweep_for_org;
+use aifina_docs::archive::retention_policy::RetentionRule;
 use ed25519_dalek::SigningKey;
-use kernel::{ActorId, ActorKind, BusinessDate, OrgId, SessionId};
-use org::pii_vault::*;
-use ports::{FileCustodyPort, HumanActorProof};
+use aifina_core::{ActorId, ActorKind, BusinessDate, OrgId, SessionId};
+use aifina_org::pii_vault::*;
+use aifina_ports::{FileCustodyPort, HumanActorProof};
 use std::sync::Arc;
-use testkit::archive_retention_scenario::*;
+use aifina_testkit::archive_retention_scenario::*;
 use zeroize::Zeroizing;
 
 // Both databases independently use UTC today for destruction, even with an injected worker clock.
@@ -52,7 +52,7 @@ impl Vault {
         PiiVaultService::new(
             store.clone(),
             self.keys.clone(),
-            Arc::new(render::TypstDocumentRenderAdapter::new()),
+            Arc::new(aifina_render::TypstDocumentRenderAdapter::new()),
             cas,
             SigningKey::from_bytes(&[17; 32]),
             Rkn179EntityDetails {
@@ -361,7 +361,7 @@ pub(super) async fn terminal(store: &impl PiiVaultStore, org: &OrgId) -> Res {
 }
 
 pub(super) fn revision(current: &serde_json::Value) -> Res {
-    use docs::archive::worm_custody_service::{CustodyMutation, guard_mutation};
+    use aifina_docs::archive::worm_custody_service::{CustodyMutation, guard_mutation};
     assert_eq!(*current, manifest(DOC));
     let end = BusinessDate::parse(current["retainUntil"].as_str().ok_or("deadline")?)?;
     let e = guard_mutation(

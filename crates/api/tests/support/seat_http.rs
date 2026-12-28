@@ -1,13 +1,13 @@
 //! Give the authenticated test client its current seat on HTTP requests.
 use crate::seat_client as client;
 use axum::{Router, extract::Request, http::HeaderValue};
-use kernel::TenantCtx;
+use aifina_core::TenantCtx;
 use std::sync::Arc;
-use store_pg::PlacementRouter;
+use aifina_store_pg::PlacementRouter;
 
 // A client using HTTP and the command port in one session shares a seat.
 tokio::task_local! {
-    pub(crate) static SESSION: ports::licensing::seat_lease::SeatLeaseGrant;
+    pub(crate) static SESSION: aifina_ports::licensing::seat_lease::SeatLeaseGrant;
 }
 
 pub(crate) async fn client(
@@ -21,7 +21,7 @@ pub(crate) async fn client(
             .await
             .map_err(|e| e.to_string())?,
     };
-    let value = kernel::canonicalize_jcs_string(&seat).map_err(|e| e.to_string())?;
+    let value = aifina_core::canonicalize_jcs_string(&seat).map_err(|e| e.to_string())?;
     let header = HeaderValue::from_str(&value).map_err(|e| e.to_string())?;
     Ok(
         app.layer(axum::middleware::map_request(move |mut req: Request| {

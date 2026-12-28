@@ -8,7 +8,7 @@ use crate::{
     },
     ports::periods::PeriodRoutingRepository,
 };
-use kernel::{BusinessDate, PrefixedUlid, ProblemDetails, canonicalize_jcs_string};
+use aifina_core::{BusinessDate, PrefixedUlid, ProblemDetails, canonicalize_jcs_string};
 use serde::{Deserialize, Serialize};
 
 /// Command to pin a statutory policy from its inclusive business date.

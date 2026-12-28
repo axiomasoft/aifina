@@ -1,15 +1,15 @@
 //! Thin adapter delegating OCR page preparation and XPIA staging to `axioma-ocr`.
 
-use authz::bank_memo::UntrustedData;
-use axioma_ocr::pdf_hidden_span_sanitizer::{
+use aifina_authz::bank_memo::UntrustedData;
+use erp_sdk_ocr::pdf_hidden_span_sanitizer::{
     DecodedPage as SdkDecodedPage, PdfSpan as SdkPdfSpan, Rect as SdkRect,
 };
-use axioma_ocr::ports::{
+use erp_sdk_ocr::ports::{
     OcrAuditPort as SdkAuditPort, OcrDecoderPort as SdkDecoderPort,
     OcrFileCustodyPort as SdkCustodyPort,
 };
-use kernel::{OrgId, ProblemDetails};
-use ports::{
+use aifina_core::{OrgId, ProblemDetails};
+use aifina_ports::{
     BoxFuture, CustodyBlobRef, CustodyHoldMode, CustodyHoldReceipt, CustodyIntegrityVerdict,
     CustodyPutReceipt, FileCustodyPort, OcrExtractionRequest, OcrPort, OcrSecurityFlag,
     SandboxQuota,
@@ -116,7 +116,7 @@ struct SdkDecoder<'a>(&'a dyn OcrDecoderPort);
 impl SdkDecoderPort for SdkDecoder<'_> {
     fn qr_payload(
         &self,
-        bytes: &axioma_authz::bank_memo::UntrustedData<Vec<u8>>,
+        bytes: &erp_sdk_authz::bank_memo::UntrustedData<Vec<u8>>,
         limits: &SandboxQuota,
     ) -> Result<Option<String>, ProblemDetails> {
         let local = UntrustedData::external(bytes.data().clone());
@@ -125,7 +125,7 @@ impl SdkDecoderPort for SdkDecoder<'_> {
 
     fn pages(
         &self,
-        bytes: &axioma_authz::bank_memo::UntrustedData<Vec<u8>>,
+        bytes: &erp_sdk_authz::bank_memo::UntrustedData<Vec<u8>>,
         limits: &SandboxQuota,
     ) -> Result<Vec<SdkDecodedPage>, ProblemDetails> {
         let local = UntrustedData::external(bytes.data().clone());
@@ -151,10 +151,10 @@ impl SdkAuditPort for SdkAudit<'_> {
     }
 }
 
-fn from_sdk_staged(staged: axioma_ocr::xpia_orchestrator::StagedDocument) -> StagedDocument {
+fn from_sdk_staged(staged: erp_sdk_ocr::xpia_orchestrator::StagedDocument) -> StagedDocument {
     match staged {
-        axioma_ocr::xpia_orchestrator::StagedDocument::Qr(qr) => StagedDocument::Qr(qr),
-        axioma_ocr::xpia_orchestrator::StagedDocument::Ocr(result) => StagedDocument::Ocr(result),
+        erp_sdk_ocr::xpia_orchestrator::StagedDocument::Qr(qr) => StagedDocument::Qr(qr),
+        erp_sdk_ocr::xpia_orchestrator::StagedDocument::Ocr(result) => StagedDocument::Ocr(result),
     }
 }
 
@@ -168,7 +168,7 @@ pub(super) async fn stage_ocr_document_sdk(
     let sdk_custody = SdkCustody(custody);
     let sdk_decoder = SdkDecoder(decoder);
     let sdk_audit = SdkAudit(audit);
-    let staged = axioma_ocr::xpia_orchestrator::stage_ocr_document(
+    let staged = erp_sdk_ocr::xpia_orchestrator::stage_ocr_document(
         request,
         &sdk_custody,
         &sdk_decoder,
@@ -178,11 +178,11 @@ pub(super) async fn stage_ocr_document_sdk(
     .await?;
     Ok(UntrustedData::external(from_sdk_staged(
         match staged.data() {
-            axioma_ocr::xpia_orchestrator::StagedDocument::Qr(qr) => {
-                axioma_ocr::xpia_orchestrator::StagedDocument::Qr(qr.clone())
+            erp_sdk_ocr::xpia_orchestrator::StagedDocument::Qr(qr) => {
+                erp_sdk_ocr::xpia_orchestrator::StagedDocument::Qr(qr.clone())
             }
-            axioma_ocr::xpia_orchestrator::StagedDocument::Ocr(result) => {
-                axioma_ocr::xpia_orchestrator::StagedDocument::Ocr(result.clone())
+            erp_sdk_ocr::xpia_orchestrator::StagedDocument::Ocr(result) => {
+                erp_sdk_ocr::xpia_orchestrator::StagedDocument::Ocr(result.clone())
             }
         },
     )))
@@ -194,7 +194,7 @@ pub(super) async fn read_clean_blob_sdk(
     blob: &CustodyBlobRef,
     size: u64,
 ) -> Result<UntrustedData<Vec<u8>>, ProblemDetails> {
-    let bytes = axioma_ocr::xpia_orchestrator::read_clean_blob(custody, org, blob, size).await?;
+    let bytes = erp_sdk_ocr::xpia_orchestrator::read_clean_blob(custody, org, blob, size).await?;
     Ok(UntrustedData::external(bytes.data().clone()))
 }
 
@@ -205,10 +205,10 @@ pub(super) async fn extract_clean_document_sdk(
     ocr: &dyn OcrPort,
     audit: &dyn OcrAuditPort,
 ) -> Result<UntrustedData<StagedDocument>, ProblemDetails> {
-    let sdk_bytes = axioma_authz::bank_memo::UntrustedData::external(bytes.data().clone());
+    let sdk_bytes = erp_sdk_authz::bank_memo::UntrustedData::external(bytes.data().clone());
     let sdk_decoder = SdkDecoder(decoder);
     let sdk_audit = SdkAudit(audit);
-    let staged = axioma_ocr::xpia_orchestrator::extract_clean_document(
+    let staged = erp_sdk_ocr::xpia_orchestrator::extract_clean_document(
         request,
         &sdk_bytes,
         &sdk_decoder,
@@ -217,11 +217,11 @@ pub(super) async fn extract_clean_document_sdk(
     )
     .await?;
     let converted = from_sdk_staged(match staged.data() {
-        axioma_ocr::xpia_orchestrator::StagedDocument::Qr(qr) => {
-            axioma_ocr::xpia_orchestrator::StagedDocument::Qr(qr.clone())
+        erp_sdk_ocr::xpia_orchestrator::StagedDocument::Qr(qr) => {
+            erp_sdk_ocr::xpia_orchestrator::StagedDocument::Qr(qr.clone())
         }
-        axioma_ocr::xpia_orchestrator::StagedDocument::Ocr(result) => {
-            axioma_ocr::xpia_orchestrator::StagedDocument::Ocr(result.clone())
+        erp_sdk_ocr::xpia_orchestrator::StagedDocument::Ocr(result) => {
+            erp_sdk_ocr::xpia_orchestrator::StagedDocument::Ocr(result.clone())
         }
     });
     Ok(bytes.derived(converted))

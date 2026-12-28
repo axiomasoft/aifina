@@ -1,7 +1,7 @@
 use super::*;
-use kernel::{JournalEntryId, OrgId, PrefixedUlid, TenantId};
-use ports::{CommandBus, CommandEnvelope};
-use store_pg::{PgStoreError, PgTx2Hook, TenantPrologueCtx, begin_write_tx, with_pg_tx_hook};
+use aifina_core::{JournalEntryId, OrgId, PrefixedUlid, TenantId};
+use aifina_ports::{CommandBus, CommandEnvelope};
+use aifina_store_pg::{PgStoreError, PgTx2Hook, TenantPrologueCtx, begin_write_tx, with_pg_tx_hook};
 use tokio::{
     sync::Barrier,
     time::{Duration, timeout},

@@ -2,10 +2,10 @@
 #![forbid(unsafe_code)]
 #[path = "support/register.rs"]
 mod register;
-use ports::{SandboxQuota, tabular::AcquiringFormat};
+use aifina_ports::{SandboxQuota, tabular::AcquiringFormat};
 use register::*;
 use std::io::{Cursor, Write};
-use xml_xsd::{
+use aifina_xml_xsd::{
     CalamineParseOptions, XmlXsdError, ZipGuardPolicy, acquiring_registry_parser::parse,
     inspect_zip_archive, parse_calamine_bytes,
 };

@@ -1,10 +1,10 @@
 //! Shared storage fixtures and wire expectations for both production MCP hosts.
-use api::mcp::claim_check::ClaimCheckUri;
-use kernel::{TenantCtx, canonicalize_jcs_string};
-use ports::SemanticQuery;
+use aifina_api::mcp::claim_check::ClaimCheckUri;
+use aifina_core::{TenantCtx, canonicalize_jcs_string};
+use aifina_ports::SemanticQuery;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use store_sqlite::adapters::agent_events::project;
+use aifina_store_sqlite::adapters::agent_events::project;
 
 pub(super) type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 pub(super) const COMPANY: &str = "INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings)
@@ -101,7 +101,7 @@ pub(super) fn link(raw: &str) -> Check<String> {
     let suffix = uri
         .strip_prefix("mcp://aifina/exports/")
         .ok_or("resource URI")?;
-    kernel::PrefixedUlid::parse_with_prefix("evt", &format!("evt_{suffix}"))?;
+    aifina_core::PrefixedUlid::parse_with_prefix("evt", &format!("evt_{suffix}"))?;
     assert_eq!(
         v,
         json!({"jsonrpc":"2.0","id":12,"result":{"isError":false,"content":[{"name":"OSV.xlsx","type":"resource_link","mimeType":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","uri":uri}]}})
@@ -130,9 +130,9 @@ pub(super) fn workbook(claim: &Value, bytes: &[u8]) -> Check {
     assert_eq!(xml.matches("<v>123.45</v>").count(), 4);
     Ok(())
 }
-pub(super) async fn post(bus: &dyn ports::CommandBus, ctx: &TenantCtx, tag: &str) -> Check {
-    let entry = kernel::JournalEntryId::generate();
-    let mut event = testkit::journal_fixture::JournalFixture::new(
+pub(super) async fn post(bus: &dyn aifina_ports::CommandBus, ctx: &TenantCtx, tag: &str) -> Check {
+    let entry = aifina_core::JournalEntryId::generate();
+    let mut event = aifina_testkit::journal_fixture::JournalFixture::new(
         ctx.org_id.as_str(),
         ctx.actor_id.as_str(),
         entry.as_str(),
@@ -143,13 +143,13 @@ pub(super) async fn post(bus: &dyn ports::CommandBus, ctx: &TenantCtx, tag: &str
     event.currency = "USD";
     event.amount = 12345;
     event.statutory = true;
-    let cmd = ports::CommandEnvelope {
+    let cmd = aifina_ports::CommandEnvelope {
         command_key: "ledger.post_manual_memo".into(),
         idempotency_key: format!("evidence-ledger-{tag}"),
         payload: serde_json::to_value(event.posting()?)?,
     };
     let c = TenantCtx {
-        correlation_id: kernel::CommandReceiptId::generate(),
+        correlation_id: aifina_core::CommandReceiptId::generate(),
         ..ctx.clone()
     };
     assert!(!bus.dispatch(&c, cmd).await?.idempotency_replayed);
@@ -166,7 +166,7 @@ pub(super) async fn projection(
     let page = q
         .execute(
             c,
-            ports::QueryRequest {
+            aifina_ports::QueryRequest {
                 view_key: "reports.osv".into(),
                 filters,
                 cursor: None,
@@ -190,13 +190,13 @@ pub(super) async fn projection(
     assert_eq!(p["event"]["metadata"]["claim"]["pinnedWatermark"], "1");
     assert_eq!(p["event"]["result"]["content"][0]["uri"], uri);
     let mut other = c.clone();
-    other.actor_id = kernel::ActorId::generate();
+    other.actor_id = aifina_core::ActorId::generate();
     assert_eq!(project(q, &other, &id).await?.data["event"], Value::Null);
     other.actor_id = c.actor_id.clone();
-    other.session_id = kernel::SessionId::generate();
+    other.session_id = aifina_core::SessionId::generate();
     assert_eq!(project(q, &other, &id).await?.data["event"], Value::Null);
     let wrong = TenantCtx {
-        tenant_id: kernel::TenantId::generate(),
+        tenant_id: aifina_core::TenantId::generate(),
         ..c.clone()
     };
     let e = project(q, &wrong, &id).await.err().ok_or("tenant bypass")?;

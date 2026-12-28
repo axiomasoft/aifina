@@ -7,10 +7,10 @@
 )]
 #[path = "support/journal_host.rs"]
 mod journal_host;
-use client_bridge::api::*;
+use aifina_client_bridge::api::*;
 use journal_host::{envelope, initialize_for};
-use kernel::{OrgId, TenantCtx, TenantId};
-use store_sqlite::{
+use aifina_core::{OrgId, TenantCtx, TenantId};
+use aifina_store_sqlite::{
     adapters::{
         self,
         journal::{self, analytics},
@@ -18,7 +18,7 @@ use store_sqlite::{
     rusqlite::Connection,
     standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection},
 };
-use testkit::{
+use aifina_testkit::{
     document_scenario::Call,
     journal_compaction_scenario::*,
     journal_fixture::{
@@ -157,12 +157,12 @@ fn encrypted_populated_upgrade() -> Check {
     }
     let (mut db, _lock) = open("history.db")?;
     let tx =
-        db.transaction_with_behavior(store_sqlite::rusqlite::TransactionBehavior::Immediate)?;
+        db.transaction_with_behavior(aifina_store_sqlite::rusqlite::TransactionBehavior::Immediate)?;
     analytics::compact_placed(&tx, LEGACY, 7)?;
     assert_eq!(counts(&tx, LEGACY)?, (37, 2, 2, 1));
     drop(tx);
     let tx =
-        db.transaction_with_behavior(store_sqlite::rusqlite::TransactionBehavior::Immediate)?;
+        db.transaction_with_behavior(aifina_store_sqlite::rusqlite::TransactionBehavior::Immediate)?;
     tx.execute(
         "UPDATE core_organization SET write_fence_state='MOVED_READ_ONLY' WHERE id=?1",
         [LEGACY],
@@ -224,7 +224,7 @@ async fn seed(core: &Core) -> Check<[TenantCtx; 2]> {
     }
     for p in &peers {
         let org = p.org_id.as_str();
-        let id = kernel::JournalEntryId::generate();
+        let id = aifina_core::JournalEntryId::generate();
         let mut f = JournalFixture::new(
             org,
             p.actor_id.as_str(),

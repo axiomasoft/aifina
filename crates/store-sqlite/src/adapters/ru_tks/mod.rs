@@ -1,7 +1,7 @@
 //! TKS migration and post-commit delivery under the active writer fence.
-pub(crate) fn migration() -> Result<String, schema_gen::SchemaGenError> {
-    let mut sql = schema_gen::ru_tks_tables::upgrade_sql(false)?;
-    sql.push_str(&schema_gen::ru_tks_receipt_history_tables::upgrade_sql(
+pub(crate) fn migration() -> Result<String, aifina_schema_gen::SchemaGenError> {
+    let mut sql = aifina_schema_gen::ru_tks_tables::upgrade_sql(false)?;
+    sql.push_str(&aifina_schema_gen::ru_tks_receipt_history_tables::upgrade_sql(
         false,
     )?);
     Ok(sql)
@@ -18,7 +18,7 @@ pub fn apply_ru_tks_receipt_history_migration(
             "ru_tks receipt history upgrade requires an active writer transaction".into(),
         ));
     }
-    let sql = schema_gen::ru_tks_receipt_history_tables::upgrade_sql(false)
+    let sql = aifina_schema_gen::ru_tks_receipt_history_tables::upgrade_sql(false)
         .map_err(|e| crate::standalone_db_opener::SqliteOpenError::Backend(e.to_string()))?;
     conn.execute_batch(&sql)
         .map_err(|e| crate::standalone_db_opener::SqliteOpenError::Backend(e.to_string()))
@@ -29,9 +29,9 @@ use crate::{
     local_authority_anchor::LocalAuthorityAnchor, standalone_db_opener::SqliteLifecycleHost,
 };
 use futures_util::FutureExt;
-use kernel::{ProblemDetails, TaxId, TenantCtx};
+use aifina_core::{ProblemDetails, TaxId, TenantCtx};
 use std::sync::RwLock;
-use tax::adapters::storage::failure;
+use aifina_tax::adapters::storage::failure;
 
 /// Native worker checks the external seal and the database writer epoch under BEGIN IMMEDIATE.
 pub struct SqliteDeliveryStore<'a>(

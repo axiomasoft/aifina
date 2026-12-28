@@ -4,15 +4,15 @@ use std::collections::BTreeSet;
 
 use crate::adapters::ru_vat::SqliteVatDriver;
 use crate::engines::vat::sql_repo::SqlRuVatRepo;
-use kernel::{
+use aifina_core::{
     BusinessDate, JournalEntryId, OrgId, PartyId, PrefixedUlid, ProblemDetails, TenantCtx,
 };
-use ledger::domain::coa::BookScope;
-use ledger::domain::settlement::{
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::settlement::{
     OpenItem, PeriodLockState, SettlementBatch, SettlementBatchWithLegs, SettlementLeg,
     TaxPeriodLockState, VatSheetKind,
 };
-use ledger::ports::settlement::{SettlementRepository, SettlementScopeFilter};
+use aifina_ledger::ports::settlement::{SettlementRepository, SettlementScopeFilter};
 use rusqlite::{Connection, OptionalExtension};
 
 use super::codec::{batch_from_row, open_item_from_row, rounding_mode_as_str};
@@ -365,7 +365,7 @@ impl SettlementRepository for SqliteSettlementRepository<'_> {
 
     async fn load_settlement_account_map(
         &mut self,
-    ) -> Result<Option<ledger::domain::settlement::SettlementAccountMap>, ProblemDetails> {
+    ) -> Result<Option<aifina_ledger::domain::settlement::SettlementAccountMap>, ProblemDetails> {
         let mut accounts =
             super::repo_helpers::load_settlement_account_map(self.conn, self.ctx.org_id.as_str())?;
         if let (Some(accounts), Some(code)) = (&mut accounts, &self.statutory_cash_override) {
@@ -376,7 +376,7 @@ impl SettlementRepository for SqliteSettlementRepository<'_> {
 
     async fn save_settlement_account_map(
         &mut self,
-        accounts: &ledger::domain::settlement::SettlementAccountMap,
+        accounts: &aifina_ledger::domain::settlement::SettlementAccountMap,
         updated_at_ms: i64,
     ) -> Result<(), ProblemDetails> {
         super::repo_helpers::save_settlement_account_map(

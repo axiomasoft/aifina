@@ -5,7 +5,7 @@ use crate::{
         CASH_VERSION, JournalFixture, RECEIVABLE_VERSION, cash_and_receivable_accounts,
     },
 };
-use kernel::{DocumentId, JournalEntryId, OrgId, PrefixedUlid, TaxId};
+use aifina_core::{DocumentId, JournalEntryId, OrgId, PrefixedUlid, TaxId};
 use serde_json::{Value, json};
 use std::fmt::Write;
 
@@ -251,10 +251,10 @@ pub fn seed_backdated(org: &OrgId) -> R<(String, String, [Source; 7])> {
     Ok((sql, late, all.try_into().map_err(|_| "7")?))
 }
 /// Generates PG license seed SQL for an org and tenant.
-pub fn pg_license_sql(org: &OrgId, ten: &kernel::TenantId) -> R<String> {
+pub fn pg_license_sql(org: &OrgId, ten: &aifina_core::TenantId) -> R<String> {
     let raw = crate::license::signed_license(&crate::license::test_signing_key())?;
     let v: Value = serde_json::from_str(&raw).map_err(s_err)?;
-    let env = kernel::canonicalize_jcs_string(&v["envelope"]).map_err(s_err)?;
+    let env = aifina_core::canonicalize_jcs_string(&v["envelope"]).map_err(s_err)?;
     let id = PrefixedUlid::generate("lic").map_err(s_err)?;
     let b = PrefixedUlid::generate("lob").map_err(s_err)?;
     let (sc, sha) = (format!("scope:{org}"), "c".repeat(64));
@@ -276,7 +276,7 @@ pub fn fault_sql(pg: bool, drop: bool) -> R<String> {
 /// Generates SQL seeding a signed `regc_package` overlay release.
 pub fn regc_package_sql(rel: &crate::tax_bundle::Release) -> R<String> {
     let j = json!({"trustedRootJcs": rel.root});
-    let m = kernel::canonicalize_jcs_string(&j).map_err(s_err)?;
+    let m = aifina_core::canonicalize_jcs_string(&j).map_err(s_err)?;
     let m = m.replace('\'', "''");
     let id = TaxId::generate();
     sub("regc", &[id.as_str(), &rel.version, &m, &rel.digest])
@@ -296,7 +296,7 @@ impl<W: AsyncFnMut(Call) -> R<(String, bool)>, Q: AsyncFnMut(&str, Value) -> R<V
 {
     /// Captures canonical JCS snapshots of KUDIR and threshold queries.
     pub async fn snap_jcs(&mut self, u1: &str) -> R<[String; 3]> {
-        let j = |v: Value| kernel::canonicalize_jcs_string(&v).map_err(s_err);
+        let j = |v: Value| aifina_core::canonicalize_jcs_string(&v).map_err(s_err);
         let p0 = json!({"filingUnitId":u1,"period":"2026-Q1"});
         let p1 = json!({"asOfDate":"2026-02-05"});
         let p2 = json!({"asOfDate":"2026-03-04"});
@@ -388,6 +388,6 @@ pub fn build_ru_vat_later_pack(at: i64) -> R<crate::tax_bundle::Release> {
     let mut rules: Vec<Value> = serde_json::from_slice(&base).map_err(s_err)?;
     let r = json!({"rule_code":"ru.vat.22.h2_overlay","valid_from":"2026-07-01","valid_to":null,"rate_num":10,"rate_den":100,"rounding_mode":"HALF_UP","condition_cel":"doc_type == 'vat_h2_overlay' && base_minor != 0","minimum":null,"maximum":null,"repartition":{"RU:VAT:S3:L010:TAX":1},"entry_kind":"TAX_OUTPUT","gl_role":"vat_payable","legal_source_ref":"NK_RF:art164:h2_overlay"});
     rules.push(r);
-    let bytes = kernel::canonicalize_jcs_bytes(&rules).map_err(s_err)?;
+    let bytes = aifina_core::canonicalize_jcs_bytes(&rules).map_err(s_err)?;
     crate::vat_scenario::fixtures::sign_release(at, &[], Some(bytes), "2026.9.2-test.2", 2)
 }

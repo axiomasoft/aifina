@@ -3,13 +3,13 @@ use crate::ApiState;
 use axum::http::{HeaderMap, Method, request::Parts};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::{CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
-use ports::{EgressHttpMethod, EgressPort, EgressRequest};
+use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
+use aifina_ports::{EgressHttpMethod, EgressPort, EgressRequest};
 use reqwest::Url;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{sync::Arc, time::Duration};
-use store_sqlite::adapters::finbridge::{
+use aifina_store_sqlite::adapters::finbridge::{
     DeliveryPrefix, LateAckRecord, OwnerLease, OwnerState,
     service::{Service, SignedCollection},
 };
@@ -153,7 +153,7 @@ pub struct Subscription {
     ctx: TenantCtx,
     transport: FinBridgeTransport,
     limit: u8,
-    route_profile: bridges::finbridge::billium::BilliumRouteProfile,
+    route_profile: aifina_bridges::finbridge::billium::BilliumRouteProfile,
     last_poll: std::sync::Mutex<Option<FinBridgePollStatus>>,
     pub(crate) wake: Notify,
     serial: Mutex<()>,
@@ -184,7 +184,7 @@ impl Subscription {
             ctx,
             transport,
             limit,
-            route_profile: bridges::finbridge::billium::BilliumRouteProfile::LegacyAifinaV1,
+            route_profile: aifina_bridges::finbridge::billium::BilliumRouteProfile::LegacyAifinaV1,
             last_poll: std::sync::Mutex::new(None),
             wake: Notify::new(),
             serial: Mutex::new(()),
@@ -634,7 +634,7 @@ pub(crate) fn authenticate(
 mod tests {
     use super::*;
     use crate::ApiConfig;
-    use ports::{
+    use aifina_ports::{
         BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, EgressResponse, QueryPage,
         QueryRequest, SemanticQuery,
     };
@@ -643,7 +643,7 @@ mod tests {
         Mutex as StdMutex,
         atomic::{AtomicI64, AtomicUsize, Ordering},
     };
-    use store_sqlite::adapters::finbridge::fixtures::{
+    use aifina_store_sqlite::adapters::finbridge::fixtures::{
         facts::signed_payload, service as fixture_service,
     };
 
@@ -889,11 +889,11 @@ mod tests {
     ) -> (Arc<ApiState>, Arc<Subscription>) {
         let donor_key = SigningKey::from_bytes(&[19; 32]);
         let mut ctx = TenantCtx {
-            tenant_id: kernel::TenantId::parse("ten_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
-            org_id: kernel::OrgId::parse("org_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
-            actor_id: kernel::ActorId::from_parts(1_700_000_000_000, 0, 1),
-            actor_kind: kernel::ActorKind::Service,
-            session_id: kernel::SessionId::from_parts(1_700_000_000_000, 0, 1),
+            tenant_id: aifina_core::TenantId::parse("ten_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
+            org_id: aifina_core::OrgId::parse("org_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
+            actor_id: aifina_core::ActorId::from_parts(1_700_000_000_000, 0, 1),
+            actor_kind: aifina_core::ActorKind::Service,
+            session_id: aifina_core::SessionId::from_parts(1_700_000_000_000, 0, 1),
             active_role_id: "chief_accountant".to_owned(),
             policy_epoch: 1,
             staff_epoch: 1,

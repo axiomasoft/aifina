@@ -12,56 +12,56 @@ mod mem_repo;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use kernel::{BusinessDate, CurrencyCode, PrefixedUlid, ProblemDetails, WireMoney};
-use ledger::adapters::month_close::evaluate_preflight_readiness;
-use ledger::application::month_close_dag::MonthCloseDagOrchestrator;
-use ledger::domain::coa::BookScope;
-use ledger::domain::month_close::CloseRunStatus;
-use ledger::domain::month_close::consent::{
+use aifina_core::{BusinessDate, CurrencyCode, PrefixedUlid, ProblemDetails, WireMoney};
+use aifina_ledger::adapters::month_close::evaluate_preflight_readiness;
+use aifina_ledger::application::month_close_dag::MonthCloseDagOrchestrator;
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::month_close::CloseRunStatus;
+use aifina_ledger::domain::month_close::consent::{
     BudgetSliceRef, CLOSE_CONSENT_SCHEMA_V2, CloseConfirmationV2, CloseReceiptV2,
     read_stored_receipt, validate_close_confirmation,
 };
-use ledger::domain::month_close::finding_ref::{
+use aifina_ledger::domain::month_close::finding_ref::{
     COPILOT_ANALYTICS_CATALOG, COPILOT_ANALYTICS_REVISION, FINDING_REF_SCHEMA_V2, FindingOriginKey,
     FindingReferenceV2, FindingSourceKind, FindingTranslation, LEDGER_PRECHECK_CATALOG,
     LEDGER_TO_COPILOT_TRANSLATION_VERSION,
 };
-use ledger::domain::month_close::inputs::PrecheckFacts;
-use ledger::domain::month_close::precheck::{
+use aifina_ledger::domain::month_close::inputs::PrecheckFacts;
+use aifina_ledger::domain::month_close::precheck::{
     PrecheckAuditEngine, PrecheckFinding, PrecheckSeverity,
 };
-use ledger::domain::month_close::readiness::batches::{
+use aifina_ledger::domain::month_close::readiness::batches::{
     BatchItemOutcome, BatchTransition, DEFAULT_MAX_BATCH_PAGES, POSTING_BATCH_ROUTE,
     PostingBatchPage, PostingBatchPort, PostingBatchRow,
 };
-use ledger::domain::month_close::readiness::drafts::{
+use aifina_ledger::domain::month_close::readiness::drafts::{
     DEFAULT_MAX_DRAFT_PAGES, DRAFT_QUEUE_ROUTE, DraftQueueItem, DraftQueuePage, DraftQueuePort,
     DraftTransition, DraftVersionStatus,
 };
-use ledger::domain::month_close::readiness::exchange::{
+use aifina_ledger::domain::month_close::readiness::exchange::{
     DEFAULT_MAX_EXCHANGE_PAGES, EXTERNAL_EXCHANGE_ROUTE, ExchangeDeliveryStage,
     ExchangeReceiptPage, ExchangeReceiptRecord, ExchangeTransition, ExternalExchangePort,
 };
-use ledger::domain::month_close::readiness::imports::{
+use aifina_ledger::domain::month_close::readiness::imports::{
     DEFAULT_MAX_IMPORT_PAGES, IMPORT_RECON_ROUTE, ImportReconciliationPage,
     ImportReconciliationPort, ImportStreamRecord, ImportTransition, TotalPair,
 };
-use ledger::domain::month_close::readiness::originals::{
+use aifina_ledger::domain::month_close::readiness::originals::{
     DEFAULT_MAX_ORIGINAL_PAGES, ORIGINAL_MATCH_ROUTE, OriginalMatchingPort, OriginalPairPage,
     OriginalPairRecord, OriginalSideVersion, OriginalTransition, PairResolutionState,
 };
-use ledger::domain::month_close::readiness::shifts::{
+use aifina_ledger::domain::month_close::readiness::shifts::{
     DEFAULT_MAX_SHIFT_PAGES, DeliveredShiftRecord, ExpectedShiftPoint, SHIFT_HANDOVER_ROUTE,
     ShiftHandoverPage, ShiftHandoverPort, ShiftPointKey, ShiftTransition,
 };
-use ledger::domain::month_close::readiness::{
+use aifina_ledger::domain::month_close::readiness::{
     BOUNDARY_DATE_MISMATCH, ExceptionStatus, FOREIGN_ORG_RESPONSE_DROPPED,
     LEGACY_FINDING_ORIGIN_UNKNOWN, MandatorySourcePorts, ProviderState, ReadinessAction,
     ReadinessAggregationInput, ReadinessException, ReadinessPermissions, ReadinessProviderKind,
     ReadinessSourceError, WarningAcknowledgement, apply_warning_acknowledgement,
     validate_readiness_v2,
 };
-use ledger::ports::month_close::CloseRunOutcomeKind;
+use aifina_ledger::ports::month_close::CloseRunOutcomeKind;
 use mem_repo::{MemCloseRepo, block_ready};
 
 const ORG_A: &str = "org_01JTESTA";
@@ -1241,7 +1241,7 @@ fn blocking_source_errors_and_legacy_findings_prevent_ack_bypass_and_bind_digest
     .expect("baseline clean + MC-36");
 
     let assert_ack_cannot_bypass =
-        |mut out: ledger::domain::month_close::readiness::AggregatedMonthCloseReadiness,
+        |mut out: aifina_ledger::domain::month_close::readiness::AggregatedMonthCloseReadiness,
          expected_code: &str,
          label: &str| {
             assert!(

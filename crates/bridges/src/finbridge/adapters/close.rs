@@ -1,7 +1,7 @@
 //! Organization-wide close evidence on the caller's existing transaction.
-use kernel::{CurrencyCode, ProblemDetails, TenantCtx};
-use ledger::domain::month_close::precheck::SubledgerDebt;
-use ports::sql::{DualDbSqlTx, SqlRow};
+use aifina_core::{CurrencyCode, ProblemDetails, TenantCtx};
+use aifina_ledger::domain::month_close::precheck::SubledgerDebt;
+use aifina_ports::sql::{DualDbSqlTx, SqlRow};
 use std::collections::BTreeMap;
 
 /// Serialize changes to the organization's FinBridge close evidence before reading it.
@@ -92,7 +92,7 @@ fn assess(rows: &[SqlRow]) -> Result<Option<SubledgerDebt>, ProblemDetails> {
 
 #[test]
 fn close_evidence_preserves_scope_and_refusal_priority() -> Result<(), ProblemDetails> {
-    use ports::sql::SqlCell;
+    use aifina_ports::sql::SqlCell;
     let row = |stream: &str, opened: &str, verified: &str, currency: &str| {
         SqlRow(
             [

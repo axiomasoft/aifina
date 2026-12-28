@@ -1,16 +1,16 @@
 //! Unit regression tests for L08c cockpit adapter guards, provenance, spoofing, and fallbacks.
 use super::adapter::{trusted_permissions_version, wants_verified_path};
 use super::{render_verified, restricted_note};
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, OrgId, SessionId, TenantCtx,
     TenantId, WireMoney,
 };
 use serde_json::{Value, json};
-use treasury::adapters::sql::forecast::cockpit::{
+use aifina_treasury::adapters::sql::forecast::cockpit::{
     CockpitMeasures, ComparisonState, DAY_COMPOSITION_VIEW, DrilldownLink, SnapshotProvenance,
     SnapshotVerificationEvidence, VerifiedCockpitData, compute_metric_delta,
 };
-use treasury::forecast::{OwnerLiquidity, cash_gap_engine::DatedAmount};
+use aifina_treasury::forecast::{OwnerLiquidity, cash_gap_engine::DatedAmount};
 
 fn ctx(visible_direction_ids: &str, policy_epoch: u64) -> TenantCtx {
     TenantCtx {
@@ -387,7 +387,7 @@ fn cockpit_proposal_preview_branch_wires_e15_diff_and_role_guards() {
     assert_eq!(p["consequence"]["sendsMoney"], false);
     assert_eq!(
         p["decisionPermission"],
-        studio::personas::owner_cockpit_schema::PROPOSAL_DECISION_PERMISSION
+        aifina_studio::personas::owner_cockpit_schema::PROPOSAL_DECISION_PERMISSION
     );
     let old_hash = p["revisionHash"].as_str().expect("hash").to_owned();
 

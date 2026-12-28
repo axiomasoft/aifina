@@ -4,7 +4,7 @@ use crate::{
     domain::quote::{Basis, Quote, Rule, quote_lines},
     ports::TaxStorePort,
 };
-use kernel::{BusinessDate, CurrencyCode, Money, ProblemDetails, TaxId, TenantCtx};
+use aifina_core::{BusinessDate, CurrencyCode, Money, ProblemDetails, TaxId, TenantCtx};
 use std::collections::BTreeMap;
 
 pub use crate::ports::contracts::TaxContext;
@@ -15,7 +15,7 @@ pub(super) struct Resolved {
     pub document: Row,
     pub unit: Row,
     pub date: BusinessDate,
-    pub rate: kernel::RationalRate,
+    pub rate: aifina_core::RationalRate,
 }
 pub(super) async fn resolve(
     db: &mut impl TaxStorePort,
@@ -32,7 +32,7 @@ pub(super) async fn resolve(
     let reporting = CurrencyCode::parse(field(&unit, "reporting_currency")?).map_err(missing)?;
     let exp = u8::try_from(amount(&unit, "exponent")?).map_err(missing)?;
     let (reporting_amount, exponent, rate) = if cur == reporting {
-        (base, exp, kernel::RationalRate::new(1, 1).map_err(missing)?)
+        (base, exp, aifina_core::RationalRate::new(1, 1).map_err(missing)?)
     } else {
         // The GL already applied the contractual clause, spread and unit scale to this posting.
         let pinned=one(db,"SELECT x.id,x.rate_ref,x.currency,x.functional_currency,CAST(x.foreign_amount_minor AS TEXT) AS original,CAST(x.new_bu_base_minor AS TEXT) AS functional,CAST(x.new_rate_nano AS TEXT) AS numerator,CAST(x.unit_scale AS TEXT) AS scale,CAST(c.minor_exponent AS TEXT) AS exponent FROM fin_fx_revaluation x JOIN ref_currency c ON c.code=x.currency WHERE x.org_id=$1 AND x.source_id=$2 AND x.eval_date=$3 AND x.created_at_ms<=$4 AND x.currency=$5 AND x.functional_currency=$6 AND x.reversal_of_id IS NULL ORDER BY x.id",vec![org.into(),input.source_doc_id.as_str().into(),date.to_string().into(),now.into(),cur.as_str().into(),reporting.as_str().into()]).await?;
@@ -42,7 +42,7 @@ pub(super) async fn resolve(
         let denominator = amount(&pinned, "scale")?
             .checked_mul(1_000_000_000)
             .ok_or_else(|| missing("rate scale overflow"))?;
-        let rate = kernel::RationalRate::new(amount(&pinned, "numerator")?, denominator)
+        let rate = aifina_core::RationalRate::new(amount(&pinned, "numerator")?, denominator)
             .map_err(missing)?;
         if rate.num() <= 0 {
             return Err(missing("invalid pinned rate"));

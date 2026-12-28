@@ -6,17 +6,17 @@ use pg_session::client as seat_client;
 mod pg_session;
 use axum::{Router, body::Body, http::Request};
 use http_body_util::BodyExt;
-use kernel::{OrgId, TenantCtx, canonicalize_jcs_bytes};
-use ports::{CommandBus, CommandEnvelope, SemanticQuery};
+use aifina_core::{OrgId, TenantCtx, canonicalize_jcs_bytes};
+use aifina_ports::{CommandBus, CommandEnvelope, SemanticQuery};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::OnceLock;
-use store_pg::{
+use aifina_store_pg::{
     PgPool, TenantPrologueCtx, TenantTx, adapters::journal, begin_read_tx, begin_write_tx,
     metadata_database as database,
 };
-use store_sqlite::adapters::reports::LINES;
-use testkit::{
+use aifina_store_sqlite::adapters::reports::LINES;
+use aifina_testkit::{
     TestPg19,
     document_scenario::Call,
     grid_windows_scenario::{self as grid, Boundary, request},

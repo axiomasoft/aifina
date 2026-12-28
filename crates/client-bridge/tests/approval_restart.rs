@@ -1,10 +1,10 @@
 //! Upgrade a populated encrypted pre-confirmation journal and enforce tenant ownership.
 #![forbid(unsafe_code)]
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, PrefixedUlid, SessionId, TenantCtx, TenantId,
 };
 use serde_json::Value;
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{
         agent_events::{self, EVENT, RUN, SESSION},
         apply_data_plane_migrations,
@@ -92,7 +92,7 @@ fn history(db: &Connection, c: &TenantCtx, id: &str, tainted: bool) -> Test {
     Ok(())
 }
 
-fn constraint(result: store_sqlite::rusqlite::Result<usize>, code: i32, detail: &str) -> Test {
+fn constraint(result: aifina_store_sqlite::rusqlite::Result<usize>, code: i32, detail: &str) -> Test {
     let err = result.err().ok_or("forbidden write succeeded")?;
     assert_eq!(err.sqlite_error().map(|e| e.extended_code), Some(code));
     assert_eq!(err.to_string(), detail);

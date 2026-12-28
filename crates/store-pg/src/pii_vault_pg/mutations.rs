@@ -1,6 +1,6 @@
 //! PostgreSQL 19.0 guarded transactional mutations for [`super::PgPiiVaultStore`].
 
-use org::pii_vault::{
+use aifina_org::pii_vault::{
     BlindIndexRecord, DestructionActRecord, DestructionAuditAttribution, DestructionSlot,
     HoldBasis, PiiVaultError, RetentionHoldRecord, SubjectRecord, VaultCipherRecord,
     VaultKeyRecord,
@@ -260,7 +260,7 @@ pub(super) async fn check_hr_destruction_hold_in_pg(
              JOIN public.hr_person p ON p.org_id=e.org_id AND p.id=e.person_id WHERE p.org_id=$1 AND p.hr_pii_vault_id=$2",
         ).bind(org_id).bind(&vid).fetch_one(&mut *conn).await.map_err(map_sqlx_pii_err)?
     {
-        store_sqlite::adapters::payroll::settlement::check_payout_tax_hold(&payout, today_utc_iso)?;
+        aifina_store_sqlite::adapters::payroll::settlement::check_payout_tax_hold(&payout, today_utc_iso)?;
     }
     Ok(())
 }

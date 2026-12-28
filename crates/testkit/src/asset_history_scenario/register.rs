@@ -1,7 +1,7 @@
 //! Register snapshots and the predecessor without a system timestamp on charges.
 use super::*;
-use kernel::OrgId;
-use schema_gen::{DualDbDdlCompiler, asset_tables};
+use aifina_core::OrgId;
+use aifina_schema_gen::{DualDbDdlCompiler, asset_tables};
 
 /// Stable business identity for serial and concurrent histories.
 pub const ASSET: &str = "ast_01J00000000000000000000187";

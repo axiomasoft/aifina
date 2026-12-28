@@ -4,11 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::Arc;
 
-use authz::{AuditReadTx, SensitivityLevel, SubjectSnapshot, execute_fail_closed_audited_read};
-use kernel::{ActorId, OrgId, PrefixedUlid, ProblemDetails, SessionId, TenantCtx};
+use aifina_authz::{AuditReadTx, SensitivityLevel, SubjectSnapshot, execute_fail_closed_audited_read};
+use aifina_core::{ActorId, OrgId, PrefixedUlid, ProblemDetails, SessionId, TenantCtx};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use tax::{
+use aifina_tax::{
     domain::pack::PackData,
     ports::{Param, TaxStorePort},
 };
@@ -70,7 +70,7 @@ impl HostPiiScope {
     }
 }
 
-/// Runs a synchronous fail-closed audited PII read via `authz::execute_fail_closed_audited_read`.
+/// Runs a synchronous fail-closed audited PII read via `aifina_authz::execute_fail_closed_audited_read`.
 pub fn audited_pii_read<Tx: AuditReadTx, T, F>(
     tx: Tx,
     snapshot: &SubjectSnapshot,

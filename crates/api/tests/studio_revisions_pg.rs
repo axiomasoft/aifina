@@ -8,17 +8,17 @@ mod journal_host;
 #[path = "support/pg_session.rs"]
 mod pg_session;
 use journal_host::*;
-use kernel::{ProblemDetails, SessionId, TenantCtx};
-use ports::{CommandBus, CommandEnvelope};
+use aifina_core::{ProblemDetails, SessionId, TenantCtx};
+use aifina_ports::{CommandBus, CommandEnvelope};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::{Arc, OnceLock};
-use store_pg::{
+use aifina_store_pg::{
     PgPool, PgSemanticQuery, PgStoreError, TenantPrologueCtx, metadata_database as database,
     tenant_tx::{begin_read_tx, begin_write_tx},
     with_pg_sandbox_mode, with_pg_tx_hook,
 };
-use testkit::{TestPg19, document_scenario::Call, studio_revisions_scenario::*};
+use aifina_testkit::{TestPg19, document_scenario::Call, studio_revisions_scenario::*};
 
 const DB: &str = "studio_prior";
 static PG: OnceLock<Result<TestPg19, String>> = OnceLock::new();
@@ -104,7 +104,7 @@ impl Host for Runtime {
     }
     async fn interrupt(&self, sb: bool, c: Call) -> Res {
         let org = self.ctx.org_id.to_string();
-        let hook: store_pg::PgTx2Hook = Arc::new(move |tx| {
+        let hook: aifina_store_pg::PgTx2Hook = Arc::new(move |tx| {
             let org = org.clone();
             Box::pin(async move {
                 let staged: i64 = sqlx::query_scalar("SELECT generation FROM studio_schema_head WHERE org_id=$1 AND is_sandbox=$2 AND module_key='acme.fleet'")
@@ -307,8 +307,8 @@ async fn branch_receipts(h: &Runtime) -> Res {
     Ok(())
 }
 
-fn proof(state: &api::ApiState, c: &TenantCtx) {
-    state.register_human_actor_proof(ports::HumanActorProof {
+fn proof(state: &aifina_api::ApiState, c: &TenantCtx) {
+    state.register_human_actor_proof(aifina_ports::HumanActorProof {
         actor_user_id: c.actor_id.clone(),
         session_id: c.session_id.clone(),
         proof_token: "publisher-mfa".into(),

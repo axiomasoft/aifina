@@ -10,53 +10,53 @@ use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
-use kernel::domain::temporal::{TemporalSlice, ValidInterval};
-use kernel::{
+use aifina_core::domain::temporal::{TemporalSlice, ValidInterval};
+use aifina_core::{
     AccountId, ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, DocumentId,
     JournalEntryId, OrgId, PartyId, PrefixedUlid, ProblemDetails, SessionId, TenantCtx, TenantId,
 };
-use ledger::domain::coa::{
+use aifina_ledger::domain::coa::{
     AccountClass, AccountKind, AccountVersion, BookScope, CoaProfileRecord, FxRevalMode,
     NewAccountIdentity, ReportingRole,
 };
-use ledger::domain::dimensions::{
+use aifina_ledger::domain::dimensions::{
     CanonicalDimensionSet, ExtraDimTypeCode, HotSlotCode, InternedDimensionSet, SubkontoSchema,
 };
-use ledger::domain::fx::{ContractFxRule, ExchangeQuote};
-use ledger::domain::journal::sealed::SealedGroup;
-use ledger::domain::month_close::deferred_tax::{DeferredTaxBalanceSnap, DeferredTaxItemSnap};
-use ledger::domain::month_close::inputs::{
+use aifina_ledger::domain::fx::{ContractFxRule, ExchangeQuote};
+use aifina_ledger::domain::journal::sealed::SealedGroup;
+use aifina_ledger::domain::month_close::deferred_tax::{DeferredTaxBalanceSnap, DeferredTaxItemSnap};
+use aifina_ledger::domain::month_close::inputs::{
     CostPoolLedgerBalances, PayrollCloseSummary, PnlAndTaxLedgerFacts, PrecheckFacts,
     PriorDeferredTaxBalance, Vat170Input,
 };
-use ledger::domain::month_close::stages_tax::Vat170ProportionSnapshot;
-use ledger::domain::month_close::{
+use aifina_ledger::domain::month_close::stages_tax::Vat170ProportionSnapshot;
+use aifina_ledger::domain::month_close::{
     CloseRunStatus, CloseStage, MonthCloseFingerprintInput, QuarterVatTurnover, month_close_err,
 };
-use ledger::domain::periods::statutory_policy::{
+use aifina_ledger::domain::periods::statutory_policy::{
     AmendedTaxDeltaRecord, FiscalYearTaxState, OrgClosePolicyElections, PinnedMonthClosePolicy,
     PinnedStatutoryPolicy, PinnedTaxRate, TaxPeriodLockSnapshot,
 };
-use ledger::domain::periods::vat_lineage_types::{
+use aifina_ledger::domain::periods::vat_lineage_types::{
     BuyerConsentRecord, LotLineageGraph, LotLineageRecord, VatRegisterRecord,
 };
-use ledger::domain::settlement::{
+use aifina_ledger::domain::settlement::{
     OpenItem, PeriodLockState, SettlementAccountMap, SettlementBatch, SettlementBatchWithLegs,
     SettlementLeg, TaxPeriodLockState, VatSheetKind,
 };
-use ledger::ports::coa::CoaRepository;
-use ledger::ports::dimensions::DimensionSetRepository;
-use ledger::ports::fx::{
+use aifina_ledger::ports::coa::CoaRepository;
+use aifina_ledger::ports::dimensions::DimensionSetRepository;
+use aifina_ledger::ports::fx::{
     FxOpenItemBasis, FxRevaluationRecord, FxValuationRepository, KudirSpreadEvent, PinnedFxConfig,
     SpotAccountBalance,
 };
-use ledger::ports::journal::JournalRepository;
-use ledger::ports::month_close::{
+use aifina_ledger::ports::journal::JournalRepository;
+use aifina_ledger::ports::month_close::{
     LoadedCloseBundle, MonthCloseInputs, MonthCloseRepository, MonthCloseRunRecord,
 };
-use ledger::ports::periods::{PeriodRoutingRepository, PinnedPolicyRepository};
-use ledger::ports::settlement::{SettlementRepository, SettlementScopeFilter};
-use ports::ports::temporal::TemporalRepository;
+use aifina_ledger::ports::periods::{PeriodRoutingRepository, PinnedPolicyRepository};
+use aifina_ledger::ports::settlement::{SettlementRepository, SettlementScopeFilter};
+use aifina_ports::ports::temporal::TemporalRepository;
 
 pub(crate) fn block_ready<F: Future>(fut: F) -> F::Output {
     let mut pinned = pin!(fut);
@@ -174,7 +174,7 @@ impl MemCloseRepo {
     }
 
     pub(crate) fn compute_live_fingerprint(&self, book: BookScope, period: &str) -> String {
-        let sub_d = kernel::jcs_sha256_hex(&self.stage_data).expect("stage digest");
+        let sub_d = aifina_core::jcs_sha256_hex(&self.stage_data).expect("stage digest");
         MonthCloseFingerprintInput {
             book_code: book,
             posting_period: period.to_owned(),
@@ -793,7 +793,7 @@ impl MonthCloseRepository for MemCloseRepo {
         &mut self,
         _book: BookScope,
         _period: &str,
-        _roles: &ledger::domain::periods::statutory_policy::MonthCloseAccountRoles,
+        _roles: &aifina_ledger::domain::periods::statutory_policy::MonthCloseAccountRoles,
     ) -> Result<CostPoolLedgerBalances, ProblemDetails> {
         Ok(CostPoolLedgerBalances::default())
     }
@@ -801,7 +801,7 @@ impl MonthCloseRepository for MemCloseRepo {
         &mut self,
         _book: BookScope,
         _period: &str,
-        _roles: &ledger::domain::periods::statutory_policy::MonthCloseAccountRoles,
+        _roles: &aifina_ledger::domain::periods::statutory_policy::MonthCloseAccountRoles,
         _special_tax_regime: bool,
     ) -> Result<PnlAndTaxLedgerFacts, ProblemDetails> {
         Ok(self.pnl_facts.clone())
@@ -810,7 +810,7 @@ impl MonthCloseRepository for MemCloseRepo {
         &mut self,
         _book: BookScope,
         _year: &str,
-        _roles: &ledger::domain::periods::statutory_policy::MonthCloseAccountRoles,
+        _roles: &aifina_ledger::domain::periods::statutory_policy::MonthCloseAccountRoles,
     ) -> Result<BTreeMap<String, i64>, ProblemDetails> {
         Ok(BTreeMap::new())
     }
@@ -875,7 +875,7 @@ impl MonthCloseRepository for MemCloseRepo {
         _input: &Vat170Input,
         _pol: &PinnedMonthClosePolicy,
         _turnover: &QuarterVatTurnover,
-    ) -> Result<ledger::domain::month_close::stages_tax::Vat170Plan, ProblemDetails> {
+    ) -> Result<aifina_ledger::domain::month_close::stages_tax::Vat170Plan, ProblemDetails> {
         Err(unsupported("resolve_stage_6v_vat_plan"))
     }
     async fn persist_vat_170_snapshot(

@@ -1,5 +1,5 @@
 [package]
-name = "xml-xsd"
+name = "aifina-xml-xsd"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -24,9 +24,9 @@ tempfile = { workspace = true }
 [dependencies]
 csv = "=1.4.0"
 jiff.workspace = true
-kernel = { workspace = true }
-ports = { workspace = true }
-axioma-xml-xsd = { workspace = true }
+aifina-core = { workspace = true }
+aifina-ports = { workspace = true }
+erp-sdk-xml-xsd = { workspace = true }
 zip = { workspace = true }
 encoding_rs = { workspace = true }
 quick-xml = { workspace = true }

@@ -1,6 +1,6 @@
 //! Integration tests for parser input limits, archive guards, hidden-text quarantine, and page metering.
 
-use parser_sandbox::ingest_guard::{
+use aifina_parser_sandbox::ingest_guard::{
     ArchiveGuardPolicy, MAX_DOCUMENT_INPUT_BYTES, PageMeterLedger, ParserTrustLevel,
     build_parser_output, detect_hidden_text, enforce_input_size_limit,
     inspect_zip_central_directory,

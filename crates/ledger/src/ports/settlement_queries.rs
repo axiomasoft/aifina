@@ -1,6 +1,6 @@
 //! Typed filters, result rows and selectors for settlement and FX read views.
 
-use kernel::{CurrencyCode, JournalEntryId, Money, PartyId, PrefixedUlid};
+use aifina_core::{CurrencyCode, JournalEntryId, Money, PartyId, PrefixedUlid};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::coa::BookScope;

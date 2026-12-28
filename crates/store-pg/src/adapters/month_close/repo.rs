@@ -2,20 +2,20 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{BusinessDate, JournalEntryId, PrefixedUlid, ProblemDetails, canonicalize_jcs_string};
-use ledger::domain::coa::BookScope;
-use ledger::domain::dimensions::{ExtraDimTypeCode, canonicalize_extra_dimensions};
-use ledger::domain::month_close::deferred_tax::{DeferredTaxBalanceSnap, DeferredTaxItemSnap};
-use ledger::domain::month_close::inputs::{
+use aifina_core::{BusinessDate, JournalEntryId, PrefixedUlid, ProblemDetails, canonicalize_jcs_string};
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::dimensions::{ExtraDimTypeCode, canonicalize_extra_dimensions};
+use aifina_ledger::domain::month_close::deferred_tax::{DeferredTaxBalanceSnap, DeferredTaxItemSnap};
+use aifina_ledger::domain::month_close::inputs::{
     CostPoolLedgerBalances, PnlAndTaxLedgerFacts, PriorDeferredTaxBalance, Vat170Input,
 };
-use ledger::domain::month_close::stages_tax::{Vat170Plan, Vat170ProportionSnapshot};
-use ledger::domain::month_close::{CloseStage, QuarterVatTurnover};
-use ledger::domain::periods::statutory_policy::{
+use aifina_ledger::domain::month_close::stages_tax::{Vat170Plan, Vat170ProportionSnapshot};
+use aifina_ledger::domain::month_close::{CloseStage, QuarterVatTurnover};
+use aifina_ledger::domain::periods::statutory_policy::{
     MonthCloseAccountRoles, OrgClosePolicyElections, PinnedMonthClosePolicy,
 };
-use ledger::ports::dimensions::DimensionSetRepository;
-use ledger::ports::month_close::{
+use aifina_ledger::ports::dimensions::DimensionSetRepository;
+use aifina_ledger::ports::month_close::{
     LoadedCloseBundle, MonthCloseInputs, MonthCloseRepository, MonthCloseRunRecord,
 };
 use sqlx::Row;
@@ -275,10 +275,10 @@ impl MonthCloseRepository for PgSettlementRepository<'_> {
         ebt_nu: i64,
         avail_loss: i64,
         pol: &PinnedMonthClosePolicy,
-        cur: kernel::CurrencyCode,
-    ) -> Result<Option<ledger::domain::month_close::stages_tax::CurrentProfitTaxPlan>, ProblemDetails>
+        cur: aifina_core::CurrencyCode,
+    ) -> Result<Option<aifina_ledger::domain::month_close::stages_tax::CurrentProfitTaxPlan>, ProblemDetails>
     {
-        let inp = store_sqlite::engines::regimes::osno_close_adapter::Stage8CloseInput {
+        let inp = aifina_store_sqlite::engines::regimes::osno_close_adapter::Stage8CloseInput {
             period,
             pnl,
             ebt_nu,

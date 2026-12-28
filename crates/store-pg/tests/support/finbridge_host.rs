@@ -4,12 +4,12 @@ mod pg_databases;
 use super::{TestResult, journal_host, licensed_bus, metadata_database};
 #[path = "../../../api/tests/support/seated_bus.rs"]
 pub(crate) mod seated_bus;
-use kernel::{ActorKind, TenantCtx};
+use aifina_core::{ActorKind, TenantCtx};
 use pg_databases::TestDatabases;
 use seated_bus::SeatedBus;
 use sqlx::AssertSqlSafe;
-use store_pg::{PgPool, PgSemanticQuery, TenantPrologueCtx, begin_write_tx};
-use store_sqlite::adapters::finbridge::fixtures::Database;
+use aifina_store_pg::{PgPool, PgSemanticQuery, TenantPrologueCtx, begin_write_tx};
+use aifina_store_sqlite::adapters::finbridge::fixtures::Database;
 
 pub(super) struct Host {
     pg: TestDatabases,
@@ -31,15 +31,15 @@ impl Host {
             metadata_database::apply_dp_ddl(&owner).await?;
         }
         let ctx = TenantCtx {
-            org_id: kernel::OrgId::generate(),
-            tenant_id: kernel::TenantId::generate(),
-            actor_id: kernel::ActorId::generate(),
+            org_id: aifina_core::OrgId::generate(),
+            tenant_id: aifina_core::TenantId::generate(),
+            actor_id: aifina_core::ActorId::generate(),
             actor_kind: ActorKind::Human,
-            session_id: kernel::SessionId::generate(),
+            session_id: aifina_core::SessionId::generate(),
             active_role_id: "chief_accountant".into(),
             policy_epoch: 1,
             staff_epoch: 1,
-            correlation_id: kernel::CommandReceiptId::generate(),
+            correlation_id: aifina_core::CommandReceiptId::generate(),
             visible_direction_ids: "*".into(),
             read_sensitive: true,
             operational_unit_id: None,

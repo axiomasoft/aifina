@@ -4,7 +4,7 @@
 //! (for example `MC-12` resolves to the posting period reconciliation view with **no**
 //! fabricated document identifier) while preserving the byte-exact legacy `v1` JCS report.
 
-use kernel::{ProblemDetails, jcs_sha256_hex};
+use aifina_core::{ProblemDetails, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
 
 use super::finding_ref::{
@@ -187,7 +187,7 @@ mod tests {
     use crate::domain::month_close::finding_ref::LEDGER_PRECHECK_REVISION;
     use crate::domain::month_close::inputs::PrecheckFacts;
     use crate::domain::month_close::precheck::PrecheckAuditEngine;
-    use kernel::{BusinessDate, PrefixedUlid};
+    use aifina_core::{BusinessDate, PrefixedUlid};
 
     fn quarantine_id() -> PrefixedUlid {
         PrefixedUlid::parse("fbg_01J00000000000000000000001").expect("valid ulid")

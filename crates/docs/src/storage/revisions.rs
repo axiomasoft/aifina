@@ -1,13 +1,13 @@
 //! Draft revision conflict diffs and atomic `doc_header.ext.resources` consistency checks.
 use super::{field, load, visible};
 use crate::{invalid, model::PrimaryDocument};
-use kernel::{
+use aifina_core::{
     DocumentId, PrefixedUlid, ProblemDetails, ProblemViolation, TenantCtx, canonicalize_jcs_string,
 };
-use ledger::domain::{balance::Resource, documents::revision_conflict};
+use aifina_ledger::domain::{balance::Resource, documents::revision_conflict};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 
 /// Persist committed line `resources` into `doc_header.ext` inside the posting transaction
 /// before `status` transitions from `DRAFT` to `POSTED`, preserving existing metadata keys.

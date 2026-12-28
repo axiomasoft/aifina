@@ -1,11 +1,11 @@
 //! Row codecs converting PostgreSQL rows to strongly typed settlement domain models.
 
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, JournalEntryId, Money, OrgId, PartyId, PrefixedUlid,
     ProblemDetails, RoundingMode,
 };
-use ledger::domain::coa::BookScope;
-use ledger::domain::settlement::{
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::settlement::{
     AllocationMode, FxSettlementMode, OpenItem, OpenItemKind, OpenItemStatus, SettlementBatch,
     SettlementBatchKind, SettlementLeg, SettlementLegRole,
 };

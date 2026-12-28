@@ -54,7 +54,7 @@ pub(crate) async fn set_effect_admission_state(
             let org = org_id.to_owned();
             tokio::task::spawn_blocking(move || {
                 let guarded = open_sqlite_migrator(&path, dek_c.as_ref())?;
-                store_sqlite::migration_cdc::set_sqlite_effect_admission(
+                aifina_store_sqlite::migration_cdc::set_sqlite_effect_admission(
                     &guarded.conn,
                     &org,
                     open,
@@ -144,7 +144,7 @@ pub(crate) async fn fence_source_bounded(
             let rsn = reason.map(str::to_owned);
             tokio::task::spawn_blocking(move || {
                 let guarded = open_sqlite_migrator(&path, dek_c.as_ref())?;
-                store_sqlite::migration_cdc::set_sqlite_write_fence(
+                aifina_store_sqlite::migration_cdc::set_sqlite_write_fence(
                     &guarded.conn,
                     &org,
                     write_fenced,
@@ -190,7 +190,7 @@ pub(crate) async fn promote_target_and_seal_source(
             let org = org_id.to_owned();
             tokio::task::spawn_blocking(move || {
                 let guarded = open_sqlite_migrator(&path, dek_c.as_ref())?;
-                store_sqlite::migration_cdc::promote_sqlite_local_epoch(
+                aifina_store_sqlite::migration_cdc::promote_sqlite_local_epoch(
                     &guarded.conn,
                     &org,
                     new_epoch,
@@ -307,7 +307,7 @@ async fn check_ledger_and_fk(
             let org = org_id.to_owned();
             tokio::task::spawn_blocking(move || {
                 let conn = open_sqlite_migrator_ro(&path, dek_c.as_ref())?;
-                store_sqlite::migration_cdc::verify_sqlite_foreign_keys(&conn)
+                aifina_store_sqlite::migration_cdc::verify_sqlite_foreign_keys(&conn)
                     .map_err(PgStoreError::CutoverAborted)?;
                 verify_ledger_balance_and_seals_sqlite(&conn, &org)
             })

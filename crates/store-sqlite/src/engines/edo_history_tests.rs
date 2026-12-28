@@ -4,7 +4,7 @@
 use super::*;
 use crate::adapters::tax::transaction::Transaction;
 use crate::engines::edo_commands::{self, Change, Envelope};
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, DocumentId, OrgId, PrefixedUlid, SessionId, TenantCtx,
     TenantId,
 };
@@ -461,7 +461,7 @@ async fn unknown_state_is_not_cleared_by_higher_rank_row() -> Res {
 #[tokio::test]
 async fn z149_scan_original_print_separate_posting_and_resync() -> Res {
     use crate::engines::ocr::{self, Facts};
-    use kernel::PartyId;
+    use aifina_core::PartyId;
 
     let dir = tempfile::tempdir()?;
     let db_path = dir.path().join("z149_full.sqlite");

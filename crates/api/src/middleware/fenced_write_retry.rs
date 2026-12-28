@@ -23,7 +23,7 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::Response;
 use http_body_util::BodyExt;
-use kernel::{ProblemDetails, TenantCtx};
+use aifina_core::{ProblemDetails, TenantCtx};
 use tower::{Layer, Service, ServiceExt};
 
 use crate::idempotency::required_key;

@@ -1,10 +1,10 @@
 use super::journal_host::{envelope, initialize};
 use crate::api::{dispatch_command, query_metadata};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use kernel::{PaymentId, canonicalize_jcs_string};
+use aifina_core::{PaymentId, canonicalize_jcs_string};
 use serde_json::{Value, json};
-use testkit::document_scenario::Call;
-use treasury::adapters::bank::statement::{CATEGORIZE, IMPORT, TRANSACTIONS};
+use aifina_testkit::document_scenario::Call;
+use aifina_treasury::adapters::bank::statement::{CATEGORIZE, IMPORT, TRANSACTIONS};
 
 #[tokio::test]
 async fn statement_smoke_native_camt_and_draft_replay() -> Result<(), Box<dyn std::error::Error>> {

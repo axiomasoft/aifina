@@ -1,8 +1,8 @@
 use super::*;
-use api::mcp::catalog::{ArgumentKind, CatalogError, ToolArgument};
+use aifina_api::mcp::catalog::{ArgumentKind, CatalogError, ToolArgument};
 use axum::body::to_bytes;
-use kernel::ProblemDetails;
-use ports::{
+use aifina_core::ProblemDetails;
+use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery,
 };
 use proptest::test_runner::{Config, RngSeed, TestRunner};

@@ -2,10 +2,10 @@
 //! for treasurer calendar deferral decisions (`B45b`).
 use std::collections::BTreeMap;
 
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx,
 };
-use ports::DualDbSqlTx;
+use aifina_ports::DualDbSqlTx;
 use serde::Deserialize;
 
 use super::super::helpers::{Row, field, invalid, optional_row, parsed, query_text_rows};

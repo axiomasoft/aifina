@@ -5,7 +5,7 @@
 //! ledger `MC-12` (`trial balance`) collide in the analytics copilot. `FindingReferenceV2`
 //! preserves the immutable origin key alongside an optional versioned display translation.
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use serde::{Deserialize, Serialize};
 
 use super::month_close_err;
@@ -331,7 +331,7 @@ mod tests {
     use super::*;
     use crate::domain::month_close::inputs::PrecheckFacts;
     use crate::domain::month_close::precheck::PrecheckAuditEngine;
-    use kernel::BusinessDate;
+    use aifina_core::BusinessDate;
 
     fn scope<'a>(org: &'a str) -> FindingScope<'a> {
         FindingScope {

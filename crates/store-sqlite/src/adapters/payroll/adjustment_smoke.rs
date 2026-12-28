@@ -6,9 +6,9 @@ use crate::licensing::{
     SqliteEntitlementStore, SqliteLicensingConfig, apply_sqlite_licensing_migrations,
 };
 use aifina_config_payroll::{adapters::PayrollHandler, application::hr::HrVaultKeys};
-use kernel::CommandReceiptId;
+use aifina_core::CommandReceiptId;
 use serde_json::json;
-use testkit::license::{signed_license, test_signing_key};
+use aifina_testkit::license::{signed_license, test_signing_key};
 
 mod attendance;
 mod statutory;
@@ -92,7 +92,7 @@ fn activate(db: &Connection, ctx: &mut TenantCtx) -> Result<(), Error> {
     let org = ctx.org_id.as_str();
     apply_sqlite_licensing_migrations(db)?;
     let key = test_signing_key();
-    let mut keys = licensing::TrustedKeyRing::empty();
+    let mut keys = aifina_licensing::TrustedKeyRing::empty();
     keys.insert("axioma-lic-ed25519-2026-q4", key.verifying_key());
     let store = SqliteEntitlementStore::try_new(SqliteLicensingConfig {
         verifying_keys: keys,

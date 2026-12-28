@@ -2,8 +2,8 @@
 use super::super::helpers::{Row, field, invalid, scope};
 use super::{ForecastTaxRules, authorized, inputs};
 use crate::forecast::CashGapForecastQuery;
-use kernel::{BusinessDate, CurrencyCode, ProblemDetails, TenantCtx};
-use ports::DualDbSqlTx;
+use aifina_core::{BusinessDate, CurrencyCode, ProblemDetails, TenantCtx};
+use aifina_ports::DualDbSqlTx;
 use serde::Serialize;
 
 /// Category of an input source evaluated for forecast completeness.
@@ -550,8 +550,8 @@ pub async fn load_completeness(
 mod tests {
     use super::*;
     use crate::forecast::{query::WorkCalendar, tax_piggy_bank::ScheduledOutflow};
-    use kernel::{ActorId, ActorKind, CommandReceiptId, Money, OrgId, SessionId, TenantId};
-    use ports::{SqlCell, SqlParam, SqlRow};
+    use aifina_core::{ActorId, ActorKind, CommandReceiptId, Money, OrgId, SessionId, TenantId};
+    use aifina_ports::{SqlCell, SqlParam, SqlRow};
     use std::collections::BTreeMap;
 
     struct DummyRules;

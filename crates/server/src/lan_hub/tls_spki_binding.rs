@@ -4,7 +4,7 @@ use axum::serve::Listener;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use kernel::canonicalize_jcs_bytes;
+use aifina_core::canonicalize_jcs_bytes;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fs, net::SocketAddr, path::Path, sync::Arc, time::Duration};

@@ -5,7 +5,7 @@
 use std::fmt::Write;
 use std::process::ExitCode;
 
-use vopr::{CampaignConfig, VoprSeed, run_campaign};
+use aifina_vopr::{CampaignConfig, VoprSeed, run_campaign};
 
 fn parse_args(args: &[String]) -> Result<CampaignConfig, String> {
     let (mut traces, mut steps) = (20u32, 60usize);

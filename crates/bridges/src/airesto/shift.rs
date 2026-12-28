@@ -1,7 +1,7 @@
 //! Fiscal shift closure in the registered currency and local calendar.
 use super::{decode, envelope, invalid};
 use jiff::Timestamp;
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, OrgTimeZone, ProblemDetails, jcs_sha256_hex, money::decimal_i64,
 };
 use serde_json::Value;

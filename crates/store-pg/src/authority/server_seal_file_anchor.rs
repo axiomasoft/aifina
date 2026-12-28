@@ -10,9 +10,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use kernel::canonicalize_jcs_bytes;
-use ports::OsSecretStorePort;
-use store_sqlite::local_authority_anchor::{
+use aifina_core::canonicalize_jcs_bytes;
+use aifina_ports::OsSecretStorePort;
+use aifina_store_sqlite::local_authority_anchor::{
     AuthoritySealPayload, InstanceWriteMode, SignedAuthoritySeal,
 };
 use zeroize::Zeroizing;
@@ -377,7 +377,7 @@ fn write_seal_atomic_fsync(
 mod tests {
     use std::collections::BTreeMap;
 
-    use store_sqlite::os_secret_store::InMemoryOsSecretStore;
+    use aifina_store_sqlite::os_secret_store::InMemoryOsSecretStore;
 
     use super::*;
 

@@ -12,18 +12,18 @@ mod scenario;
 #[path = "../../store-pg/tests/acquiring_storage/seed.rs"]
 mod seed;
 use catalog::*;
-use client_bridge::api::*;
+use aifina_client_bridge::api::*;
 use journal_host::*;
-use kernel::*;
+use aifina_core::*;
 use scenario::*;
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::tax,
     engines::bank::acquiring::{RECONCILE, VIEW},
     rusqlite::{Connection, Transaction, TransactionBehavior, ffi},
 };
-use testkit::{document_scenario::Call, vat_scenario::fixtures};
+use aifina_testkit::{document_scenario::Call, vat_scenario::fixtures};
 const PASSWORD: &str = "StoreTesting#2026!";
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -125,7 +125,7 @@ fn installed(db: &Connection, org: &OrgId, kind: Option<&str>) -> Test {
 
 #[test]
 fn encrypted_predecessors_preserve_links_and_guards() -> Test {
-    use store_sqlite::standalone_db_opener::{
+    use aifina_store_sqlite::standalone_db_opener::{
         DeviceProfile, SyncProfile, open_hardened_connection,
     };
     for kind in HISTORIES {
@@ -142,7 +142,7 @@ fn encrypted_predecessors_preserve_links_and_guards() -> Test {
                 &org,
                 &TenantId::generate(),
             )?)?;
-            store_sqlite::encrypted_vacuum_backup::create_encrypted_vacuum_snapshot(
+            aifina_store_sqlite::encrypted_vacuum_backup::create_encrypted_vacuum_snapshot(
                 &db, &path, &key,
             )?;
         }
@@ -159,7 +159,7 @@ fn encrypted_predecessors_preserve_links_and_guards() -> Test {
             }
             if pass < 2 {
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                store_sqlite::adapters::apply_data_plane_migrations(&tx)?;
+                aifina_store_sqlite::adapters::apply_data_plane_migrations(&tx)?;
                 tx.commit()?;
             }
         }

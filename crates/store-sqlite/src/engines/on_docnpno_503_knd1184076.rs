@@ -1,9 +1,9 @@
 //! Offline document inventory and original attachments for human signing.
 
 use crate::engines::upd_503_ukd_502::{invalid, validate};
-use kernel::{BusinessDate, ProblemDetails};
-use ports::XsdValidator;
-use render::art93_scan_normalizer::{MAX_VOLUME_BYTES, validate_filename};
+use aifina_core::{BusinessDate, ProblemDetails};
+use aifina_ports::XsdValidator;
+use aifina_render::art93_scan_normalizer::{MAX_VOLUME_BYTES, validate_filename};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -163,9 +163,9 @@ mod tests {
     use crate::engines::{
         tax_demand_93nk_responder::response_deadlines, tks::demand_504_builder::DemandArticle,
     };
-    use render::art93_scan_normalizer::{GrayPage, MAX_VOLUME_BYTES, split_volumes};
+    use aifina_render::art93_scan_normalizer::{GrayPage, MAX_VOLUME_BYTES, split_volumes};
     use std::io::Read;
-    use xml_xsd::Libxml2XsdValidator;
+    use aifina_xml_xsd::Libxml2XsdValidator;
     use zip::ZipArchive;
 
     #[test]

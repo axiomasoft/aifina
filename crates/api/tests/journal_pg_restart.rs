@@ -4,11 +4,11 @@ use pg_session::client as seat_client;
 mod pg_session;
 use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock};
-use testkit::{TestPg19, document_scenario::Call, journal_scenario::exercise};
+use aifina_testkit::{TestPg19, document_scenario::Call, journal_scenario::exercise};
 #[path = "support/journal_host.rs"]
 mod journal_host;
 use journal_host::*;
-use store_pg::metadata_database as database;
+use aifina_store_pg::metadata_database as database;
 #[path = "journal_pg_restart/direct.rs"]
 mod direct;
 #[path = "journal_pg_restart/guards.rs"]

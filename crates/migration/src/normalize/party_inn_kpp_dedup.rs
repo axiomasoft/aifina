@@ -1,12 +1,12 @@
 //! Preflight and privacy-preserving normalization before account mapping.
 use std::collections::BTreeMap;
 
-use kernel::{
+use aifina_core::{
     BusinessDate, Money, MoneyError, PartyId, PrefixedUlid, QtyMicro, RationalRate, RoundingMode,
     scan_json_strict,
 };
-use ledger::domain::coa::{AccountClass, BRIDGE_ACCOUNT_CODE, LegSide};
-use org::pii_vault::canonicalize_inn_fl_12;
+use aifina_ledger::domain::coa::{AccountClass, BRIDGE_ACCOUNT_CODE, LegSide};
+use aifina_org::pii_vault::canonicalize_inn_fl_12;
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -14,7 +14,7 @@ use crate::ingest::{
     DonorTopology, MigrationSourceAdapter, NormalizedImport, OperationalFirstSynthesizer,
     OperationalPosition,
 };
-use xml_xsd::XmlXsdError;
+use aifina_xml_xsd::XmlXsdError;
 
 /// Archive metadata retained after inspecting the extractor's profile.json.
 pub struct DonorProfile {
@@ -115,7 +115,7 @@ pub fn deduplicate_parties(parties: &[DonorParty<'_>]) -> Result<Vec<PartyId>, N
                 return Err(NormalizeError::Identity);
             }
             match inn.len() {
-                10 if authz::valid_company_tax_id(inn)
+                10 if aifina_authz::valid_company_tax_id(inn)
                     && kpp.len() == 9
                     && kpp.bytes().enumerate().all(|(i, c)| {
                         c.is_ascii_digit() || ((4..6).contains(&i) && c.is_ascii_uppercase())
@@ -278,7 +278,7 @@ impl<'a> DonorBalance<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel::CurrencyCode;
+    use aifina_core::CurrencyCode;
 
     #[test]
     fn legacy_and_off_balance_openings_keep_the_original_partition()

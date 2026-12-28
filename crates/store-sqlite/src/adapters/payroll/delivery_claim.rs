@@ -5,10 +5,10 @@ use crate::engines::sedo::{
     delivery::{Claim, DeliveryStore},
 };
 use futures_util::FutureExt;
-use kernel::{OrgId, PrefixedUlid, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_core::{OrgId, PrefixedUlid, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
 use serde_json::Value;
 use std::sync::Arc;
-use tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
+use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
 
 /// Only the authenticated gateway path or bound hardware signing ceremony enters this scope.
 pub enum Admission {
@@ -84,7 +84,7 @@ pub async fn claim_or_ack(
         ("CLAIMED", None) => return Ok(Claim::Lookup),
         ("QUEUED", None) => Claim::Send(row["payload"].clone()),
         ("CLAIMED", Some(raw)) => {
-            kernel::scan_json_strict(raw).map_err(invalid)?;
+            aifina_core::scan_json_strict(raw).map_err(invalid)?;
             let receipt: Value = serde_json::from_slice(raw).map_err(invalid)?;
             if receipt["effectKey"] != key.as_str() {
                 return Err(conflict("unmatched delivery receipt"));
@@ -146,7 +146,7 @@ impl DeliveryStore for LocalClaims<'_> {
 }
 
 use crate::engines::tks::approval::forbidden;
-use ports::{
+use aifina_ports::{
     BoxFuture, DetachedCadesBesSignature, EgressPort, GostCertificateSummary, GostSignerPort,
     HumanActorProof, OneTimeSignChallenge, SigningSurface,
 };
@@ -158,7 +158,7 @@ pub async fn evidence(g: &dyn EgressPort, ctx: &TenantCtx, key: &str) -> Result<
         .filter(|r| r.status_code == 200)
         .ok_or_else(|| conflict("gateway record unavailable"))?;
     let v: Value = serde_json::from_slice(&r.body_bytes).map_err(invalid)?;
-    if kernel::canonicalize_jcs_bytes(&v).map_err(invalid)? != r.body_bytes
+    if aifina_core::canonicalize_jcs_bytes(&v).map_err(invalid)? != r.body_bytes
         || v["orgId"] != ctx.org_id.as_str()
         || v["tenantId"] != ctx.tenant_id.as_str()
         || v["key"] != key

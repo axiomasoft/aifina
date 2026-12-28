@@ -1,7 +1,7 @@
 //! Book and tax period lock transitions in the caller's receipt transaction.
 use super::sql_error;
-use kernel::{ProblemDetails, TenantCtx};
-use ledger::ports::periods::{LockCommand, TaxPeriodLockCommand};
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ledger::ports::periods::{LockCommand, TaxPeriodLockCommand};
 
 pub(crate) async fn apply(
     conn: &mut sqlx::PgConnection,
@@ -36,18 +36,18 @@ pub(crate) async fn apply(
     cmd.validate(key, ctx)?;
     if key == "ledger.period.hard_close" {
         let org = ctx.org_id.as_str();
-        bridges::finbridge::lock_close(
+        aifina_bridges::finbridge::lock_close(
             &mut crate::adapters::tax::transaction::Transaction(conn),
             org,
         )
         .await?;
-        treasury::adapters::bank::check_close(
+        aifina_treasury::adapters::bank::check_close(
             &mut crate::adapters::tax::transaction::Transaction(conn),
             ctx,
             cmd.period_date,
         )
         .await?;
-        if let Some(debt) = bridges::finbridge::close_debt(
+        if let Some(debt) = aifina_bridges::finbridge::close_debt(
             &mut crate::adapters::tax::transaction::Transaction(conn),
             org,
         )

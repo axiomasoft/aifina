@@ -3,7 +3,7 @@ mod intake;
 mod profiles;
 pub use aifina_config_marketplaces::report::Report;
 use aifina_config_marketplaces::{invalid, report::*, require};
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, ProblemDetails, TenantCtx, WireMoney, canonicalize_jcs_string,
     jcs_sha256_hex,
 };
@@ -26,13 +26,13 @@ pub struct SellerTaxDelta {
     pub metadata_json: String,
 }
 pub use intake::normalize_line;
-use parser_sandbox::{MAX_IPC_FRAME_BYTES, SandboxedParserHost, tabular_batch::WorkbookFormat};
-use ports::{CommandBus, EgressPort, FileCustodyPort, SandboxQuota};
+use aifina_parser_sandbox::{MAX_IPC_FRAME_BYTES, SandboxedParserHost, tabular_batch::WorkbookFormat};
+use aifina_ports::{CommandBus, EgressPort, FileCustodyPort, SandboxQuota};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use tax::{
+use aifina_tax::{
     domain::pack::{Archive, PackData},
     ports::CountryTaxPackRunner,
 };

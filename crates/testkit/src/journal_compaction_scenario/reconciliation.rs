@@ -54,7 +54,7 @@ pub const LEGACY: &str = "org_01J00000000000000000000001";
 /// Check the actual recovered hash and both distinct movements of the same account.
 pub fn recovered((raw, hash): (String, String), lines: &[Fact], delta: &[Fact]) -> Check<String> {
     let value: Value = serde_json::from_str(&raw)?;
-    assert_eq!(kernel::jcs_sha256_hex(&value)?, hash);
+    assert_eq!(aifina_core::jcs_sha256_hex(&value)?, hash);
     assert_eq!(value["id"], crate::journal_history::GROUP);
     let want = [(1, 951, 0), (2, 0, 951)].map(|(i, dr, cr)| {
         (
@@ -79,8 +79,8 @@ fn xor(hash: &mut [u8; 32], f: &Fact) -> Check {
     let mut sha = Sha256::new();
     sha.update(f.2.as_bytes());
     sha.update(b"|");
-    let currency = kernel::CurrencyCode::parse(&f.9)?;
-    let wire = |v| kernel::Money::new(v, currency).map(kernel::WireMoney::from);
+    let currency = aifina_core::CurrencyCode::parse(&f.9)?;
+    let wire = |v| aifina_core::Money::new(v, currency).map(aifina_core::WireMoney::from);
     sha.update(canonicalize_jcs_bytes(&(
         f.0,
         &f.1,

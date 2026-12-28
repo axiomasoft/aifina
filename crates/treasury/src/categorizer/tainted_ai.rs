@@ -1,11 +1,11 @@
 //! A model can select one pre-authorized category for a draft.
 use super::rule_engine::{Category, L2RuleEngine, RuleFacts};
-use authz::{
+use aifina_authz::{
     PiiScrubber,
     bank_memo::{FrozenPlanBounds, SpotlightingEncoder},
 };
-use kernel::{JcsError, Money, canonicalize_jcs_bytes, scan_json_strict};
-use ports::RawBankStatementEntry;
+use aifina_core::{JcsError, Money, canonicalize_jcs_bytes, scan_json_strict};
+use aifina_ports::RawBankStatementEntry;
 use serde::{Deserialize, Serialize};
 
 /// Draft account selection with amount bound to the source entry.

@@ -3,7 +3,7 @@ use super::{
     PgPool, TenantPrologueCtx, TenantTx, TenantTxPrologue, isolation_database,
     support::metadata_database, vat_advance::assert_sqlstate,
 };
-use kernel::{ActorId, OrgId, TaxId, TenantId};
+use aifina_core::{ActorId, OrgId, TaxId, TenantId};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

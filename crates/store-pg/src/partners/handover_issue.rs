@@ -2,8 +2,8 @@
 //! persisted grace-boundary evidence (`partner.handover.v2` wire-compatible), and
 //! crash-recovery reconciliation for `PgPartnerHandoverRepository`.
 
-use licensing::{TrustedKeyRing, parse_and_verify_axlic, parse_iso_utc_epoch_secs};
-use partners::PartnerError;
+use aifina_licensing::{TrustedKeyRing, parse_and_verify_axlic, parse_iso_utc_epoch_secs};
+use aifina_partners::PartnerError;
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 

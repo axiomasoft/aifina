@@ -196,10 +196,10 @@ async fn tax_movement_survives_rounding_in_one_currency_only() -> TestResult {
             SELECT ?1,org_id,book_code,reval_trigger,?2,?3,account_version_id,rate_ref,?2,'USD','RUB',?4,?6,?6,1,?5,?5,0,?5,?5,0,0,0,pack_sha256,rule_snapshot_hash,1000
             FROM fin_fx_revaluation WHERE id='fxr_01J0000000000000000000042G' AND org_id=?7",
             params![PrefixedUlid::generate("fxr")?.as_str(),DATE,doc.as_str(),gross,base,base*1_000_000_000/gross,case.ctx.org_id.as_str()])?;
-        let event = tax::adapters::events::commit(
+        let event = aifina_tax::adapters::events::commit(
             &mut Transaction(db),
             &case.ctx,
-            &tax::adapters::records::TaxContext {
+            &aifina_tax::adapters::records::TaxContext {
                 filing_unit_id: case.cash.filing_unit.clone(),
                 source_doc_id: doc.clone(),
             },

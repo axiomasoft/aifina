@@ -1,7 +1,7 @@
 //! Management income statement and posting-group reconciliation against statutory profit.
-use kernel::{Money, MoneyError};
-use ledger::application::profit_reconciliation_bridge_metric::ProfitReconciliation;
-use ledger::domain::{coa::BookScope, journal::ReconBridgeCode};
+use aifina_core::{Money, MoneyError};
+use aifina_ledger::application::profit_reconciliation_bridge_metric::ProfitReconciliation;
+use aifina_ledger::domain::{coa::BookScope, journal::ReconBridgeCode};
 use std::collections::BTreeMap;
 
 /// Classified signed income statement components. Expense inputs are expense-positive.

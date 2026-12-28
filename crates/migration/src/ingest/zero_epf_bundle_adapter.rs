@@ -1,7 +1,7 @@
 //! Join standard EnterpriseData and trial-balance exports without an extractor.
-use kernel::{CurrencyCode, PrefixedUlid};
+use aifina_core::{CurrencyCode, PrefixedUlid};
 use std::borrow::Cow;
-use xml_xsd::{
+use aifina_xml_xsd::{
     XmlXsdError, ZipGuardPolicy, onec_osv_xlsx_normalizer::normalize_osv_xlsx, stream_zip_entries,
 };
 

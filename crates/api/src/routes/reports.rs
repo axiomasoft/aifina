@@ -10,8 +10,8 @@ use axum::{
     http::HeaderMap,
     response::Response,
 };
-use kernel::ProblemDetails;
-use ports::QueryRequest;
+use aifina_core::ProblemDetails;
+use aifina_ports::QueryRequest;
 use serde::Deserialize;
 use std::sync::Arc;
 fn invalid(e: impl ToString) -> ProblemDetails {
@@ -19,7 +19,7 @@ fn invalid(e: impl ToString) -> ProblemDetails {
 }
 fn request(body: &serde_json::Value) -> Result<QueryRequest, ProblemDetails> {
     let q: QueryRequest = QueryRequest::deserialize(body).map_err(invalid)?;
-    if !store_pg::adapters::reports::registered(&q.view_key) {
+    if !aifina_store_pg::adapters::reports::registered(&q.view_key) {
         return Err(invalid("unknown report view"));
     }
     Ok(q)
@@ -89,7 +89,7 @@ pub(crate) async fn reconciliation(
             .to_owned();
         let lines: Vec<_> = Vec::deserialize(&page.data["rows"]).map_err(invalid)?;
         let bytes = tokio::task::spawn_blocking(move || {
-            store_sqlite::engines::reports::reconciliation_act_501::render(&title, period, &lines)
+            aifina_store_sqlite::engines::reports::reconciliation_act_501::render(&title, period, &lines)
         })
         .await
         .map_err(invalid)??;

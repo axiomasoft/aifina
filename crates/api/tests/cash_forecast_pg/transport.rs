@@ -3,7 +3,7 @@ use super::*;
 use authenticated_http::{http_post_as, open_http_host};
 use axum::{Router, body::Body, http::Request};
 use http_body_util::BodyExt;
-use kernel::canonicalize_jcs_bytes;
+use aifina_core::canonicalize_jcs_bytes;
 use tower::ServiceExt;
 
 const PATH: &str = "/api/v1/treasury/forecast";

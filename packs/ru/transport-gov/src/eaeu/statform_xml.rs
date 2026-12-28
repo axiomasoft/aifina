@@ -1,10 +1,10 @@
 //! Offline UTF-8 FTS StatForm XML generator (PP RF No. 891) with integer math and XSD validation.
 use super::{EaeuCompliancePolicy, bad422, validate_tnved_and_weight};
 use aifina_config_marketplaces::compliance::Direction;
-use kernel::{
+use aifina_core::{
     CurrencyCode, ProblemDetails, RationalRate, RoundingMode, apply_rational_rate, div_rounded,
 };
-use ports::{XsdValidationReport, XsdValidator};
+use aifina_ports::{XsdValidationReport, XsdValidator};
 use quick_xml::{
     Writer,
     events::{BytesEnd, BytesStart, Event},

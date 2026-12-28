@@ -1,5 +1,5 @@
 use super::*;
-use kernel::canonicalize_jcs_string;
+use aifina_core::canonicalize_jcs_string;
 use std::collections::BTreeMap;
 
 impl Clearing {

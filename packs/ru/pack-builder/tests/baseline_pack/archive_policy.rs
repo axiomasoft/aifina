@@ -1,10 +1,10 @@
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use kernel::{ProblemDetails, canonicalize_jcs_bytes};
+use aifina_core::{ProblemDetails, canonicalize_jcs_bytes};
 use serde_json::{Value, json};
 use std::io::{Cursor, Write};
-use tax_host::atcp_archive::decode_archive;
-use wasm_host::{PolicyViolation as Policy, validate_wasm_policy};
+use aifina_tax_host::atcp_archive::decode_archive;
+use aifina_wasm_host::{PolicyViolation as Policy, validate_wasm_policy};
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 type Entries<'a> = Vec<(String, &'a [u8])>;

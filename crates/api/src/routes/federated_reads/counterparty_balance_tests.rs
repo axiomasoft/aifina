@@ -12,10 +12,10 @@ use crate::{
     },
     wire::WireSignatureInput,
 };
-use ports::{QueryPage, SemanticQuery};
+use aifina_ports::{QueryPage, SemanticQuery};
 use serde_json::json;
 use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering};
-use testkit::license::test_signing_key;
+use aifina_testkit::license::test_signing_key;
 
 const DOC_A: &str = "doc_01J9Z8K4M2N6P8Q0R2S4T6V183";
 const DOC_B: &str = "doc_01J9Z8K4M2N6P8Q0R2S4T6V184";
@@ -227,9 +227,9 @@ async fn z311_timeout_forbidden_role_org_mismatch_and_wire_bypass_denied() -> Te
     impl SemanticQuery for SlowQuery {
         fn execute<'a>(
             &'a self,
-            _ctx: &'a kernel::TenantCtx,
+            _ctx: &'a aifina_core::TenantCtx,
             _query: QueryRequest,
-        ) -> ports::BoxFuture<'a, Result<QueryPage, kernel::ProblemDetails>> {
+        ) -> aifina_ports::BoxFuture<'a, Result<QueryPage, aifina_core::ProblemDetails>> {
             Box::pin(async {
                 tokio::time::sleep(Duration::from_millis(1650)).await;
                 Ok(QueryPage {
@@ -316,7 +316,7 @@ async fn z311_missing_basis_ability_marks_partial_and_midflight_epoch_bump_close
         if bump_for_q.load(Ordering::SeqCst)
             && let Some(st) = slot_for_q.lock().expect("lock").as_ref()
         {
-            st.set_policy_epoch(&kernel::OrgId::parse(ORG_A).expect("org"), 8);
+            st.set_policy_epoch(&aifina_core::OrgId::parse(ORG_A).expect("org"), 8);
         }
         Ok(QueryPage {
             data: Value::Array(vec![

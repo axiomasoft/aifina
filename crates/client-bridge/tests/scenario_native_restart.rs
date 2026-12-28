@@ -9,16 +9,16 @@ mod bank;
 #[path = "support/journal_host.rs"]
 mod journal_host;
 use bank::*;
-use client_bridge::api::*;
-use kernel::{OrgId, TenantCtx, TenantId};
-use ports::{CommandEnvelope, QueryRequest, SemanticQuery};
+use aifina_client_bridge::api::*;
+use aifina_core::{OrgId, TenantCtx, TenantId};
+use aifina_ports::{CommandEnvelope, QueryRequest, SemanticQuery};
 use serde_json::json;
 use std::time::Duration;
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{agent_events, apply_data_plane_migrations, scenario},
     rusqlite::{Connection, ffi::SQLITE_CONSTRAINT_FOREIGNKEY, params_from_iter},
 };
-use testkit::{document_scenario::Call, journal_fixture::cash_and_receivable_accounts};
+use aifina_testkit::{document_scenario::Call, journal_fixture::cash_and_receivable_accounts};
 
 type Core = flutter_rust_bridge::RustOpaqueNom<AifinaLocalCore>;
 type ForeignKey = (String, String, String, String, String);

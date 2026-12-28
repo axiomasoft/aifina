@@ -9,16 +9,16 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ci::corpus_and_writeset::{run_kahn_toposort, verify_write_set};
-use ci::jcs_gate::run_jcs_gate;
-use ci::json_schema_gate::run_json_schema_gate;
-use ci::pooler_tx_lint::{run_pooler_tx_lint, scan_sql_fragment_for_pooler_violations};
-use ci::rules::lint_path;
-use ci::zero_skip::{
+use aifina_ci::corpus_and_writeset::{run_kahn_toposort, verify_write_set};
+use aifina_ci::jcs_gate::run_jcs_gate;
+use aifina_ci::json_schema_gate::run_json_schema_gate;
+use aifina_ci::pooler_tx_lint::{run_pooler_tx_lint, scan_sql_fragment_for_pooler_violations};
+use aifina_ci::rules::lint_path;
+use aifina_ci::zero_skip::{
     ZeroSkipSummary, enforce_zero_skip_summary, parse_cargo_test_output,
     scan_sources_for_test_skips,
 };
-use ci::{ALL_CANONICAL_RULES, EXIT_CANARY_SILENT_FAILURE, EXIT_ZERO_SKIP_VIOLATION};
+use aifina_ci::{ALL_CANONICAL_RULES, EXIT_CANARY_SILENT_FAILURE, EXIT_ZERO_SKIP_VIOLATION};
 
 struct TempWorkspace {
     dir: PathBuf,

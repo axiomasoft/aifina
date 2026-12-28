@@ -20,4 +20,4 @@ pub use domain::{
 pub use ports::ChaosScenarioPort;
 
 /// Crate identifier.
-pub const CRATE_NAME: &str = "chaos";
+pub const CRATE_NAME: &str = "aifina-chaos";

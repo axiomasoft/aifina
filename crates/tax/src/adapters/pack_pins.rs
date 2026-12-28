@@ -1,6 +1,6 @@
 //! Transactional `reg_period_pack_pins` loader wired to [`PackPinResolver`].
 
-use kernel::{BusinessDate, OrgId, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_core::{BusinessDate, OrgId, PrefixedUlid, ProblemDetails, TenantCtx};
 
 use super::storage::{amount, field, missing};
 use crate::domain::pack_pinning::{

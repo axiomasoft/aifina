@@ -2,7 +2,7 @@
 use crate::adapters::{periods::locks, tax::transaction::Transaction};
 use crate::engines::bfo;
 use futures_util::FutureExt;
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
 pub(crate) fn command(
     conn: &rusqlite::Connection,
     ctx: &TenantCtx,
@@ -13,23 +13,23 @@ pub(crate) fn command(
     if key == bfo::GENERATE {
         return bfo::persist(&mut Transaction(conn), ctx, raw, now)
             .now_or_never()
-            .ok_or_else(|| tax::adapters::storage::failure("SQLite statement write yielded"))?;
+            .ok_or_else(|| aifina_tax::adapters::storage::failure("SQLite statement write yielded"))?;
     }
     let (id, commands) = bfo::seal_commands(&mut Transaction(conn), ctx, raw)
         .now_or_never()
-        .ok_or_else(|| tax::adapters::storage::failure("SQLite statement write yielded"))??;
+        .ok_or_else(|| aifina_tax::adapters::storage::failure("SQLite statement write yielded"))??;
     for command in commands {
         locks::apply(conn, ctx, "ledger.period.seal_bfo", &command, now)?;
     }
     canonicalize_jcs_string(&serde_json::json!({"aggregateId":id,"status":"BFO_APPROVED_SEALED"}))
-        .map_err(tax::adapters::storage::failure)
+        .map_err(aifina_tax::adapters::storage::failure)
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn bfo_sqlite_blocks_scoped_source_before_read() {
-        use kernel::*;
+        use aifina_core::*;
         let ctx = TenantCtx {
             org_id: OrgId::generate(),
             tenant_id: TenantId::generate(),
@@ -47,7 +47,7 @@ mod tests {
         };
         let conn = rusqlite::Connection::open_in_memory().expect("SQLite");
         let err =
-            crate::adapters::tax::query(&conn, &ctx, super::bfo::VIEW, &serde_json::json!({}), 0)
+            crate::adapters::aifina_tax::query(&conn, &ctx, super::bfo::VIEW, &serde_json::json!({}), 0)
                 .expect_err("scope refusal");
         assert_eq!(err.status, 403);
         assert_eq!(err.detail, "ERR_SCOPE_PARTIAL_RESTRICTED");

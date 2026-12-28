@@ -2,8 +2,8 @@
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::{PrefixedUlid, canonicalize_jcs_string};
-use ports::{
+use aifina_core::{PrefixedUlid, canonicalize_jcs_string};
+use aifina_ports::{
     CustodyBlobRef, CustodyHoldMode, DocumentRenderPort, StatutoryFormTemplate,
     StatutoryPdfRenderRequest,
 };
@@ -82,7 +82,7 @@ pub async fn prepare(
         STANDARD.encode(raw)
     );
     let payload = serde_json::json!({"operationId":id,"party":deal.party_id,"org":org,"date":deal.as_of,"score":decision.score,"disposition":decision.disposition,"digest":hex::encode(Sha256::digest(&signed))});
-    let pdf = render::port_adapter::TypstDocumentRenderAdapter::new()
+    let pdf = aifina_render::port_adapter::TypstDocumentRenderAdapter::new()
         .render_statutory_pdf(&StatutoryPdfRenderRequest {
             org_id: org.clone(),
             template: StatutoryFormTemplate::DueDiligenceDossier,
@@ -136,7 +136,7 @@ pub async fn prepare(
 }
 
 fn verify_hold(
-    hold: &ports::CustodyHoldReceipt,
+    hold: &aifina_ports::CustodyHoldReceipt,
     expected: &CustodyBlobRef,
     until: i64,
 ) -> Result<(), ProblemDetails> {
@@ -152,7 +152,7 @@ fn verify_hold(
 #[test]
 fn legal_evidence_rejects_unconfirmed_hold_before_publication() {
     let blob = CustodyBlobRef("vault://sha256/test".into());
-    let mut hold = ports::CustodyHoldReceipt {
+    let mut hold = aifina_ports::CustodyHoldReceipt {
         blob_ref: blob.clone(),
         mode: CustodyHoldMode::LegalHold,
         retain_until_epoch_seconds: 500,

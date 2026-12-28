@@ -4,8 +4,8 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::future::Future;
 
-use kernel::{OrgId, ProblemDetails, TaxId, TenantCtx};
-use ports::{
+use aifina_core::{OrgId, ProblemDetails, TaxId, TenantCtx};
+use aifina_ports::{
     CustodyHoldMode, EgressHttpMethod, EgressPort, EgressRequest, EgressResponse, FileCustodyPort,
     TksPdoReceipt,
 };
@@ -218,8 +218,8 @@ impl OperatorEndpoint {
 
 fn verify_signatures(raw: &str, now: i64) -> Result<(), ProblemDetails> {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    use crypto_gost::{SkziCryptoProvider, SkziIdentity};
-    use ports::{CadesLevel, CmsSignature, CryptoProvider, MchdAttachment};
+    use aifina_crypto_gost::{SkziCryptoProvider, SkziIdentity};
+    use aifina_ports::{CadesLevel, CmsSignature, CryptoProvider, MchdAttachment};
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Payload {
@@ -236,7 +236,7 @@ fn verify_signatures(raw: &str, now: i64) -> Result<(), ProblemDetails> {
             version: std::env::var("AIFINA_TKS_CSP_VERSION")
                 .map_err(|_| invalid("missing installed CSP version"))?,
         },
-        kernel::BusinessDate::parse(&date.to_string()).map_err(invalid)?,
+        aifina_core::BusinessDate::parse(&date.to_string()).map_err(invalid)?,
         now / 1000,
     );
     if let Ok(path) = std::env::var("AIFINA_TKS_LIBCADES") {

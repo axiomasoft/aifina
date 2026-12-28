@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use arrow::array::{BooleanArray, Int64Array, RecordBatch, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
-use migration::{
+use aifina_migration::{
     OpenItemRow, OsvBalanceRow, encode_3gate_report_arrow_ipc, run_3gate_reconciliation,
 };
-use olap::read_arrow_ipc_stream;
+use aifina_olap::read_arrow_ipc_stream;
 
 #[test]
 fn mig_3gate_recon_catches_000_bal_000_unm_and_41_01_lot_and_emits_arrow_ipc() -> Result<(), String>
@@ -128,8 +128,8 @@ fn mig_3gate_recon_catches_000_bal_000_unm_and_41_01_lot_and_emits_arrow_ipc() -
     assert_eq!(rep_41.gate3.discrepancies[0].diff_minor, -1);
 
     // Arrow IPC encoding parity.
-    let ok_jcs = kernel::canonicalize_jcs_string(&ok_report).map_err(|e| e.to_string())?;
-    let fail_jcs = kernel::canonicalize_jcs_string(&rep_41).map_err(|e| e.to_string())?;
+    let ok_jcs = aifina_core::canonicalize_jcs_string(&ok_report).map_err(|e| e.to_string())?;
+    let fail_jcs = aifina_core::canonicalize_jcs_string(&rep_41).map_err(|e| e.to_string())?;
     let ok_ipc = encode_3gate_report_arrow_ipc(&ok_report, &ok_jcs).map_err(|e| e.to_string())?;
     let fail_ipc = encode_3gate_report_arrow_ipc(&rep_41, &fail_jcs).map_err(|e| e.to_string())?;
     assert_ne!(ok_ipc, fail_ipc);

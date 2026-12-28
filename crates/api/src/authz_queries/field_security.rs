@@ -10,7 +10,7 @@ impl AuthzSemanticQuery {
         let is_export = query.view_key == "reports.export_stream"
             || query.filters.get("isExport").and_then(Value::as_bool) == Some(true);
         let is_sandbox = query.filters.get("isSandbox").and_then(Value::as_bool) == Some(true)
-            || store_pg::current_pg_sandbox_mode();
+            || aifina_store_pg::current_pg_sandbox_mode();
         let drilldown_sensitive = query
             .filters
             .get("drilldownSensitive")

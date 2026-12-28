@@ -15,21 +15,21 @@ async fn withdrawal_preserves_archive() -> std::result::Result<(), Error> {
     )?);
     let conn = Connection::open(db_dir.join("vault.db"))?;
     conn.execute_batch("PRAGMA foreign_keys = ON; BEGIN IMMEDIATE;")?;
-    for spec in schema_gen::baseline_table_specs() {
-        conn.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+    for spec in aifina_schema_gen::baseline_table_specs() {
+        conn.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
             &spec,
         )?)?;
     }
     crate::apply_month_close_migration(&conn)?;
-    conn.execute_batch(org::SQLITE_STRICT_PII_VAULT_DDL)?;
+    conn.execute_batch(aifina_org::SQLITE_STRICT_PII_VAULT_DDL)?;
     conn.execute_batch("COMMIT;")?;
     let store = Arc::new(SqlitePiiVaultStore::new(conn)?);
     let ctx = TenantCtx {
-        tenant_id: kernel::TenantId::generate(),
+        tenant_id: aifina_core::TenantId::generate(),
         org_id: OrgId::generate(),
-        actor_id: kernel::ActorId::generate(),
+        actor_id: aifina_core::ActorId::generate(),
         actor_kind: ActorKind::Human,
-        session_id: kernel::SessionId::generate(),
+        session_id: aifina_core::SessionId::generate(),
         active_role_id: "owner".into(),
         policy_epoch: 1,
         staff_epoch: 0,

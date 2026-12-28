@@ -2,19 +2,19 @@
 use super::super::RuForecastRules;
 use super::restricted_note;
 use crate::engines::bank::storage::encode;
-use kernel::{ProblemDetails, TenantCtx, WireMoney};
+use aifina_core::{ProblemDetails, TenantCtx, WireMoney};
 use serde_json::{Value, json};
-use studio::personas::owner_cockpit_schema::{
+use aifina_studio::personas::owner_cockpit_schema::{
     OwnerCockpitInput, OwnerComparisonInput, OwnerMeasures, SignalDatedAmount,
 };
-use treasury::adapters::sql::forecast::{
+use aifina_treasury::adapters::sql::forecast::{
     ForecastTaxRules,
     cockpit::{
         ComparisonState, DAY_COMPOSITION_VIEW, SnapshotProvenance, SnapshotVerificationEvidence,
         VerifiedCockpitData,
     },
 };
-use treasury::forecast::cash_gap_engine::DatedAmount;
+use aifina_treasury::forecast::cash_gap_engine::DatedAmount;
 
 pub(super) const VERIFIED_SCENARIO: &str = "p50";
 

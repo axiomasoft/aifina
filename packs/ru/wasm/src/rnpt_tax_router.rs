@@ -105,7 +105,7 @@ pub(super) fn run(snapshot: &str) -> Result<Vec<DeltaOut>, PackErr> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel::{CurrencyCode, Money, WireMoney, canonicalize_jcs_string};
+    use aifina_core::{CurrencyCode, Money, WireMoney, canonicalize_jcs_string};
 
     #[test]
     fn hybrid_destinations() {

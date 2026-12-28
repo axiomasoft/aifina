@@ -1,7 +1,7 @@
 //! Scenario inputs and their effects on the projected ledger.
 
 use super::ephemeral_ledger_overlay::EphemeralLedgerOverlay;
-use kernel::{MoneyError, RationalRate, RoundingMode, WireMoney, apply_rational_rate};
+use aifina_core::{MoneyError, RationalRate, RoundingMode, WireMoney, apply_rational_rate};
 use std::collections::BTreeMap;
 
 /// Accrue wages for additional staff over the projection horizon.

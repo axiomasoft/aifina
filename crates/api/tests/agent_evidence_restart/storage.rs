@@ -1,6 +1,6 @@
 //! Inspect schema and effects independently of the MCP response.
 use super::*;
-use store_pg::{TenantPrologueCtx, begin_write_tx};
+use aifina_store_pg::{TenantPrologueCtx, begin_write_tx};
 
 const FK:&str="SELECT t.relname||':'||pg_get_constraintdef(c.oid)||':'||c.convalidated||':'||has_table_privilege('axioma_app',t.oid,'INSERT')
     FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid WHERE c.contype='f'
@@ -28,8 +28,8 @@ pub(super) async fn upgrade(pg: &TestPg19, contexts: &[&TenantCtx]) -> Check<PgP
     let admin = PgPool::connect(&dsn).await?;
     for ddl in [
         include_str!("../../../../infra/pg19/init/00_cluster_roles_and_extensions.sql"),
-        store_pg::PG19_8GUC_AND_PAIRED_RLS_DDL_SQL,
-        store_pg::PG19_SDK_BASELINE_TABLES_RLS_SQL,
+        aifina_store_pg::PG19_8GUC_AND_PAIRED_RLS_DDL_SQL,
+        aifina_store_pg::PG19_SDK_BASELINE_TABLES_RLS_SQL,
         "ALTER TABLE agt_events DROP COLUMN confirmation_id, DROP COLUMN hitl_decision",
     ] {
         sqlx::raw_sql(ddl).execute(&admin).await?;

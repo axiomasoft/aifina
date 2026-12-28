@@ -138,8 +138,8 @@ impl Balances {
 #[cfg(test)]
 mod tests {
     use super::super::{Report, evaluate};
-    use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
-    use ports::QueryRequest;
+    use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
+    use aifina_ports::QueryRequest;
     use serde_json::json;
 
     fn ctx() -> TenantCtx {

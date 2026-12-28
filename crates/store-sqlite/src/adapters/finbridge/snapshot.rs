@@ -1,9 +1,9 @@
 //! Read the scoped receipt, immutable policy and live balances after taking the claim.
 use super::service::Service;
 use super::*;
-use bridges::finbridge::*;
-use kernel::{BusinessDate, CurrencyCode, DateRange, DocumentId, PartyId, UnitOfWork};
-use ledger::domain::settlement::{ContractLockKey, PeriodLockState};
+use aifina_bridges::finbridge::*;
+use aifina_core::{BusinessDate, CurrencyCode, DateRange, DocumentId, PartyId, UnitOfWork};
+use aifina_ledger::domain::settlement::{ContractLockKey, PeriodLockState};
 type Read<T> = std::result::Result<T, ProjectionError>;
 
 pub(super) struct Snapshot {
@@ -384,7 +384,7 @@ pub(super) fn decode_rate(
     r: &Row,
     code: &str,
     date: BusinessDate,
-) -> Result<ledger::domain::periods::statutory_policy::PinnedTaxRate> {
+) -> Result<aifina_ledger::domain::periods::statutory_policy::PinnedTaxRate> {
     let row = (
         r["id"].clone(),
         r["num"].parse().map_err(invalid)?,
@@ -395,5 +395,5 @@ pub(super) fn decode_rate(
         r["since"].clone(),
         r.get("until").cloned(),
     );
-    ledger::adapters::periods::storage::decode_tax_rate(Some(row), code, date)
+    aifina_ledger::adapters::periods::storage::decode_tax_rate(Some(row), code, date)
 }

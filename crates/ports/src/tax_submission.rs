@@ -1,6 +1,6 @@
 //! Port 2: TKS tax reporting submission and ENS reconciliation port (`TaxSubmissionPort`).
 
-use kernel::{BusinessDate, OrgId, PrefixedUlid, ProblemDetails};
+use aifina_core::{BusinessDate, OrgId, PrefixedUlid, ProblemDetails};
 use serde::{Deserialize, Serialize};
 
 use crate::{BoxFuture, HumanActorProof};

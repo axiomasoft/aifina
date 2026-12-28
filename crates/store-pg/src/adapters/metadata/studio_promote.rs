@@ -1,9 +1,9 @@
 //! PostgreSQL 19 `TenantTx` (8 GUC) adapter for 3-phase online `Promote to Code Module` (`T13`).
 
-use kernel::ProblemDetails;
-use schema_gen::promote_ddl::{CompiledPromoteDdl, ZeroDowntimeSqlLint, validate_plg_table_name};
+use aifina_core::ProblemDetails;
+use aifina_schema_gen::promote_ddl::{CompiledPromoteDdl, ZeroDowntimeSqlLint, validate_plg_table_name};
 use sqlx::AssertSqlSafe;
-use studio::promote::{
+use aifina_studio::promote::{
     BACKFILL_MAX_BATCH_ROWS, PromotedRowPayload, PromotionDescriptor, StorageTier,
     advisory_lock_key_fnv1a32, promote_problem,
 };
@@ -165,7 +165,7 @@ pub async fn backfill_chunk_do_nothing_in_tx(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use schema_gen::{baseline_table_specs, is_metadata_table};
+    use aifina_schema_gen::{baseline_table_specs, is_metadata_table};
     use std::path::Path;
 
     #[test]

@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use schema_gen::{
+use aifina_schema_gen::{
     ColumnSpec, DialectScope, DualDbDdlCompiler, LogicalType, MutabilityPolicy, RlsConfig,
     SchemaGenError, TableSpec, baseline_table_specs, compile_all_pg19_migration,
     compile_all_sqlite_migration, global_catalog_table_names, shared_nullable_org_table_names,
@@ -359,7 +359,7 @@ fn compiled_migrations_are_byte_deterministic_and_complete() -> Result<(), Schem
         assert!(pg1.contains(token), "PG migration missing `{token}`");
         assert!(sq1.contains(token), "SQLite migration missing `{token}`");
     }
-    use schema_gen::ru_vat_tables::{UpgradeTarget, upgrade_sql};
+    use aifina_schema_gen::ru_vat_tables::{UpgradeTarget, upgrade_sql};
     let up_pg = upgrade_sql(UpgradeTarget::Postgres)?;
     let up_sq = upgrade_sql(UpgradeTarget::Sqlite {
         legacy_snapshot_objects: None,
@@ -403,8 +403,8 @@ fn rejects_temporal_and_sealed_specs_without_composite_pk() {
         },
         rls: RlsConfig::tenant(),
         indexes: vec![],
-        sync_class: schema_gen::SyncClass::ClassCMasterData,
-        dialect_scope: schema_gen::DialectScope::DualDb,
+        sync_class: aifina_schema_gen::SyncClass::ClassCMasterData,
+        dialect_scope: aifina_schema_gen::DialectScope::DualDb,
         constraints: vec![],
     };
     assert!(matches!(
@@ -424,8 +424,8 @@ fn rejects_temporal_and_sealed_specs_without_composite_pk() {
         mutability: MutabilityPolicy::fin_entry_seal_header(),
         rls: RlsConfig::tenant(),
         indexes: vec![],
-        sync_class: schema_gen::SyncClass::ClassALedgerWorm,
-        dialect_scope: schema_gen::DialectScope::DualDb,
+        sync_class: aifina_schema_gen::SyncClass::ClassALedgerWorm,
+        dialect_scope: aifina_schema_gen::DialectScope::DualDb,
         constraints: vec![],
     };
     assert!(matches!(
@@ -445,8 +445,8 @@ fn rejects_temporal_and_sealed_specs_without_composite_pk() {
         mutability: MutabilityPolicy::fin_entry_seal_header(),
         rls: RlsConfig::tenant(),
         indexes: vec![],
-        sync_class: schema_gen::SyncClass::ClassALedgerWorm,
-        dialect_scope: schema_gen::DialectScope::DualDb,
+        sync_class: aifina_schema_gen::SyncClass::ClassALedgerWorm,
+        dialect_scope: aifina_schema_gen::DialectScope::DualDb,
         constraints: vec![],
     };
     assert!(matches!(
@@ -461,7 +461,7 @@ fn rejects_temporal_and_sealed_specs_without_composite_pk() {
 
 #[test]
 fn sync_class_registry_covers_all_baseline_and_compiled_tables() -> Result<(), SchemaGenError> {
-    use schema_gen::{
+    use aifina_schema_gen::{
         SyncClass, SyncOwner, extract_compiled_table_names, is_secret_or_local_derived,
         reconcile_dialect_tables, sync_registry, wire_sync_class_tag,
     };

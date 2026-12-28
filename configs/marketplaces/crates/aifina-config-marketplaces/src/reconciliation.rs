@@ -1,6 +1,6 @@
 //! Pure reconciliation over unique signed settlement lines and cleared receipts.
 use crate::invalid;
-use kernel::{ProblemDetails, WireMoney};
+use aifina_core::{ProblemDetails, WireMoney};
 use std::collections::BTreeMap;
 
 /// Arithmetic decision for a complete report.
@@ -78,7 +78,7 @@ pub fn reconcile_bank(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel::CurrencyCode;
+    use aifina_core::CurrencyCode;
     #[test]
     fn report_and_bank_deltas() {
         let amount = |n| WireMoney::new(n, CurrencyCode::RUB);

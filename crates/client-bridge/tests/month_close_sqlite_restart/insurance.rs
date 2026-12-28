@@ -6,7 +6,7 @@ mod insurance_ledger;
 use insurance_case::*;
 use insurance_ledger::*;
 use std::sync::RwLock;
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{
         apply_data_plane_migrations, payroll::delivery_claim::LocalClaims,
         ru_tks::SqliteDeliveryStore,
@@ -16,7 +16,7 @@ use store_sqlite::{
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
     three_slot_keystore::ThreeSlotKeystoreFile,
 };
-use testkit::payroll_egress::ReceiptJournal;
+use aifina_testkit::payroll_egress::ReceiptJournal;
 
 fn catalog(db: &Connection) -> Check<Vec<String>> {
     assert_eq!(
@@ -72,7 +72,7 @@ async fn populated_upgrade() -> Check {
         let mut source = Connection::open_in_memory()?;
         source.execute_batch("PRAGMA foreign_keys=ON")?;
         let db = source
-            .transaction_with_behavior(store_sqlite::rusqlite::TransactionBehavior::Immediate)?;
+            .transaction_with_behavior(aifina_store_sqlite::rusqlite::TransactionBehavior::Immediate)?;
         if old {
             db.execute_batch(&baseline(dir.path(), false)?)?;
             assert!(
@@ -81,8 +81,8 @@ async fn populated_upgrade() -> Check {
             );
         } else {
             // The live compiler has stricter identifier checks than the static SQL snapshot.
-            for spec in schema_gen::baseline_table_specs() {
-                db.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+            for spec in aifina_schema_gen::baseline_table_specs() {
+                db.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
                     &spec,
                 )?)?;
             }
@@ -91,7 +91,7 @@ async fn populated_upgrade() -> Check {
         let sql = history(&ctx)?;
         assert_eq!(db.query_row(&sql, [], |r| r.get::<_, i64>(0))?, 12);
         db.commit()?;
-        store_sqlite::encrypted_vacuum_backup::create_encrypted_vacuum_snapshot(
+        aifina_store_sqlite::encrypted_vacuum_backup::create_encrypted_vacuum_snapshot(
             &source,
             &file,
             &[7; 32].into(),

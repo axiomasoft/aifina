@@ -1,11 +1,11 @@
 use super::{Repository, db, invalid};
-use kernel::ProblemDetails;
-use kernel::{BusinessDate, CurrencyCode, Money, TenantCtx};
-use ledger::{
+use aifina_core::ProblemDetails;
+use aifina_core::{BusinessDate, CurrencyCode, Money, TenantCtx};
+use aifina_ledger::{
     adapters::{journal_queries::JournalQuery, queries::MetadataQuery},
     domain::registers::{Checkpoint, balance_as_of},
 };
-use ports::{QueryPage, ports::temporal::TemporalRepository};
+use aifina_ports::{QueryPage, ports::temporal::TemporalRepository};
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 /// Execute one typed query on the selected tenant connection.

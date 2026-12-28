@@ -1,6 +1,6 @@
 //! Inverse GL builders for unallocating `retro_reclass` batches and multi-source VAT storno.
 
-use kernel::{BusinessDate, Money, ProblemDetails, QtyMicro, domain::temporal::TemporalSlice};
+use aifina_core::{BusinessDate, Money, ProblemDetails, QtyMicro, domain::temporal::TemporalSlice};
 
 use crate::application::settlement_gl::{make_pair, resolve_code, zero_money};
 use crate::domain::journal::sealed::{LineReversalRef, SealedGroup};
@@ -14,10 +14,10 @@ pub(crate) type PerEntryLineReversals = Vec<Vec<Option<LineReversalRef>>>;
 
 async fn ensure_active_account_version<R: SettlementRepository>(
     repo: &mut R,
-    version_id: &kernel::PrefixedUlid,
+    version_id: &aifina_core::PrefixedUlid,
     occurred_on: BusinessDate,
     now_ms: i64,
-) -> Result<kernel::PrefixedUlid, ProblemDetails> {
+) -> Result<aifina_core::PrefixedUlid, ProblemDetails> {
     let av = repo.account_version(version_id).await?;
     let slice = TemporalSlice {
         valid_on: occurred_on,

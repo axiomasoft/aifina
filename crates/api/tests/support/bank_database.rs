@@ -4,7 +4,7 @@ pub(super) const CURRENCY:&str="INSERT INTO ref_currency(id,code,numeric_code,mi
     VALUES('cur_01J00000000000000000000643','RUB','643',2,'HALF_UP','HALF_UP',1) ON CONFLICT(code) DO NOTHING";
 
 pub(super) async fn send(
-    bus: &impl ports::CommandBus,
+    bus: &impl aifina_ports::CommandBus,
     c: &TenantCtx,
     call: Call,
 ) -> Result<CommandReceipt, ProblemDetails> {
@@ -78,7 +78,7 @@ pub(super) async fn catalog(db: &PgPool) -> Check {
 }
 
 pub(super) async fn predecessor(pg: &TestPg19, admin: &PgPool, c: &TenantCtx) -> Check {
-    use store_pg::{PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL};
+    use aifina_store_pg::{PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL};
     sqlx::query("CREATE DATABASE bank_history")
         .execute(admin)
         .await?;
@@ -124,7 +124,7 @@ pub(super) async fn predecessor(pg: &TestPg19, admin: &PgPool, c: &TenantCtx) ->
     .await?;
     db.close().await;
     let db = PgPool::connect(&dsn).await?;
-    store_pg::adapters::tax::migrate(&db).await?;
+    aifina_store_pg::adapters::tax::migrate(&db).await?;
     catalog(&db).await?;
     db.close().await;
     let (pool, _, _) = open_in(pg, &[c], "bank_history").await?;

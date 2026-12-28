@@ -1,15 +1,15 @@
 //! Bank imports and period admission on the SQLite writer transaction.
 #![forbid(unsafe_code)]
 use base64::{Engine, engine::general_purpose::STANDARD};
-use kernel::*;
+use aifina_core::*;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{journal, metadata, tax},
     engines::bank::statement::IMPORT,
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
 };
-use testkit::journal_fixture::{self, CASH_VERSION, JournalFixture, RECEIVABLE_VERSION};
+use aifina_testkit::journal_fixture::{self, CASH_VERSION, JournalFixture, RECEIVABLE_VERSION};
 use zeroize::Zeroizing;
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const BANK: &str = "bnk_01J00000000000000000000001";
@@ -51,12 +51,12 @@ impl Fixture {
         let connection = PaymentId::from_parts(1, 0, 5);
         let tx = host.begin_immediate_write().await?;
         let db = tx.conn()?;
-        for spec in schema_gen::baseline_table_specs() {
-            db.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+        for spec in aifina_schema_gen::baseline_table_specs() {
+            db.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
                 &spec,
             )?)?;
         }
-        store_sqlite::adapters::coa::apply_coa_dimensions_migration(db)?;
+        aifina_store_sqlite::adapters::coa::apply_coa_dimensions_migration(db)?;
         journal::apply_journal_migration(db)?;
         tax::migrate(db)?;
         db.execute_batch("CREATE TABLE _aifina_authority_state(id INTEGER PRIMARY KEY,active_lineage_id TEXT NOT NULL) STRICT;
@@ -171,7 +171,7 @@ async fn daily_pairs_retire_only_confirmed_holds_and_replay_refreshes_sealed_gl(
              VALUES(?1,?2,?3,?4,'2026-04-14','2026-04-16')",
             params![f.ctx.org_id.as_str(), "imp_01J00000000000000000000001", BANK, "d".repeat(64)],
         )?;
-        let scope = treasury::dedup::StatementScope {
+        let scope = aifina_treasury::dedup::StatementScope {
             org: f.ctx.org_id.clone(),
             account: BANK.parse()?,
         };
@@ -181,13 +181,13 @@ async fn daily_pairs_retire_only_confirmed_holds_and_replay_refreshes_sealed_gl(
             (2, "2026-04-15", 1500),
             (3, "2026-04-16", 1600),
         ] {
-            let entry = ports::RawBankStatementEntry {
+            let entry = aifina_ports::RawBankStatementEntry {
                 external_entry_id: String::new(),
                 provider_tx_id_mutable: false,
                 rrn: None,
                 sbp_trx_id: None,
                 settled_rail: None,
-                status: ports::BankStatementEntryStatus::PendingHold,
+                status: aifina_ports::BankStatementEntryStatus::PendingHold,
                 booking_date: BusinessDate::parse(day)?,
                 amount: Money::new(minor, ccy)?,
                 is_credit: false,
@@ -196,7 +196,7 @@ async fn daily_pairs_retire_only_confirmed_holds_and_replay_refreshes_sealed_gl(
                 purpose: "hold".into(),
                 occurrence_seq: 0,
             };
-            let fp = treasury::dedup::econ_fp_sha256(&scope, &entry)?;
+            let fp = aifina_treasury::dedup::econ_fp_sha256(&scope, &entry)?;
             let slot = format!("{fp}:0");
             db.execute(
                 "INSERT INTO bnk_statement_tx(org_id,id,account_id,import_id,booking_date,amount_minor,currency_code,is_credit,provider_tx_id_mutable,econ_fp_sha256,occurrence_seq,dedup_slot_key,status,counterparty_name,counterparty_inn,purpose)

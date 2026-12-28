@@ -1,8 +1,8 @@
-//! Thin product facade over [`axioma_olap`] (Vectorized Arrow IPC & Parquet ZSTD rollup kernel).
+//! Thin product facade over [`erp_sdk_olap`] (Vectorized Arrow IPC & Parquet ZSTD rollup kernel).
 
 #![forbid(unsafe_code)]
 
-pub use axioma_olap::{
+pub use erp_sdk_olap::{
     AXIOMA_RS_ERR_INVALID_JCS_INPUT as AIFINA_RS_ERR_INVALID_JCS_INPUT,
     AXIOMA_RS_ERR_OLAP_QUERY_FAILED as AIFINA_RS_ERR_OLAP_QUERY_FAILED,
     AXIOMA_RS_OK as AIFINA_RS_OK, ArrowRollupOutput, ArrowRollupPlan, InputLimits,
@@ -16,4 +16,4 @@ pub use axioma_olap::{
 };
 
 /// Crate identifier.
-pub const CRATE_NAME: &str = "olap";
+pub const CRATE_NAME: &str = "aifina-olap";

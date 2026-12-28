@@ -1,9 +1,9 @@
 //! Parameterized revision operations shared by TenantTx and the SQLite immediate writer.
-use kernel::{ActorKind, CustomRecordId, ProblemDetails, TenantCtx};
-use ports::{DualDbSqlTx, SqlParam as Param, sql_batch::value_batches};
+use aifina_core::{ActorKind, CustomRecordId, ProblemDetails, TenantCtx};
+use aifina_ports::{DualDbSqlTx, SqlParam as Param, sql_batch::value_batches};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use studio::{
+use aifina_studio::{
     application::{
         bundle_service::AxiomaIrBundle,
         overlay_sandbox::{self, ActiveRevision, RevisionCommand},
@@ -11,7 +11,7 @@ use studio::{
     },
     ports::PublishGateValidator,
 };
-use tax::adapters::dispatch::authorize;
+use aifina_tax::adapters::dispatch::authorize;
 
 pub use overlay_sandbox::{PREVIEW, PUBLISH, ROLLBACK};
 /// Capability required by the trusted branch.
@@ -154,7 +154,7 @@ impl Mounts {
                 }
                 pending.extend(node["children"].as_array().into_iter().flatten());
             }
-            studio::domain::catalog_guard::CatalogGuard::check_budget(*sections, *widgets, 0)?;
+            aifina_studio::domain::catalog_guard::CatalogGuard::check_budget(*sections, *widgets, 0)?;
         }
         Ok(())
     }
@@ -260,7 +260,7 @@ pub async fn change_with_verifiers(
         }
         let validator = GlBalancePublishValidator { accounts, indexed };
         let jcs = if let Some(keys) = keys.filter(|_| !sandbox) {
-            String::from_utf8(studio::application::publish_gatekeeper::prepare_revision(
+            String::from_utf8(aifina_studio::application::publish_gatekeeper::prepare_revision(
                 &bundle,
                 old.as_ref(),
                 &lock,
@@ -357,7 +357,7 @@ pub async fn view(
         return Ok("null".to_owned());
     };
     let Some(key) = report else {
-        return kernel::canonicalize_jcs_string(&head).map_err(invalid);
+        return aifina_core::canonicalize_jcs_string(&head).map_err(invalid);
     };
     // CST has no trusted row-level direction dimension; scoped readers fail closed.
     if ctx.visible_direction_ids != "*" {
@@ -368,7 +368,7 @@ pub async fn view(
         .with_status(403));
     }
     let ast = AxiomaIrBundle::parse(head.bundle_jcs.as_bytes())?;
-    let mut plan = studio::application::custom_report_compiler::CustomReport::compile(
+    let mut plan = aifina_studio::application::custom_report_compiler::CustomReport::compile(
         &ast,
         key,
         ctx.read_sensitive,
@@ -383,7 +383,7 @@ pub async fn view(
             plan.accumulate(r.text("branch")?, r.text("data")?)?;
         }
     }
-    kernel::canonicalize_jcs_string(&plan.result()?).map_err(invalid)
+    aifina_core::canonicalize_jcs_string(&plan.result()?).map_err(invalid)
 }
 
 /// Resolve namespaces outside the legacy custom prefixes against published definitions.

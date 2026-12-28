@@ -9,11 +9,11 @@
 mod tests;
 
 use super::invalid;
-use kernel::{ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string};
+use aifina_core::{ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 
 /// Semantic query view key resolving the `Q -> S -> docflow -> stages -> R` chain.
 pub const VIEW: &str = "ru.tks.history";

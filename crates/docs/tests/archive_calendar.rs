@@ -1,10 +1,10 @@
 //! Inclusive calendar years, event floors and irreversible ordinary holds.
 #![forbid(unsafe_code)]
-use docs::archive::{
+use aifina_docs::archive::{
     retention_policy::{RetentionRule::*, extend_hold},
     worm_custody_service::{CustodyMutation::*, guard_mutation},
 };
-use kernel::BusinessDate;
+use aifina_core::BusinessDate;
 
 #[test]
 fn closing_events_and_contested_horizons() -> Result<(), Box<dyn std::error::Error>> {

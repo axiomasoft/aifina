@@ -177,7 +177,7 @@ async fn worm_roles_42501_vs_owner_55000_and_t12_fin_entry_seal_dual_db_parity()
 
     // 3. T12 `fin_entry_seal` full parity in PG 19 (unsealed, 0-line seal, unbalanced seal, balanced
     //    seal, post-seal line append) + Major 1 (shared global row hijack ban) + Major 4 (T11 ref_jurisdiction)!
-    use testkit::journal_fixture::{
+    use aifina_testkit::journal_fixture::{
         CASH_VERSION, JournalFixture, RECEIVABLE_VERSION, cash_and_receivable_accounts,
     };
     let acv_51 = CASH_VERSION;

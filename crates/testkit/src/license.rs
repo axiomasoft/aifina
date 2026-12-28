@@ -103,7 +103,7 @@ pub fn signed_license_for_slots(
             }
         }
     });
-    let p_bytes = kernel::canonicalize_jcs_bytes(&payload).map_err(|e| e.to_string())?;
+    let p_bytes = aifina_core::canonicalize_jcs_bytes(&payload).map_err(|e| e.to_string())?;
     let sig_b64 = base64::engine::general_purpose::STANDARD.encode(sk.sign(&p_bytes).to_bytes());
     let env_json = serde_json::json!({
         "envelope": {
@@ -113,6 +113,6 @@ pub fn signed_license_for_slots(
             "signatureEd25519": sig_b64
         }
     });
-    let env_jcs = kernel::canonicalize_jcs_string(&env_json).map_err(|e| e.to_string())?;
+    let env_jcs = aifina_core::canonicalize_jcs_string(&env_json).map_err(|e| e.to_string())?;
     Ok(env_jcs)
 }

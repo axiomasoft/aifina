@@ -6,13 +6,13 @@ use super::{
 use aifina_pack_ru_transport_gov::ausn_bank_markup_outbox::{
     AusnBankMarkupOutboxDispatcher, AusnOutboxRelayStore,
 };
-use kernel::{OrgId, ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use ports::{
+use aifina_core::{OrgId, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_ports::{
     BoxFuture, CommandBus, EgressHttpMethod, EgressPort, EgressRequest, EgressResponse, OutboxEvent,
 };
 use std::{collections::BTreeSet, sync::Mutex};
-use store_pg::{PerOrgTokenBucket, PgPool, adapters::ru_regimes::PgAusnOutboxRelay};
-use store_sqlite::engines::regimes::AusnOutboxRelayStore as EngineStore;
+use aifina_store_pg::{PerOrgTokenBucket, PgPool, adapters::ru_regimes::PgAusnOutboxRelay};
+use aifina_store_sqlite::engines::regimes::AusnOutboxRelayStore as EngineStore;
 
 struct Relay<'a>(PgAusnOutboxRelay<'a>);
 impl AusnOutboxRelayStore for Relay<'_> {
@@ -109,7 +109,7 @@ async fn lost_ack_retries_only_the_original_committed_event() -> TestResult {
         .await
     };
     let unit = install(&admin, &bus, &c, false).await?;
-    let fault: store_pg::PgTx2Hook = Arc::new(|_| {
+    let fault: aifina_store_pg::PgTx2Hook = Arc::new(|_| {
         Box::pin(async {
             Err(PgStoreError::Metadata(
                 ProblemDetails::from_code("test.late_abort", "rollback").with_status(503),

@@ -8,17 +8,17 @@ mod close_policy;
 use std::collections::BTreeMap;
 
 use close_policy::policy;
-use kernel::{BusinessDate, CurrencyCode, PrefixedUlid, RationalRate, RoundingMode};
-use ledger::domain::month_close::deferred_tax::{Pbu18BalanceService, Pbu18ReconciliationInput};
-use ledger::domain::month_close::inputs::{
+use aifina_core::{BusinessDate, CurrencyCode, PrefixedUlid, RationalRate, RoundingMode};
+use aifina_ledger::domain::month_close::deferred_tax::{Pbu18BalanceService, Pbu18ReconciliationInput};
+use aifina_ledger::domain::month_close::inputs::{
     BalanceNature, CostAllocationTarget, CostClosingInput, DeferredTaxObjectInput, Pbu18Origin,
     PrecheckFacts, PriorDeferredTaxBalance, Vat170Input,
 };
-use ledger::domain::month_close::precheck::PrecheckAuditEngine;
-use ledger::domain::month_close::stages_ops::{
+use aifina_ledger::domain::month_close::precheck::PrecheckAuditEngine;
+use aifina_ledger::domain::month_close::stages_ops::{
     AllocationBaseKind, plan_stage_5_6_cost_closing, plan_stage_7_financial_result,
 };
-use ledger::domain::month_close::stages_tax::{
+use aifina_ledger::domain::month_close::stages_tax::{
     plan_stage_6v_vat_proportion, plan_stage_8_current_tax, plan_stage_11_year_reformation,
 };
 

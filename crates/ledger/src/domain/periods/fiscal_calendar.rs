@@ -4,7 +4,7 @@
 //! fiscal years, 6–18 month first Corporate Tax periods (e.g. Art. 57 Law 47/2022), adjustment
 //! periods, and distinct entity civil timezones operate natively.
 
-use kernel::{BusinessDate, PrefixedUlid, ProblemDetails};
+use aifina_core::{BusinessDate, PrefixedUlid, ProblemDetails};
 use serde::{Deserialize, Serialize};
 
 use super::invalid;

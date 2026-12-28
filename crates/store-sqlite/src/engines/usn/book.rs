@@ -1,6 +1,6 @@
 use super::*;
 use crate::engines::vat::codec::mk_money;
-use kernel::BusinessDate;
+use aifina_core::BusinessDate;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]

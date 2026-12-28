@@ -2,13 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{BusinessDate, CurrencyCode, ProblemDetails, RationalRate};
-use ledger::domain::coa::BookScope;
-use ledger::domain::month_close::inputs::{
+use aifina_core::{BusinessDate, CurrencyCode, ProblemDetails, RationalRate};
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::month_close::inputs::{
     CostPoolDiffBucket, CostPoolLedgerBalances, Pbu18Origin, PnlAndTaxLedgerFacts, PrecheckFacts,
     PriorDeferredTaxBalance,
 };
-use ledger::domain::periods::statutory_policy::MonthCloseAccountRoles;
+use aifina_ledger::domain::periods::statutory_policy::MonthCloseAccountRoles;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::db_err;

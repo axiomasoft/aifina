@@ -7,7 +7,7 @@ use crate::domain::journal::{
     storno::{StornoMode, StornoScope},
 };
 use crate::ports::journal::JournalRepository;
-use kernel::{
+use aifina_core::{
     ActorId, BusinessDate, DocumentId, JournalEntryId, Money, OrgId, ProblemDetails, QtyMicro,
     jcs_sha256_hex,
 };

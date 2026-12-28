@@ -1,7 +1,7 @@
 //! Local receipt handling and posting for confirmed documents.
 pub mod lease;
-pub use docs::adapters::hitl::*;
-use kernel::{ProblemDetails, TenantCtx};
+pub use aifina_docs::adapters::hitl::*;
+use aifina_core::{ProblemDetails, TenantCtx};
 
 /// Apply using the native writer's active BEGIN IMMEDIATE transaction.
 pub fn sqlite(
@@ -53,7 +53,7 @@ fn sqlite_error(error: ProblemDetails) -> ProblemDetails {
 
 #[test]
 fn only_immutable_session_storage_errors_are_denied() {
-    use tax::adapters::storage::failure;
+    use aifina_tax::adapters::storage::failure;
     assert_eq!(sqlite_error(failure("ERR_SESSION_IMMUTABLE")), denied());
     for other in [
         failure("ERR_SESSION_IMMUTABLE: unexpected detail"),

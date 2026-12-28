@@ -1,13 +1,13 @@
 use super::{SqliteLocalCommandBus, problem_from_core, write_problem};
 use crate::api::ProblemDetailsDto;
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
 use std::path::Path;
 use std::sync::Arc;
-use store_sqlite::{licensing::SqliteEntitlementStore, standalone_db_opener::LocalImmediateTx};
+use aifina_store_sqlite::{licensing::SqliteEntitlementStore, standalone_db_opener::LocalImmediateTx};
 
 pub(super) fn load_sqlite_entitlement_store(
     app_data_dir: &Path,
-) -> Result<Option<Arc<store_sqlite::licensing::SqliteEntitlementStore>>, ProblemDetailsDto> {
+) -> Result<Option<Arc<aifina_store_sqlite::licensing::SqliteEntitlementStore>>, ProblemDetailsDto> {
     let keys_path = app_data_dir.join("axlic-verifying-keys.json");
     let raw_keys = if keys_path.exists() {
         Some(std::fs::read_to_string(&keys_path).map_err(|e| {
@@ -38,7 +38,7 @@ pub(super) fn load_sqlite_entitlement_store(
     let Some(keys_json) = raw_keys else {
         return Ok(None);
     };
-    let ring = licensing::TrustedKeyRing::from_json_str(&keys_json).map_err(problem_from_core)?;
+    let ring = aifina_licensing::TrustedKeyRing::from_json_str(&keys_json).map_err(problem_from_core)?;
     let local_instance_id = std::env::var("AIFINA_INSTANCE_ID").ok();
     let hw_path = app_data_dir.join("hw-traits.json");
     let local_hw_traits = if hw_path.exists() {
@@ -52,7 +52,7 @@ pub(super) fn load_sqlite_entitlement_store(
                 None,
             )
         })?;
-        licensing::parse_hw_traits_json(&raw).map_err(problem_from_core)?
+        aifina_licensing::parse_hw_traits_json(&raw).map_err(problem_from_core)?
     } else if let Ok(p) = std::env::var("AIFINA_HW_TRAITS_PATH") {
         let raw = std::fs::read_to_string(&p).map_err(|e| {
             ProblemDetailsDto::from_parts(
@@ -64,14 +64,14 @@ pub(super) fn load_sqlite_entitlement_store(
                 None,
             )
         })?;
-        licensing::parse_hw_traits_json(&raw).map_err(problem_from_core)?
+        aifina_licensing::parse_hw_traits_json(&raw).map_err(problem_from_core)?
     } else if let Ok(raw) = std::env::var("AIFINA_HW_TRAITS_JSON") {
-        licensing::parse_hw_traits_json(&raw).map_err(problem_from_core)?
+        aifina_licensing::parse_hw_traits_json(&raw).map_err(problem_from_core)?
     } else {
-        licensing::probe_local_hw_traits()
+        aifina_licensing::probe_local_hw_traits()
     };
-    let store = store_sqlite::licensing::SqliteEntitlementStore::try_new(
-        store_sqlite::licensing::SqliteLicensingConfig {
+    let store = aifina_store_sqlite::licensing::SqliteEntitlementStore::try_new(
+        aifina_store_sqlite::licensing::SqliteLicensingConfig {
             verifying_keys: ring,
             custom_schema_json: None,
             local_instance_id,
@@ -120,13 +120,13 @@ impl SqliteLocalCommandBus {
         payload: &serde_json::Value,
         now_secs: i64,
     ) -> Result<(LocalImmediateTx, Option<i64>), ProblemDetails> {
-        use licensing::OperationLicenseClass::{
+        use aifina_licensing::OperationLicenseClass::{
             ControlPlaneNonCommercial, EntitlementDiagnostics, ReadOrExport,
         };
-        use store_sqlite::licensing::state::{SqliteActivateReject, SqliteLicenseReject};
+        use aifina_store_sqlite::licensing::state::{SqliteActivateReject, SqliteLicenseReject};
 
         if matches!(
-            licensing::classify_command_operation(key),
+            aifina_licensing::classify_command_operation(key),
             EntitlementDiagnostics | ReadOrExport | ControlPlaneNonCommercial
         ) && key != "lic.envelope.override"
         {
@@ -173,7 +173,7 @@ impl SqliteLocalCommandBus {
             .begin_immediate_write()
             .await
             .map_err(write_problem)?;
-        ports::DualDbSqlTx::verify_org(&mut protective, ctx).await?;
+        aifina_ports::DualDbSqlTx::verify_org(&mut protective, ctx).await?;
         let conn = protective.conn().map_err(write_problem)?;
         let problem = match rejected {
             SqliteActivateReject::Tamper {
@@ -206,9 +206,9 @@ impl SqliteLocalCommandBus {
 
 #[cfg(test)]
 pub(super) fn entitlement(slot: &str) -> Result<String, Box<dyn std::error::Error>> {
-    use licensing::versioned::{TrustedKeyRing, axlic_issuer::sign_payload_value_as_axlic};
+    use aifina_licensing::versioned::{TrustedKeyRing, axlic_issuer::sign_payload_value_as_axlic};
     use serde_json::{Value, json};
-    use testkit::license;
+    use aifina_testkit::license;
     let signer = license::test_signing_key();
     let mut activation: Value = serde_json::from_str(&license::signed_license_until(
         &signer,

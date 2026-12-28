@@ -7,10 +7,10 @@ use axum::{
     http::{Request, StatusCode},
 };
 use http_body_util::BodyExt;
-use kernel::TenantCtx;
+use aifina_core::TenantCtx;
 use serde_json::{Value, json};
-use store_pg::PgSemanticQuery;
-use testkit::{TestPg19, settlement_scenario::SettlementScenario};
+use aifina_store_pg::PgSemanticQuery;
+use aifina_testkit::{TestPg19, settlement_scenario::SettlementScenario};
 use tower::ServiceExt;
 
 use super::http_host::{host, post};

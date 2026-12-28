@@ -1,6 +1,6 @@
 //! Principal and interest cash flows on contractual installment dates.
 use crate::{bdds_guard::invalid, payment_calendar::CalendarMovement};
-use kernel::{BusinessDate, Money, PrefixedUlid, ProblemDetails, RoundingMode, div_rounded};
+use aifina_core::{BusinessDate, Money, PrefixedUlid, ProblemDetails, RoundingMode, div_rounded};
 use serde::{Deserialize, Serialize};
 
 /// Treasury instrument governing the cash-flow direction and maturity restrictions.

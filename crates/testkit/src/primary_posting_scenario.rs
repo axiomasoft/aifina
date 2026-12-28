@@ -2,7 +2,7 @@
 pub mod evidence;
 use crate::document_scenario::Call;
 use evidence::*;
-use kernel::{CommandReceiptId, jcs_sha256_hex};
+use aifina_core::{CommandReceiptId, jcs_sha256_hex};
 use serde_json::{Value, json};
 
 /// Test setup or transport error.

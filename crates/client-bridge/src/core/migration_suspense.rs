@@ -1,11 +1,11 @@
 use super::journal_host::{envelope, initialize};
-use kernel::{PrefixedUlid, canonicalize_jcs_string};
-use migration::{
+use aifina_core::{PrefixedUlid, canonicalize_jcs_string};
+use aifina_migration::{
     opening::{CONFIRM, OPEN, REPORT},
     posting::seven_subledgers_seeder::Subledger,
 };
 use serde_json::{Value, json};
-use testkit::document_scenario::Call;
+use aifina_testkit::document_scenario::Call;
 
 #[tokio::test]
 async fn unbalanced_import_records_suspense_and_rejects_close()
@@ -36,7 +36,7 @@ async fn unbalanced_import_records_suspense_and_rejects_close()
         .collect();
     tx.conn()?.execute("INSERT INTO imp_batch(id,org_id,created_at,source,status,total_rows,donor_profile_jcs) VALUES(?1,?2,0,'afmig','STAGED',1,?3)",(batch.as_str(),org.as_str(),canonicalize_jcs_string(&("ACCOUNTING_SINGLE",Value::Null,status))?))?;
     let raw = json!({"role":"CONTROL_OSV","account":"51","analytical":false,"balances":{"closing":[{"minor":"1432050","currency":"RUB"},{"minor":"0","currency":"RUB"}]}});
-    tx.conn()?.execute("INSERT INTO imp_row(id,org_id,created_at,batch_id,raw,dedup_hash,is_sensitive) VALUES(?1,?2,0,?3,?4,?5,FALSE)",(PrefixedUlid::generate("imr")?.as_str(),org.as_str(),batch.as_str(),canonicalize_jcs_string(&raw)?,kernel::jcs_sha256_hex(&raw)?))?;
+    tx.conn()?.execute("INSERT INTO imp_row(id,org_id,created_at,batch_id,raw,dedup_hash,is_sensitive) VALUES(?1,?2,0,?3,?4,?5,FALSE)",(PrefixedUlid::generate("imr")?.as_str(),org.as_str(),batch.as_str(),canonicalize_jcs_string(&raw)?,aifina_core::jcs_sha256_hex(&raw)?))?;
     tx.commit()?;
     let run = PrefixedUlid::generate("mig")?;
     send(CONFIRM,json!({"batchId":batch,"runId":run,"donorId":PrefixedUlid::generate("src")?,"cutoffDate":"2026-03-01","currency":"RUB","mappings":{"51":{"target":"51","sourceClass":"CurrentAsset","targetClass":"CurrentAsset"}},"seeds":{}})).await?;

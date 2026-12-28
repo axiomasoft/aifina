@@ -1,13 +1,13 @@
 //! A signed WORM audit entry pins the verified dossier before the receipt transaction.
 //! Only the request digest and decision are retained here, never the deal or the PDF.
 use ed25519_dalek::{Signature, Signer};
-use kernel::{
+use aifina_core::{
     ProblemDetails, TenantCtx, canonicalize_jcs_bytes, canonicalize_jcs_string, jcs_sha256_hex,
 };
-use ports::{CommandEnvelope, FileCustodyPort, QueryRequest, SemanticQuery};
+use aifina_ports::{CommandEnvelope, FileCustodyPort, QueryRequest, SemanticQuery};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{
         hitl::{denied, invalid},
         legal_evidence,

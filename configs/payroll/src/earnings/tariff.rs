@@ -1,9 +1,9 @@
 //! Resolve annual and employer-elected monthly contribution tiers from the active release.
 use super::accrual::{Result, invalid};
-use kernel::{BusinessDate, Money, RationalRate, RoundingMode};
+use aifina_core::{BusinessDate, Money, RationalRate, RoundingMode};
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use tax::domain::pack::PackData;
+use aifina_tax::domain::pack::PackData;
 
 pub(super) struct Schedule {
     pub(super) bands: Vec<(Money, RationalRate)>,

@@ -1,7 +1,7 @@
 //! Real file-backed SQLite 3.54 STRICT tests for calendar deferral requests (`B45a`: Z139, Z140).
 #![forbid(unsafe_code)]
 
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, PrefixedUlid, ProblemDetails, SessionId,
     TenantCtx, TenantId, canonicalize_jcs_string,
 };
@@ -9,11 +9,11 @@ use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::time::Instant;
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::tax,
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
 };
-use treasury::adapters::sql::treasury_requests::{
+use aifina_treasury::adapters::sql::treasury_requests::{
     DEFERRAL_GRANT_KEY_PREFIX, DEFERRAL_LOOKUP, DEFERRAL_REQUEST,
 };
 use zeroize::Zeroizing;
@@ -71,8 +71,8 @@ fn open_host(db_path: &Path) -> Test<SqliteLifecycleHost> {
 }
 
 fn init_schema(db: &Connection) -> Test {
-    for spec in schema_gen::baseline_table_specs() {
-        db.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+    for spec in aifina_schema_gen::baseline_table_specs() {
+        db.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
             &spec,
         )?)?;
     }

@@ -2,14 +2,14 @@ use super::{
     service::{self, Service},
     *,
 };
-use bridges::finbridge::{
+use aifina_bridges::finbridge::{
     AccountBasisSummary, BalanceEffect, BalanceRow, BalanceSide, DeliveryRecord,
     DonorExposureBasis, ExplainedAdjustment, ExposureKind, FactType, OpenExposureBasis,
     ReconciliationRuleVersion, SignedCheckpoint, SignedDelivery, ThreeWayReconciliation,
     ThreeWayStatus, assess_legacy_receipt, compare_three_way, reconcile,
 };
-use kernel::{CurrencyCode, WireMoney, canonicalize_jcs_string};
-use ports::{CommandBus, CommandReceipt};
+use aifina_core::{CurrencyCode, WireMoney, canonicalize_jcs_string};
+use aifina_ports::{CommandBus, CommandReceipt};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
@@ -189,7 +189,7 @@ impl ThreeWayReceiptRecord {
                             amount: item.amount.minor_in(local.currency)?.to_string(),
                         })
                     })
-                    .collect::<std::result::Result<Vec<_>, kernel::MoneyError>>()
+                    .collect::<std::result::Result<Vec<_>, aifina_core::MoneyError>>()
             })
             .transpose()
             .map_err(invalid)?;
@@ -406,7 +406,7 @@ impl Service {
             .verify(&self.source, route)
             .map_err(service::admission_error)?;
         let mut ctx = ctx.clone();
-        ctx.correlation_id = kernel::CommandReceiptId::generate();
+        ctx.correlation_id = aifina_core::CommandReceiptId::generate();
         self.send(
             bus,
             &ctx,
@@ -461,7 +461,7 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
             if old["stream_id"] != stream {
                 return Err(invalid("ambiguous posting owner"));
             }
-            let original: bridges::finbridge::FactDetails =
+            let original: aifina_bridges::finbridge::FactDetails =
                 serde_json::from_str(&old["payload_jcs"]).map_err(invalid)?;
             if original.money.currency != currency {
                 return Err(invalid("conflicting opening currency"));
@@ -711,7 +711,7 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
         &mut self,
         stream: &str,
         version: i64,
-        checkpoint: bridges::finbridge::BalanceCheckpoint,
+        checkpoint: aifina_bridges::finbridge::BalanceCheckpoint,
         rule: ReconciliationRuleVersion,
         donor_open_exposures: Option<WireMoney>,
         donor_items: Option<&[DonorExposureBasis]>,
@@ -741,7 +741,7 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
                             amount: item.amount.minor_in(currency)?.to_string(),
                         })
                     })
-                    .collect::<std::result::Result<Vec<_>, kernel::MoneyError>>()
+                    .collect::<std::result::Result<Vec<_>, aifina_core::MoneyError>>()
             })
             .transpose()
             .map_err(invalid)?;
@@ -914,8 +914,8 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
             }));
         }
         let parse = |key: &str| row[key].parse::<i64>().map_err(invalid);
-        let legacy = bridges::finbridge::Reconciliation {
-            checkpoint: bridges::finbridge::BalanceCheckpoint {
+        let legacy = aifina_bridges::finbridge::Reconciliation {
+            checkpoint: aifina_bridges::finbridge::BalanceCheckpoint {
                 scope: self.scope.clone(),
                 cursor,
                 open_ar: WireMoney::new(parse("open_ar")?, currency),

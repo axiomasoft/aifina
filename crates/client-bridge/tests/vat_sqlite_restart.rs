@@ -1,11 +1,11 @@
 //! Encrypted SQLite3MC restart, lock-order parity, FK verification, admitted sibling-org isolation,
 //! and frozen P4.1->P4.2 upgrade + reopen E2E.
 
-use client_bridge::api::*;
-use kernel::{OrgId, TaxId, canonicalize_jcs_string};
+use aifina_client_bridge::api::*;
+use aifina_core::{OrgId, TaxId, canonicalize_jcs_string};
 use serde_json::json;
-use testkit::document_scenario::Call;
-use testkit::vat_scenario::{self, books, fixtures};
+use aifina_testkit::document_scenario::Call;
+use aifina_testkit::vat_scenario::{self, books, fixtures};
 
 #[macro_use]
 #[path = "support/journal_host.rs"]
@@ -75,11 +75,11 @@ async fn ru_vat_books_stage6v_and_knd_survive_encrypted_restart() -> TestRes {
         tx.execute_batch(fixtures::rollback_injection_trigger_sql(false))
             .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
-        conn.execute_batch(store_sqlite::SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL)
+        conn.execute_batch(aifina_store_sqlite::SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL)
             .map_err(|e| e.to_string())?;
         for owner in [&org, &sib] {
             let lineage = format!("lin_{owner}");
-            store_sqlite::migration_cdc::seed_sqlite_org_authority_and_epoch(
+            aifina_store_sqlite::migration_cdc::seed_sqlite_org_authority_and_epoch(
                 conn,
                 owner.as_str(),
                 1,
@@ -89,17 +89,17 @@ async fn ru_vat_books_stage6v_and_knd_survive_encrypted_restart() -> TestRes {
                 1000,
             )?;
         }
-        store_sqlite::migration_cdc::enable_sqlite_cdc_capture_drained(conn, org.as_str(), 1000)
+        aifina_store_sqlite::migration_cdc::enable_sqlite_cdc_capture_drained(conn, org.as_str(), 1000)
     })?;
 
     let core = reopen(&org).await?;
-    let sk = testkit::license::write_test_axlic_keys(&path)?;
+    let sk = aifina_testkit::license::write_test_axlic_keys(&path)?;
     dispatch_command(
         &core,
         license_envelope(
             &org,
             "upgrade-license",
-            testkit::license::signed_license(&sk)?,
+            aifina_testkit::license::signed_license(&sk)?,
         )?,
     )
     .await?;
@@ -237,10 +237,10 @@ async fn ru_vat_books_stage6v_and_knd_survive_encrypted_restart() -> TestRes {
         Ok(())
     })?;
     let sib_core = reopen(&sib).await?;
-    let sk = testkit::license::write_test_axlic_keys(&path)?;
+    let sk = aifina_testkit::license::write_test_axlic_keys(&path)?;
     dispatch_command(
         &sib_core,
-        license_envelope(&sib, "sq-sib-lic", testkit::license::signed_license(&sk)?)?,
+        license_envelope(&sib, "sq-sib-lic", aifina_testkit::license::signed_license(&sk)?)?,
     )
     .await?;
     books::verify_sibling_isolation(
@@ -303,7 +303,7 @@ async fn ru_vat_books_stage6v_and_knd_survive_encrypted_restart() -> TestRes {
             .map_err(|e| e.to_string())?,
             0
         );
-        let (covered, tables) = store_sqlite::migration_cdc::export_sqlite_snapshot_with_boundary(
+        let (covered, tables) = aifina_store_sqlite::migration_cdc::export_sqlite_snapshot_with_boundary(
             conn,
             org.as_str(),
             &fixtures::RU_VAT_TABLES,

@@ -8,10 +8,10 @@ use axum::response::Response;
 use axum::routing::get;
 use axum::{Router, body::Body};
 use bytes::Bytes;
-use kernel::{ActorKind, ProblemDetails};
-use partners::PartnerError;
-use partners::oklch_brand_compiler::OklchBrandCompiler;
-use ports::CommandEnvelope;
+use aifina_core::{ActorKind, ProblemDetails};
+use aifina_partners::PartnerError;
+use aifina_partners::oklch_brand_compiler::OklchBrandCompiler;
+use aifina_ports::CommandEnvelope;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -242,7 +242,7 @@ async fn handle_put_whitelabel_theme(
 
 fn compile_theme(
     req: &PutThemeRequest,
-) -> Result<partners::oklch_brand_compiler::CompiledBrandTheme, Response<Body>> {
+) -> Result<aifina_partners::oklch_brand_compiler::CompiledBrandTheme, Response<Body>> {
     OklchBrandCompiler::compile_update(
         &req.partner_firm_id,
         &req.brand_name,

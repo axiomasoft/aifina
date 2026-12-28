@@ -1,6 +1,6 @@
 //! Deterministic register emission from locked primary-document lines.
 use super::balance::{Movement, Resource, ScopeKind, exact_micro, invalid};
-use kernel::{ProblemDetails, QtyMicro, QtyScaled11};
+use aifina_core::{ProblemDetails, QtyMicro, QtyScaled11};
 
 /// Primary-document inputs read in the receipt transaction.
 pub struct PostingLine {

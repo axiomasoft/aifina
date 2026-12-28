@@ -1,12 +1,12 @@
 //! Shared signed inputs and independent durable expectations for both command hosts.
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::{
+use aifina_core::{
     ActorId, CommandReceiptId, CurrencyCode, JournalEntryId, Money, OrgId, PartyId, PrefixedUlid,
     TenantCtx, canonicalize_jcs_bytes, canonicalize_jcs_string,
 };
-use ports::scenario::{Direction, StandingAuthorization, receipt_key};
+use aifina_ports::scenario::{Direction, StandingAuthorization, receipt_key};
 use serde_json::{Value, json};
-use testkit::journal_fixture::{CASH_VERSION, JournalFixture, RECEIVABLE_VERSION};
+use aifina_testkit::journal_fixture::{CASH_VERSION, JournalFixture, RECEIVABLE_VERSION};
 
 pub(super) type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 pub(super) const ORG: &str = "org_01J00000000000000000000001";

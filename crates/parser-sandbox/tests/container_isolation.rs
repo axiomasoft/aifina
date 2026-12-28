@@ -1,7 +1,7 @@
 //! Run the real AFSB probe in Docker without nested namespaces.
 #![cfg(target_os = "linux")]
-use parser_sandbox::{SandboxedParserHost, WorkerRequest};
-use ports::SandboxQuota;
+use aifina_parser_sandbox::{SandboxedParserHost, WorkerRequest};
+use aifina_ports::SandboxQuota;
 use std::process::Command;
 
 #[test]

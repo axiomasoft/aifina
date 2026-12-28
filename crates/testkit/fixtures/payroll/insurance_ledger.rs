@@ -1,9 +1,9 @@
 //! A populated predecessor, posted orders and book/tax controls for both writers.
 use super::insurance_case::*;
-use kernel::{TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_core::{TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
 use serde_json::json;
 use std::fmt::Write;
-use testkit::{document_scenario::Call, month_close_fixtures::*};
+use aifina_testkit::{document_scenario::Call, month_close_fixtures::*};
 pub(super) const TABLES: [&str; 5] = [
     "hr_leave_working_year_ledger",
     "pay_earnings_posting",

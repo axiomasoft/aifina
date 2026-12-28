@@ -1,16 +1,16 @@
 //! Reopen each historical encrypted inventory through the production standalone bus.
 #![cfg(test)]
-use client_bridge::api::*;
-use kernel::*;
+use aifina_client_bridge::api::*;
+use aifina_core::*;
 use serde_json::{Value, json};
 use std::path::Path;
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{apply_data_plane_migrations, tax},
     rusqlite::Connection,
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
     three_slot_keystore::ThreeSlotKeystoreFile,
 };
-use testkit::{document_scenario::Call, license};
+use aifina_testkit::{document_scenario::Call, license};
 #[path = "../../api/tests/inventory_reconciliation/cases.rs"]
 mod cases;
 #[path = "../../api/tests/inventory_reconciliation/fixtures.rs"]
@@ -75,9 +75,9 @@ fn entitlement() -> Check<String> {
     signed["payload"]["planeCTariffler"]["activeSlots"] =
         json!(["app:accounting", "conf:trade_warehouse"]);
     let key = signed["keyId"].as_str().ok_or("missing key")?;
-    let mut ring = licensing::versioned::TrustedKeyRing::empty();
+    let mut ring = aifina_licensing::versioned::TrustedKeyRing::empty();
     ring.insert(key, sk.verifying_key());
-    let result = licensing::versioned::axlic_issuer::sign_payload_value_as_axlic(
+    let result = aifina_licensing::versioned::axlic_issuer::sign_payload_value_as_axlic(
         key,
         &sk,
         &signed["payload"],
@@ -125,7 +125,7 @@ async fn scenario(sha: &str) -> Check {
     let mut source = Connection::open_in_memory()?;
     source.execute_batch("PRAGMA foreign_keys=ON")?;
     let tx =
-        source.transaction_with_behavior(store_sqlite::rusqlite::TransactionBehavior::Immediate)?;
+        source.transaction_with_behavior(aifina_store_sqlite::rusqlite::TransactionBehavior::Immediate)?;
     let db = &*tx;
     db.execute_batch(&bootstrap)?;
     db.execute_batch(&baseline(sha, false)?)?;
@@ -137,7 +137,7 @@ async fn scenario(sha: &str) -> Check {
             .exists([])?
     );
     tx.commit()?;
-    store_sqlite::encrypted_vacuum_backup::create_encrypted_vacuum_snapshot(&source, &file, &key)?;
+    aifina_store_sqlite::encrypted_vacuum_backup::create_encrypted_vacuum_snapshot(&source, &file, &key)?;
     drop(source);
     let host = connect(&key)?;
     for _ in 0..2 {

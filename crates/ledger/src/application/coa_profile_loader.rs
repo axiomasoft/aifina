@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 
-use kernel::{
+use aifina_core::{
     AccountId, BusinessDate, CurrencyCode, PrefixedUlid, ProblemDetails, TenantCtx,
     domain::temporal::{TemporalSlice, ValidInterval},
 };
@@ -138,7 +138,7 @@ impl<'a, R: CoaRepository> CoaProfileLoader<'a, R> {
             prior
                 .accounts
                 .retain(|a| !matches!(a.code.as_str(), "M.CASH_IN_TRANSIT" | "M.DEFERRED_REV"));
-            let digest = kernel::jcs_sha256_hex(&prior).map_err(|_| mismatch())?;
+            let digest = aifina_core::jcs_sha256_hex(&prior).map_err(|_| mismatch())?;
             if !self
                 .repo
                 .find_profile(ctx, &prior.profile_id)
@@ -300,7 +300,7 @@ impl<'a, R: CoaRepository> CoaProfileLoader<'a, R> {
         };
         self.repo.upsert_profile(ctx, &record).await?;
         if !validated.profile.close_roles.is_empty() {
-            let roles_jcs = kernel::canonicalize_jcs_string(&validated.profile.close_roles)
+            let roles_jcs = aifina_core::canonicalize_jcs_string(&validated.profile.close_roles)
                 .map_err(|e| {
                     ProblemDetails::from_code(
                         "aifina.ledger.invalid_coa_profile",

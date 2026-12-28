@@ -4,15 +4,15 @@ use crate::{
     engines::marketplaces::{Cabinet, Cursor, Intake, Profile, Report},
     local_vault_cas_adapter::LocalVaultCasAdapter,
 };
-use kernel::{CurrencyCode, canonicalize_jcs_bytes};
-use parser_sandbox::{
+use aifina_core::{CurrencyCode, canonicalize_jcs_bytes};
+use aifina_parser_sandbox::{
     SandboxedParserHost, resolve_parser_worker_binary, tabular_batch::WorkbookFormat,
 };
-use ports::{
+use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, EgressPort, EgressRequest,
     EgressResponse, FileCustodyPort, SandboxQuota,
 };
-use render::xlsx_writer::{XlsxCell, write_xlsx_constant_memory};
+use aifina_render::xlsx_writer::{XlsxCell, write_xlsx_constant_memory};
 use sha2::{Digest, Sha256};
 // Route the connector request to a loopback operator with a scripted response.
 struct Endpoint<'a> {
@@ -253,7 +253,7 @@ pub(super) async fn page(
         );
     }
     let result = step(&source, &gateway, &current, false, 60).await;
-    let blob = ports::CustodyBlobRef(format!("vault://sha256/{}", source.custody_sha256));
+    let blob = aifina_ports::CustodyBlobRef(format!("vault://sha256/{}", source.custody_sha256));
     assert_eq!(
         custody
             .get_blob_stream(&ctx.org_id, &blob, None, None)

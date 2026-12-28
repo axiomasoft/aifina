@@ -1,6 +1,6 @@
 //! Native local-only draft recovery. Replay restores editor data, never posts business commands.
 use crate::standalone_db_opener::LocalImmediateTx;
-use kernel::{PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string, scan_json_strict};
+use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string, scan_json_strict};
 use rusqlite::OptionalExtension;
 
 fn error(e: impl ToString) -> ProblemDetails {

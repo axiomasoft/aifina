@@ -7,9 +7,9 @@ use crate::planner::{
     expand_bifurcate_rollup::SettlementGrain,
     semantic_query_v2::{AccountingLayer, KeysetCursor, Metric, PeriodAccess, SemanticQueryPlan},
 };
-use kernel::{AccountId, BusinessDate};
-use ledger::domain::coa::AccountKind;
-use ports::QueryRequest;
+use aifina_core::{AccountId, BusinessDate};
+use aifina_ledger::domain::coa::AccountKind;
+use aifina_ports::QueryRequest;
 use std::collections::BTreeMap;
 
 /// Account balances from the same complete period input as the general OSV.
@@ -109,8 +109,8 @@ pub fn account_card<'a>(
 mod tests {
     use super::*;
     use crate::reports::tests::line;
-    use kernel::{CurrencyCode, Money, PrefixedUlid};
-    use ledger::domain::coa::LegSide;
+    use aifina_core::{CurrencyCode, Money, PrefixedUlid};
+    use aifina_ledger::domain::coa::LegSide;
 
     #[test]
     fn report_smoke_card_orders_peers_and_pins_pages() -> Result<(), Box<dyn std::error::Error>> {

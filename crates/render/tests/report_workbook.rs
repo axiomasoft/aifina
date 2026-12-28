@@ -1,6 +1,6 @@
 //! Independent calamine checks of the HTTP artifact or a local page stream.
 use calamine::{Reader, Xlsx};
-use render::skd_pivot_xlsx::write_report_pages;
+use aifina_render::skd_pivot_xlsx::write_report_pages;
 use serde_json::json;
 use std::io::Cursor;
 

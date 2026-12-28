@@ -1,18 +1,18 @@
 //! Included by both hosts to keep the testkit dependency graph free of store and runtime crates.
 use super::Test;
 use ed25519_dalek::Signer;
-use kernel::{CurrencyCode, OrgId, WireMoney, canonicalize_jcs_bytes, jcs_sha256_hex};
-use ports::{CustodyHoldMode, FileCustodyPort};
+use aifina_core::{CurrencyCode, OrgId, WireMoney, canonicalize_jcs_bytes, jcs_sha256_hex};
+use aifina_ports::{CustodyHoldMode, FileCustodyPort};
 use serde_json::{Value, json};
 use sha2::Digest;
 use std::path::Path;
-pub(super) use store_sqlite::adapters::seller_reports::gateway::resume;
-use store_sqlite::{
+pub(super) use aifina_store_sqlite::adapters::seller_reports::gateway::resume;
+use aifina_store_sqlite::{
     engines::marketplaces::{Cabinet, Profile, Report, normalize_line},
     local_vault_cas_adapter::LocalVaultCasAdapter,
 };
-pub(super) use testkit::license::test_signing_key;
-use testkit::{document_scenario::Call, journal_fixture::JournalFixture, seller_scenario::*};
+pub(super) use aifina_testkit::license::test_signing_key;
+use aifina_testkit::{document_scenario::Call, journal_fixture::JournalFixture, seller_scenario::*};
 pub(super) fn connector_filter() -> Value {
     json!({"cabinetId":CAB,"externalReportId":"73"})
 }
@@ -163,7 +163,7 @@ async fn stage(cas: &LocalVaultCasAdapter, org: &OrgId, i: usize, usn: bool) -> 
         lines.push(normalize_line(
             &cab,
             &report,
-            &kernel::canonicalize_jcs_string(&row)?,
+            &aifina_core::canonicalize_jcs_string(&row)?,
         )?);
     }
     let bytes = canonicalize_jcs_bytes(&(name, day, &controls, &lines))?;
@@ -309,7 +309,7 @@ impl Scenario {
             [-18300000, -500000, 6100000, 12200000, 24400000, 61000000]
         );
         let version = if self.usn {
-            testkit::journal_fixture::CASH_VERSION.to_owned()
+            aifina_testkit::journal_fixture::CASH_VERSION.to_owned()
         } else {
             id("acv", 10)
         };
@@ -416,7 +416,7 @@ pub(super) async fn after(
     close.body["wbReward"]["documentRef"] = json!("changed");
     denied(
         send(close).await,
-        testkit::document_scenario::idempotency_mismatch_status(conflict),
+        aifina_testkit::document_scenario::idempotency_mismatch_status(conflict),
         conflict,
     )?;
     assert_eq!(view["payout"]["status"], "MATCHED_ZERO_DELTA");

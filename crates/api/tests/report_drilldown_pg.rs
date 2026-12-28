@@ -3,15 +3,15 @@
 use pg_session::client as seat_client;
 #[path = "support/pg_session.rs"]
 mod pg_session;
-use kernel::{CommandReceiptId, OrgId, TenantCtx, canonicalize_jcs_bytes};
-use ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
+use aifina_core::{CommandReceiptId, OrgId, TenantCtx, canonicalize_jcs_bytes};
+use aifina_ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
 use sqlx::AssertSqlSafe;
 use std::sync::OnceLock;
-use store_pg::{
+use aifina_store_pg::{
     PgPool, TenantPrologueCtx, TenantTx, adapters::journal, begin_read_tx, begin_write_tx,
     metadata_database as database,
 };
-use testkit::{
+use aifina_testkit::{
     TestPg19,
     document_scenario::Call,
     journal_compaction_scenario::{
@@ -147,7 +147,7 @@ async fn live_reports() -> Check {
         let (dsn, c, d): (String, TenantCtx, QueryRequest) =
             serde_json::from_slice(&std::fs::read(file)?)?;
         let pool = PgPool::connect(&dsn).await?;
-        let q = store_pg::PgSemanticQuery::new(placement(&pool, &[&c]));
+        let q = aifina_store_pg::PgSemanticQuery::new(placement(&pool, &[&c]));
         denied(&q, &c, d).await?;
         let fresh = cash(&q, &c, 610).await?;
         assert_eq!(
@@ -219,7 +219,7 @@ async fn live_reports() -> Check {
     permissions(&q, &c, &peers, &d).await?;
     let barrier = tokio::sync::Barrier::new(2);
     let writer = TenantCtx {
-        session_id: kernel::SessionId::generate(),
+        session_id: aifina_core::SessionId::generate(),
         ..c.clone()
     };
     let (first, concurrent) = tokio::try_join!(

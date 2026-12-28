@@ -9,8 +9,8 @@ use crate::ws::{WS_INTENTS_SUBPROTOCOL, handle_ws_intents_upgrade};
 use axum::body::Body;
 use axum::extract::{Extension, Path as AxumPath, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, Response, StatusCode, Uri};
-use kernel::ProblemDetails;
-use ports::QueryRequest;
+use aifina_core::ProblemDetails;
+use aifina_ports::QueryRequest;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -91,7 +91,7 @@ pub(crate) async fn handle_mcp_v1(
         legacy,
         headers.get("idempotency-key").and_then(|v| v.to_str().ok()),
     );
-    store_pg::with_pg_custody_context(pctx.tenant_ctx.clone(), pctx.held_shared_pod_permit, call)
+    aifina_store_pg::with_pg_custody_context(pctx.tenant_ctx.clone(), pctx.held_shared_pod_permit, call)
         .await
 }
 
@@ -266,7 +266,7 @@ pub(super) async fn handle_red_storno(
     AxumPath(entry_id): AxumPath<String>,
     Extension(mut pctx): Extension<PipelineRequestContext>,
 ) -> Response<Body> {
-    if kernel::JournalEntryId::parse(&entry_id).is_err()
+    if aifina_core::JournalEntryId::parse(&entry_id).is_err()
         || !pctx.parsed_body.is_object()
         || pctx
             .parsed_body

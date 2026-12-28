@@ -9,11 +9,11 @@ mod journal_host;
 mod pg_session;
 include!("support/primary_pg.rs");
 const DB: &str = "workbench_receipts";
-use docs::workbench::{Edit, PendingPosts};
+use aifina_docs::workbench::{Edit, PendingPosts};
 use http_host::{host, post};
-use kernel::{CommandReceiptId, JournalEntryId, canonicalize_jcs_bytes};
-use ports::CommandReceipt;
-use testkit::workbench_receipts_scenario as scenario;
+use aifina_core::{CommandReceiptId, JournalEntryId, canonicalize_jcs_bytes};
+use aifina_ports::CommandReceipt;
+use aifina_testkit::workbench_receipts_scenario as scenario;
 
 async fn drafts(h: &Runtime<'_>) -> Res<Value> {
     Ok(query(&h.reads, h.actor, scenario::DRAFTS, json!({"id":""})).await?)

@@ -1,6 +1,6 @@
 use super::*;
 use crate::{adapters::PayrollHandler, application::hr::HrVaultKeys};
-use ports::ports::payroll::{PayCalcRegisterRecord, PayrollCommandHandler, adjustment::*};
+use aifina_ports::ports::payroll::{PayCalcRegisterRecord, PayrollCommandHandler, adjustment::*};
 
 fn id(prefix: &str) -> PrefixedUlid {
     PrefixedUlid::generate(prefix).expect("fixture id")

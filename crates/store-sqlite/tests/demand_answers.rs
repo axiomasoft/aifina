@@ -1,12 +1,12 @@
 //! Exercise the same signed test dates and exact explanation bytes on both entrypoints.
 use aifina_pack_ru_wasm::declarations::demand_504_builder as guest;
 use ed25519_dalek::{Signature, SigningKey};
-use kernel::{BusinessDate, TaxId, canonicalize_jcs_bytes};
+use aifina_core::{BusinessDate, TaxId, canonicalize_jcs_bytes};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use store_sqlite::engines::tks::demand_504_builder as store;
-use tax::domain::calendar::JurisdictionCalendar;
-use testkit::tax_bundle::envelope;
+use aifina_store_sqlite::engines::tks::demand_504_builder as store;
+use aifina_tax::domain::calendar::JurisdictionCalendar;
+use aifina_testkit::tax_bundle::envelope;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 

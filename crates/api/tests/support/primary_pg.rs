@@ -1,14 +1,14 @@
 // Primary document writer, restart lifecycle and populated predecessor shared by both contracts.
-use kernel::{DocumentId, ProblemDetails, TenantCtx};
-use docs::{ports::PrimaryDocumentRepository, transaction::CqrsRepository};
-use ports::{CommandBus, CommandEnvelope};
-use store_pg::{
+use aifina_core::{DocumentId, ProblemDetails, TenantCtx};
+use aifina_docs::{ports::PrimaryDocumentRepository, transaction::CqrsRepository};
+use aifina_ports::{CommandBus, CommandEnvelope};
+use aifina_store_pg::{
     PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL, PgPool, PgSemanticQuery,
     PgStoreError, TenantPrologueCtx, metadata_database as database,
     tenant_tx::{begin_read_tx, begin_write_tx},
     with_pg_tx_hook,
 };
-use testkit::{
+use aifina_testkit::{
     TestPg19,
     document_scenario::Call,
     primary_posting_scenario::{evidence::*, *},
@@ -66,7 +66,7 @@ async fn projection(pool: &PgPool, c: &TenantCtx, sql: &str) -> Res<Vec<String>>
     Ok(rows)
 }
 
-fn stop_before_commit(org: String, id: String) -> store_pg::PgTx2Hook {
+fn stop_before_commit(org: String, id: String) -> aifina_store_pg::PgTx2Hook {
     Arc::new(move |tx| {
         let (org, id) = (org.clone(), id.clone());
         Box::pin(async move {

@@ -2,21 +2,21 @@
 use super::{Confirmation, Evidence, Facts, PrintedItem, invalid};
 use crate::engines::archive::jcs;
 use crate::engines::bank::bic_key_515::valid_customer_account;
-use docs::ocr::{
+use aifina_docs::ocr::{
     bec_antifraud::BecAntiFraudEngine,
     scan_edo_dedup::{DealIdentity, DedupAction, OriginalSource, ScanEdoDedupEngine},
     supplier_item_matcher::{
         ItemDescription, SupplierItem, SupplierItemMatcher, SupplierItemScope,
     },
 };
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, Money, OrgId, PartyId, PrefixedUlid, ProblemDetails,
     TenantCtx, canonicalize_jcs_string,
 };
-use ports::{QueryPage, ocr::BankAccountValidationPort};
+use aifina_ports::{QueryPage, ocr::BankAccountValidationPort};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
+use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
 
 struct AccountEvidence<'a> {
     org: &'a OrgId,
@@ -117,7 +117,7 @@ pub async fn save(
                 .as_object_mut()
                 .and_then(|o| o.remove("factsHash"))
                 .ok_or_else(|| invalid("missing facts hash"))?;
-            if hash != kernel::jcs_sha256_hex(&stored).map_err(invalid)?
+            if hash != aifina_core::jcs_sha256_hex(&stored).map_err(invalid)?
                 || stored["orgId"] != json!(ctx.org_id)
                 || stored["draftId"] != row["id"]
                 || stored["facts"]["blobRef"] != source.as_str()
@@ -158,7 +158,7 @@ pub async fn save(
     let hash = hex::encode(Sha256::digest(jcs(&projection)?.as_bytes()));
     projection["factsHash"] = json!(hash);
     let fields = jcs(&projection)?;
-    db.execute("INSERT INTO doc_draft_entry(org_id,id,created_at,status,source,proposed_fields,revision,deal_fingerprint,bec_quarantine_flag) VALUES($1,$2,$3,'DRAFT','OCR',$4,1,$5,$6)",vec![org.into(),id.as_str().into(),now.into(),fields.into(),source.as_str().into(),tax::ports::Param::Bool(held)]).await?;
+    db.execute("INSERT INTO doc_draft_entry(org_id,id,created_at,status,source,proposed_fields,revision,deal_fingerprint,bec_quarantine_flag) VALUES($1,$2,$3,'DRAFT','OCR',$4,1,$5,$6)",vec![org.into(),id.as_str().into(),now.into(),fields.into(),source.as_str().into(),aifina_tax::ports::Param::Bool(held)]).await?;
     if let Some(c) = confirmation {
         attach(db, ctx, &id, &facts, c, now).await?;
     }

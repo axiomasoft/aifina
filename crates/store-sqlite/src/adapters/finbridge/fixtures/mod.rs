@@ -6,7 +6,7 @@ use super::service::{
 use ed25519_dalek::SigningKey;
 use std::{collections::BTreeMap, sync::Arc};
 
-pub use bridges::finbridge::fixtures::{Case, Database, Result, facts};
+pub use aifina_bridges::finbridge::fixtures::{Case, Database, Result, facts};
 pub mod matrix;
 pub mod retained;
 pub mod sql;
@@ -17,7 +17,7 @@ mod sqlite;
     clippy::expect_used,
     reason = "the historical subscription starts on a fixed valid calendar date"
 )]
-pub fn service(ctx: &kernel::TenantCtx, signer: &SigningKey) -> Arc<Service> {
+pub fn service(ctx: &aifina_core::TenantCtx, signer: &SigningKey) -> Arc<Service> {
     Arc::new(Service {
         admission: Admission::historical_fixture(),
         checkpoint_route: Some(CheckpointRoute {
@@ -26,9 +26,9 @@ pub fn service(ctx: &kernel::TenantCtx, signer: &SigningKey) -> Arc<Service> {
             kid: "billing".into(),
             key: SigningKey::from_bytes(&[1; 32]).verifying_key(),
             opening: None,
-            earliest_date: kernel::BusinessDate::new(2026, 1, 1)
+            earliest_date: aifina_core::BusinessDate::new(2026, 1, 1)
                 .expect("historical test subscription start"),
-            currencies: [kernel::CurrencyCode::RUB].into(),
+            currencies: [aifina_core::CurrencyCode::RUB].into(),
         }),
         awaiting_storage: Default::default(),
         actor: ctx.actor_id.clone(),

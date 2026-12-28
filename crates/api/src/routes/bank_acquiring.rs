@@ -11,10 +11,10 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use kernel::PaymentId;
+use aifina_core::PaymentId;
 use serde_json::json;
 use std::sync::Arc;
-use treasury::adapters::bank::acquiring;
+use aifina_treasury::adapters::bank::acquiring;
 pub(crate) const RECONCILE: &str = "/api/v1/bank/acquiring/reconcile";
 pub(crate) const BATCH: &str = "/api/v1/bank/acquiring/batches/{batchId}";
 pub(crate) fn router() -> Router<Arc<ApiState>> {

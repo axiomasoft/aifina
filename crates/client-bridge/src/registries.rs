@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use axioma_banking::BankProviderRegistry;
-use axioma_edo::EdoOperatorRegistry;
-use axioma_submission::SubmissionGatewayRegistry;
-use kernel::ProblemDetails;
+use erp_sdk_banking::BankProviderRegistry;
+use erp_sdk_edo::EdoOperatorRegistry;
+use erp_sdk_submission::SubmissionGatewayRegistry;
+use aifina_core::ProblemDetails;
 
 /// Platform transport registries assembled by the desktop/mobile shell bootstrap.
 #[derive(Clone)]
@@ -77,7 +77,7 @@ impl DesktopPlatformRegistries {
 
 /// Install the pack attachment transport on deployment-selected native mailboxes.
 #[cfg(feature = "pack-ru")]
-pub fn configure_edo_upload(config: &mut store_sqlite::engines::edo_sync_worker::MailboxConfig) {
+pub fn configure_edo_upload(config: &mut aifina_store_sqlite::engines::edo_sync_worker::MailboxConfig) {
     config.attachment_upload =
         Some(aifina_pack_ru_transport_edo::DiadocV8Plugin::upload_attachment);
 }

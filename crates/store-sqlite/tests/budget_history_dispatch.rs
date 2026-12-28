@@ -1,10 +1,10 @@
 //! Real SQLite 3.54 STRICT dispatch proof for versioned budget PUBLISH, HISTORY, and LIMITS (B39a).
-use kernel::{ActorId, CommandReceiptId, CurrencyCode, OrgId, PrefixedUlid, SessionId, TenantCtx};
+use aifina_core::{ActorId, CommandReceiptId, CurrencyCode, OrgId, PrefixedUlid, SessionId, TenantCtx};
 use rusqlite::{Connection, TransactionBehavior, params};
-use schema_gen::budget_version_tables;
+use aifina_schema_gen::budget_version_tables;
 use serde_json::{Value, json};
-use store_sqlite::adapters::tax;
-use treasury::adapters::sql::treasury_requests::{HISTORY, LIMITS, PUBLISH};
+use aifina_store_sqlite::adapters::tax;
+use aifina_treasury::adapters::sql::treasury_requests::{HISTORY, LIMITS, PUBLISH};
 
 type Err = Box<dyn std::error::Error>;
 type TestResult = Result<(), Err>;
@@ -46,8 +46,8 @@ fn sqlite_strict_dispatches_publish_history_and_preserves_december_limit() -> Te
     let bop_2 = PrefixedUlid::from_parts("bop", 1, 0, 2)?;
 
     let tx = conn.transaction()?;
-    for spec in schema_gen::baseline_table_specs() {
-        tx.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+    for spec in aifina_schema_gen::baseline_table_specs() {
+        tx.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
             &spec,
         )?)?;
     }

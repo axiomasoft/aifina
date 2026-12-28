@@ -1,10 +1,10 @@
 //! K16/K17/K18 single-shot full red storno, admission guards, tenant isolation, and recovery.
-use kernel::{
+use aifina_core::{
     AccountId, ActorId, BusinessDate, CurrencyCode, DocumentId, JournalEntryId, Money, OrgId,
     PrefixedUlid, ProblemDetails, QtyMicro, canonicalize_jcs_string,
     domain::temporal::ValidInterval,
 };
-use ledger::{
+use aifina_ledger::{
     application::{
         posting_pipeline::PostingPipeline,
         red_storno_service::{

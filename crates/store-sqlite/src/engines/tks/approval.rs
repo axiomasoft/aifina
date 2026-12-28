@@ -1,7 +1,7 @@
 //! Interactive approval crosses the transport boundary outside the untrusted command JSON.
-use authz::{HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence};
-use kernel::{ActorKind, OrgId, ProblemDetails, TenantCtx, jcs_sha256_hex};
-use ports::HumanActorProof;
+use aifina_authz::{HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence};
+use aifina_core::{ActorKind, OrgId, ProblemDetails, TenantCtx, jcs_sha256_hex};
+use aifina_ports::HumanActorProof;
 
 use super::submission_orchestrator::SUBMIT;
 /// Live ability protecting external legal submission.
@@ -9,7 +9,7 @@ pub const ABILITY: &str = "tax.declaration.sign_submit";
 
 /// Scoped only around the single command admitted by the authenticated transport.
 pub struct Approval {
-    tenant: kernel::TenantId,
+    tenant: aifina_core::TenantId,
     pub(super) certified: Option<std::sync::Arc<super::authority::Verified>>,
     org: OrgId,
     policy_epoch: u64,

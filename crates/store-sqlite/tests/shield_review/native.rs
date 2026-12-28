@@ -2,8 +2,8 @@
 use super::*;
 use crate::adapters::journal_host;
 use crate::three_slot_keystore::ThreeSlotKeystoreFile;
-use client_bridge::api::*;
-use testkit::document_scenario::Call;
+use aifina_client_bridge::api::*;
+use aifina_testkit::document_scenario::Call;
 
 const PASSWORD: &str = "StoreTesting#2026!";
 const KEY: &str = "bank.statement.resolve_shield_incident";

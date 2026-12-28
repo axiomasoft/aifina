@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ed25519_dalek::SigningKey;
-use kernel::canonicalize_jcs_string;
-use release_gate::adapters::os_and_git::publish_jcs_atomic;
-use release_gate::application::{
+use aifina_core::canonicalize_jcs_string;
+use aifina_release_gate::adapters::os_and_git::publish_jcs_atomic;
+use aifina_release_gate::application::{
     ancestor_and_double_review_verifier as drv, sbom_and_license_auditor as sbom,
     slsa_provenance_attester as slsa,
 };
-use release_gate::{EXIT_ANCESTOR_BROKEN, EXIT_AUTHOR_HISTORY_COLLISION, ReleaseGateError};
+use aifina_release_gate::{EXIT_ANCESTOR_BROKEN, EXIT_AUTHOR_HISTORY_COLLISION, ReleaseGateError};
 
 const BIN: &str = env!("CARGO_BIN_EXE_aifina-release-gate");
 fn pe(e: impl std::fmt::Display) -> ReleaseGateError {

@@ -6,16 +6,16 @@ use std::path::Path;
 use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
 
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, Money, OrgId, PartyId,
     PaymentId, PrefixedUlid, ProblemDetails, SessionId, TenantCtx, TenantId,
 };
-use ports::{
+use aifina_ports::{
     BankStatementEntryStatus, DualDbSqlTx, RawBankStatementEntry, SqlCell, SqlParam, SqlRow,
     ValidatedPaymentOrder58n,
 };
 use serde_json::{Value, json};
-use treasury::{
+use aifina_treasury::{
     adapters::sql::treasury_requests::{SETTLE, TreasurySqlHost, command},
     bdds_guard::LimitPolicy,
     budget_limits::{

@@ -1,6 +1,6 @@
 //! Exact line calculation and reconciliation of the invoiced document.
 use crate::model::{Amounts, DocPrimaryLine, PrimaryDocument};
-use kernel::{
+use aifina_core::{
     CurrencyCode, Money, MoneyError, ProblemDetails, QtyScaled11, RoundingMode,
     apply_rational_rate, div_rounded,
 };

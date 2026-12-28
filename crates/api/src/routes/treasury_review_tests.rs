@@ -1,7 +1,7 @@
 use super::*;
-use kernel::{BusinessDate, CurrencyCode, Money, PartyId, PrefixedUlid};
+use aifina_core::{BusinessDate, CurrencyCode, Money, PartyId, PrefixedUlid};
 use std::time::Instant;
-use store_sqlite::engines::bank::{
+use aifina_store_sqlite::engines::bank::{
     order_58n_builder::PaymentHeader, order_58n_loader::PaymentRules,
 };
 

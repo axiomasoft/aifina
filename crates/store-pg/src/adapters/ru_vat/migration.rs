@@ -1,6 +1,6 @@
 //! Idempotent PostgreSQL 19 migration for the `ru_vat_*` operational tables and guards.
 
-use schema_gen::ru_vat_tables::{UpgradeTarget, upgrade_sql};
+use aifina_schema_gen::ru_vat_tables::{UpgradeTarget, upgrade_sql};
 use sqlx::{AssertSqlSafe, PgPool};
 
 use crate::PgStoreError;
@@ -29,7 +29,7 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use testkit::vat_advance::deployed;
+    use aifina_testkit::vat_advance::deployed;
 
     #[test]
     fn deployed_advance_catalog_changes_only_the_original_check()

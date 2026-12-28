@@ -38,7 +38,7 @@ pub use eval::{
     legacy_precheck_to_readiness_v2, validate_readiness_v2,
 };
 
-use kernel::{ProblemDetails, canonicalize_jcs_string};
+use aifina_core::{ProblemDetails, canonicalize_jcs_string};
 use serde::{Deserialize, Serialize};
 
 use super::finding_ref::FindingReferenceV2;

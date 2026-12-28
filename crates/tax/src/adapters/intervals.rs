@@ -1,7 +1,7 @@
 //! Preserve both sides of an effective interval when a newly recorded rule overlaps it.
 use super::storage::{field, missing};
 use crate::{domain::quote::Rule, ports::TaxStorePort};
-use kernel::{BusinessDate, ProblemDetails, TaxId};
+use aifina_core::{BusinessDate, ProblemDetails, TaxId};
 
 const PRESERVED: &str = "rule_key,tax_code,regime_code,rule_kind,jurisdiction_id,applicability,date_basis,rate_num,rate_den,schedule_id,formula,rounding_mode,priority,legal_source_id,freeze_until,content_package_id,org_id,pack_install_id,regime_id,rule_code,tax_behavior,min_amount_minor,max_amount_minor,condition_cel,repartition_json,legal_source_ref,gl_account_code,rule_jcs";
 

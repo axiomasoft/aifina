@@ -1,6 +1,6 @@
 //! Certified detached enhancement. CryptCP only receives private working copies.
 use super::*;
-use ports::crypto::ArchiveRestampPort;
+use aifina_ports::crypto::ArchiveRestampPort;
 use std::{
     fs,
     process::{Command, Stdio},

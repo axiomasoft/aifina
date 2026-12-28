@@ -1,6 +1,6 @@
 //! Holding contracts and posting rules shared by both storage drivers.
 use crate::domain::coa::{BookScope, LegSide};
-use kernel::{BusinessDate, CurrencyCode, OrgId, PrefixedUlid, ProblemDetails};
+use aifina_core::{BusinessDate, CurrencyCode, OrgId, PrefixedUlid, ProblemDetails};
 use serde::{Deserialize, Serialize};
 
 /// RFC 9457 error code when an elimination write targets `RSBU` or a real legal entity.

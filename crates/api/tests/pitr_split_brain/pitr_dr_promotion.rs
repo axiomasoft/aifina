@@ -20,10 +20,10 @@ use std::time::Instant;
 
 use ed25519_dalek::{Signer as _, SigningKey};
 use hyper::{Method, StatusCode};
-use kernel::{ActorId, OrgId, SessionId, TenantCtx, TenantId, canonicalize_jcs_bytes};
+use aifina_core::{ActorId, OrgId, SessionId, TenantCtx, TenantId, canonicalize_jcs_bytes};
 use serde::Serialize;
 use serde_json::json;
-use store_pg::{
+use aifina_store_pg::{
     CpRuntimeAuthorityIssuer, DataPlanePoolFactory, EffectDispatchGateway,
     ExternalEffectSendRequest, PgStoreError, PoolFactoryConfig, PoolProfile,
     SignedReconciliationClearance, external_effect_idempotency_key, generate_lineage_uuid_v4,
@@ -129,12 +129,12 @@ async fn pitr_restore_seq2_after_5_sends_zero_split_brain_and_409_superseded() -
         tenant_id: ten.clone(),
         org_id: org.clone(),
         actor_id: act.clone(),
-        actor_kind: kernel::ActorKind::Human,
+        actor_kind: aifina_core::ActorKind::Human,
         session_id: ses.clone(),
         active_role_id: "builtin.owner".to_owned(),
         policy_epoch: 1,
         staff_epoch: 1,
-        correlation_id: kernel::CommandReceiptId::generate(),
+        correlation_id: aifina_core::CommandReceiptId::generate(),
         visible_direction_ids: "*".to_owned(),
         read_sensitive: false,
         operational_unit_id: None,
@@ -146,7 +146,7 @@ async fn pitr_restore_seq2_after_5_sends_zero_split_brain_and_409_superseded() -
     let seat = client::connect(placement::placement_in(&rw_pool, &[&ctx], "db1"), &ctx)
         .await
         .map_err(|e| e.to_string())?;
-    let header = kernel::canonicalize_jcs_string(&seat).map_err(|e| e.to_string())?;
+    let header = aifina_core::canonicalize_jcs_string(&seat).map_err(|e| e.to_string())?;
 
     // 1. Primary sends 5 external effects (seq 1..=5) cleanly before outage!
     let token_a = issuer
@@ -223,8 +223,8 @@ async fn pitr_restore_seq2_after_5_sends_zero_split_brain_and_409_superseded() -
     .await?;
 
     // Blocker 5 regression: ApiState WITHOUT any configured anchor MUST fail closed on boot admission!
-    let unconfigured_state = api::ApiState::new(
-        api::ApiConfig::default(),
+    let unconfigured_state = aifina_api::ApiState::new(
+        aifina_api::ApiConfig::default(),
         tokio_util::sync::CancellationToken::new(),
     );
     let no_anchor_err = unconfigured_state
@@ -280,7 +280,7 @@ async fn pitr_restore_seq2_after_5_sends_zero_split_brain_and_409_superseded() -
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let history = dir.path().join("destruction_history.jcs");
     let worm_key = SigningKey::from_bytes(&[3; 32]);
-    org::pii_vault::SignedWormActHistory::build_signed(0, &[], &worm_key)
+    aifina_org::pii_vault::SignedWormActHistory::build_signed(0, &[], &worm_key)
         .and_then(|log| log.save_atomic_jcs(&history))
         .map_err(|e| e.to_string())?;
     state

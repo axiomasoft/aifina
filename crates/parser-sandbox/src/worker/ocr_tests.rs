@@ -2,7 +2,7 @@ use super::*;
 use std::io::{Cursor, Write};
 #[test]
 fn ocr_worker_enforces_stream_and_cell_ceiling() -> Result<(), Box<dyn std::error::Error>> {
-    let limits = ports::SandboxQuota::default_spreadsheet();
+    let limits = aifina_ports::SandboxQuota::default_spreadsheet();
     let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for (path, xml) in [
         (

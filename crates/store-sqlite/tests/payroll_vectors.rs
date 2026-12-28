@@ -4,9 +4,9 @@
 use aifina_config_payroll::application::earnings::{
     EarningsMonth, EarningsPart, Event, Snapshot, calculate,
 };
-use kernel::{BusinessDate, DateRange, Money, PrefixedUlid, canonicalize_jcs_string};
+use aifina_core::{BusinessDate, DateRange, Money, PrefixedUlid, canonicalize_jcs_string};
 use serde_json::{Value, json};
-use testkit::month_close_fixtures::rub_json;
+use aifina_testkit::month_close_fixtures::rub_json;
 #[path = "../../testkit/fixtures/payroll/earnings.rs"]
 mod fixture;
 

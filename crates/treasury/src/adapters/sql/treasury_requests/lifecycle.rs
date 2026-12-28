@@ -11,9 +11,9 @@ use crate::{
     payment_request::{PaymentRequestDraft, PaymentRequestService},
     treasury_commands::{BatchCandidate, TreasuryCommand},
 };
-use authz::SodExecutionContext;
-use kernel::{Money, PaymentId, ProblemDetails, TenantCtx};
-use ports::BankStatementEntryStatus;
+use aifina_authz::SodExecutionContext;
+use aifina_core::{Money, PaymentId, ProblemDetails, TenantCtx};
+use aifina_ports::BankStatementEntryStatus;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -233,7 +233,7 @@ pub(super) async fn apply(
     }
     if let Some(reason) = cancel_reason.as_deref() {
         let mut audit = Audit::default();
-        audit.0.push(authz::SodAuditRecord {
+        audit.0.push(aifina_authz::SodAuditRecord {
             org_id: ctx.org_id.clone(),
             principal_id: identity(ctx)?.to_string(),
             action: CANCEL.to_owned(),
@@ -276,7 +276,7 @@ async fn settle_dual_counter(
     db: &mut impl TreasurySqlHost,
     org: &str,
     limit_id: &str,
-    currency: kernel::CurrencyCode,
+    currency: aifina_core::CurrencyCode,
     delta_minor: i64,
     now: i64,
 ) -> Result<Option<(Money, Money, Money)>, ProblemDetails> {
@@ -393,7 +393,7 @@ pub(super) async fn batch(
             format!("SELECT limit_id FROM trs_payment_request WHERE org_id=$1 AND id IN ({ids})");
         let rows = query_text_rows(db, &sql, args).await?;
         if rows.len() != count {
-            return Err(kernel::problem_from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.auth.tax_hygiene_cross_inn_ban",
                 "All orders must belong to the same payer",
             ));

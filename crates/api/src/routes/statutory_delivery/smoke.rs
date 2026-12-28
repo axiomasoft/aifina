@@ -1,18 +1,18 @@
 use super::*;
-use kernel::OrgId;
+use aifina_core::OrgId;
 use serde_json::Value;
-use store_sqlite as store;
+use aifina_store_sqlite as store;
 #[path = "../../../../store-sqlite/src/adapters/payroll/benefits/fixture.rs"]
 mod case_flow;
 use case_flow::{Fixture, NOW};
 
-use ports::{BoxFuture, EgressRequest, EgressResponse};
+use aifina_ports::{BoxFuture, EgressRequest, EgressResponse};
 use sha2::{Digest, Sha256};
 use std::sync::{
     RwLock,
     atomic::{AtomicUsize, Ordering},
 };
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{payroll::delivery_claim::LocalClaims, ru_tks::SqliteDeliveryStore},
     local_authority_anchor::{AuthoritySealPayload, LocalAuthorityAnchor},
 };

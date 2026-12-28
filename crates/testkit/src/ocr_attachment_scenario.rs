@@ -1,7 +1,7 @@
 //! Primary graph, custody inputs and independent attachment expectations for both hosts.
 use crate::{document_scenario::Call, edo_delivery_scenario::Res};
-use kernel::{CommandReceiptId, DocumentId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
-use ports::{
+use aifina_core::{CommandReceiptId, DocumentId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
+use aifina_ports::{
     CommandBus, CommandEnvelope, CommandReceipt, FileCustodyPort, QueryRequest, SemanticQuery,
 };
 use serde_json::{Value, json};

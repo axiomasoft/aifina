@@ -6,8 +6,8 @@ use std::{
 };
 
 use aifina_config_payroll::application::egress_routes;
-use kernel::{ProblemDetails, canonicalize_jcs_bytes, scan_json_strict};
-use ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
+use aifina_core::{ProblemDetails, canonicalize_jcs_bytes, scan_json_strict};
+use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
 use reqwest::{Certificate, Client, Identity, Url};
 use serde::Deserialize;
 use zeroize::Zeroizing;
@@ -191,7 +191,7 @@ impl EgressPort for PayrollGateway {
 
     fn lookup_delivery_receipt<'a>(
         &'a self,
-        org: &'a kernel::OrgId,
+        org: &'a aifina_core::OrgId,
         delivery_key: &'a str,
     ) -> BoxFuture<'a, Result<Option<EgressResponse>, ProblemDetails>> {
         Box::pin(async move {
@@ -221,7 +221,7 @@ impl EgressPort for PinnedGateway {
     }
     fn lookup_delivery_receipt<'a>(
         &'a self,
-        org: &'a kernel::OrgId,
+        org: &'a aifina_core::OrgId,
         key: &'a str,
     ) -> BoxFuture<'a, Result<Option<EgressResponse>, ProblemDetails>> {
         self.0.lookup_delivery_receipt(org, key)

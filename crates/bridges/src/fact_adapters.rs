@@ -1,13 +1,13 @@
 //! Thin Layer-1 adapters projecting external vertical profiles (`airesto`, `flexcrm`,
 //! `finbridge`/`billium`, `sibling::attendance`, `construction`, `procurement`) onto
-//! canonical `axioma_integrations::facts` envelopes (`urn:axioma:fact:*@v1`).
+//! canonical `erp_sdk_integrations::facts` envelopes (`urn:axioma:fact:*@v1`).
 
-use axioma_integrations::facts::{
+use erp_sdk_integrations::facts::{
     BillingCaptureAdmittedFact, CanonicalFactEnvelope, CanonicalFactPayload,
     CrmDealMilestoneReachedFact, ExternalIdentityRef, HrAttendanceApprovedFact,
     InventoryConsumptionCommittedFact, InventoryConsumptionLine, OperationalShiftClosedFact,
 };
-use kernel::{
+use aifina_core::{
     BusinessDate, DocumentId, OrgId, PrefixedUlid, ProblemDetails, WireMoney, jcs_sha256_hex,
 };
 
@@ -304,8 +304,8 @@ pub fn ks_package_to_canonical_fact(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axioma_integrations::facts::FactTopic;
-    use kernel::{CurrencyCode, OrgTimeZone};
+    use erp_sdk_integrations::facts::FactTopic;
+    use aifina_core::{CurrencyCode, OrgTimeZone};
 
     #[test]
     fn projects_vertical_envelopes_into_canonical_jcs_facts()

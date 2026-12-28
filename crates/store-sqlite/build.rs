@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
 
-use schema_gen::baseline_table_specs;
+use aifina_schema_gen::baseline_table_specs;
 
 #[path = "build_support/extra_tables.rs"]
 mod extra_tables;
@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Keep each table's trigger batch addressable by incremental installers.
     let mut ranges = String::from("&[\n");
     for spec in baseline_table_specs() {
-        if spec.dialect_scope == schema_gen::DialectScope::PostgresOnly
+        if spec.dialect_scope == aifina_schema_gen::DialectScope::PostgresOnly
             || spec.rls.tenant_account_scoped
             || !(spec.rls.tenant_scoped || spec.rls.shared_nullable_org)
         {

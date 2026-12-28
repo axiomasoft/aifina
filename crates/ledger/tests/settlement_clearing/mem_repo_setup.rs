@@ -2,15 +2,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::{
+use aifina_core::{
     AccountId, ActorId, ActorKind, BusinessDate, CommandReceiptId, OrgId, PrefixedUlid, SessionId,
     TenantCtx, TenantId, domain::temporal::ValidInterval,
 };
-use ledger::domain::coa::{
+use aifina_ledger::domain::coa::{
     AccountClass, AccountKind, AccountVersion, BookScope, FxRevalMode, ReportingRole,
 };
-use ledger::domain::dimensions::{DimCode, HotSlotCode, SubkontoSchema};
-use ledger::domain::settlement::SettlementAccountMap;
+use aifina_ledger::domain::dimensions::{DimCode, HotSlotCode, SubkontoSchema};
+use aifina_ledger::domain::settlement::SettlementAccountMap;
 
 use super::MemSettlementRepo;
 

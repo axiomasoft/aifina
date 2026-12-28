@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use axioma_studio::promote::promote_problem;
-use kernel::ProblemDetails;
+use erp_sdk_studio::promote::promote_problem;
+use aifina_core::ProblemDetails;
 
 /// Compatibility tier for a `(core_version, package_key, package_version)` tuple.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

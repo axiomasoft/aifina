@@ -1,17 +1,17 @@
 use super::{Account, import_poll, merge, rows, statement_row};
 use crate::adapters::tax::{self, transaction::Transaction as SqlTx};
-use kernel::{
+use aifina_core::{
     ActorId, BusinessDate, CommandReceiptId, CurrencyCode, DateRange, JournalEntryId, Money, OrgId,
     PaymentId, PrefixedUlid, ProblemDetails, SessionId, TenantCtx, WireMoney,
 };
-use ports::{
+use aifina_ports::{
     BankStatementEntryStatus as Status, RawBankStatementBatch, RawBankStatementEntry,
     bank::SettledRail,
 };
 use proptest::{prelude::*, test_runner::RngSeed};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde_json::json;
-use treasury::dedup::{StatementDedupEngine, StatementRow, StatementScope};
+use aifina_treasury::dedup::{StatementDedupEngine, StatementRow, StatementScope};
 
 type Err = Box<dyn std::error::Error>;
 type TestResult = Result<(), Err>;
@@ -93,8 +93,8 @@ fn init_fixture(conn: &mut Connection) -> Result<Fixture, Err> {
         "correlationId": CommandReceiptId::generate(), "visibleDirectionIds": "*", "readSensitive": true
     }))?;
     let tx = conn.transaction()?;
-    for spec in schema_gen::baseline_table_specs() {
-        tx.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+    for spec in aifina_schema_gen::baseline_table_specs() {
+        tx.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
             &spec,
         )?)?;
     }
@@ -326,7 +326,7 @@ proptest! {
         k in 1_usize..=3,
         steps in proptest::collection::vec(0_u8..8, 1..8),
     ) {
-        use treasury::dedup::IncrementalPositionMode::Unconfirmed;
+        use aifina_treasury::dedup::IncrementalPositionMode::Unconfirmed;
         let scope = |n| StatementScope { org: OrgId::from_parts(1, 0, 1), account: ulid("pay", n).expect("account") };
         let (s1, s2) = (scope(101), scope(102));
         let seq = std::cell::Cell::new(0);

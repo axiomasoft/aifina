@@ -18,12 +18,12 @@ use super::{
 };
 use crate::engines::usn::{self, UsnStore};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use kernel::{ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string};
-use ports::TaxAgency;
+use aifina_core::{ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string};
+use aifina_ports::TaxAgency;
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use tax::{
+use aifina_tax::{
     adapters::dispatch::{PackHost, verify_org},
     domain::pack::PackData,
     ports::TaxStorePort,
@@ -73,7 +73,7 @@ pub(super) struct Attachment {
 }
 
 impl Attachment {
-    pub(super) fn validated(self) -> Result<ports::MchdAttachment, ProblemDetails> {
+    pub(super) fn validated(self) -> Result<aifina_ports::MchdAttachment, ProblemDetails> {
         let (format, agency) = match self.format_version.as_str() {
             "FNS_5_02" => (MchdFormat::Fns502, TaxAgency::Fns),
             "FNS_5_03" => (MchdFormat::Fns503, TaxAgency::Fns),
@@ -113,8 +113,8 @@ pub(super) fn require_content_binding(
     signature: &[u8],
     detail: &str,
 ) -> Result<[u8; 32], ProblemDetails> {
-    let cms = crypto_gost::inspect_cms_der(signature)?;
-    let digest = crypto_gost::streebog_256(bytes);
+    let cms = aifina_crypto_gost::inspect_cms_der(signature)?;
+    let digest = aifina_crypto_gost::streebog_256(bytes);
     if cms.digest_oid != "1.2.643.7.1.1.2.2"
         || !cms.has_signing_cert_v2
         || cms.content_digest_hex != hex::encode(digest)
@@ -191,7 +191,7 @@ async fn load_checked(
     let status_ok = snapshot.status == "READY_FOR_SIGN"
         || (allow_filed_history && snapshot.status == "FILED_LOCKED");
     if snapshot.refusals != "0" || !status_ok {
-        return Err(kernel::problem_from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.tax.ks_critical_refusal",
             if allow_filed_history {
                 "snapshot is not eligible for export"
@@ -411,7 +411,7 @@ pub async fn query(
             let replies = rows
                 .iter()
                 .map(|r| {
-                    serde_json::from_str::<ports::EnsIonResponseXml>(
+                    serde_json::from_str::<aifina_ports::EnsIonResponseXml>(
                         r.get("payload_jcs")
                             .ok_or_else(|| invalid("missing ION reply"))?,
                     )
@@ -466,7 +466,7 @@ pub async fn query(
                 super::authority::validate_vat_recipient(&xml, office)?;
             }
             let (name, xsd, version) = s.schema()?;
-            tax_host::atcp_archive::validate_schema(&name, &xsd, &xml)?;
+            aifina_tax_host::atcp_archive::validate_schema(&name, &xsd, &xml)?;
             let is_historical = s.status == "FILED_LOCKED";
             let mut result = json!({
                 "aggregateId": target.return_id,
@@ -477,7 +477,7 @@ pub async fn query(
                 "formKnd": s.form_code.trim_start_matches("KND"),
             });
             if !is_historical {
-                result["digestToSign"] = json!(hex::encode(crypto_gost::streebog_256(&xml)));
+                result["digestToSign"] = json!(hex::encode(aifina_crypto_gost::streebog_256(&xml)));
             }
             if let Some(office) = target.authority_code {
                 result["authorityCode"] = json!(office);
@@ -488,7 +488,7 @@ pub async fn query(
                 result["archiveAccess"] = json!(false);
                 result["pdfB64"] = json!(
                     STANDARD.encode(
-                        render::statutory_pdf417::export_xml(
+                        aifina_render::statutory_pdf417::export_xml(
                             target.return_id.as_str(),
                             &s.content_sha256,
                             xml

@@ -2,9 +2,9 @@
 use std::io::{Cursor, Write};
 
 use encoding_rs::WINDOWS_1251;
-use kernel::CurrencyCode;
+use aifina_core::CurrencyCode;
 use rust_xlsxwriter::{Format, Formula, Workbook};
-use xml_xsd::{
+use aifina_xml_xsd::{
     XmlXsdError, enterprise_data_stream::stream_enterprise_data,
     onec_osv_xlsx_normalizer::normalize_osv_xlsx,
 };
@@ -157,7 +157,7 @@ fn workbook_inflated_limit_is_independent_of_ratio() -> TestResult {
 fn document(
     version: &str,
     fields: &str,
-) -> Result<Vec<xml_xsd::enterprise_data_stream::EnterpriseRecord>, XmlXsdError> {
+) -> Result<Vec<aifina_xml_xsd::enterprise_data_stream::EnterpriseRecord>, XmlXsdError> {
     let xml = format!(
         "<Message FormatVersion='{version}'><Body><Document.Sale><Ref>A</Ref>{fields}</Document.Sale></Body></Message>"
     );
@@ -337,7 +337,7 @@ fn subconto_leaves_reconcile_to_account_controls() -> TestResult {
 #[cfg(target_os = "linux")]
 fn streaming_unpack_peak_rss() -> TestResult {
     use std::{fs, path::PathBuf, process::Command};
-    use xml_xsd::{AfmigUnpackPolicy, unpack_afmig_file_to_staging_dir};
+    use aifina_xml_xsd::{AfmigUnpackPolicy, unpack_afmig_file_to_staging_dir};
     const INPUT: &str = "AIFINA_RSS_FIXTURE_DIR";
     const DIGEST: &str = "f409561e1f3ebf3d2336faabb35c9677335d7de1b1459953cc8202e3afe898eb";
     if let Some(dir) = std::env::var_os(INPUT) {
@@ -380,7 +380,7 @@ fn streaming_unpack_peak_rss() -> TestResult {
         writer.write_all(line.as_bytes())?;
     }
     writer.start_file("manifest.json", options)?;
-    writer.write_all(&kernel::canonicalize_jcs_bytes(&serde_json::json!({
+    writer.write_all(&aifina_core::canonicalize_jcs_bytes(&serde_json::json!({
         "package_format":"afmig/1","schema_version":"1.0.0",
         "files":[{"archive_path":"items.jsonl","sha256":DIGEST,"row_count":1024,"uncompressed_bytes":67108864}]
     }))?)?;

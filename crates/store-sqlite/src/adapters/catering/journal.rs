@@ -2,11 +2,11 @@
 use super::*;
 use crate::engines::bank::acquiring::{JournalMapping, group};
 use crate::engines::catering::posting::Entry;
-use kernel::{CurrencyCode, Money};
-use ledger::ports::coa::CoaRepository;
+use aifina_core::{CurrencyCode, Money};
+use aifina_ledger::ports::coa::CoaRepository;
 
 /// Extend the transaction's document and journal repositories with its effective chart.
-pub trait CateringTransaction: docs::transaction::PrimaryTransaction {
+pub trait CateringTransaction: aifina_docs::transaction::PrimaryTransaction {
     /// Resolve effective account versions on the same connection.
     fn coa(&mut self) -> impl CoaRepository;
 }

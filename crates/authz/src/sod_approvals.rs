@@ -10,7 +10,7 @@ pub use delegation::revalidate_background_step;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::{OrgId, ProblemDetails, ulid::generate_id};
+use aifina_core::{OrgId, ProblemDetails, ulid::generate_id};
 use serde::{Deserialize, Serialize};
 
 use crate::ability_catalog::lookup_ability;

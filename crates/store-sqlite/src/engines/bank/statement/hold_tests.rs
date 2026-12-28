@@ -4,17 +4,17 @@ use crate::engines::bank::{
     statement::{Account, merge},
     storage::{enqueue, query, transition},
 };
-use kernel::{
+use aifina_core::{
     ActorId, BusinessDate, CommandReceiptId, CurrencyCode, DateRange, Money, OrgId, PaymentId,
     PrefixedUlid, SessionId, TenantCtx,
 };
-use ports::{
+use aifina_ports::{
     BankStatementEntryStatus, RawBankStatementBatch, RawBankStatementEntry, bank::SettledRail,
 };
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use treasury::{
+use aifina_treasury::{
     statement_import::{LOOKUP_BY_INTENT_QUERY, REQUEST_SYNC_COMMAND},
     sync_worker::{Progress, Reply, Transition},
 };
@@ -46,8 +46,8 @@ fn setup() -> Result<(Connection, TenantCtx, PaymentId, PrefixedUlid), Err> {
         "readSensitive": true
     }))?;
     let tx = conn.transaction()?;
-    for spec in schema_gen::baseline_table_specs() {
-        tx.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+    for spec in aifina_schema_gen::baseline_table_specs() {
+        tx.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
             &spec,
         )?)?;
     }
@@ -299,8 +299,8 @@ async fn z111_crash_recovery_reopen_dispatch_stop_and_legacy_done() -> TestResul
         let mut conn = Connection::open(&db_path)?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
         let tx = conn.transaction()?;
-        for spec in schema_gen::baseline_table_specs() {
-            tx.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+        for spec in aifina_schema_gen::baseline_table_specs() {
+            tx.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
                 &spec,
             )?)?;
         }

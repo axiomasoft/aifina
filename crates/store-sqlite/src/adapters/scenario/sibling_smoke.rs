@@ -1,8 +1,8 @@
 use super::sibling::{self, LocalSaga};
 use crate::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
-use bridges::sibling::saga::{Step, Subject};
-use kernel::{CommandReceiptId, SessionId, TenantCtx};
-use ports::{CommandBus, CommandEnvelope, CommandReceipt, scenario::Direction};
+use aifina_bridges::sibling::saga::{Step, Subject};
+use aifina_core::{CommandReceiptId, SessionId, TenantCtx};
+use aifina_ports::{CommandBus, CommandEnvelope, CommandReceipt, scenario::Direction};
 use serde_json::{Value, json};
 type Error = Box<dyn std::error::Error>;
 const VECTOR: &str = include_str!(
@@ -28,9 +28,9 @@ impl Fixture {
             json!({"tenantId":"ten_01J00000000000000000000001","orgId":"org_01J00000000000000000000001","actorId":"usr_01J00000000000000000000001","actorKind":"human","activeRoleId":"chief_accountant","sessionId":SessionId::generate(),"correlationId":CommandReceiptId::generate(),"policyEpoch":4,"staffEpoch":1,"visibleDirectionIds":"dir_00000000000000000000000006","readSensitive":false}),
         )?;
         let tx = host.begin_immediate_write().await?;
-        for table in schema_gen::baseline_table_specs() {
+        for table in aifina_schema_gen::baseline_table_specs() {
             tx.conn()?
-                .execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+                .execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
                     &table,
                 )?)?;
         }
@@ -55,7 +55,7 @@ impl Fixture {
         cmd: &str,
         subject: &str,
         epoch: u64,
-    ) -> Result<CommandReceipt, kernel::ProblemDetails> {
+    ) -> Result<CommandReceipt, aifina_core::ProblemDetails> {
         let mut ctx = self.ctx.clone();
         ctx.session_id = SessionId::generate();
         ctx.correlation_id = CommandReceiptId::generate();

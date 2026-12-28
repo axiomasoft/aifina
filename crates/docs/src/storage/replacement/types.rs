@@ -1,9 +1,9 @@
 //! DTOs for resuming an interrupted receipt replacement (F17a) and committing the replacement group.
 use crate::{model::PrimaryDocument, storage::compensation::StockCompensationReceipt};
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, JournalEntryId, Money, OrgId, PrefixedUlid, QtyMicro,
 };
-use ledger::domain::balance::Resource;
+use aifina_ledger::domain::balance::Resource;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

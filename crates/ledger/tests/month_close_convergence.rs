@@ -9,19 +9,19 @@ mod close_policy;
 mod harness;
 
 use harness::{LedgerHarness, test_fx_policy, test_policy};
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, MoneyAllocation, RationalRate, RoundingMode,
     apply_rational_rate,
 };
-use ledger::domain::coa::BookScope;
-use ledger::domain::fx::ExchangeQuote;
-use ledger::domain::month_close::inputs::CostAllocationTarget;
-use ledger::domain::month_close::stages_ops::{AllocationBaseKind, allocate_cost_pool_hamilton};
-use ledger::domain::month_close::{
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::fx::ExchangeQuote;
+use aifina_ledger::domain::month_close::inputs::CostAllocationTarget;
+use aifina_ledger::domain::month_close::stages_ops::{AllocationBaseKind, allocate_cost_pool_hamilton};
+use aifina_ledger::domain::month_close::{
     CloseStage, MonthCloseFingerprintInput, StageDependencyGuard, period_end_date,
     quarter_for_period,
 };
-use ledger::domain::periods::five_date_vector::quarter as civil_quarter;
+use aifina_ledger::domain::periods::five_date_vector::quarter as civil_quarter;
 use proptest::prelude::*;
 
 proptest! {
@@ -203,8 +203,8 @@ fn fingerprint_input(period: &str) -> MonthCloseFingerprintInput {
 #[test]
 fn quarterly_fingerprint_tracks_offsetting_postings_with_the_same_payable_balance()
 -> Result<(), String> {
-    use kernel::WireMoney;
-    use ledger::domain::month_close::QuarterVatTurnover;
+    use aifina_core::WireMoney;
+    use aifina_ledger::domain::month_close::QuarterVatTurnover;
 
     let mut input = fingerprint_input("2026-03");
     let legacy = serde_json::to_value(&input).map_err(|e| e.to_string())?;

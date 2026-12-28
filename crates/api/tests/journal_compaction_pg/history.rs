@@ -1,7 +1,7 @@
 //! Populated journal upgrade and admission at the placement fence.
 use super::*;
-use store_pg as pg;
-use testkit::journal_history;
+use aifina_store_pg as pg;
+use aifina_testkit::journal_history;
 
 async fn keys(pool: &PgPool) -> Check<Vec<String>> {
     let keys:Vec<String>=sqlx::query_scalar("SELECT c.conrelid::regclass::text||':'||pg_get_constraintdef(c.oid)
@@ -102,7 +102,7 @@ pub(super) async fn upgrade(server: &TestPg19, clean: &PgPool) -> Check {
     sqlx::raw_sql("ALTER TABLE tax_period_lock RENAME TO archived_filing_locks")
         .execute(&admin)
         .await?;
-    sqlx::raw_sql(AssertSqlSafe(schema_gen::tax_tables::upgrade_sql(
+    sqlx::raw_sql(AssertSqlSafe(aifina_schema_gen::tax_tables::upgrade_sql(
         true, true,
     )?))
     .execute(&admin)

@@ -1,13 +1,13 @@
 //! Versioned budget publication, idempotency, conflict, legacy bypass, and plan-vs-fact tests (B39a).
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, CurrencyCode, Money, OrgId, PartyId, PrefixedUlid,
     ProblemDetails, SessionId, TenantCtx, TenantId,
 };
-use ports::{DualDbSqlTx, SqlCell, SqlParam, SqlRow, ValidatedPaymentOrder58n};
+use aifina_ports::{DualDbSqlTx, SqlCell, SqlParam, SqlRow, ValidatedPaymentOrder58n};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
-use treasury::{
+use aifina_treasury::{
     adapters::sql::treasury_requests::{
         HISTORY, LIMITS, MANAGE, PUBLISH, TreasurySqlHost, command, plan_fact_for_period, query,
     },

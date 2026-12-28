@@ -7,22 +7,22 @@ use crate::adapters::{
     tax::transaction::Transaction,
 };
 use crate::standalone_db_opener::{LocalImmediateTx, SqliteLifecycleHost};
-use bridges::sibling::{
+use aifina_bridges::sibling::{
     advance_lock::TOPIC,
     deal,
     saga::{Plan, Step, Subject},
 };
 use futures_util::FutureExt;
-use kernel::{
+use aifina_core::{
     CommandReceiptId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string,
     jcs_sha256_hex,
 };
-use ports::{
+use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery,
     scenario::Direction,
 };
 use serde_json::{Value, json};
-use tax::{
+use aifina_tax::{
     adapters::dispatch::{authorize, verify_org},
     ports::{Param, TaxStorePort},
 };
@@ -106,7 +106,7 @@ pub async fn query(
     let scope = ctx.visible_direction_ids.as_str();
     let data = match key {
         ACTS => {
-            let party = kernel::PartyId::parse(args["party_id"].as_str().unwrap_or_default())
+            let party = aifina_core::PartyId::parse(args["party_id"].as_str().unwrap_or_default())
                 .map_err(invalid)?;
             if db
                 .rows(
@@ -132,7 +132,7 @@ pub async fn query(
                 serde_json::from_value(page.data).map_err(invalid)?;
             let invoices=register.invoices.into_iter().map(|r|{
                 let balance=r.total_gross.minor.checked_sub(r.paid.minor).ok_or_else(||invalid("balance overflow"))?;
-                Ok(json!({"invoiceId":r.invoice_id,"paid":r.paid,"balance":kernel::WireMoney::new(balance,r.total_gross.currency)}))
+                Ok(json!({"invoiceId":r.invoice_id,"paid":r.paid,"balance":aifina_core::WireMoney::new(balance,r.total_gross.currency)}))
             }).collect::<Result<Vec<_>,ProblemDetails>>()?;
             let page_sql = crate::adapters::settlement::advance_lock::PAGE;
             let mut params = bind![org, ctx.tenant_id.as_str(), deal, TOPIC, 0i64, scope];

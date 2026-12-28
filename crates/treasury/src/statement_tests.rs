@@ -6,15 +6,15 @@ use crate::{
     dedup::{StatementDedupEngine, StatementScope},
     reconciler::DailyBalanceReconciler,
 };
-use authz::PiiScrubber;
-use kernel::{
+use aifina_authz::PiiScrubber;
+use aifina_core::{
     BusinessDate, CurrencyCode, JournalEntryId, Money, OrgId, PrefixedUlid, SessionId, WireMoney,
 };
-use ports::{BankStatementEntryStatus as Status, RawBankStatementEntry};
+use aifina_ports::{BankStatementEntryStatus as Status, RawBankStatementEntry};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-pub(super) fn entry() -> Result<RawBankStatementEntry, kernel::MoneyError> {
+pub(super) fn entry() -> Result<RawBankStatementEntry, aifina_core::MoneyError> {
     Ok(RawBankStatementEntry {
         external_entry_id: "000142".into(),
         provider_tx_id_mutable: true,

@@ -16,21 +16,21 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
             .map_err(backend)?;
     }
     let legacy:bool=conn.query_row("SELECT EXISTS (SELECT 1 FROM pragma_table_info('tax_rule') WHERE name='rule_key') AND NOT EXISTS (SELECT 1 FROM pragma_table_info('tax_rule') WHERE name='org_id') AS legacy",[],|row|row.get("legacy")).map_err(backend)?;
-    let mut sql = schema_gen::tax_tables::catalog_upgrade_sql(false, legacy)
+    let mut sql = aifina_schema_gen::tax_tables::catalog_upgrade_sql(false, legacy)
         .map_err(|e| SqliteOpenError::Backend(e.to_string()))?;
     sql.push_str(
-        &schema_gen::sibling_replay::replay_schema(false)
+        &aifina_schema_gen::sibling_replay::replay_schema(false)
             .map_err(|e| SqliteOpenError::Backend(e.to_string()))?,
     );
     sql.push_str(include_str!("../../../sql/sys_outbox.sql"));
     sql.push_str(include_str!(concat!(env!("OUT_DIR"), "/custody_blob.sql")));
     sql.push_str(
-        &schema_gen::primary_doc_tables::upgrade_sql(false)
+        &aifina_schema_gen::primary_doc_tables::upgrade_sql(false)
             .map_err(|e| SqliteOpenError::Backend(e.to_string()))?,
     );
     sql.push_str(&super::ru_tks::migration().map_err(|e| SqliteOpenError::Backend(e.to_string()))?);
     sql.push_str(
-        &schema_gen::archive_tables::upgrade_sql(false)
+        &aifina_schema_gen::archive_tables::upgrade_sql(false)
             .map_err(|e| SqliteOpenError::Backend(e.to_string()))?,
     );
     // Additive columns and the acquiring rebuild come first: both rebuilds replay the
@@ -83,10 +83,10 @@ use super::{seller_reports, stock, stock_storage};
 use crate::engines::bank::storage as bank;
 use crate::engines::bfo;
 use crate::engines::{archive, edo_commands as edo, ocr, ukep};
-use assets::adapters::sql as assets_repo;
-use bridges::sibling::deal;
-use kernel::{OrgId, PrefixedUlid};
-use stock::{LockedItem, PostingPlan, StockPostingPort};
+use aifina_assets::adapters::sql as assets_repo;
+use aifina_bridges::sibling::deal;
+use aifina_core::{OrgId, PrefixedUlid};
+use aifina_stock::{LockedItem, PostingPlan, StockPostingPort};
 pub mod dispatch;
 mod handoff;
 pub mod logistics_variance;
@@ -123,7 +123,7 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
     .or_else(|| assets_repo::query_ability(key))
     .or_else(|| (key == archive::MANIFEST).then_some(archive::EXPORT))
     .or_else(|| handoff::query_ability(key))
-    .or_else(|| docs::storage::query_ability(key))
+    .or_else(|| aifina_docs::storage::query_ability(key))
     .or_else(|| ukep::query_ability(key))
     .or_else(|| edo::query_ability(key))
     .or_else(|| bank::query_ability(key))
@@ -132,10 +132,10 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
 
 pub use bank::check_receipt;
 use futures_util::FutureExt;
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
 use serde_json::{Value, json};
-pub use tax::adapters::dispatch::authorize;
-use tax::adapters::storage::failure;
+pub use aifina_tax::adapters::dispatch::authorize;
+use aifina_tax::adapters::storage::failure;
 /// Dispatch inside the caller's LocalImmediateTx.
 pub fn command(
     conn: &Connection,
@@ -207,8 +207,8 @@ pub fn query(
     key: &str,
     filters: &Value,
     now: i64,
-) -> Result<ports::QueryPage, ProblemDetails> {
-    if let Some(ability) = ports::ports::payroll::query_ability(key) {
+) -> Result<aifina_ports::QueryPage, ProblemDetails> {
+    if let Some(ability) = aifina_ports::ports::payroll::query_ability(key) {
         authorize(ctx, Some(ability), true)?;
         return super::payroll::reads::query(conn, ctx, key, filters, now);
     }
@@ -232,7 +232,7 @@ pub async fn query_in_tx(
     filters: &Value,
     now: i64,
     local: bool,
-) -> Result<ports::QueryPage, ProblemDetails> {
+) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     authorize(ctx, query_ability(key), local)?;
     if key == "ru.tks.export" {
         authorize(ctx, Some("report.export.download"), local)?;
@@ -247,7 +247,7 @@ pub async fn query_in_tx(
         verify_org(tx, ctx).await?;
         let id = trade::identity(filters["sgtin"].as_str().unwrap_or_default())?;
         let r=one(tx,"SELECT u.kiz_state,u.withdrawal_sla_date,u.cost_lot_id,u.warehouse_id,l.root_lot_id,b.id AS batch_id,b.rnpt FROM inv_marking_unit u JOIN inv_cost_lot_state l ON l.org_id=u.org_id AND l.id=u.cost_lot_id LEFT JOIN inv_customs_batch b ON b.org_id=l.org_id AND b.root_lot_id=l.root_lot_id WHERE u.org_id=$1 AND u.kiz_sgtin=$2",vec![ctx.org_id.as_str().into(),id.into()]).await?;
-        return Ok(ports::QueryPage {
+        return Ok(aifina_ports::QueryPage {
             data: json!({"state":r["kiz_state"],"deadline":r.get("withdrawal_sla_date"),"warehouseId":r["warehouse_id"],"lotId":r["cost_lot_id"],"rootLotId":r["root_lot_id"],"batchId":r.get("batch_id"),"rnpt":r.get("rnpt")}),
             next_cursor: None,
         });
@@ -298,7 +298,7 @@ pub async fn query_in_tx(
         return logistics_variance::query(tx, ctx, filters).await;
     }
     if assets_repo::query_ability(key).is_some() {
-        let raw = kernel::canonicalize_jcs_string(filters).map_err(failure)?;
+        let raw = aifina_core::canonicalize_jcs_string(filters).map_err(failure)?;
         return assets_repo::query(tx, ctx, key, &raw).await;
     }
     if key == archive::MANIFEST {
@@ -319,7 +319,7 @@ pub async fn query_in_tx(
     if handoff::query_ability(key).is_some() {
         return handoff::query(tx, ctx, filters).await;
     }
-    if docs::storage::query_ability(key).is_some() {
+    if aifina_docs::storage::query_ability(key).is_some() {
         let mut page =
             crate::engines::primary_print::query(tx, ctx, key, filters["id"].as_str(), now).await?;
         if local
@@ -358,7 +358,7 @@ pub async fn query_in_tx(
         crate::engines::tks::submission_orchestrator::query(tx, ctx, key, &raw, now, payload_hex)
             .await?
     };
-    Ok(ports::QueryPage {
+    Ok(aifina_ports::QueryPage {
         data: serde_json::from_str(&result).map_err(failure)?,
         next_cursor: None,
     })
@@ -368,11 +368,11 @@ pub async fn query_in_tx(
 /// Checks standalone `local_cmd_receipt` first, then server-mode `cmd_receipt`, returning `None`
 /// when neither table exists or no completed posting receipt matches `(org_id, doc_id)`.
 async fn lookup_sqlite_post_receipt(
-    tx: &mut impl tax::ports::TaxStorePort,
+    tx: &mut impl aifina_tax::ports::TaxStorePort,
     ctx: &TenantCtx,
     doc_id: &str,
 ) -> Result<Option<String>, ProblemDetails> {
-    let Ok(parsed_doc_id) = kernel::DocumentId::parse(doc_id) else {
+    let Ok(parsed_doc_id) = aifina_core::DocumentId::parse(doc_id) else {
         return Ok(None);
     };
     let tables = tx
@@ -419,7 +419,7 @@ async fn lookup_sqlite_post_receipt(
     Ok(rows
         .first()
         .and_then(|r| r.get("id"))
-        .and_then(|raw| kernel::CommandReceiptId::parse(raw).ok())
+        .and_then(|raw| aifina_core::CommandReceiptId::parse(raw).ok())
         .map(|id| id.to_string()))
 }
 
@@ -429,7 +429,7 @@ fn immediate<T>(f: impl Future<Output = Result<T, ProblemDetails>>) -> Result<T,
         .ok_or_else(|| failure("SQLite transaction operation yielded"))?
 }
 use super::periods::routing::SqlitePeriodRoutingRepo as RoutingRepo;
-use ledger::application::periods::cost_adjustment::post_cost_adjustment_graph;
+use aifina_ledger::application::periods::cost_adjustment::post_cost_adjustment_graph;
 
 impl stock::StockWriter for transaction::Transaction<'_> {
     async fn adjust(
@@ -449,7 +449,7 @@ impl stock::StockWriter for transaction::Transaction<'_> {
     async fn transfer_journal(
         &mut self,
         run: &stock::Execution<'_>,
-        group: ledger::domain::journal::PostingGroup,
+        group: aifina_ledger::domain::journal::PostingGroup,
     ) -> Result<(), ProblemDetails> {
         super::journal::commit_document(self.0, run.ctx, group, run.key, run.now)
             .await
@@ -494,9 +494,9 @@ use super::{
     stock_traceability_rows::{self as trace_rows, Source},
 };
 use crate::engines::trade_traceability::{self as trade, Profile};
-use kernel::Money;
+use aifina_core::Money;
 use stock::{Execution, StockWriter};
-use tax::adapters::dispatch::verify_org;
+use aifina_tax::adapters::dispatch::verify_org;
 
 /// Post one warehouse command and its source-line receipt on either transaction adapter.
 pub async fn stock_command<T: StockWriter>(
@@ -573,7 +573,7 @@ impl Source {
 #[cfg(test)]
 mod post_receipt_lookup_tests {
     use super::*;
-    use kernel::{ActorId, ActorKind, CommandReceiptId, DocumentId, SessionId, TenantId};
+    use aifina_core::{ActorId, ActorKind, CommandReceiptId, DocumentId, SessionId, TenantId};
 
     fn test_ctx(org_id: OrgId) -> TenantCtx {
         TenantCtx {

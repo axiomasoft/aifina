@@ -7,9 +7,9 @@
 #[path = "support/journal_host.rs"]
 mod journal_host;
 include!("support/primary_sqlite.rs");
-use docs::workbench::{IntentScope, PendingPosts};
-use kernel::CommandReceiptId;
-use ports::{CommandEnvelope, QueryRequest, SemanticQuery};
+use aifina_docs::workbench::{IntentScope, PendingPosts};
+use aifina_core::CommandReceiptId;
+use aifina_ports::{CommandEnvelope, QueryRequest, SemanticQuery};
 use std::io::Write;
 
 const R_DOC: &str = "doc_00000000000000000000000041";

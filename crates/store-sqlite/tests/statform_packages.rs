@@ -4,9 +4,9 @@ use aifina_config_marketplaces::{
     report::ReportLine,
 };
 use aifina_pack_ru_pack_builder::release_candidate::prepare_release;
-use kernel::{BusinessDate, CurrencyCode, ProblemDetails, RationalRate};
-use parser_sandbox::resolve_parser_worker_binary;
-use ports::XsdValidator;
+use aifina_core::{BusinessDate, CurrencyCode, ProblemDetails, RationalRate};
+use aifina_parser_sandbox::resolve_parser_worker_binary;
+use aifina_ports::XsdValidator;
 use proptest::{
     prelude::*,
     test_runner::{Config, RngSeed, TestRunner},
@@ -14,7 +14,7 @@ use proptest::{
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use store_sqlite::engines::eaeu::{
+use aifina_store_sqlite::engines::eaeu::{
     EaeuCompliancePolicy, classify_line,
     statform_xml::{StatFormLineInput, StatFormPackage, generate_statform_packages},
 };
@@ -209,7 +209,7 @@ fn aggregate_before_rounding_and_split_at_limit() -> Test {
             );
             #[cfg(feature = "ci-shadow-uppsala")]
             assert!(
-                xml_xsd::validate_shadow_uppsala(
+                aifina_xml_xsd::validate_shadow_uppsala(
                     &pkg.xml_bytes,
                     p.statform_xsd.as_bytes(),
                     SCHEMA
@@ -272,7 +272,7 @@ fn policy_bound_worker_and_shadow_reject_invalid_documents() -> Test {
         }
         #[cfg(feature = "ci-shadow-uppsala")]
         {
-            let shadow = xml_xsd::validate_shadow_uppsala(bytes, p.statform_xsd.as_bytes(), SCHEMA);
+            let shadow = aifina_xml_xsd::validate_shadow_uppsala(bytes, p.statform_xsd.as_bytes(), SCHEMA);
             if input.starts_with("<!DOCTYPE") {
                 assert_eq!(
                     shadow.err().ok_or("DTD accepted")?.code,

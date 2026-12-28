@@ -1,7 +1,7 @@
 //! Canonical byte budgets and authenticated, UTF-16-ordered keyset pages.
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, Mac};
-use kernel::{JcsError, canonicalize_jcs_bytes};
+use aifina_core::{JcsError, canonicalize_jcs_bytes};
 use serde::Serialize;
 use sha2::Sha256;
 use thiserror::Error;
@@ -71,8 +71,8 @@ impl SafePageBuilder {
     /// Bind continuation to the authenticated session, catalog watermark and selection.
     pub fn for_listing(
         key: &[u8; 32],
-        ctx: &kernel::TenantCtx,
-        snapshot: &authz::SubjectSnapshot,
+        ctx: &aifina_core::TenantCtx,
+        snapshot: &aifina_authz::SubjectSnapshot,
         sibling: bool,
         intent: &str,
     ) -> Result<Self, PageError> {

@@ -1,6 +1,6 @@
 //! Narrow parameterized commands and named row decoding.
 use crate::ports::{Param, TaxStorePort};
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use std::collections::BTreeMap;
 
 /// Storage failure translated to the same status on both hosts.
@@ -74,8 +74,8 @@ pub(super) async fn insert(
 mod json_insert_tests {
     use super::insert_sql;
     use crate::ports::{Param, TaxStorePort};
-    use kernel::{ProblemDetails, TenantCtx};
-    use ports::sql::{DualDbSqlTx, SqlParam, SqlRow};
+    use aifina_core::{ProblemDetails, TenantCtx};
+    use aifina_ports::sql::{DualDbSqlTx, SqlParam, SqlRow};
     use std::future::{Future, ready};
 
     struct PgJson;

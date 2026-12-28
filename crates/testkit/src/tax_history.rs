@@ -2,7 +2,7 @@
 use crate::month_close_fixtures::{
     seed_month_close_tax_pack_sql, seed_p36_journal_and_fx_history_sql,
 };
-use schema_gen::{DualDbDdlCompiler, rls_manifest::pre_tax_table_specs};
+use aifina_schema_gen::{DualDbDdlCompiler, rls_manifest::pre_tax_table_specs};
 /// Reconstruct the accepted predecessor from its original table declarations.
 pub fn schema(pg: bool) -> Result<String, String> {
     let mut ddl = String::new();

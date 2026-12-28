@@ -120,7 +120,7 @@ pub fn build_answer(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use xml_xsd::transcode_cp1251_xml;
+    use aifina_xml_xsd::transcode_cp1251_xml;
 
     #[test]
     fn demand_504_routes_understatement_and_emits_cp1251_explanation() {

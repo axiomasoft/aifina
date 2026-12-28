@@ -1,18 +1,18 @@
 //! End-to-end SQLite single-organization archive tests (`I35b`, Z92/Z93).
 #![forbid(unsafe_code)]
 
-use docs::archive::org_archive_v1::{ArchiveAccessCtx, ExternalLogPosition, OrgArchiveManifestV1};
+use aifina_docs::archive::org_archive_v1::{ArchiveAccessCtx, ExternalLogPosition, OrgArchiveManifestV1};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::time::Instant;
-use store_sqlite::encrypted_vacuum_backup::ensure_single_org_db_scope;
-use store_sqlite::encrypted_vacuum_backup::org_archive::{
+use aifina_store_sqlite::encrypted_vacuum_backup::ensure_single_org_db_scope;
+use aifina_store_sqlite::encrypted_vacuum_backup::org_archive::{
     ORG_ARCHIVE_MANIFEST_ENTRY, SqliteOrgArchiveStore, SqliteSliceRequest, SqliteSliceState,
     capture_org_slice_sqlite, verify_and_read_org_archive_bundle,
 };
-use store_sqlite::standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection};
+use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection};
 use zeroize::Zeroizing;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};

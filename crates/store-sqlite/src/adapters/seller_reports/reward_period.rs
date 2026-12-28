@@ -1,7 +1,7 @@
 //! Cabinet reward netting period lock, provisional accumulation, and closing UPD true-up.
 use super::*;
 use crate::engines::marketplaces::{ProvisionalComp, SellerTaxDelta, WbRewardInput};
-use kernel::CurrencyCode;
+use aifina_core::CurrencyCode;
 use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -243,7 +243,7 @@ pub(super) async fn prepare(
         let keys = posted
             .iter()
             .map(|report| Ok([org.into(), cab.into(), report.as_str().into()]));
-        for batch in ports::sql_batch::value_batches(keys) {
+        for batch in aifina_ports::sql_batch::value_batches(keys) {
             let (values, args) = batch?;
             let sql = format!("WITH batch(org,cab,report) AS (VALUES {values})
               SELECT j.id FROM batch b JOIN mkt_seller_report r

@@ -12,8 +12,8 @@ use axum::body::Body;
 use axum::extract::{Extension, Path as AxumPath, Query, State};
 use axum::http::{Response, StatusCode};
 use axum::routing::{get, post};
-use kernel::ProblemDetails;
-use ports::QueryRequest;
+use aifina_core::ProblemDetails;
+use aifina_ports::QueryRequest;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -58,7 +58,7 @@ struct OpenEmployeeQuery {
 
 fn check_hr_pii_access(
     state: &ApiState,
-    ctx: &kernel::TenantCtx,
+    ctx: &aifina_core::TenantCtx,
     now: i64,
 ) -> Result<u64, ProblemDetails> {
     let snap = state

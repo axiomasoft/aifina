@@ -7,23 +7,23 @@ mod launch;
 #[path = "support/sibling_host.rs"]
 mod sibling_host;
 
-use api::{ApiState, BearerSession, DelegatedReadGrant, build_canonical_openapi_jcs};
-use authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
+use aifina_api::{ApiState, BearerSession, DelegatedReadGrant, build_canonical_openapi_jcs};
+use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
 use axum::{
     Router,
     body::{Body, to_bytes},
     http::{Method, Request},
 };
-use bridges::sibling::{DELEGATED_READ_PROFILE_V1, Placement, body_sha256_hex, deal};
+use aifina_bridges::sibling::{DELEGATED_READ_PROFILE_V1, Placement, body_sha256_hex, deal};
 use ed25519_dalek::SigningKey;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, OrgId, PrefixedUlid, SessionId, TenantId, canonicalize_jcs_bytes,
 };
 use launch::{claims, sign};
 use rusqlite::params;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, sync::Arc};
-use store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
+use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
 use tower::ServiceExt;
 use zeroize::Zeroizing;
 
@@ -157,9 +157,9 @@ async fn build_app(
         ("role_owner", "owner"),
         ("role_accountant", "primary_accountant"),
     ] {
-        placements[0].principals.push(bridges::sibling::Principal {
+        placements[0].principals.push(aifina_bridges::sibling::Principal {
             actor_id: actor.clone(),
-            actor_kind: kernel::ActorKind::Human,
+            actor_kind: aifina_core::ActorKind::Human,
             role: role.into(),
             persona: persona.into(),
             staff_epoch: 1,

@@ -5,14 +5,14 @@
 //! and exact persona ability checks (never treating `standalone_owner` as a blanket grant).
 use super::{onboarding, problem_from_core};
 use crate::api::ProblemDetailsDto;
-use authz::{PersonaId, PersonaRoleRegistry, SubjectSnapshot, UserRoleAssignment};
-use kernel::{ProblemDetails, TenantCtx, jcs_sha256_hex};
-use ports::SemanticQuery;
+use aifina_authz::{PersonaId, PersonaRoleRegistry, SubjectSnapshot, UserRoleAssignment};
+use aifina_core::{ProblemDetails, TenantCtx, jcs_sha256_hex};
+use aifina_ports::SemanticQuery;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
-use store_sqlite::standalone_db_opener::SqliteLifecycleHost;
-use studio::adapters::palette_search::{
+use aifina_store_sqlite::standalone_db_opener::SqliteLifecycleHost;
+use aifina_studio::adapters::palette_search::{
     SEARCH_SCHEMA_V1, SearchHostState, SearchRequestV1, resolve_search_v1,
 };
 
@@ -339,9 +339,9 @@ pub(super) async fn resolve_local_palette_v1(
 mod tests {
     use super::*;
     use crate::core::journal_host::initialize;
-    use kernel::{CommandReceiptId, ProblemDetails};
-    use ports::{BoxFuture, QueryPage, QueryRequest};
-    use studio::adapters::palette_search::PaletteSearchSession;
+    use aifina_core::{CommandReceiptId, ProblemDetails};
+    use aifina_ports::{BoxFuture, QueryPage, QueryRequest};
+    use aifina_studio::adapters::palette_search::PaletteSearchSession;
 
     type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -381,7 +381,7 @@ mod tests {
                 if let Ok(mut c) = self.calls.lock() {
                     *c += 1;
                 }
-                // Match live `store_sqlite::adapters::tax::query` contract: JSON payload lives in `filters["id"]`.
+                // Match live `aifina_store_sqlite::adapters::tax::query` contract: JSON payload lives in `filters["id"]`.
                 let raw_id = req.filters["id"]
                     .as_str()
                     .expect("filters[\"id\"] must carry serialized TargetSearchRequest JSON");
@@ -453,7 +453,7 @@ mod tests {
             )?;
             db.execute(
                 "DELETE FROM sys_onboarding_state WHERE tenant_id = ?1 AND org_id = ?2",
-                store_sqlite::rusqlite::params![ctx.tenant_id.as_str(), ctx.org_id.as_str()],
+                aifina_store_sqlite::rusqlite::params![ctx.tenant_id.as_str(), ctx.org_id.as_str()],
             )?;
             let (tax_at, tax_by) = if demo {
                 (None::<i64>, None::<&str>)
@@ -463,7 +463,7 @@ mod tests {
             db.execute(
                 "INSERT INTO sys_onboarding_state(onboarding_id,tenant_id,org_id,actor_id,persona_id,branch,tax_confirmed_at,tax_confirmed_by,egrul_enrichment_pending)
                  VALUES('onb_01J00000000000000000000001',?1,?2,?3,'chief_accountant',?4,?5,?6,0)",
-                store_sqlite::rusqlite::params![
+                aifina_store_sqlite::rusqlite::params![
                     ctx.tenant_id.as_str(),
                     ctx.org_id.as_str(),
                     ctx.actor_id.as_str(),
@@ -641,7 +641,7 @@ mod tests {
 
         // 5. Missing organization row (unverified DB separation) fails closed with 403.
         let mut unverified_ctx = ctx.clone();
-        unverified_ctx.org_id = kernel::OrgId::parse("org_01J00000000000000000000099")?;
+        unverified_ctx.org_id = aifina_core::OrgId::parse("org_01J00000000000000000000099")?;
         let unverified_err = resolve_local_palette_v1(
             &host,
             &stub,
@@ -716,7 +716,7 @@ mod tests {
                         posted_at, posted_by, draft_revision
                      ) VALUES (?1, ?2, 1, 'PRIMARY_DOCUMENT', NULL, 1, '2026-12-20',
                                'dir_01J00000000000000000000001', 'DRAFT', 'RUB', 10000, 0, 'MANUAL', ?3, NULL, NULL, 1)",
-                    store_sqlite::rusqlite::params![doc_id, ctx.org_id.as_str(), ext],
+                    aifina_store_sqlite::rusqlite::params![doc_id, ctx.org_id.as_str(), ext],
                 )?;
                 db.execute(
                     "INSERT INTO doc_primary_header(
@@ -729,7 +729,7 @@ mod tests {
         }
         tx.commit()?;
 
-        // Call real `LocalCoreEngine::persona_screen` -> `NativeSemanticQuery` -> `store_sqlite::adapters::tax::query`.
+        // Call real `LocalCoreEngine::persona_screen` -> `NativeSemanticQuery` -> `aifina_store_sqlite::adapters::tax::query`.
         let p1_raw = init
             .core
             .engine

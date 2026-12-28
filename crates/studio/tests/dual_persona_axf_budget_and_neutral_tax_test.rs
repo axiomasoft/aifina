@@ -1,13 +1,13 @@
 //! Shared persona contract, exact-money projections, visibility and screen budgets.
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CurrencyCode, Money, OrgId, PaymentId, PrefixedUlid,
     SessionId, WireMoney, canonicalize_jcs_bytes, jcs_sha256_hex,
 };
-use ports::HumanActorProof;
+use aifina_ports::HumanActorProof;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
-use studio::{
+use aifina_studio::{
     axf_compiler::{AxfCompiler, CompiledShell, ShellMutation, ShellPersona},
     chief_workbench_schema,
     domain::catalog_guard::CatalogGuard,
@@ -19,7 +19,7 @@ use studio::{
         },
     },
 };
-use treasury::{
+use aifina_treasury::{
     forecast::{
         CashGapForecastQuery, ForecastInputs, OwnerLiquidity,
         free_cash_b0::CashPosition,
@@ -131,7 +131,7 @@ impl Snapshot {
             tax_reserve_short,
             forecast_minimum,
             narrative_ru,
-        } = treasury::forecast::owner_liquidity(&self.inputs.org_id, &self.query, &self.inputs)?;
+        } = aifina_treasury::forecast::owner_liquidity(&self.inputs.org_id, &self.query, &self.inputs)?;
         let outlook = CashOutlook {
             as_of_day,
             currency,
@@ -369,7 +369,7 @@ async fn payment_draft_requires_fresh_session_bound_human_confirmation() -> Resu
     let order = PaymentId::from_parts(1, 0, 7);
     let bus = ReceiptBus::default();
     let confirm = async |shell: &CompiledShell,
-                         actor: &kernel::TenantCtx,
+                         actor: &aifina_core::TenantCtx,
                          action: &str,
                          proof: &HumanActorProof,
                          now| {

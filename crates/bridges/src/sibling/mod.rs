@@ -1,5 +1,5 @@
 //! Sibling launch admission and deal projections (thin Layer-1 adapter over
-//! `axioma_integrations::sibling`).
+//! `erp_sdk_integrations::sibling`).
 pub mod advance_lock;
 #[cfg(test)]
 mod advance_lock_smoke;
@@ -10,12 +10,12 @@ pub mod revocation;
 pub mod saga;
 pub mod settlement_v2;
 
-pub use axioma_integrations::sibling::{
+pub use erp_sdk_integrations::sibling::{
     Claim, Identity, Placement, Principal, RETENTION_MS, SIBLING_TOKEN_HEADER, SiblingJwsHeader,
     default_external_system, denied, invalid, replayed, resolve_unique_placement, unavailable,
     uuid_v7, verify_principal_and_staff_epoch,
 };
-use kernel::{CommandReceiptId, ProblemDetails, TenantCtx};
+use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx};
 pub use launch::*;
 
 /// A successful return includes a committed JTI claim.

@@ -1,6 +1,6 @@
 //! Optional tenant-configured Apps 2B prevalidation before acquiring the writer.
 use super::invalid;
-use kernel::{
+use aifina_core::{
     DocumentId, ExtensionId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes, scan_json_strict,
 };
 use serde::Deserialize;
@@ -11,7 +11,7 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
-use studio::hooks::savepoint_hook_dispatcher::{CircuitBreaker, CircuitState};
+use aifina_studio::hooks::savepoint_hook_dispatcher::{CircuitBreaker, CircuitState};
 
 tokio::task_local! {static FACTS: OnceCell<BTreeMap<String,Value>>;}
 /// Isolate enrichment by command, including nested dispatch and cancellation.
@@ -50,7 +50,7 @@ pub async fn with_test_app<T>(
 /// Read a command-local snapshot without exposing the task-local storage.
 #[cfg(feature = "posting-test-fixtures")]
 pub fn test_fact(extension: &ExtensionId) -> Option<String> {
-    facts(extension).and_then(|v| kernel::canonicalize_jcs_string(&v).ok())
+    facts(extension).and_then(|v| aifina_core::canonicalize_jcs_string(&v).ok())
 }
 
 fn now() -> Instant {
@@ -204,8 +204,8 @@ pub async fn prepare(
         Err(e) => return Err(invalid(e)),
     };
     let ability =
-        ledger::adapters::ability(command).or_else(|| docs::storage::command_ability(command));
-    tax::adapters::dispatch::authorize(ctx, ability, standalone)?;
+        aifina_ledger::adapters::ability(command).or_else(|| aifina_docs::storage::command_ability(command));
+    aifina_tax::adapters::dispatch::authorize(ctx, ability, standalone)?;
     let id = DocumentId::parse(
         body["docId"]
             .as_str()

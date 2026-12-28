@@ -11,20 +11,20 @@ use aifina_config_construction::{
     },
     posting::{Pbu18CloseCtx, plan_ru_acceptance, plan_ru_progress, plan_ru_tolling_off_balance},
 };
-use bridges::{
+use aifina_bridges::{
     construction::{ConstructionRoleWire, KsPackageEnvelope, M15OperationWire, M15ReportEnvelope},
     sibling::{deal::invalid, denied, unavailable},
 };
-use kernel::{
+use aifina_core::{
     CommandReceiptId, CurrencyCode, Money, PrefixedUlid, ProblemDetails, TenantCtx,
     apply_rational_rate, canonicalize_jcs_bytes, canonicalize_jcs_string, jcs_sha256_hex,
 };
-use ledger::domain::month_close::inputs::{Pbu18Origin, PriorDeferredTaxBalance};
-use ports::{CommandEnvelope, CommandReceipt};
+use aifina_ledger::domain::month_close::inputs::{Pbu18Origin, PriorDeferredTaxBalance};
+use aifina_ports::{CommandEnvelope, CommandReceipt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 
 /// Command key for signed KS-2/KS-3 package admission.
 pub const CMD_KS_PACKAGE: &str = "seams.construction.ks_package.apply";

@@ -8,10 +8,10 @@ use crate::wire::{jcs_problem_response, requested_byte_range, wire_error_respons
 use axum::body::Body;
 use axum::http::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE};
 use axum::http::{HeaderMap, Response, StatusCode};
-use kernel::{ProblemDetails, canonicalize_jcs_string};
+use aifina_core::{ProblemDetails, canonicalize_jcs_string};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
-use store_pg::with_pg_custody_context;
+use aifina_store_pg::with_pg_custody_context;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 pub(crate) async fn serve_artifact(
@@ -327,7 +327,7 @@ pub(crate) fn response(
 
 pub(crate) fn replay_chunks(
     state: &ApiState,
-    ctx: &kernel::TenantCtx,
+    ctx: &aifina_core::TenantCtx,
     held: bool,
     headers: &HeaderMap,
     desc: StreamingArtifactDescriptor,

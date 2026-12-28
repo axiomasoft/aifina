@@ -196,8 +196,8 @@ pub fn expired_entitlement(sk: &ed25519_dalek::SigningKey) -> Result<(String, St
     )?)
     .map_err(|e| e.to_string())?;
     Ok((
-        kernel::canonicalize_jcs_string(&v["envelope"]).map_err(|e| e.to_string())?,
-        kernel::jcs_sha256_hex(&v["envelope"]["payload"]).map_err(|e| e.to_string())?,
+        aifina_core::canonicalize_jcs_string(&v["envelope"]).map_err(|e| e.to_string())?,
+        aifina_core::jcs_sha256_hex(&v["envelope"]["payload"]).map_err(|e| e.to_string())?,
     ))
 }
 /// Exercise the existing verified release and refuse a new one after subscription expiry.

@@ -1,7 +1,7 @@
 use super::LocalCoreEngine;
 use crate::api::{ProblemDetailsDto, ShutdownReport};
 use std::time::Duration;
-use store_sqlite::local_authority_anchor::InstanceWriteMode;
+use aifina_store_sqlite::local_authority_anchor::InstanceWriteMode;
 
 impl LocalCoreEngine {
     /// Returns the current `LocalAuthorityAnchor` write mode (`ACTIVE_WRITER`,
@@ -63,7 +63,7 @@ impl LocalCoreEngine {
 }
 
 fn shutdown_report(
-    report: store_sqlite::standalone_db_opener::WalShutdownReport,
+    report: aifina_store_sqlite::standalone_db_opener::WalShutdownReport,
 ) -> ShutdownReport {
     ShutdownReport {
         wal_busy: i32::try_from(report.busy).unwrap_or(i32::MAX),

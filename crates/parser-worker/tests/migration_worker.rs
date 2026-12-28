@@ -1,18 +1,18 @@
 //! Exercise the shipping extension through AFSB, including its private IPC lane.
 #![forbid(unsafe_code)]
 
-use kernel::{PrefixedUlid, jcs_sha256_hex};
-use migration::ingest::{
+use aifina_core::{PrefixedUlid, jcs_sha256_hex};
+use aifina_migration::ingest::{
     DonorTopology,
     staging::{Document, Source},
 };
-use parser_sandbox::{
+use aifina_parser_sandbox::{
     SandboxRunOutcome, SandboxedParserHost, WorkerRequest, extract_worker_payload,
 };
-use parser_worker::{NORMALIZE_MIGRATION, NormalizeMigration};
-use ports::SandboxQuota;
+use aifina_parser_worker::{NORMALIZE_MIGRATION, NormalizeMigration};
+use aifina_ports::SandboxQuota;
 use serde_json::{Value, json};
-use testkit::extractor_archive::afmig;
+use aifina_testkit::extractor_archive::afmig;
 
 type Error = Box<dyn std::error::Error>;
 

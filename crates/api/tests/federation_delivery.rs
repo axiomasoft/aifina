@@ -8,12 +8,12 @@ mod launch;
 mod licensed_bus;
 #[path = "support/seat.rs"]
 mod seat;
-use store_pg::licensing::seat_lease_repo::with_seat_grant;
+use aifina_store_pg::licensing::seat_lease_repo::with_seat_grant;
 
 #[path = "support/sibling_host.rs"]
 mod sibling_host;
 
-use api::{
+use aifina_api::{
     ApiState, build_router,
     wire::{JtiReplayStore, WireSignatureInput, verify_axioma_wire_signature},
 };
@@ -22,20 +22,20 @@ use axum::{
     body::{Body, to_bytes},
     http::{HeaderMap, Request},
 };
-use bridges::sibling::saga::{Step, Subject};
+use aifina_bridges::sibling::saga::{Step, Subject};
 use ed25519_dalek::SigningKey;
-use kernel::{
+use aifina_core::{
     CommandReceiptId, DocumentId, SessionId, TenantCtx, canonicalize_jcs_bytes, jcs_sha256_hex,
 };
-use ports::{CommandBus, CommandEnvelope, scenario::Direction};
+use aifina_ports::{CommandBus, CommandEnvelope, scenario::Direction};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     sync::{Arc, OnceLock},
 };
-use store_pg::{self as pg, TenantPrologueCtx, metadata_database as database};
-use store_sqlite::adapters::scenario::sibling;
-use testkit::TestPg19;
+use aifina_store_pg::{self as pg, TenantPrologueCtx, metadata_database as database};
+use aifina_store_sqlite::adapters::scenario::sibling;
+use aifina_testkit::TestPg19;
 use tower::ServiceExt;
 
 type Error = Box<dyn std::error::Error>;
@@ -353,9 +353,9 @@ async fn postgres_receipt_recovery() -> Result {
 // the late signed event by document identity without duplicating the row.
 async fn missed_invoice(
     app: &Router,
-    host: &store_sqlite::standalone_db_opener::SqliteLifecycleHost,
+    host: &aifina_store_sqlite::standalone_db_opener::SqliteLifecycleHost,
 ) -> Result {
-    use store_sqlite::{
+    use aifina_store_sqlite::{
         adapters::ru_regimes::SqliteAusnOutboxRelay, engines::regimes::AusnOutboxRelayStore,
     };
     const ID: &str = "doc_00000000000000000000000001";
@@ -399,7 +399,7 @@ async fn missed_invoice(
     assert_eq!(row["status"], "DRAFT");
     assert_eq!(row["totalGross"], json!({"minor":"14884","currency":"RUB"}));
     assert_eq!(row["vat"], json!({"minor":"2684","currency":"RUB"}));
-    let org = kernel::OrgId::parse(ORG)?;
+    let org = aifina_core::OrgId::parse(ORG)?;
     let events = host
         .with_reader(move |conn| {
             use futures_util::FutureExt;

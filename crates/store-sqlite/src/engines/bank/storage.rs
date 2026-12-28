@@ -1,38 +1,38 @@
 //! SQL shared by PostgreSQL TenantTx and SQLite LocalImmediateTx.
 use super::refresh_recovery as recovery;
-use kernel::{
+use aifina_core::{
     PaymentId, ProblemDetails, TenantCtx, canonicalize_jcs_string, canonicalize_jcs_value,
 };
 use serde::Serialize;
-use tax::{
+use aifina_tax::{
     adapters::dispatch::verify_org,
     ports::{Param, TaxStorePort},
 };
-use treasury::sync_worker::*;
+use aifina_treasury::sync_worker::*;
 
 use crate::engines::bank::{payment_orders, statement, webhook_verifier::Notice};
 
-pub use treasury::adapters::bank::{
+pub use aifina_treasury::adapters::bank::{
     CONNECTIONS, DRAFT, NOTICE, QR, command_ability, full_scope, query_ability,
 };
 
 tokio::task_local! {
     /// Optional task-scoped policy controlling v2 interactive import writes on the live router.
-    pub(crate) static ACTIVE_IMPORT_POLICY: treasury::statement_import::ImportContractPolicy;
+    pub(crate) static ACTIVE_IMPORT_POLICY: aifina_treasury::statement_import::ImportContractPolicy;
     /// Optional task-scoped gate halting interactive worker dispatch during rollback.
     pub(crate) static REVIEW_DISPATCH_ENABLED: bool;
     /// Optional task-scoped gate disabling full-mode merges for rollback verification.
     pub(crate) static FULL_MODE_ENABLED: bool;
     /// Optional task-scoped allow-list of bank file formats permitted for staging.
-    pub(crate) static ALLOWED_FILE_FORMATS: Vec<ports::tabular::BankFileFormat>;
+    pub(crate) static ALLOWED_FILE_FORMATS: Vec<aifina_ports::tabular::BankFileFormat>;
     /// Optional task-scoped gate halting dispute acceptance while preserving history reads.
     pub(crate) static DISPUTE_ACCEPT_ENABLED: bool;
 }
 
-pub(crate) fn active_import_policy() -> treasury::statement_import::ImportContractPolicy {
+pub(crate) fn active_import_policy() -> aifina_treasury::statement_import::ImportContractPolicy {
     ACTIVE_IMPORT_POLICY
         .try_with(Clone::clone)
-        .unwrap_or_else(|_| treasury::statement_import::ImportContractPolicy::v2_enabled())
+        .unwrap_or_else(|_| aifina_treasury::statement_import::ImportContractPolicy::v2_enabled())
 }
 
 pub(crate) fn review_dispatch_enabled() -> bool {
@@ -43,7 +43,7 @@ pub(crate) fn full_mode_enabled() -> bool {
     FULL_MODE_ENABLED.try_with(|v| *v).unwrap_or(true)
 }
 
-pub(crate) fn file_format_allowed(format: ports::tabular::BankFileFormat) -> bool {
+pub(crate) fn file_format_allowed(format: aifina_ports::tabular::BankFileFormat) -> bool {
     ALLOWED_FILE_FORMATS
         .try_with(|list| list.contains(&format))
         .unwrap_or(true)
@@ -59,7 +59,7 @@ pub fn check_receipt(key: &str, raw: &str) -> Result<(), ProblemDetails> {
         key,
         super::treasury_requests::APPROVE | crate::engines::ocr::CONFIRM_FIELD
     ) {
-        return tax::adapters::dispatch::check_receipt(key, raw);
+        return aifina_tax::adapters::dispatch::check_receipt(key, raw);
     }
     check_receipt_value(key, &serde_json::from_str(raw).map_err(invalid)?)
 }
@@ -67,7 +67,7 @@ pub fn check_receipt(key: &str, raw: &str) -> Result<(), ProblemDetails> {
 /// Classify a receipt borrowed from the transaction envelope without encoding it again.
 pub fn check_receipt_value(key: &str, value: &serde_json::Value) -> Result<(), ProblemDetails> {
     if key == super::treasury_requests::APPROVE && value["status"] == "BEC_HOLD" {
-        return Err(kernel::problem_from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.bank.bec_account_quarantined",
             "Beneficiary requires independent confirmation",
         ));
@@ -75,7 +75,7 @@ pub fn check_receipt_value(key: &str, value: &serde_json::Value) -> Result<(), P
     if key == crate::engines::ocr::CONFIRM_FIELD {
         crate::engines::ocr::verified_fields::check_receipt_value(value)?;
     }
-    tax::adapters::dispatch::check_receipt_outcome(
+    aifina_tax::adapters::dispatch::check_receipt_outcome(
         key,
         value.get("outcome").and_then(|v| v.as_str()),
     )
@@ -109,7 +109,7 @@ fn decoded_receipts_preserve_refusals_and_raw_decode_errors() {
     );
 }
 
-pub(crate) use treasury::adapters::sql::statement_rows::invalid;
+pub(crate) use aifina_treasury::adapters::sql::statement_rows::invalid;
 pub(crate) fn encode(v: &impl Serialize) -> Result<String, ProblemDetails> {
     canonicalize_jcs_string(v).map_err(invalid)
 }
@@ -194,7 +194,7 @@ pub async fn enqueue(
         payment_orders::CREATE => return payment_orders::create(db, ctx, raw).await,
         DRAFT => return payment_orders::enqueue(db, ctx, raw, idem, now).await,
         statement::IMPORT => return statement::import_file(db, ctx, raw).await,
-        treasury::statement_import::STAGE_FILE_COMMAND => {
+        aifina_treasury::statement_import::STAGE_FILE_COMMAND => {
             return statement::stage::stage_file_preview(
                 db,
                 ctx,
@@ -204,10 +204,10 @@ pub async fn enqueue(
             )
             .await;
         }
-        treasury::statement_import::CANCEL_COMMAND => {
+        aifina_treasury::statement_import::CANCEL_COMMAND => {
             return statement::stage::cancel_command(db, ctx, raw).await;
         }
-        treasury::statement_import::REQUEST_SYNC_COMMAND => {
+        aifina_treasury::statement_import::REQUEST_SYNC_COMMAND => {
             return statement::intent::enqueue_review_sync(
                 db,
                 ctx,
@@ -238,7 +238,7 @@ pub async fn enqueue(
         statement::posting_batch::POSTING_BATCH_COMMAND => {
             return statement::posting_batch::post_command(db, ctx, raw).await;
         }
-        treasury::statement_import::ACCEPT_COMMAND => {
+        aifina_treasury::statement_import::ACCEPT_COMMAND => {
             return statement::accept::accept_command(db, ctx, raw).await;
         }
         statement::CATEGORIZE => return statement::categorize(db, ctx, raw, now).await,
@@ -251,11 +251,11 @@ pub async fn enqueue(
             struct Sync {
                 connection_id: PaymentId,
                 account20: String,
-                period: kernel::DateRange,
+                period: aifina_core::DateRange,
             }
             let sync: Sync = serde_json::from_str(raw).map_err(invalid)?;
             let period =
-                kernel::DateRange::new(sync.period.start(), sync.period.end()).map_err(invalid)?;
+                aifina_core::DateRange::new(sync.period.start(), sync.period.end()).map_err(invalid)?;
             let poll = StatementPoll {
                 account20: sync.account20,
                 period,
@@ -467,8 +467,8 @@ pub async fn query(
         crate::engines::bank::forecast::cockpit::VIEW => {
             crate::engines::bank::forecast::cockpit::read(db, ctx, filters).await
         }
-        treasury::adapters::sql::forecast::cockpit::DAY_COMPOSITION_VIEW => {
-            treasury::adapters::sql::forecast::read_day_composition(db, ctx, filters).await
+        aifina_treasury::adapters::sql::forecast::cockpit::DAY_COMPOSITION_VIEW => {
+            aifina_treasury::adapters::sql::forecast::read_day_composition(db, ctx, filters).await
         }
         crate::engines::bank::forecast::VIEW => {
             crate::engines::bank::forecast::read(db, ctx, filters).await
@@ -499,7 +499,7 @@ pub async fn query(
         payment_orders::VIEW => payment_orders::view(db, ctx, filters).await,
         CONNECTIONS => connections(db, ctx).await,
         statement::TRANSACTIONS => statement::transactions(db, ctx).await,
-        treasury::statement_import::LOOKUP_BY_INTENT_QUERY => {
+        aifina_treasury::statement_import::LOOKUP_BY_INTENT_QUERY => {
             scope(db, ctx).await?;
             let found = statement::intent::lookup_by_intent(db, ctx, filters).await?;
             if found == "null" {
@@ -516,11 +516,11 @@ pub async fn query(
             scope(db, ctx).await?;
             statement::accept::read_receipt_query(db, ctx, filters).await
         }
-        treasury::statement_import::READ_ATTEMPT_QUERY => {
+        aifina_treasury::statement_import::READ_ATTEMPT_QUERY => {
             scope(db, ctx).await?;
             statement::history::read_attempt_query(db, ctx, filters).await
         }
-        treasury::statement_import::UNPROCESSED_REPORT_QUERY => {
+        aifina_treasury::statement_import::UNPROCESSED_REPORT_QUERY => {
             scope(db, ctx).await?;
             statement::history::unprocessed_report_query(db, ctx, filters).await
         }

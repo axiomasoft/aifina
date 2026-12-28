@@ -22,7 +22,7 @@ use wasm_encoder::{
     Function, FunctionSection, Instruction, MemorySection, MemoryType, Module, TypeSection,
     ValType,
 };
-use wasm_host::{
+use aifina_wasm_host::{
     ALLOWED_WASI_INTERFACES, AotCacheKey, AotError, BATCH_MAX_MEMORY_BYTES, DeploymentProfile,
     HOOK_MAX_MEMORY_BYTES, MAX_BR_TABLE_TARGETS, PluginRuntimeState, PolicyViolation,
     SignedCwasmEnvelope, WASMTIME_PIN_VERSION, WasmHostRuntime, WorkloadClass,
@@ -273,7 +273,7 @@ fn t06_aot_cwasm_ed25519_verify_strict_tamper_and_linux_memfd_seals() -> Result<
     #[cfg(target_os = "linux")]
     {
         use std::io::Write;
-        let (_sealed_comp, owned_fd) = wasm_host::load_verified_cwasm_sealed_memfd(
+        let (_sealed_comp, owned_fd) = aifina_wasm_host::load_verified_cwasm_sealed_memfd(
             rt.hook_engine(),
             &cwasm,
             &env,

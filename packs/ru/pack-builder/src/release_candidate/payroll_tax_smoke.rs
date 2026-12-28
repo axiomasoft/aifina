@@ -1,6 +1,6 @@
 use super::*;
 use aifina_pack_ru_wasm::{dispatch_procedure, vat::DeltaOut};
-use kernel::canonicalize_jcs_string;
+use aifina_core::canonicalize_jcs_string;
 
 const CASH: &str = "RU_PAYROLL_CASH_WITHHOLDING";
 const CONTRIB: &str = "RU_PAYROLL_MONTHLY_CONTRIBUTIONS";

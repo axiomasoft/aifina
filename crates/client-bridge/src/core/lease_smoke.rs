@@ -1,9 +1,9 @@
 //! Exercise the native entry points and inspect the sealed statutory journal in the same store.
 use super::journal_host::{envelope, initialize};
 use crate::api::{dispatch_command, query_metadata};
-use kernel::{AccountId, AssetId, PrefixedUlid, canonicalize_jcs_string};
+use aifina_core::{AccountId, AssetId, PrefixedUlid, canonicalize_jcs_string};
 use serde_json::{Value, json};
-use testkit::document_scenario::Call;
+use aifina_testkit::document_scenario::Call;
 
 #[tokio::test]
 async fn lease_native_recognize_accrue_replay_and_read() -> Result<(), Box<dyn std::error::Error>> {

@@ -1,10 +1,10 @@
 //! Fast signed pack checks with the actual archive reader, rule calculator and WIT guest.
-use kernel::TaxId;
+use aifina_core::TaxId;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, error::Error, path::Path};
-use tax::domain::pack::{Archive, Manifest, ParentPack};
-use tax_host::atcp_archive::read_pack;
-use tax_host::tax_pack_host::TaxPackHost;
+use aifina_tax::domain::pack::{Archive, Manifest, ParentPack};
+use aifina_tax_host::atcp_archive::read_pack;
+use aifina_tax_host::tax_pack_host::TaxPackHost;
 
 mod archive_policy;
 mod territories;
@@ -21,8 +21,8 @@ fn archive(path: &str) -> Result<Archive> {
     })
 }
 
-fn no_xml(_: &str, _: &str, _: &[u8]) -> std::result::Result<(), kernel::ProblemDetails> {
-    Err(kernel::ProblemDetails::from_code(
+fn no_xml(_: &str, _: &str, _: &[u8]) -> std::result::Result<(), aifina_core::ProblemDetails> {
+    Err(aifina_core::ProblemDetails::from_code(
         "unexpected_xml",
         "monetary fixtures only",
     ))
@@ -71,7 +71,7 @@ fn signed_guest_executes_both_period_procedures() -> Result<()> {
     let ae = archive("../../ae/atcp/releases/2026.1.0/ae-federal-2026.atcp")?;
     let (manifest, _) = ae.parse()?;
     let bytes = include_bytes!("../../../../ae/ae.wasm");
-    wasm_host::validate_wasm_policy(bytes, 16 << 20, true)?;
+    aifina_wasm_host::validate_wasm_policy(bytes, 16 << 20, true)?;
     let digest = manifest.wasm_module_sha256.ok_or("missing guest digest")?;
     let mut guest =
         TaxPackHost::from_verified_source(bytes, &digest, "org_01J00000000000000000000001", 0)?;
@@ -123,10 +123,10 @@ fn signed_rules_match_sealed_statutory_vat_examples() -> Result<()> {
     ru.files.retain(|k, _| !k.starts_with("golden_tests/"));
     ru.files.insert(
         "golden_tests/statutory.json".into(),
-        kernel::canonicalize_jcs_bytes(&selected)?,
+        aifina_core::canonicalize_jcs_bytes(&selected)?,
     );
     ru.golden(&rules, &|_, _, _| {
-        Err(kernel::ProblemDetails::from_code(
+        Err(aifina_core::ProblemDetails::from_code(
             "unexpected_xml",
             "numeric corpus",
         ))
@@ -153,7 +153,7 @@ fn release_verification_rejects_tampered_manifest_signature_and_inventory() -> R
     let pos = rules.windows(pat.len()).position(|w| w == pat).ok_or("p")?;
     rules[pos + pat.len() - 1] = b'1';
     assert_eq!(rules.len(), orig_len);
-    kernel::scan_json_strict(rules)?;
+    aifina_core::scan_json_strict(rules)?;
     ex.files.insert("extra.json".into(), b"{}".to_vec());
     assert!(ok(&bm, sig, &arch).is_err() && ok(raw, &bs, &arch).is_err());
     let ie = ok(raw, sig, &bi).expect_err("inv").to_string();

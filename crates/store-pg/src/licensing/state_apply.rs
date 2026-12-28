@@ -1,8 +1,8 @@
 //! PG pod `.axlic` offline/online activation, paired scope loading & integrity verification,
 //! and `maxActiveOrgs` quota ranking protecting open `close_run`s.
 
-use kernel::{ActorKind, ProblemDetails, TenantCtx};
-use licensing::{
+use aifina_core::{ActorKind, ProblemDetails, TenantCtx};
+use aifina_licensing::{
     ClockAnchorCheckInput, EntitlementEvaluationInput, EntitlementStateMachine, EnvelopeSeqOutcome,
     HwRebindRequest, VerifiedAxlicEnvelope, evaluate_envelope_seq, evaluate_tariffler_policy_epoch,
     verify_installed_axlic,
@@ -170,7 +170,7 @@ impl PgEntitlementStore {
         .map_err(|e| map_sqlx_error(e, ctx.org_id.as_str()).to_problem_details())?;
 
         let stored_hwm = existing_clock.map_or(0, |r| r.0);
-        let clock_verdict = licensing::MonotonicClockGuard::evaluate(&ClockAnchorCheckInput {
+        let clock_verdict = aifina_licensing::MonotonicClockGuard::evaluate(&ClockAnchorCheckInput {
             os_now_epoch_secs: now_secs,
             stored_hwm_epoch_secs: stored_hwm,
             signed_receipt_utc_secs: None,
@@ -181,10 +181,10 @@ impl PgEntitlementStore {
             persisted_tamper_detected: false,
         });
         let next_hwm = match clock_verdict {
-            licensing::ClockGuardVerdict::Valid {
+            aifina_licensing::ClockGuardVerdict::Valid {
                 new_hwm_epoch_secs, ..
             } => new_hwm_epoch_secs,
-            licensing::ClockGuardVerdict::TamperRollbackDetected {
+            aifina_licensing::ClockGuardVerdict::TamperRollbackDetected {
                 hwm_epoch_secs,
                 problem,
                 ..
@@ -290,7 +290,7 @@ impl PgEntitlementStore {
                 .as_deref()
                 .unwrap_or("cloud-global"),
         )
-        .bind(licensing::PRODUCT_CODE)
+        .bind(aifina_licensing::PRODUCT_CODE)
         .bind(p.envelope_seq)
         .bind(i64::from(
             p.plane_c_tariffler
@@ -405,7 +405,7 @@ pub async fn apply_verified_envelope_to_pod_pool(
             mismatched_traits: eval.verdict.plane_a.hw_mismatched_traits.clone(),
             reason: "HW_DRIFT".to_owned(),
         };
-        Some(kernel::canonicalize_jcs_string(&req).map_err(|e| {
+        Some(aifina_core::canonicalize_jcs_string(&req).map_err(|e| {
             ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
         })?)
     } else {

@@ -14,13 +14,13 @@ mod journal_host;
 use seat_client::license as licensed_bus;
 #[path = "support/pg_session.rs"]
 mod pg_session;
-use kernel::{OrgId, ProblemDetails, TenantCtx};
-use store_pg::{
+use aifina_core::{OrgId, ProblemDetails, TenantCtx};
+use aifina_store_pg::{
     PerOrgTokenBucket, PgFileCustody, PgPool, PgStoreError, TenantPrologueCtx, begin_write_tx,
     edo_repo::PgEdoStore, metadata_database as database, tenant_tx::begin_read_tx,
     with_pg_custody_context, with_pg_tx_hook,
 };
-use store_sqlite::engines::{
+use aifina_store_sqlite::engines::{
     edo_commands::{Change, EdoWorkStore},
     ocr,
 };
@@ -29,7 +29,7 @@ use journal_host::*;
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::{Arc, OnceLock};
-use testkit::{
+use aifina_testkit::{
     TestPg19, edo_delivery_scenario::Res, ocr_attachment_scenario::*, ocr_evidence_scenario::*,
     primary_posting_scenario::stock,
 };
@@ -140,7 +140,7 @@ async fn hosted_evidence() -> Res {
     let original = send(&bus, &c, &calls[0]).await?;
     let draft_id = original.data["aggregateId"].as_str().ok_or("draft")?;
     for _ in 0..2 {
-        store_pg::adapters::tax::migrate(&admin).await?;
+        aifina_store_pg::adapters::tax::migrate(&admin).await?;
         assert_eq!(catalog().await?, clean);
         protected(&pool).await?;
         let prior = draft(&q, &c, draft_id).await?;
@@ -277,7 +277,7 @@ async fn hosted_evidence() -> Res {
             ..actor.clone()
         };
         let claim = accounting(
-            async |call: testkit::document_scenario::Call| {
+            async |call: aifina_testkit::document_scenario::Call| {
                 let role = if call.key == "tax.install_pack" {
                     &installer
                 } else {

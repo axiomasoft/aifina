@@ -1,11 +1,11 @@
-use org::pii_vault::{
+use aifina_org::pii_vault::{
     AadContextParts, BlindIndexFieldKind, PiiEnvelopeCrypto, canonicalize_email,
     canonicalize_inn_fl_12, canonicalize_passport_rf, canonicalize_phone_e164,
     canonicalize_snils_11, compute_blind_index_hmac, compute_release_retain_until,
     extend_retention_deadline,
 };
-use ports::{ExternalRetentionKeyringPort, SubjectKeySlotRef};
-use store_sqlite::three_slot_keystore::FileExternalRetentionKeyring;
+use aifina_ports::{ExternalRetentionKeyringPort, SubjectKeySlotRef};
+use aifina_store_sqlite::three_slot_keystore::FileExternalRetentionKeyring;
 
 #[test]
 fn envelope_crypto_aad_kek_rotation_slot_revocation_and_blind_indexes() -> Result<(), String> {
@@ -136,7 +136,7 @@ fn envelope_crypto_aad_kek_rotation_slot_revocation_and_blind_indexes() -> Resul
     assert_eq!(s2_unwrapped.as_slice(), deks.opt_zeroizing().as_slice());
 
     // Also verify identical Blocker 5 pre-rotation backup revocation on InMemoryExternalRetentionKeyring!
-    let mem_kr = org::pii_vault::InMemoryExternalRetentionKeyring::new();
+    let mem_kr = aifina_org::pii_vault::InMemoryExternalRetentionKeyring::new();
     let mem_old = PiiEnvelopeCrypto::wrap_dek_external(&mem_kr, &s1_v1, &deks.core_zeroizing())
         .map_err(|e| e.to_string())?;
     let mem_s2 =

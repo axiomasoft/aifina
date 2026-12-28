@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::{CurrencyCode, Money, PartyId, PrefixedUlid, ProblemDetails};
+use aifina_core::{CurrencyCode, Money, PartyId, PrefixedUlid, ProblemDetails};
 
 use crate::application::posting_pipeline::PostingPipeline;
 use crate::application::settlement_allocation_engine::SettlementAllocationEngine;

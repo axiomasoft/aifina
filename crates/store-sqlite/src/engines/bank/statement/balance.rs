@@ -1,12 +1,12 @@
-//! Thin RU bank wrapper delegating to `treasury::adapters::sql::statement_balance`.
+//! Thin RU bank wrapper delegating to `aifina_treasury::adapters::sql::statement_balance`.
 use super::*;
-use kernel::{BusinessDate, CurrencyCode, WireMoney};
-use treasury::adapters::sql::statement_balance::{self, BalanceStore};
-use treasury::dedup::StatementRow;
+use aifina_core::{BusinessDate, CurrencyCode, WireMoney};
+use aifina_treasury::adapters::sql::statement_balance::{self, BalanceStore};
+use aifina_treasury::dedup::StatementRow;
 
 struct BalanceAdapter<'a, S>(&'a mut S);
 
-impl<S: StatementStore> ports::DualDbSqlTx for BalanceAdapter<'_, S> {
+impl<S: StatementStore> aifina_ports::DualDbSqlTx for BalanceAdapter<'_, S> {
     fn lock_entity(
         &mut self,
         org_id: &str,
@@ -18,15 +18,15 @@ impl<S: StatementStore> ports::DualDbSqlTx for BalanceAdapter<'_, S> {
     fn query_rows(
         &mut self,
         sql: &str,
-        args: Vec<ports::SqlParam>,
-    ) -> impl Future<Output = Result<Vec<ports::SqlRow>, ProblemDetails>> + Send {
+        args: Vec<aifina_ports::SqlParam>,
+    ) -> impl Future<Output = Result<Vec<aifina_ports::SqlRow>, ProblemDetails>> + Send {
         self.0.query_rows(sql, args)
     }
 
     fn execute(
         &mut self,
         sql: &str,
-        args: Vec<ports::SqlParam>,
+        args: Vec<aifina_ports::SqlParam>,
     ) -> impl Future<Output = Result<u64, ProblemDetails>> + Send {
         self.0.execute(sql, args)
     }
@@ -70,7 +70,7 @@ pub(super) async fn reconcile(
 }
 
 pub(super) async fn stored(
-    db: &mut impl ports::DualDbSqlTx,
+    db: &mut impl aifina_ports::DualDbSqlTx,
     scope: &StatementScope,
     period: DateRange,
 ) -> Result<Vec<(BusinessDate, [WireMoney; 2])>, ProblemDetails> {

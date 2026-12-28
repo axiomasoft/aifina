@@ -5,10 +5,10 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{BusinessDate, CurrencyCode, ProblemDetails, TenantCtx, WireMoney};
-use ports::QueryPage;
+use aifina_core::{BusinessDate, CurrencyCode, ProblemDetails, TenantCtx, WireMoney};
+use aifina_ports::QueryPage;
 use serde_json::{Value, json};
-use tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
+use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
 
 use super::{Result, payout};
 

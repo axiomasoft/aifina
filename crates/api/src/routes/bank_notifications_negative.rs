@@ -1,6 +1,6 @@
 //! Negative security, subscription, scope, and payload-decoding matrix for bank notifications.
 use super::*;
-use treasury::adapters::bank as storage;
+use aifina_treasury::adapters::bank as storage;
 
 #[tokio::test]
 async fn bank_notifications_verified_scope_and_direct_dispatch_rejection() -> Result<(), Error> {

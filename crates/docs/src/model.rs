@@ -1,5 +1,5 @@
 //! A primary document owns its lines, advance references and item trace evidence.
-use kernel::{
+use aifina_core::{
     BusinessDate, DocumentId, Money, PrefixedUlid, QtyScaled11, RationalRate, RoundingMode,
 };
 use serde::{Deserialize, Serialize};

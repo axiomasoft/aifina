@@ -4,8 +4,8 @@
 
 use super::*;
 use axum::http::Method;
-use kernel::AccountId;
-use testkit::period_scenario::tax_pack_seed::*;
+use aifina_core::AccountId;
+use aifina_testkit::period_scenario::tax_pack_seed::*;
 
 async fn http_as(
     app: &Router,
@@ -47,7 +47,7 @@ async fn http_as(
 }
 
 fn seed_z224_stock(
-    db: &store_sqlite::rusqlite::Connection,
+    db: &aifina_store_sqlite::rusqlite::Connection,
     org: &str,
     actor_1: &str,
     actor_2: &str,
@@ -210,14 +210,14 @@ async fn stocktake_z224_http_v1_v2_sod07_replay_and_p8_revocation() -> Result<()
     let recv_ctx = TenantCtx {
         org_id: f.org.clone(),
         tenant_id,
-        actor_kind: kernel::ActorKind::Human,
+        actor_kind: aifina_core::ActorKind::Human,
         actor_id: a1.parse()?,
         active_role_id: "warehouse_marketplace".into(),
-        session_id: kernel::SessionId::generate(),
+        session_id: aifina_core::SessionId::generate(),
         policy_epoch: 1,
         staff_epoch: 1,
         visible_direction_ids: "*".into(),
-        correlation_id: kernel::CommandReceiptId::generate(),
+        correlation_id: aifina_core::CommandReceiptId::generate(),
         read_sensitive: true,
         operational_unit_id: None,
         scope_attrs: Default::default(),
@@ -235,7 +235,7 @@ async fn stocktake_z224_http_v1_v2_sod07_replay_and_p8_revocation() -> Result<()
             "cost": {"minor": "300", "currency": "RUB"},
             "acquisitionDate": "2026-12-20",
         });
-        store_sqlite::adapters::tax::command(
+        aifina_store_sqlite::adapters::tax::command(
             tx.conn()?,
             &recv_ctx,
             "inventory.receive",

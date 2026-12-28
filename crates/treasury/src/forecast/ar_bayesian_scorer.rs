@@ -1,7 +1,7 @@
 //! Posterior predictive collection scenarios for a single open invoice.
 use super::query::{CashGapForecastQuery, Quantiles, unsigned};
 use crate::bdds_guard::invalid;
-use kernel::{BusinessDate, Money, PrefixedUlid, ProblemDetails, RoundingMode, div_rounded};
+use aifina_core::{BusinessDate, Money, PrefixedUlid, ProblemDetails, RoundingMode, div_rounded};
 
 /// Payer history observed at the forecast cut-off and amount remaining on the invoice.
 pub struct Receivable {

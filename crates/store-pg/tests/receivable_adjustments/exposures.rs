@@ -1,7 +1,7 @@
 use super::*;
 #[path = "discrepancy.rs"]
 mod discrepancy;
-use kernel::DocumentId;
+use aifina_core::DocumentId;
 
 impl Scenario {
     async fn incomplete(&self, op: &str, payload: impl Fn() -> Value, detail: &str) -> TestResult {

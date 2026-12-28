@@ -1,7 +1,7 @@
 //! Deterministic account lookup and a closed, metadata-only AI proposal boundary.
 use std::collections::BTreeMap;
 
-use kernel::{ActorId, OrgId, PrefixedUlid, canonicalize_jcs_string};
+use aifina_core::{ActorId, OrgId, PrefixedUlid, canonicalize_jcs_string};
 use serde::Serialize;
 use thiserror::Error;
 

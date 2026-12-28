@@ -1,15 +1,15 @@
 //! EDO worker recovery on a real encrypted native host.
 #![cfg(test)]
 #![forbid(unsafe_code)]
-use client_bridge::api::*;
-use kernel::{OrgId, TenantCtx, TenantId, canonicalize_jcs_string};
+use aifina_client_bridge::api::*;
+use aifina_core::{OrgId, TenantCtx, TenantId, canonicalize_jcs_string};
 use serde_json::json;
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{apply_data_plane_migrations, tax},
     engines::edo_commands::{Change, EdoWorkStore},
     rusqlite::Connection,
 };
-use testkit::edo_delivery_scenario::*;
+use aifina_testkit::edo_delivery_scenario::*;
 #[macro_use]
 #[path = "support/journal_host.rs"]
 mod journal_host;
@@ -110,7 +110,7 @@ async fn isolation(
     for tenant in [owner.tenant_id.clone(), TenantId::generate()] {
         let mut other = owner.clone();
         other.org_id = OrgId::generate();
-        other.correlation_id = kernel::CommandReceiptId::generate();
+        other.correlation_id = aifina_core::CommandReceiptId::generate();
         other.tenant_id = tenant;
         let tx = host.begin_immediate_write().await?;
         let db = tx.conn()?;

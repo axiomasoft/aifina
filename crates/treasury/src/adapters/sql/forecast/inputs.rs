@@ -10,8 +10,8 @@ use crate::{
     payment_calendar::AccountRestriction,
     payment_request::PaymentRequestState,
 };
-use kernel::{Money, ProblemDetails, TenantCtx};
-use ports::DualDbSqlTx;
+use aifina_core::{Money, ProblemDetails, TenantCtx};
+use aifina_ports::DualDbSqlTx;
 use std::collections::BTreeMap;
 
 pub(crate) async fn load(
@@ -218,11 +218,11 @@ pub(crate) async fn load_with_completeness(
     Ok((inputs, report))
 }
 
-fn first_day(q: &CashGapForecastQuery) -> Result<kernel::BusinessDate, ProblemDetails> {
+fn first_day(q: &CashGapForecastQuery) -> Result<aifina_core::BusinessDate, ProblemDetails> {
     q.as_of_day.checked_add_days(1).map_err(invalid)
 }
 
-fn horizon_end(q: &CashGapForecastQuery) -> Result<kernel::BusinessDate, ProblemDetails> {
+fn horizon_end(q: &CashGapForecastQuery) -> Result<aifina_core::BusinessDate, ProblemDetails> {
     q.as_of_day
         .checked_add_days(q.horizon_days.into())
         .map_err(invalid)

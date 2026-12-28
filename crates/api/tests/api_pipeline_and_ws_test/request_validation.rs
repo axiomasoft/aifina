@@ -236,7 +236,7 @@ async fn test_negative_barriers_chunked_4mib_json_boundary_mcp_ai_seams_and_open
     let wire_jcs = canonicalize_jcs_bytes(&wire_payload).map_err(|e| e.to_string())?;
     // The test server runs on the fixed clock `now`.
     let wire_now = now;
-    let wire_hdr = api::WireSignatureInput {
+    let wire_hdr = aifina_api::WireSignatureInput {
         method: "POST",
         target: "/api/v1/seams/finbridge/wakeup",
         timestamp_secs: wire_now,

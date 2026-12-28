@@ -1,7 +1,7 @@
 //! PostgreSQL 19.0 row parsers and RLS-scoped read queries for [`super::PgPiiVaultStore`].
 
-use org::pii_vault::store_port::LoadedSubjectState;
-use org::pii_vault::{
+use aifina_org::pii_vault::store_port::LoadedSubjectState;
+use aifina_org::pii_vault::{
     BlindIndexFieldKind, BlindIndexRecord, CipherSlot, DestructionActRecord, DestructionReasonCode,
     DestructionSlot, HoldBasis, KeySlot, PiiVaultError, RetentionBasis, RetentionHoldRecord,
     SubjectCategory, SubjectRecord, VaultCipherRecord, VaultKeyRecord, VaultStatus,

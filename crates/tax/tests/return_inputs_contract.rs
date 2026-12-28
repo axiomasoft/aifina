@@ -1,12 +1,12 @@
 //! Contract verification tests for versioned (`v2`) return-input bindings (`Z168`, `Z169`,
 //! `Z173`, `Z183`, `Z184`, and rollback gate blocking fresh v1 compilation).
 
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, OrgId, PrefixedUlid, RoundingMode, TaxId, WireMoney,
     canonicalize_jcs_string,
 };
-use tax::domain::pack_pinning::ReplayPolicy;
-use tax::ports::contracts::{
+use aifina_tax::domain::pack_pinning::ReplayPolicy;
+use aifina_tax::ports::contracts::{
     AppliedRuleRef, ClassifiedReturnRequest, ConstituentMonthInput, LEGACY_CLOSE_ORIGIN_UNKNOWN,
     LEGACY_RETURN_SCHEMA_V1, PackInputPin, RETURN_INPUTS_SCHEMA_V2, ReturnInputBundleV2,
     ReturnInputOrigin, ReturnOperationKind, ReturnOutcomeKind, ShiftHandoffBoundary,

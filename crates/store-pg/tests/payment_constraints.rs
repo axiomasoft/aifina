@@ -11,7 +11,7 @@ pub mod support;
 use pg_databases::TestDatabases;
 use shapes::*;
 use sqlx::{AssertSqlSafe, PgPool};
-use store_pg::{
+use aifina_store_pg::{
     DATA_PLANE_IDEMPOTENCY_DDL_SQL, ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL,
     PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL, TenantPrologueCtx,
     adapters::tax, apply_data_plane_p23_migrations, begin_write_tx,
@@ -22,7 +22,7 @@ fn scope(org: &str, tenant: &str) -> TenantPrologueCtx {
     TenantPrologueCtx {
         org_id: org.into(),
         tenant_id: tenant.into(),
-        actor_id: kernel::ActorId::from_parts(1, 0, 3).to_string(),
+        actor_id: aifina_core::ActorId::from_parts(1, 0, 3).to_string(),
         active_persona: "builtin.chief_accountant".into(),
         visible_direction_ids: "*".into(),
         read_sensitive: true,
@@ -137,16 +137,16 @@ async fn payment_checks_after_upgrade_and_pool_restart() -> Test {
             "23503",
         );
         tx.rollback().await?;
-        let ctx = kernel::TenantCtx {
+        let ctx = aifina_core::TenantCtx {
             org_id: ORG.parse()?,
             tenant_id: TENANT.parse()?,
             actor_id: owner.actor_id.parse()?,
-            actor_kind: kernel::ActorKind::Human,
-            session_id: kernel::SessionId::from_parts(1, 0, 4),
+            actor_kind: aifina_core::ActorKind::Human,
+            session_id: aifina_core::SessionId::from_parts(1, 0, 4),
             active_role_id: owner.active_persona.clone(),
             policy_epoch: 1,
             staff_epoch: 1,
-            correlation_id: kernel::CommandReceiptId::generate(),
+            correlation_id: aifina_core::CommandReceiptId::generate(),
             visible_direction_ids: "*".into(),
             read_sensitive: true,
             operational_unit_id: None,

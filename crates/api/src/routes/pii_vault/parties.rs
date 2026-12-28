@@ -123,7 +123,7 @@ fn duplicate_conflict_response(
         .join("; ");
     let violations = candidates
         .iter()
-        .map(|c| kernel::ProblemViolation {
+        .map(|c| aifina_core::ProblemViolation {
             field: field.to_owned(),
             code: c.match_reason.to_owned(),
             message: format!("{} · {}", c.party_id, c.name),
@@ -140,7 +140,7 @@ fn duplicate_conflict_response(
 
 async fn find_party_candidates(
     state: &ApiState,
-    ctx: &kernel::TenantCtx,
+    ctx: &aifina_core::TenantCtx,
     req_fp: Option<&str>,
     req_name: &str,
     req_party_id: Option<&str>,
@@ -166,9 +166,9 @@ async fn find_party_candidates(
                              WHERE org_id = ?1 AND is_active = 1 AND is_folder = 0
                              ORDER BY id",
                         )
-                        .map_err(|e| org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
+                        .map_err(|e| aifina_org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
                     let rows = stmt
-                        .query_map(store_sqlite::rusqlite::params![org_id], |row| {
+                        .query_map(aifina_store_sqlite::rusqlite::params![org_id], |row| {
                             Ok((
                                 row.get::<_, String>(0)?,
                                 row.get::<_, String>(1)?,
@@ -176,11 +176,11 @@ async fn find_party_candidates(
                                 row.get::<_, Option<String>>(3)?,
                             ))
                         })
-                        .map_err(|e| org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
+                        .map_err(|e| aifina_org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
                     let mut out = Vec::new();
                     for item in rows {
                         let (id, kind, name, fp) = item
-                            .map_err(|e| org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
+                            .map_err(|e| aifina_org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
                         if let Some(reason) = classify_party_candidate(
                             &id,
                             &name,
@@ -218,15 +218,15 @@ async fn find_party_candidates(
                 .resolve(ctx.org_id.as_str())
                 .await
                 .map_err(|e| e.to_problem_details())?;
-            let prologue = store_pg::TenantPrologueCtx::from_verified_tenant_ctx(
+            let prologue = aifina_store_pg::TenantPrologueCtx::from_verified_tenant_ctx(
                 ctx,
                 route.placement_epoch,
                 false,
             )
             .map_err(|e| e.to_problem_details())?;
-            let mut tx = store_pg::TenantTx::begin(
+            let mut tx = aifina_store_pg::TenantTx::begin(
                 &route.rw_pool,
-                store_pg::TenantTxPrologue::read(prologue),
+                aifina_store_pg::TenantTxPrologue::read(prologue),
             )
             .await
             .map_err(|e| e.to_problem_details())?;
@@ -276,16 +276,16 @@ async fn find_party_candidates(
 }
 
 fn insert_sqlite_org_party_row(
-    sqlite: &store_sqlite::pii_vault_sqlite::SqlitePiiVaultStore,
+    sqlite: &aifina_store_sqlite::pii_vault_sqlite::SqlitePiiVaultStore,
     prep: &PreparedOrgPartyWrite,
-) -> Result<(), org::pii_vault::PiiVaultError> {
-    store_sqlite::pii_vault_sqlite::mutations::ensure_org_seeded(sqlite, &prep.org_id)?;
+) -> Result<(), aifina_org::pii_vault::PiiVaultError> {
+    aifina_store_sqlite::pii_vault_sqlite::mutations::ensure_org_seeded(sqlite, &prep.org_id)?;
     sqlite.with_conn(|conn| {
         conn.execute(
             "INSERT INTO party_party
              (id, org_id, created_at, kind, name, name_sort_key, ext, is_active, is_folder, hierarchy_path, dedup_fingerprint)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, '{}', 1, 0, '/', ?7)",
-            store_sqlite::rusqlite::params![
+            aifina_store_sqlite::rusqlite::params![
                 prep.party_id,
                 prep.org_id,
                 prep.created_at_ms,
@@ -295,15 +295,15 @@ fn insert_sqlite_org_party_row(
                 prep.dedup_fingerprint,
             ],
         )
-        .map_err(|e| org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
+        .map_err(|e| aifina_org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
         Ok(())
     })
 }
 
 async fn insert_pg_org_party_in_tx(
-    tx: &mut store_pg::TenantTx<'_>,
+    tx: &mut aifina_store_pg::TenantTx<'_>,
     prep: &PreparedOrgPartyWrite,
-) -> Result<(), store_pg::PgStoreError> {
+) -> Result<(), aifina_store_pg::PgStoreError> {
     sqlx::query(
         "INSERT INTO public.party_party
          (id, org_id, created_at, kind, name, name_sort_key, ext, is_active, is_folder, hierarchy_path, dedup_fingerprint)
@@ -318,7 +318,7 @@ async fn insert_pg_org_party_in_tx(
     .bind(&prep.dedup_fingerprint)
     .execute(tx.conn())
     .await
-    .map_err(|e| store_pg::PgStoreError::Backend(format!("party_party insert failed: {e}")))?;
+    .map_err(|e| aifina_store_pg::PgStoreError::Backend(format!("party_party insert failed: {e}")))?;
     Ok(())
 }
 
@@ -633,7 +633,7 @@ pub(super) async fn handle_upsert_party(
             {
                 Ok(r) => r,
                 Err(prob) => {
-                    if !kernel::is_problem_code(&prob.code, "aifina.sys.placement_fenced")
+                    if !aifina_core::is_problem_code(&prob.code, "aifina.sys.placement_fenced")
                         && bridge.take_committed().is_none()
                     {
                         release_claim_best_effort(&state, &pctx).await;
@@ -777,7 +777,7 @@ mod tests {
     use crate::router::{ApiConfig, BearerSession, build_router};
     use axum::http::{Method, Request};
     use http_body_util::BodyExt;
-    use kernel::{ActorId, OrgId, SessionId, TenantId};
+    use aifina_core::{ActorId, OrgId, SessionId, TenantId};
     use std::str::FromStr;
     use tokio_util::sync::CancellationToken;
     use tower::ServiceExt;
@@ -794,7 +794,7 @@ mod tests {
 
         // Enforce the production partial unique index on (org_id, dedup_fingerprint).
         if let Ok(ResolvedPiiVaultStore::Sqlite(sqlite)) =
-            state.pii_vault.store_for_ctx(&kernel::TenantCtx {
+            state.pii_vault.store_for_ctx(&aifina_core::TenantCtx {
                 tenant_id: tenant_id.clone(),
                 org_id: org_a.clone(),
                 actor_id: actor_a1.clone(),
@@ -803,7 +803,7 @@ mod tests {
                 active_role_id: "chief_accountant".to_owned(),
                 policy_epoch: 1,
                 staff_epoch: 1,
-                correlation_id: kernel::CommandReceiptId::generate(),
+                correlation_id: aifina_core::CommandReceiptId::generate(),
                 visible_direction_ids: "*".to_owned(),
                 read_sensitive: true,
                 operational_unit_id: None,
@@ -817,14 +817,14 @@ mod tests {
                          ON party_party(org_id, dedup_fingerprint)
                          WHERE dedup_fingerprint IS NOT NULL;",
                     )
-                    .map_err(|e| org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
+                    .map_err(|e| aifina_org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
                     Ok(())
                 })
                 .unwrap();
         }
 
-        state.set_entitlement_mode(&org_a, ports::EntitlementMode::Active);
-        state.set_entitlement_mode(&org_b, ports::EntitlementMode::Active);
+        state.set_entitlement_mode(&org_a, aifina_ports::EntitlementMode::Active);
+        state.set_entitlement_mode(&org_b, aifina_ports::EntitlementMode::Active);
         for (tok, org, actor, ses) in [
             (
                 "tok_a1",
@@ -848,17 +848,17 @@ mod tests {
             state
                 .authz
                 .grant_role(
-                    authz::UserRoleAssignment {
+                    aifina_authz::UserRoleAssignment {
                         id: SessionId::generate().to_string(),
                         org_id: org.clone(),
                         user_id: actor.to_string(),
-                        role_id: authz::PersonaId::ChiefAccountant.builtin_role_key().into(),
+                        role_id: aifina_authz::PersonaId::ChiefAccountant.builtin_role_key().into(),
                         valid_from_secs: now - 60,
                         valid_to_secs: None,
                         granted_by: actor.to_string(),
                         grant_reason: "test".to_owned(),
                     },
-                    authz::SodGovernanceMode::SoloFasttrack,
+                    aifina_authz::SodGovernanceMode::SoloFasttrack,
                 )
                 .unwrap();
             state.register_bearer_session(
@@ -915,10 +915,10 @@ mod tests {
                 let n: i64 = conn
                     .query_row(
                         "SELECT COUNT(*) FROM party_party WHERE org_id = ?1",
-                        store_sqlite::rusqlite::params![org.as_str()],
+                        aifina_store_sqlite::rusqlite::params![org.as_str()],
                         |r| r.get(0),
                     )
-                    .map_err(|e| org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
+                    .map_err(|e| aifina_org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
                 Ok(n)
             })
             .unwrap()

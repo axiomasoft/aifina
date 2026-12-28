@@ -1,6 +1,6 @@
 use super::{Repository, db, invalid};
-use kernel::ProblemDetails;
-use org::{ExtIdentityAlias, ExtIdentityLink, ports::IdentityRepository};
+use aifina_core::ProblemDetails;
+use aifina_org::{ExtIdentityAlias, ExtIdentityLink, ports::IdentityRepository};
 impl IdentityRepository for Repository<'_> {
     async fn insert_link(&mut self, l: &ExtIdentityLink) -> Result<(), ProblemDetails> {
         sqlx::query(include_str!(

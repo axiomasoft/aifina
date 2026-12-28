@@ -9,7 +9,7 @@ use crate::{
         apply_confirmed_receipt_event,
     },
 };
-use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
 use rusqlite::{Connection, params};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;

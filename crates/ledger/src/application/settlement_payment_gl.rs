@@ -1,6 +1,6 @@
 //! Payment split (`direct_on_pay` + advance tail) and advance VAT GL posting builders.
 
-use kernel::{Money, PrefixedUlid, ProblemDetails};
+use aifina_core::{Money, PrefixedUlid, ProblemDetails};
 
 use crate::application::settlement_gl::{
     GlContext, build_two_leg_group, hot_slots, make_line, make_pair, resolve_code, zero_money,

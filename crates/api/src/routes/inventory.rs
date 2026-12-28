@@ -8,8 +8,8 @@
 
 use std::sync::Arc;
 
-use kernel::{PrefixedUlid, ProblemDetails};
-use ports::QueryRequest;
+use aifina_core::{PrefixedUlid, ProblemDetails};
+use aifina_ports::QueryRequest;
 
 pub(crate) const STK_OPEN: &str = "inventory.stocktake.open";
 pub(crate) const STK_RECORD: &str = "inventory.stocktake.record";
@@ -87,7 +87,7 @@ pub(crate) struct StocktakesQuery {
 
 fn check_ability_live(
     state: &ApiState,
-    ctx: &kernel::TenantCtx,
+    ctx: &aifina_core::TenantCtx,
     ability: &str,
     now: i64,
 ) -> Result<u64, ProblemDetails> {
@@ -103,7 +103,7 @@ fn check_ability_live(
 
 fn check_stock_access(
     state: &ApiState,
-    ctx: &kernel::TenantCtx,
+    ctx: &aifina_core::TenantCtx,
     now: i64,
 ) -> Result<u64, ProblemDetails> {
     check_ability_live(state, ctx, "inventory.stock.read", now)

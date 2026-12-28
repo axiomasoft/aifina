@@ -22,7 +22,7 @@ async fn compute_movements(
     doc_id: &DocumentId,
     resources: &BTreeMap<PrefixedUlid, Resource>,
     lock_cash: bool,
-) -> Result<(Vec<ledger::domain::balance::Movement>, bool), ProblemDetails> {
+) -> Result<(Vec<aifina_ledger::domain::balance::Movement>, bool), ProblemDetails> {
     if let Some(line) = doc
         .lines
         .iter()
@@ -97,7 +97,7 @@ pub(crate) async fn preview_movements(
     ctx: &TenantCtx,
     doc: &PrimaryDocument,
     resources: &BTreeMap<PrefixedUlid, Resource>,
-) -> Result<Vec<ledger::domain::balance::Movement>, ProblemDetails> {
+) -> Result<Vec<aifina_ledger::domain::balance::Movement>, ProblemDetails> {
     let (moves, _) = compute_movements(db, ctx, doc, &doc.header.id, resources, false).await?;
     Ok(moves)
 }
@@ -107,7 +107,7 @@ pub(crate) async fn movements(
     ctx: &TenantCtx,
     doc: &PrimaryDocument,
     post: &Post,
-) -> Result<Vec<ledger::domain::balance::Movement>, ProblemDetails> {
+) -> Result<Vec<aifina_ledger::domain::balance::Movement>, ProblemDetails> {
     let (moves, is_cash) =
         compute_movements(db, ctx, doc, &post.doc_id, &post.resources, true).await?;
     if is_cash {
@@ -148,7 +148,7 @@ async fn seal_movements_and_header(
     date: BusinessDate,
     node: &str,
     key: &str,
-    moves: Vec<ledger::domain::balance::Movement>,
+    moves: Vec<aifina_ledger::domain::balance::Movement>,
 ) -> Result<String, ProblemDetails> {
     if expected_draft_revision < 0 {
         return Err(revision_conflict());
@@ -170,7 +170,7 @@ pub(crate) async fn post(
     date: BusinessDate,
     node: &str,
     key: &str,
-    moves: Vec<ledger::domain::balance::Movement>,
+    moves: Vec<aifina_ledger::domain::balance::Movement>,
 ) -> Result<(), ProblemDetails> {
     seal_movements_and_header(
         repo,
@@ -205,7 +205,7 @@ pub struct SealedPostTarget<'a> {
 pub async fn post_requiring_sealed_group(
     repo: &mut impl DocumentRepository,
     target: SealedPostTarget<'_>,
-    moves: Vec<ledger::domain::balance::Movement>,
+    moves: Vec<aifina_ledger::domain::balance::Movement>,
     sealed_entry_count: usize,
 ) -> Result<String, ProblemDetails> {
     require_sealed_group(sealed_entry_count)?;

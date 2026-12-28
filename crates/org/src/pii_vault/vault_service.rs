@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use jiff::Timestamp;
-use kernel::{ActorKind, IJSON_MAX_SAFE_INT, IJSON_MIN_SAFE_INT, PrefixedUlid};
-use ports::{DocumentRenderPort, ExternalRetentionKeyringPort, FileCustodyPort, SubjectKeySlotRef};
+use aifina_core::{ActorKind, IJSON_MAX_SAFE_INT, IJSON_MIN_SAFE_INT, PrefixedUlid};
+use aifina_ports::{DocumentRenderPort, ExternalRetentionKeyringPort, FileCustodyPort, SubjectKeySlotRef};
 use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use zeroize::Zeroizing;

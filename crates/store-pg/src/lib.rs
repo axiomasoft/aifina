@@ -30,13 +30,13 @@ pub mod custody;
 pub mod kernel;
 pub mod licensing;
 pub mod migration;
-pub use axioma_mode_migration::{
+pub use erp_sdk_mode_migration::{
     AxiomaBaselineMigrationCatalog, MigrationTableCatalog, MigrationTableMeta,
     NoopPostCutoverVerifier, PostCutoverCheck, PostCutoverVerifier,
 };
 pub mod org_archive_pg;
 pub mod outbox;
-pub use axioma_store_pg::{sync, token_bucket};
+pub use erp_sdk_store_pg::{sync, token_bucket};
 pub mod partners;
 pub mod pii_vault_pg;
 pub mod placement_router;
@@ -207,7 +207,7 @@ pub const PG19_SDK_BASELINE_TABLES_RLS_SQL: &str =
     include_str!("../../../infra/pg19/migrations/0003_sdk_baseline_tables_paired_force_rls.sql");
 
 /// Crate identifier.
-pub const CRATE_NAME: &str = "store-pg";
+pub const CRATE_NAME: &str = "aifina-store-pg";
 
 pub mod adapters;
 pub mod edo_repo;

@@ -1,13 +1,13 @@
 //! Studio CQRS registration and product-specific persona adapters.
 
-pub use axioma_studio::adapters::{dispatch, form_edit, grid_window};
+pub use erp_sdk_studio::adapters::{dispatch, form_edit, grid_window};
 
 /// Product and SDK form files share one parser and validation pipeline.
 pub mod yaml_loader {
     use std::path::Path;
 
-    pub use axioma_studio::adapters::yaml_loader::{LinkDefinition, LoadedForm, load};
-    use kernel::ProblemDetails;
+    pub use erp_sdk_studio::adapters::yaml_loader::{LinkDefinition, LoadedForm, load};
+    use aifina_core::ProblemDetails;
 
     /// Both file extensions are restricted to the studio directory.
     pub fn load_file(path: &Path) -> Result<LoadedForm, ProblemDetails> {
@@ -19,7 +19,7 @@ pub mod yaml_loader {
         {
             return load(&std::fs::read_to_string(path).map_err(crate::domain::invalid)?);
         }
-        axioma_studio::adapters::yaml_loader::load_file(path)
+        erp_sdk_studio::adapters::yaml_loader::load_file(path)
     }
 
     #[test]
@@ -58,8 +58,8 @@ use crate::domain::{
 };
 use crate::ports::domain_calculator::DomainCalculator;
 use grid_window::{WindowRequest, fetch_window};
-use kernel::{PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex};
-use ports::{BoxFuture, SemanticQuery, UiSchemaDocument, UiSchemaProvider};
+use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex};
+use aifina_ports::{BoxFuture, SemanticQuery, UiSchemaDocument, UiSchemaProvider};
 use std::sync::Mutex;
 
 /// Canonical checkpoint for the host's undo and recovery stack.
@@ -146,7 +146,7 @@ struct Draft {
     form: Option<form_edit::DraftForm>,
     latest: Option<PrefixedUlid>,
     acknowledged: std::collections::BTreeSet<PrefixedUlid>,
-    grid: Option<(kernel::CurrencyCode, FormSession)>,
+    grid: Option<(aifina_core::CurrencyCode, FormSession)>,
 }
 
 /// A single transient draft and its last accepted operation, shared by both transports.
@@ -296,9 +296,9 @@ impl WindowSession {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OrderedEditChange {
     /// Primary-document quantity at scale `10^11`.
-    Quantity(kernel::QtyScaled11),
+    Quantity(aifina_core::QtyScaled11),
     /// Unit price in the row's document currency.
-    Price(kernel::Money),
+    Price(aifina_core::Money),
 }
 
 /// Outbound edit envelope with separated attempt key, expected working revision, and recalc generation.
@@ -356,9 +356,9 @@ pub struct EditConflictSnapshot {
     /// Row owning the conflict.
     pub row_id: PrefixedUlid,
     /// Local price known before the remote update.
-    pub local_price: kernel::Money,
+    pub local_price: aifina_core::Money,
     /// Remote price observed on the server.
-    pub remote_price: kernel::Money,
+    pub remote_price: aifina_core::Money,
     /// Remote working revision carrying the foreign edit.
     pub remote_revision: u32,
     /// Queued user edit value, retained for explicit review.
@@ -381,13 +381,13 @@ pub struct OrderedRowSnapshot {
     /// Latest accepted recalculation generation.
     pub recalc_gen: u32,
     /// Current line quantity (`10^11`).
-    pub qty: kernel::QtyScaled11,
+    pub qty: aifina_core::QtyScaled11,
     /// Current unit price.
-    pub price: kernel::Money,
+    pub price: aifina_core::Money,
     /// Exact line total (`qty * price`, HalfUp).
-    pub line_total: kernel::Money,
+    pub line_total: aifina_core::Money,
     /// Approved sum, cleared whenever a foreign conflict invalidates it.
-    pub consent_amount: Option<kernel::Money>,
+    pub consent_amount: Option<aifina_core::Money>,
     /// Whether an in-flight edit currently has an unknown outcome.
     pub unknown_outcome_pending: bool,
 }
@@ -404,14 +404,14 @@ struct InFlightEdit {
 pub struct OrderedEditQueue {
     document_id: PrefixedUlid,
     row_id: PrefixedUlid,
-    currency: kernel::CurrencyCode,
+    currency: aifina_core::CurrencyCode,
     saved_revision: u32,
     working_revision: u32,
     recalc_gen: u32,
-    qty: kernel::QtyScaled11,
-    price: kernel::Money,
-    line_total: kernel::Money,
-    consent_amount: Option<kernel::Money>,
+    qty: aifina_core::QtyScaled11,
+    price: aifina_core::Money,
+    line_total: aifina_core::Money,
+    consent_amount: Option<aifina_core::Money>,
     in_flight: Option<InFlightEdit>,
     queued: std::collections::VecDeque<(PrefixedUlid, OrderedEditChange)>,
     committed: std::collections::BTreeMap<PrefixedUlid, OrderedEditAck>,
@@ -425,8 +425,8 @@ impl OrderedEditQueue {
         row_id: PrefixedUlid,
         saved_revision: u32,
         working_revision: u32,
-        qty: kernel::QtyScaled11,
-        price: kernel::Money,
+        qty: aifina_core::QtyScaled11,
+        price: aifina_core::Money,
     ) -> Result<Self, ProblemDetails> {
         let line_total = compute_line_total(qty, price)?;
         Ok(Self {
@@ -676,7 +676,7 @@ impl OrderedEditQueue {
             })
             .ok_or_else(|| invalid("receipt patch missing addressed row/field entry"))?;
         let change = if expected_field == "price" {
-            let money: kernel::Money = serde_json::from_value(patch_entry["value"].clone())
+            let money: aifina_core::Money = serde_json::from_value(patch_entry["value"].clone())
                 .map_err(|e| invalid(&format!("invalid receipt price: {e}")))?;
             OrderedEditChange::Price(money)
         } else {
@@ -685,7 +685,7 @@ impl OrderedEditQueue {
                 .ok_or_else(|| invalid("invalid receipt qty"))?;
             let qty = raw
                 .parse::<i128>()
-                .map(kernel::QtyScaled11)
+                .map(aifina_core::QtyScaled11)
                 .map_err(|e| invalid(&format!("invalid receipt qty: {e}")))?;
             OrderedEditChange::Quantity(qty)
         };
@@ -710,7 +710,7 @@ impl OrderedEditQueue {
     pub fn record_foreign_price_change(
         &mut self,
         remote_revision: u32,
-        remote_price: kernel::Money,
+        remote_price: aifina_core::Money,
     ) -> Result<EditConflictSnapshot, ProblemDetails> {
         if remote_price.currency != self.currency {
             return Err(ProblemDetails::from_code(
@@ -765,7 +765,7 @@ impl OrderedEditQueue {
         &mut self,
         recalc_gen: u32,
         base_revision: u32,
-        computed_total: kernel::Money,
+        computed_total: aifina_core::Money,
     ) -> Result<(), ProblemDetails> {
         if recalc_gen != self.recalc_gen || base_revision != self.working_revision {
             return Err(ProblemDetails::from_code(
@@ -812,16 +812,16 @@ impl OrderedEditQueue {
 }
 
 fn compute_line_total(
-    qty: kernel::QtyScaled11,
-    price: kernel::Money,
-) -> Result<kernel::Money, ProblemDetails> {
-    let raw = kernel::div_rounded(
+    qty: aifina_core::QtyScaled11,
+    price: aifina_core::Money,
+) -> Result<aifina_core::Money, ProblemDetails> {
+    let raw = aifina_core::div_rounded(
         qty.0.checked_mul(i128::from(price.minor)).ok_or_else(|| {
             ProblemDetails::from_code("aifina.studio.invalid_edit", "line total overflow")
                 .with_status(422)
         })?,
-        kernel::QtyScaled11::SCALE,
-        kernel::RoundingMode::HalfUp,
+        aifina_core::QtyScaled11::SCALE,
+        aifina_core::RoundingMode::HalfUp,
     )
     .map_err(|e| {
         ProblemDetails::from_code("aifina.studio.invalid_edit", e.to_string()).with_status(422)
@@ -830,7 +830,7 @@ fn compute_line_total(
         ProblemDetails::from_code("aifina.studio.invalid_edit", "line total overflow")
             .with_status(422)
     })?;
-    kernel::Money::new(minor, price.currency).map_err(|e| {
+    aifina_core::Money::new(minor, price.currency).map_err(|e| {
         ProblemDetails::from_code("aifina.studio.invalid_edit", e.to_string()).with_status(422)
     })
 }
@@ -840,7 +840,7 @@ pub mod spreadsheet;
 #[cfg(test)]
 mod ordered_edit_tests {
     use super::*;
-    use kernel::{CurrencyCode, Money, QtyScaled11};
+    use aifina_core::{CurrencyCode, Money, QtyScaled11};
 
     fn ulid(prefix: &str, n: u64) -> Result<PrefixedUlid, String> {
         PrefixedUlid::from_parts(prefix, 0, 0, n).map_err(|e| e.to_string())

@@ -324,7 +324,7 @@ fn sqlite_strict_hierarchy() -> Result<(), String> {
                      WHERE org_id = ?1 AND external_system = 'EXT_CRM' AND entity_kind = 'counterparty'
                        AND alias_external_id = 'crm-uuid-old' AND ?2 >= merged_at)
                  )",
-                store_sqlite::rusqlite::params![org_a.as_str(), 250i64],
+                aifina_store_sqlite::rusqlite::params![org_a.as_str(), 250i64],
                 |r| r.get(0),
             )
             .map_err(|e| e.to_string())?;

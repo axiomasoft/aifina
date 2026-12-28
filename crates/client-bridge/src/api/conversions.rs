@@ -1,7 +1,7 @@
 use super::*;
-use kernel::Money;
+use aifina_core::Money;
 
-impl From<MoneyDto> for ports::wire::MoneyDto {
+impl From<MoneyDto> for aifina_ports::wire::MoneyDto {
     fn from(dto: MoneyDto) -> Self {
         Self {
             currency: dto.currency,
@@ -10,8 +10,8 @@ impl From<MoneyDto> for ports::wire::MoneyDto {
     }
 }
 
-impl From<ports::wire::MoneyDto> for MoneyDto {
-    fn from(dto: ports::wire::MoneyDto) -> Self {
+impl From<aifina_ports::wire::MoneyDto> for MoneyDto {
+    fn from(dto: aifina_ports::wire::MoneyDto) -> Self {
         Self {
             minor: dto.minor,
             currency: dto.currency,
@@ -24,13 +24,13 @@ impl TryFrom<MoneyDto> for Money {
 
     /// Validate through the shared wire DTO so the bridge and the HTTP API accept the same strings.
     fn try_from(dto: MoneyDto) -> Result<Self, Self::Error> {
-        Self::try_from(ports::wire::MoneyDto::from(dto))
+        Self::try_from(aifina_ports::wire::MoneyDto::from(dto))
     }
 }
 
 impl From<Money> for MoneyDto {
     fn from(m: Money) -> Self {
-        ports::wire::MoneyDto::from(m).into()
+        aifina_ports::wire::MoneyDto::from(m).into()
     }
 }
 

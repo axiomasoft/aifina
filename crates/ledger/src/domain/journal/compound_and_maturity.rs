@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, MAX_SAFE_MONEY_MINOR, Money, PrefixedUlid, ProblemDetails,
 };
 use serde::{Deserialize, Serialize};
@@ -256,7 +256,7 @@ mod tests {
     use super::*;
     use crate::domain::coa::LegInput;
     use crate::domain::dimensions::HotDimensionSlots;
-    use kernel::QtyMicro;
+    use aifina_core::QtyMicro;
     use std::collections::BTreeMap;
 
     fn leg(side: LegSide, minor: i64, ccy: CurrencyCode) -> Result<JournalLine, ProblemDetails> {

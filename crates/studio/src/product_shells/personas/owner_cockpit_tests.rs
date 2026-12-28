@@ -3,7 +3,7 @@ use super::*;
 #[path = "owner_cockpit_tests_profile.rs"]
 mod profile_tests;
 
-use kernel::{ActorId, ActorKind, CommandReceiptId, SessionId, TenantCtx, TenantId};
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, SessionId, TenantCtx, TenantId};
 
 fn ctx(org_seq: u64, actor_kind: ActorKind) -> TenantCtx {
     TenantCtx {

@@ -16,10 +16,10 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use kernel::PaymentId;
+use aifina_core::PaymentId;
 use serde_json::json;
 use std::sync::Arc;
-use treasury::adapters::bank::payment_orders;
+use aifina_treasury::adapters::bank::payment_orders;
 
 pub(crate) const ORDERS: &str = "/api/v1/bank/payment-orders";
 pub(crate) const ORDER: &str = "/api/v1/bank/payment-orders/{orderId}";
@@ -46,8 +46,8 @@ pub(crate) async fn create(
 }
 pub(crate) async fn hydrate_handoff_state(
     s: &ApiState,
-    ctx: &kernel::TenantCtx,
-) -> Result<(), kernel::ProblemDetails> {
+    ctx: &aifina_core::TenantCtx,
+) -> Result<(), aifina_core::ProblemDetails> {
     let already_loaded = s
         .draft_handoffs
         .lock()
@@ -61,7 +61,7 @@ pub(crate) async fn hydrate_handoff_state(
     };
     let persisted = runtime.store.load_handoff_state(ctx).await?;
     let mut guard = s.draft_handoffs.lock().map_err(|_| {
-        kernel::ProblemDetails::from_code(
+        aifina_core::ProblemDetails::from_code(
             "aifina.infra.upstream_unavailable",
             "draft handoff coordinator lock poisoned",
         )
@@ -79,14 +79,14 @@ pub(crate) async fn hydrate_handoff_state(
 
 pub(crate) async fn persist_handoff_state(
     s: &ApiState,
-    ctx: &kernel::TenantCtx,
-) -> Result<(), kernel::ProblemDetails> {
+    ctx: &aifina_core::TenantCtx,
+) -> Result<(), aifina_core::ProblemDetails> {
     let Some(runtime) = &s.bank else {
         return Ok(());
     };
     let jcs = {
         let guard = s.draft_handoffs.lock().map_err(|_| {
-            kernel::ProblemDetails::from_code(
+            aifina_core::ProblemDetails::from_code(
                 "aifina.infra.upstream_unavailable",
                 "draft handoff coordinator lock poisoned",
             )
@@ -102,10 +102,10 @@ impl ApiState {
     pub fn register_draft_handoff_guard(
         &self,
         guard_key: impl Into<String>,
-        guard: treasury::execution_limit_guard::ExecutionLimitGuard,
-    ) -> Result<(), kernel::ProblemDetails> {
+        guard: aifina_treasury::execution_limit_guard::ExecutionLimitGuard,
+    ) -> Result<(), aifina_core::ProblemDetails> {
         let mut h = self.draft_handoffs.lock().map_err(|_| {
-            kernel::ProblemDetails::from_code(
+            aifina_core::ProblemDetails::from_code(
                 "aifina.infra.upstream_unavailable",
                 "draft handoff coordinator lock poisoned",
             )
@@ -120,29 +120,29 @@ impl ApiState {
         &self,
         guard_key: &str,
     ) -> Option<(
-        kernel::Money,
-        kernel::Money,
-        kernel::Money,
-        kernel::Money,
-        kernel::Money,
+        aifina_core::Money,
+        aifina_core::Money,
+        aifina_core::Money,
+        aifina_core::Money,
+        aifina_core::Money,
     )> {
         self.draft_handoffs
             .lock()
             .ok()?
             .guard(guard_key)
-            .map(treasury::execution_limit_guard::ExecutionLimitGuard::balances)
+            .map(aifina_treasury::execution_limit_guard::ExecutionLimitGuard::balances)
     }
 
     /// Bind an approved payment order version to an execution-limit guard.
     pub fn bind_draft_handoff_approval(
         &self,
         guard_key: impl Into<String>,
-        org_id: &kernel::OrgId,
+        org_id: &aifina_core::OrgId,
         order_id: &PaymentId,
         approval: handoff::ApprovedOrderVersion,
-    ) -> Result<(), kernel::ProblemDetails> {
+    ) -> Result<(), aifina_core::ProblemDetails> {
         let mut h = self.draft_handoffs.lock().map_err(|_| {
-            kernel::ProblemDetails::from_code(
+            aifina_core::ProblemDetails::from_code(
                 "aifina.infra.upstream_unavailable",
                 "draft handoff coordinator lock poisoned",
             )
@@ -155,12 +155,12 @@ impl ApiState {
     /// Confirm cancellation of an approved payment order, releasing its request reserve once.
     pub fn cancel_draft_handoff_order(
         &self,
-        org_id: &kernel::OrgId,
+        org_id: &aifina_core::OrgId,
         order_id: &PaymentId,
         superseded_by: Option<PaymentId>,
-    ) -> Result<(), kernel::ProblemDetails> {
+    ) -> Result<(), aifina_core::ProblemDetails> {
         let mut h = self.draft_handoffs.lock().map_err(|_| {
-            kernel::ProblemDetails::from_code(
+            aifina_core::ProblemDetails::from_code(
                 "aifina.infra.upstream_unavailable",
                 "draft handoff coordinator lock poisoned",
             )
@@ -172,13 +172,13 @@ impl ApiState {
     /// Attempt to cancel an execution reservation before queue handoff; blocked while unknown/queued.
     pub fn cancel_draft_handoff_attempt(
         &self,
-        org_id: &kernel::OrgId,
+        org_id: &aifina_core::OrgId,
         order_id: &PaymentId,
         attempt_key: &str,
         reason: &str,
-    ) -> Result<treasury::execution_limit_guard::HandoffRecord, kernel::ProblemDetails> {
+    ) -> Result<aifina_treasury::execution_limit_guard::HandoffRecord, aifina_core::ProblemDetails> {
         let mut h = self.draft_handoffs.lock().map_err(|_| {
-            kernel::ProblemDetails::from_code(
+            aifina_core::ProblemDetails::from_code(
                 "aifina.infra.upstream_unavailable",
                 "draft handoff coordinator lock poisoned",
             )
@@ -190,13 +190,13 @@ impl ApiState {
     /// Record a verified terminal bank rejection, releasing the execution reserve once.
     pub fn record_draft_handoff_terminal_rejection(
         &self,
-        org_id: &kernel::OrgId,
+        org_id: &aifina_core::OrgId,
         order_id: &PaymentId,
         attempt_key: &str,
         reason: &str,
-    ) -> Result<treasury::execution_limit_guard::HandoffRecord, kernel::ProblemDetails> {
+    ) -> Result<aifina_treasury::execution_limit_guard::HandoffRecord, aifina_core::ProblemDetails> {
         let mut h = self.draft_handoffs.lock().map_err(|_| {
-            kernel::ProblemDetails::from_code(
+            aifina_core::ProblemDetails::from_code(
                 "aifina.infra.upstream_unavailable",
                 "draft handoff coordinator lock poisoned",
             )
@@ -208,15 +208,15 @@ impl ApiState {
     /// Settle a confirmed B31 bank debit against both request and execution reserves.
     pub fn settle_draft_handoff_debit(
         &self,
-        org_id: &kernel::OrgId,
+        org_id: &aifina_core::OrgId,
         order_id: &PaymentId,
         attempt_key: &str,
-        statement_row_id: &kernel::PrefixedUlid,
-        status: ports::BankStatementEntryStatus,
-        amount: kernel::Money,
-    ) -> Result<treasury::execution_limit_guard::SettlementReceipt, kernel::ProblemDetails> {
+        statement_row_id: &aifina_core::PrefixedUlid,
+        status: aifina_ports::BankStatementEntryStatus,
+        amount: aifina_core::Money,
+    ) -> Result<aifina_treasury::execution_limit_guard::SettlementReceipt, aifina_core::ProblemDetails> {
         let mut h = self.draft_handoffs.lock().map_err(|_| {
-            kernel::ProblemDetails::from_code(
+            aifina_core::ProblemDetails::from_code(
                 "aifina.infra.upstream_unavailable",
                 "draft handoff coordinator lock poisoned",
             )
@@ -239,7 +239,7 @@ pub(crate) async fn get_order(
     Extension(c): Extension<PipelineRequestContext>,
     Path(id): Path<PaymentId>,
 ) -> Response {
-    let query = ports::QueryRequest {
+    let query = aifina_ports::QueryRequest {
         view_key: payment_orders::VIEW.into(),
         filters: json!({"orderId": id}),
         cursor: None,
@@ -276,7 +276,7 @@ struct ReconcileStatusRequest {}
 /// Query the connected bank source for `draft.status` without ever re-uploading the draft.
 async fn poll_bank_draft_status(
     s: &ApiState,
-    ctx: &kernel::TenantCtx,
+    ctx: &aifina_core::TenantCtx,
     order_id: &PaymentId,
     active_job_id: &str,
     active_attempt_key: &str,
@@ -302,7 +302,7 @@ async fn poll_bank_draft_status(
             "orderVersion": active_order_version,
         }
     });
-    let Ok(body_bytes) = kernel::canonicalize_jcs_bytes(&payload) else {
+    let Ok(body_bytes) = aifina_core::canonicalize_jcs_bytes(&payload) else {
         return status::SourceDraftStatusEnvelope {
             job_id: active_job_id.to_owned(),
             attempt_key: active_attempt_key.to_owned(),
@@ -312,10 +312,10 @@ async fn poll_bank_draft_status(
             },
         };
     };
-    let req = ports::EgressRequest {
+    let req = aifina_ports::EgressRequest {
         org_id: ctx.org_id.clone(),
         connector_key: "bank-status".to_owned(),
-        method: ports::EgressHttpMethod::Post,
+        method: aifina_ports::EgressHttpMethod::Post,
         target_uri: runtime.transport.endpoint.clone(),
         headers: [("Idempotency-Key".into(), format!("{active_job_id}-status"))].into(),
         body_bytes: Some(body_bytes),
@@ -340,18 +340,18 @@ async fn poll_bank_draft_status(
 /// draft-handoff coordinator state so balances and paid status survive restarts.
 pub(crate) async fn sync_b31_settlement(
     s: &ApiState,
-    ctx: &kernel::TenantCtx,
+    ctx: &aifina_core::TenantCtx,
     order_id: &PaymentId,
-    statement_id: &kernel::PrefixedUlid,
-    cumulative_paid: kernel::Money,
-) -> Result<Option<treasury::execution_limit_guard::SettlementReceipt>, kernel::ProblemDetails> {
+    statement_id: &aifina_core::PrefixedUlid,
+    cumulative_paid: aifina_core::Money,
+) -> Result<Option<aifina_treasury::execution_limit_guard::SettlementReceipt>, aifina_core::ProblemDetails> {
     hydrate_handoff_state(s, ctx).await?;
     let receipt = match s.draft_handoffs.lock() {
         Ok(mut guard) => {
             guard.settle_b31_cumulative(&ctx.org_id, order_id, statement_id, cumulative_paid)?
         }
         Err(_) => {
-            return Err(kernel::ProblemDetails::from_code(
+            return Err(aifina_core::ProblemDetails::from_code(
                 "aifina.infra.upstream_unavailable",
                 "draft handoff coordinator lock poisoned",
             )
@@ -372,9 +372,9 @@ pub(crate) async fn reconcile_status(
     Path(id): Path<PaymentId>,
 ) -> Response {
     use crate::wire::{jcs_json_response, jcs_problem_response};
-    if c.tenant_ctx.actor_kind != kernel::ActorKind::Human {
+    if c.tenant_ctx.actor_kind != aifina_core::ActorKind::Human {
         return jcs_problem_response(
-            &kernel::ProblemDetails::from_code(
+            &aifina_core::ProblemDetails::from_code(
                 "aifina.auth.ai_execution_forbidden",
                 "Only a human operator may reconcile bank draft status",
             )
@@ -382,7 +382,7 @@ pub(crate) async fn reconcile_status(
             .with_correlation_id(c.tenant_ctx.correlation_id.to_string()),
         );
     }
-    let query = ports::QueryRequest {
+    let query = aifina_ports::QueryRequest {
         view_key: payment_orders::VIEW.into(),
         filters: json!({"orderId": id}),
         cursor: None,
@@ -398,7 +398,7 @@ pub(crate) async fn reconcile_status(
             Ok(v) => v,
             Err(e) => {
                 return jcs_problem_response(
-                    &kernel::ProblemDetails::from_code(
+                    &aifina_core::ProblemDetails::from_code(
                         "aifina.validation.invalid_payload",
                         format!("invalid reconcile-status payload: {e}"),
                     )
@@ -424,7 +424,7 @@ pub(crate) async fn reconcile_status(
         },
         Err(_) => {
             return jcs_problem_response(
-                &kernel::ProblemDetails::from_code(
+                &aifina_core::ProblemDetails::from_code(
                     "aifina.infra.upstream_unavailable",
                     "draft handoff coordinator lock poisoned",
                 )
@@ -451,7 +451,7 @@ pub(crate) async fn reconcile_status(
             source.order_version,
             source.poll,
         ),
-        Err(_) => Err(kernel::ProblemDetails::from_code(
+        Err(_) => Err(aifina_core::ProblemDetails::from_code(
             "aifina.infra.upstream_unavailable",
             "draft handoff coordinator lock poisoned",
         )
@@ -482,13 +482,13 @@ pub(crate) async fn reconcile_status(
 /// Rebuild the PDP amount and account from the same immutable order used by the store.
 pub(crate) async fn bind_saved(
     state: &ApiState,
-    ctx: &kernel::TenantCtx,
+    ctx: &aifina_core::TenantCtx,
     path: &str,
     body: &mut serde_json::Value,
-    evidence: Option<&authz::TrustedMfaEvidence>,
-) -> Result<(), kernel::ProblemDetails> {
+    evidence: Option<&aifina_authz::TrustedMfaEvidence>,
+) -> Result<(), aifina_core::ProblemDetails> {
     let forbidden = || {
-        kernel::ProblemDetails::from_code(
+        aifina_core::ProblemDetails::from_code(
             "aifina.auth.ai_execution_forbidden",
             "payment proof binding mismatch",
         )
@@ -497,14 +497,14 @@ pub(crate) async fn bind_saved(
     evidence
         .ok_or_else(forbidden)?
         .verify_payment_scope(&ctx.org_id, id)?;
-    let q = ports::QueryRequest {
+    let q = aifina_ports::QueryRequest {
         view_key: payment_orders::VIEW.into(),
         filters: json!({"orderId":id}),
         cursor: None,
         limit: 1,
     };
     let page = state.semantic_query.execute(ctx, q).await?;
-    let order: ports::ValidatedPaymentOrder58n =
+    let order: aifina_ports::ValidatedPaymentOrder58n =
         serde::Deserialize::deserialize(&page.data["form"]).map_err(|_| forbidden())?;
     if order.order_id.as_str() != id {
         return Err(forbidden());
@@ -530,8 +530,8 @@ pub(crate) async fn bind_saved(
 pub(super) fn bind_fields<const N: usize>(
     fields: &mut serde_json::Map<String, serde_json::Value>,
     bindings: [(&str, serde_json::Value); N],
-    mismatch: impl Fn() -> kernel::ProblemDetails,
-) -> Result<(), kernel::ProblemDetails> {
+    mismatch: impl Fn() -> aifina_core::ProblemDetails,
+) -> Result<(), aifina_core::ProblemDetails> {
     use serde_json::map::Entry;
     for (key, value) in bindings {
         match fields.entry(key) {
@@ -557,12 +557,12 @@ pub(crate) async fn push_unsigned(
 
 pub(crate) fn lookup_proof(
     state: &ApiState,
-    ctx: &kernel::TenantCtx,
+    ctx: &aifina_core::TenantCtx,
     path: &str,
     token: &str,
     now: i64,
     body: &mut serde_json::Value,
-) -> Option<ports::HumanActorProof> {
+) -> Option<aifina_ports::HumanActorProof> {
     // TrustedMfaEvidence retains only minor units. Bind the signed currency on
     // every request, including a replay with a previously seen token.
     let proof = if path.ends_with("/push-draft") || path.ends_with("/push-unsigned") {
@@ -579,13 +579,13 @@ pub(crate) fn lookup_proof(
 /// Admit a canonical payment assertion from a deployment-enrolled MFA issuer.
 fn issuer_proof(
     state: &ApiState,
-    ctx: &kernel::TenantCtx,
+    ctx: &aifina_core::TenantCtx,
     token: &str,
     now: i64,
     body: &mut serde_json::Value,
-) -> Option<ports::HumanActorProof> {
+) -> Option<aifina_ports::HumanActorProof> {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-    use kernel::{ActorId, Money, OrgId, SessionId, canonicalize_jcs_bytes};
+    use aifina_core::{ActorId, Money, OrgId, SessionId, canonicalize_jcs_bytes};
     use serde::{Deserialize, Serialize};
     #[derive(Deserialize, Serialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -623,7 +623,7 @@ fn issuer_proof(
     {
         return None;
     }
-    let proof = ports::HumanActorProof {
+    let proof = aifina_ports::HumanActorProof {
         actor_user_id: claims.actor_id.clone(),
         session_id: claims.session_id.clone(),
         proof_token: token.into(),
@@ -640,7 +640,7 @@ fn issuer_proof(
             ("bankAccount", json!(claims.payee_account20)),
         ],
         || {
-            kernel::ProblemDetails::from_code(
+            aifina_core::ProblemDetails::from_code(
                 "aifina.auth.ai_execution_forbidden",
                 "payment binding mismatch",
             )
@@ -650,7 +650,7 @@ fn issuer_proof(
     state
         .register_payment_proof(
             proof.clone(),
-            authz::TrustedMfaEvidence {
+            aifina_authz::TrustedMfaEvidence {
                 actor_user_id: claims.actor_id,
                 session_id: claims.session_id,
                 factor_kind: claims.factor,

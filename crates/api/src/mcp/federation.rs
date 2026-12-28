@@ -1,15 +1,15 @@
 //! Sibling facades over the session's verified CQRS bindings.
 use super::{McpServices, budget_problem, pagination::JcsBudget};
 use crate::routes::sibling_saga;
-use bridges::sibling::{
+use aifina_bridges::sibling::{
     deal::invalid,
     saga::{ClosingRequest, Step},
 };
-use docs::adapters::legal_evidence::SUMMARY;
-use kernel::{ProblemDetails, TenantCtx};
-use ports::{CommandEnvelope, QueryRequest, SemanticQuery, scenario::Direction};
+use aifina_docs::adapters::legal_evidence::SUMMARY;
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::{CommandEnvelope, QueryRequest, SemanticQuery, scenario::Direction};
 use serde_json::{Value, json};
-use store_sqlite::adapters::{agent_events, scenario::sibling as saga};
+use aifina_store_sqlite::adapters::{agent_events, scenario::sibling as saga};
 
 pub(super) fn denied() -> ProblemDetails {
     ProblemDetails::from_code(

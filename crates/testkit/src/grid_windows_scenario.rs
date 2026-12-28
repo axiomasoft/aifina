@@ -4,8 +4,8 @@ use crate::{
     journal_compaction_scenario::{Check, post},
     report_delivery_scenario::card,
 };
-use kernel::{PartyId, PrefixedUlid, TenantCtx, canonicalize_jcs_bytes};
-use ports::{QueryRequest, SemanticQuery};
+use aifina_core::{PartyId, PrefixedUlid, TenantCtx, canonicalize_jcs_bytes};
+use aifina_ports::{QueryRequest, SemanticQuery};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 

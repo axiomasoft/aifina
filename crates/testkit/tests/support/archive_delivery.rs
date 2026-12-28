@@ -1,16 +1,16 @@
 //! Shared approval and post-commit operator transitions for both archive hosts.
-use authz::TrustedMfaEvidence;
-use kernel::{OrgId, ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_bytes};
-use ports::{
+use aifina_authz::TrustedMfaEvidence;
+use aifina_core::{OrgId, ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_bytes};
+use aifina_ports::{
     BoxFuture, EgressPort, EgressRequest, EgressResponse, FileCustodyPort, HumanActorProof,
 };
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-use store_sqlite::engines::tks::{
+use aifina_store_sqlite::engines::tks::{
     approval::{ABILITY, Approval},
     delivery::*,
 };
-use testkit::{archive_evidence_scenario::*, archive_retention_scenario::Res};
+use aifina_testkit::{archive_evidence_scenario::*, archive_retention_scenario::Res};
 
 pub(super) fn configured(test: &str) -> Res<bool> {
     if std::env::var_os("AIFINA_ARCHIVE_TEST_CHILD").is_some() {

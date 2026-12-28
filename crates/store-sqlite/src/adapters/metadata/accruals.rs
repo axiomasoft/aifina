@@ -1,10 +1,10 @@
 use super::{Repository, db, invalid};
-use kernel::{PrefixedUlid, ProblemDetails};
-use ledger::{
+use aifina_core::{PrefixedUlid, ProblemDetails};
+use aifina_ledger::{
     domain::information::{Accrual, InformationVersion},
     ports::DocumentRepository,
 };
-use ports::ports::temporal::TemporalRepository;
+use aifina_ports::ports::temporal::TemporalRepository;
 use serde_json::Value;
 impl Repository<'_> {
     pub(super) async fn register_command(

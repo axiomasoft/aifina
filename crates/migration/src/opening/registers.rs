@@ -1,7 +1,7 @@
 //! Seed the operational owners in the transaction that sealed their control accounts.
 use super::*;
 use crate::posting::seven_subledgers_seeder::Subledger;
-use kernel::QtyMicro;
+use aifina_core::QtyMicro;
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

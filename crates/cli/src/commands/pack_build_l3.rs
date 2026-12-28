@@ -4,16 +4,16 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use kernel::{ProblemDetails, canonicalize_jcs_bytes};
-use ports::ATCP_V2_SCHEMA_VERSION;
-use reghub::application::pack_cas::{CHUNKED_DICT_SHARDS, PackCasStore};
-use render::{
+use aifina_core::{ProblemDetails, canonicalize_jcs_bytes};
+use aifina_ports::ATCP_V2_SCHEMA_VERSION;
+use aifina_reghub::application::pack_cas::{CHUNKED_DICT_SHARDS, PackCasStore};
+use aifina_render::{
     DocKind, PdfaProfile, RenderTypstPdfaRequest, StampMode, TypstTemplateBundle, compile_pdfa,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tax::domain::pack::Manifest;
-use xml_xsd::libxml2_ffi::validate_xml_against_xsd_libxml2;
+use aifina_tax::domain::pack::Manifest;
+use aifina_xml_xsd::libxml2_ffi::validate_xml_against_xsd_libxml2;
 
 use super::{err422, problem};
 
@@ -161,7 +161,7 @@ pub(super) fn emit_cas_manifest(
             && let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(bytes)
         {
             for (k, v) in map {
-                let canon = kernel::canonicalize_jcs_string(&v)
+                let canon = aifina_core::canonicalize_jcs_string(&v)
                     .map_err(|e| err422("aifina.pack.jcs_error", e.to_string()))?;
                 dict_entries.insert(format!("{path}#{k}"), canon);
             }

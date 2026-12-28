@@ -5,8 +5,8 @@ use super::{
     settlement::{Advance, contract, unique},
     *,
 };
-use bridges::finbridge::{EvidenceDirection, FactType, PostingPlan, ValidatedFact};
-use kernel::{DocumentId, Money, PartyId};
+use aifina_bridges::finbridge::{EvidenceDirection, FactType, PostingPlan, ValidatedFact};
+use aifina_core::{DocumentId, Money, PartyId};
 
 pub(super) fn authorize(ctx: &TenantCtx, kind: FactType) -> Result<()> {
     use FactType::*;
@@ -16,14 +16,14 @@ pub(super) fn authorize(ctx: &TenantCtx, kind: FactType) -> Result<()> {
             Some("ledger.entry.reverse"),
             crate::engines::vat::dispatch::command_ability("ru.vat.purchase_book.claim"),
         ] {
-            tax::adapters::dispatch::authorize(ctx, ability, false)?;
+            aifina_tax::adapters::dispatch::authorize(ctx, ability, false)?;
         }
     }
     if matches!(
         kind,
         WriteOffRecorded | ExposureOverRefund | ExposureOverCapture | ExposureDiscrepancy
     ) {
-        let authorize = |ability| tax::adapters::dispatch::authorize(ctx, Some(ability), false);
+        let authorize = |ability| aifina_tax::adapters::dispatch::authorize(ctx, Some(ability), false);
         authorize("ledger.entry.post")?;
         if kind == ExposureDiscrepancy {
             authorize("bank.statement.read")?;
@@ -44,7 +44,7 @@ pub(super) fn authorize(ctx: &TenantCtx, kind: FactType) -> Result<()> {
         }
         if kind == ExposureOverCapture {
             authorize("ledger.entry.reverse")?;
-            tax::adapters::dispatch::authorize(
+            aifina_tax::adapters::dispatch::authorize(
                 ctx,
                 crate::engines::vat::dispatch::command_ability("ru.vat.sales_book.record"),
                 false,
@@ -314,7 +314,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
                 let [group] = additional.as_slice() else {
                     return Err(invalid("missing isolated observation group"));
                 };
-                let reason = kernel::canonicalize_jcs_string(&serde_json::json!({
+                let reason = aifina_core::canonicalize_jcs_string(&serde_json::json!({
                     "sourceFactRef": p.source_fact_ref,
                     "invoiceFactRef": invoice,
                     "observationGroupId": group.id,
@@ -336,7 +336,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
                 self.write_settlement_leg(
                     &batch,
                     &item,
-                    ledger::domain::settlement::SettlementLegRole::DebitObligation,
+                    aifina_ledger::domain::settlement::SettlementLegRole::DebitObligation,
                     (-obs.movement.amount.minor, 0),
                     now,
                 )

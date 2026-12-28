@@ -7,13 +7,13 @@ use crate::engines::bank::statement::{
     import_poll,
     tests::{Db, Fixture, setup_file},
 };
-use kernel::{BusinessDate, CurrencyCode, DateRange, Money, ProblemDetails};
-use ports::{BankStatementEntryStatus as Status, RawBankStatementEntry};
+use aifina_core::{BusinessDate, CurrencyCode, DateRange, Money, ProblemDetails};
+use aifina_ports::{BankStatementEntryStatus as Status, RawBankStatementEntry};
 use rusqlite::{Connection, ErrorCode, TransactionBehavior, params};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
-use treasury::statement_import::{
+use aifina_treasury::statement_import::{
     CoverageStatus, INTERACTIVE_IMPORT_VERSION, ImportContractPolicy,
 };
 
@@ -92,7 +92,7 @@ async fn seed_legacy_import(conn: &mut Connection, f: &Fixture) -> TestResult {
         db.tx(),
         &f.ctx,
         &f.cid,
-        &ports::RawBankStatementBatch {
+        &aifina_ports::RawBankStatementBatch {
             account20: ACC0.into(),
             period: legacy_period,
             entries: vec![legacy],

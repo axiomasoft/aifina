@@ -1,7 +1,7 @@
 //! Classify spans from the sandbox PDF display list before exposing text to OCR.
 
-use kernel::ProblemDetails;
-use ports::ocr::OcrPage;
+use aifina_core::ProblemDetails;
+use aifina_ports::ocr::OcrPage;
 use std::ops::Range;
 
 /// Coordinates in milli-points, aligned to the displayed raster after page rotation.

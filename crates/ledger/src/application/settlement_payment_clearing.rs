@@ -1,6 +1,6 @@
 //! Clearing of later-dated open obligations when an earlier-dated payment opens an advance.
 
-use kernel::{Money, PrefixedUlid, ProblemDetails, RoundingMode};
+use aifina_core::{Money, PrefixedUlid, ProblemDetails, RoundingMode};
 
 use crate::application::posting_pipeline::PostingPipeline;
 use crate::application::settlement_allocation_engine::SettlementAllocationEngine;
@@ -21,7 +21,7 @@ pub(super) fn split_measure(
     direct: Money,
     total: Money,
     measure: Money,
-    func_ccy: kernel::CurrencyCode,
+    func_ccy: aifina_core::CurrencyCode,
     rounding: RoundingMode,
 ) -> Result<(Money, Money), ProblemDetails> {
     let part = if direct.minor > 0 {
@@ -37,12 +37,12 @@ pub(super) fn split_measure(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_payment_open_item(
-    org_id: kernel::OrgId,
+    org_id: aifina_core::OrgId,
     cmd: &crate::application::settlement_commands::PostSettlementPaymentCommand,
     id: PrefixedUlid,
     item_kind: OpenItemKind,
-    source_entry_id: kernel::JournalEntryId,
-    vat_entry_id: Option<kernel::JournalEntryId>,
+    source_entry_id: aifina_core::JournalEntryId,
+    vat_entry_id: Option<aifina_core::JournalEntryId>,
     amount: Money,
     bu_base: Money,
     nu_base: Money,

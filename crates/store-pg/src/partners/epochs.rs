@@ -4,13 +4,13 @@
 mod delegation_lock;
 pub use delegation_lock::acquire_cp_partner_shared_lock;
 
-use kernel::PrefixedUlid;
-use partners::PartnerError;
-use partners::conveyor::ConveyorRole;
-use partners::staff_epoch_revoker::{
+use aifina_core::PrefixedUlid;
+use aifina_partners::PartnerError;
+use aifina_partners::conveyor::ConveyorRole;
+use aifina_partners::staff_epoch_revoker::{
     LivePartnerEpochs, PartnerEpochRepository, StaffRevocationRecord, TrustedStaffRevision,
 };
-use ports::BoxFuture;
+use aifina_ports::BoxFuture;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
 /// Live CP partner status for an actor on an organization (used for direct `CommandBus` and

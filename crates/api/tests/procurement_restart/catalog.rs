@@ -1,5 +1,5 @@
 use super::*;
-use schema_gen::{DualDbDdlCompiler, baseline_table_specs};
+use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs};
 use std::{fs, process::Command};
 
 const TABLES: &str = "('procurement_contract','procurement_event_log','treasury_shield_incident')";
@@ -9,7 +9,7 @@ const HISTORY: &str = "SELECT count(*) FROM bnk_statement_tx t JOIN bnk_statemen
  WHERE t.id='pay_00000000000000000000000008' AND t.amount_minor=366000000 AND i.source_sha256='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
  AND c.id='cnt_00000000000000000000000001' AND v.code='LEGACY' AND v.name_i18n='{}'";
 fn history() -> Check<String> {
-    use treasury::dedup::{StatementScope, econ_fp_sha256};
+    use aifina_treasury::dedup::{StatementScope, econ_fp_sha256};
     let scope = StatementScope {
         org: ORG.parse()?,
         account: BANK.parse()?,

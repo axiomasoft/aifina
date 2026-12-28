@@ -11,20 +11,20 @@ use seat_client::license as licensed_bus;
 #[path = "support/pg_session.rs"]
 mod pg_session;
 use journal_host::*;
-use kernel::{TenantCtx, canonicalize_jcs_bytes};
+use aifina_core::{TenantCtx, canonicalize_jcs_bytes};
 use licensed_bus::{activate_license, licensed_bus};
-use ports::{
+use aifina_ports::{
     CommandBus, CommandEnvelope, CustodyBlobRef, FileCustodyPort, QueryRequest, SemanticQuery,
 };
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::{Arc, OnceLock};
-use store_pg::{
+use aifina_store_pg::{
     metadata_database as database,
     tenant_tx::{begin_read_tx, begin_write_tx},
     *,
 };
-use testkit::{TestPg19, archive_retention_scenario::*, document_scenario::Call};
+use aifina_testkit::{TestPg19, archive_retention_scenario::*, document_scenario::Call};
 
 const DB: &str = "archive_retention";
 fn scope(c: &TenantCtx) -> Res<TenantPrologueCtx> {
@@ -141,7 +141,7 @@ impl Host {
                 .map_err(|e| PgStoreError::Backend(e.to_string()))?;
                 assert_eq!(staged, 2);
                 Err(PgStoreError::Metadata(
-                    kernel::ProblemDetails::from_code(
+                    aifina_core::ProblemDetails::from_code(
                         "aifina.infra.upstream_unavailable",
                         "after seal",
                     )

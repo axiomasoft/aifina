@@ -15,22 +15,22 @@ mod journal_host;
 mod jwt;
 #[path = "support/licensed_bus.rs"]
 mod licensed_bus;
-use store_pg::metadata_database as database;
+use aifina_store_pg::metadata_database as database;
 const DB: &str = "app_approval";
 
-use api::{ApiConfig, ApiState, BearerSession, compute_stepup_binding_digest, sign_ed25519_jws};
-use authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_api::{ApiConfig, ApiState, BearerSession, compute_stepup_binding_digest, sign_ed25519_jws};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use axum::{
     Router,
     body::{Body, to_bytes},
     http::Request,
 };
 use cp::Res as R;
-use kernel::{TenantCtx, canonicalize_jcs_bytes, jcs_sha256_hex};
-use ports::{CommandBus, CommandEnvelope};
+use aifina_core::{TenantCtx, canonicalize_jcs_bytes, jcs_sha256_hex};
+use aifina_ports::{CommandBus, CommandEnvelope};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use store_pg::{
+use aifina_store_pg::{
     PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, PlacementFreezeState,
     PlacementRouter, PodRoute, PodTierKind,
 };
@@ -63,13 +63,13 @@ async fn setup(ctx: &TenantCtx) -> R<(Arc<ApiState>, PgPool, String)> {
         command_key:"lic.seat.acquire".into(),idempotency_key:"app-seat-acquire".into(),
         payload:json!({"productCode":licensing::PRODUCT_CODE,"executionContextId":"workbench","clientKind":"kiosk_pos"})
     }).await?.data;
-    let header = kernel::canonicalize_jcs_string(&grant)?;
-    store_pg::licensing::seat_lease_repo::with_seat_grant(
+    let header = aifina_core::canonicalize_jcs_string(&grant)?;
+    aifina_store_pg::licensing::seat_lease_repo::with_seat_grant(
         Some(serde_json::from_value(grant)?),
         journal_host::command(
             bus.as_ref(),
             ctx,
-            testkit::document_scenario::Call::new(
+            aifina_testkit::document_scenario::Call::new(
                 "register.period.open",
                 "period",
                 json!({"date":"2026-03-01"}),
@@ -164,7 +164,7 @@ fn invalid((sc, body): (u16, Value)) {
 #[tokio::test]
 async fn authenticated_dual_mcp() -> R {
     assert!(
-        api::build_canonical_openapi_jcs()
+        aifina_api::build_canonical_openapi_jcs()
             == include_str!("../../../contracts/openapi/aifina-v1.openapi.json").trim_end(),
         "OpenAPI drift"
     );

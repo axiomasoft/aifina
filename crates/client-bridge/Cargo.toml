@@ -1,5 +1,5 @@
 [package]
-name = "client-bridge"
+name = "aifina-client-bridge"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,13 +9,13 @@ repository.workspace = true
 publish.workspace = true
 
 [lib]
-name = "client_bridge"
+name = "aifina_client_bridge"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [features]
 default = ["native-c-abi"]
 native-c-abi = []
-desktop-pkcs11 = ["crypto-gost/pkcs11-hardware"]
+desktop-pkcs11 = ["aifina-crypto-gost/pkcs11-hardware"]
 mobile-nfc = []
 biometric-proof = []
 pack-ru = [
@@ -27,33 +27,33 @@ test-hooks = []
 
 [dependencies]
 tempfile.workspace = true
-treasury.workspace = true
-analytics.workspace = true
-axioma-client-bridge.workspace = true
-api.workspace = true
-parser-worker.workspace = true
-migration = { workspace = true, features = ["opening"] }
-studio.workspace = true
+aifina-treasury.workspace = true
+aifina-analytics.workspace = true
+erp-sdk-client-bridge.workspace = true
+aifina-api.workspace = true
+aifina-parser-worker.workspace = true
+aifina-migration = { workspace = true, features = ["opening"] }
+aifina-studio.workspace = true
 rusqlite = { workspace = true, features = ["serialize"] }
-schema-gen.workspace = true
-docs.workspace = true
-axioma-banking.workspace = true
-axioma-edo.workspace = true
-axioma-submission.workspace = true
+aifina-schema-gen.workspace = true
+aifina-docs.workspace = true
+erp-sdk-banking.workspace = true
+erp-sdk-edo.workspace = true
+erp-sdk-submission.workspace = true
 aifina-pack-ru-transport-bank = { workspace = true, optional = true }
 aifina-pack-ru-transport-edo = { workspace = true, optional = true }
 aifina-pack-ru-transport-gov = { workspace = true, optional = true }
 base64.workspace = true
-authz.workspace = true
+aifina-authz.workspace = true
 ring = "0.17.14"
 aifina-config-payroll = { workspace = true }
-ledger.workspace = true
-kernel = { workspace = true }
-licensing = { workspace = true }
-ports = { workspace = true }
-store-sqlite = { workspace = true }
-render = { workspace = true }
-crypto-gost = { workspace = true }
+aifina-ledger.workspace = true
+aifina-core = { workspace = true }
+aifina-licensing = { workspace = true }
+aifina-ports = { workspace = true }
+aifina-store-sqlite = { workspace = true }
+aifina-render = { workspace = true }
+aifina-crypto-gost = { workspace = true }
 flutter_rust_bridge = { workspace = true }
 tokio = { workspace = true, default-features = false, features = ["rt-multi-thread", "sync", "time", "macros"] }
 tokio-util = { workspace = true }
@@ -71,16 +71,16 @@ zeroize = { workspace = true }
 
 [dev-dependencies]
 proptest.workspace = true
-org.workspace = true
+aifina-org.workspace = true
 tracing-subscriber.workspace = true
-store-sqlite = { workspace = true, features = ["posting-test-fixtures", "finbridge-test-fixtures"] }
+aifina-store-sqlite = { workspace = true, features = ["posting-test-fixtures", "finbridge-test-fixtures"] }
 axum.workspace = true
 tower.workspace = true
 lopdf.workspace = true
 zip.workspace = true
 encoding_rs.workspace = true
 aifina-pack-ru-pack-builder.workspace = true
-testkit = { workspace = true, features = ["finbridge", "migration-archive", "wasm-guest", "ru-harness"] }
+aifina-testkit = { workspace = true, features = ["finbridge", "migration-archive", "wasm-guest", "ru-harness"] }
 
 # Copy of `[workspace.lints]`: `unsafe_code` is relaxed from `forbid` to `deny` for the
 # audited FFI/OS modules, and Cargo cannot override a single inherited lint. Keep in sync.

@@ -1,7 +1,7 @@
 //! Control Plane (`aifina_cp`) `.axlic` application, tamper recording, and CP -> Pod outbox sync.
 
-use kernel::{OrgId, ProblemDetails, ProblemViolation, TenantCtx};
-use licensing::{
+use aifina_core::{OrgId, ProblemDetails, ProblemViolation, TenantCtx};
+use aifina_licensing::{
     OrgQuotaCandidate, PlaneAState, VerifiedAxlicEnvelope, extract_period_ym_from_epoch_secs,
     parse_iso_utc_epoch_secs, select_active_orgs_under_quota,
 };
@@ -57,7 +57,7 @@ pub async fn apply_envelope_to_cp(
     let p = &verified.envelope.payload;
     let scope_key =
         PgEntitlementStore::scope_key_for(&p.account_id, p.plane_a_instance.instance_id.as_deref());
-    let slot_pt_jcs = kernel::canonicalize_jcs_string(
+    let slot_pt_jcs = aifina_core::canonicalize_jcs_string(
         &serde_json::to_value(
             p.plane_c_tariffler
                 .slot_paid_through
@@ -222,7 +222,7 @@ pub async fn sync_cp_outbox_to_pod(
     for r in rows {
         let outbox_id: i64 = r.get("outbox_id");
         let envelope_jcs: String = r.get("envelope_jcs");
-        let verified = licensing::verify_installed_axlic(
+        let verified = aifina_licensing::verify_installed_axlic(
             &envelope_jcs,
             &store.config.verifying_keys,
             Some(&store.schema_validator),

@@ -2,12 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{PrefixedUlid, ProblemDetails, TenantCtx};
-use ledger::domain::dimensions::{
+use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ledger::domain::dimensions::{
     CanonicalDimensionSet, DimensionRegistry, ExtraDimTypeCode, InternedDimensionSet,
     verify_conflict_bytes_match, verify_dimension_set_bijection,
 };
-use ledger::ports::dimensions::DimensionSetRepository;
+use aifina_ledger::ports::dimensions::DimensionSetRepository;
 use rusqlite::OptionalExtension;
 
 use super::{SqliteCoaRepository, db_err, invalid};
@@ -37,7 +37,7 @@ impl SqliteCoaRepository<'_> {
 
 impl DimensionSetRepository for SqliteCoaRepository<'_> {
     async fn ensure_dimensions_schema_ready(&mut self) -> Result<(), ProblemDetails> {
-        use ledger::ports::coa::CoaRepository;
+        use aifina_ledger::ports::coa::CoaRepository;
         self.ensure_coa_schema_ready().await
     }
 

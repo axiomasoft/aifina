@@ -1,10 +1,10 @@
-//! Production [`ports::DocumentRenderPort`] adapter backed by `Typst 0.15.1`
+//! Production [`aifina_ports::DocumentRenderPort`] adapter backed by `Typst 0.15.1`
 //! (`compile_pdfa` -> `PDF/A-2u` / `PDF/A-3u`) and `rust_xlsxwriter` (`constant_memory`).
 
 use std::collections::BTreeMap;
 
-use kernel::ProblemDetails;
-use ports::{
+use aifina_core::ProblemDetails;
+use aifina_ports::{
     BoxFuture, DocumentRenderPort, StatutoryFormTemplate, StatutoryPdfArtifact,
     StatutoryPdfRenderRequest, TabularExportSpec,
 };
@@ -146,7 +146,7 @@ impl DocumentRenderPort for TypstDocumentRenderAdapter {
             let typst_inputs = serde_json::json!({
                 "payload_json": request.canonical_payload_jcs,
             });
-            let inputs_jcs = kernel::canonicalize_jcs_bytes(&typst_inputs).map_err(|e| {
+            let inputs_jcs = aifina_core::canonicalize_jcs_bytes(&typst_inputs).map_err(|e| {
                 ProblemDetails::from_code(
                     "aifina.validation.invalid_payload",
                     format!("failed to canonicalize typst inputs: {e}"),

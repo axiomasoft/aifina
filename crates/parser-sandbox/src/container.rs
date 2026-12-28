@@ -4,7 +4,7 @@ use landlock::{
     ABI, Access, AccessFs, PathBeneath, PathFd, Ruleset, RulesetAttr, RulesetCreatedAttr,
     RulesetStatus,
 };
-use ports::SandboxQuota;
+use aifina_ports::SandboxQuota;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -43,7 +43,7 @@ pub(crate) fn run(
     if image.is_empty() || image.starts_with('-') {
         return Err("invalid worker image".into());
     }
-    let id = kernel::PrefixedUlid::generate("wrk").map_err(|e| e.to_string())?;
+    let id = aifina_core::PrefixedUlid::generate("wrk").map_err(|e| e.to_string())?;
     let name = format!("parser-{id}");
     let memory = quota.max_memory_bytes.to_string();
     let mut command = Command::new("docker");

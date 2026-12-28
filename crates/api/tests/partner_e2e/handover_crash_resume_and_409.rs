@@ -9,12 +9,12 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use hyper::{Method, StatusCode};
-use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
-use partners::client_handover::{HandoverRequest, PartnerHandoverRepository as _};
-use ports::CommandEnvelope;
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
+use aifina_partners::client_handover::{HandoverRequest, PartnerHandoverRepository as _};
+use aifina_ports::CommandEnvelope;
 use serde_json::json;
 use sqlx::Row;
-use store_pg::PgPartnerHandoverRepository;
+use aifina_store_pg::PgPartnerHandoverRepository;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use super::{
@@ -299,7 +299,7 @@ async fn handover_resumes_after_crash_and_rejects_stale_in_flight_tokens() -> Re
     let grant = crate::seat::acquire(rep_a.command_bus.as_ref(), &owner_ctx)
         .await
         .map_err(|e| e.to_string())?;
-    let Err(err_tok) = store_pg::licensing::seat_lease_repo::with_seat_grant(
+    let Err(err_tok) = aifina_store_pg::licensing::seat_lease_repo::with_seat_grant(
         Some(grant),
         rep_a.command_bus.dispatch(
             &owner_ctx,
@@ -321,7 +321,7 @@ async fn handover_resumes_after_crash_and_rejects_stale_in_flight_tokens() -> Re
     let grant = crate::seat::acquire(rep_a.command_bus.as_ref(), &owner_ctx)
         .await
         .map_err(|e| e.to_string())?;
-    let Err(err_agt) = store_pg::licensing::seat_lease_repo::with_seat_grant(
+    let Err(err_agt) = aifina_store_pg::licensing::seat_lease_repo::with_seat_grant(
         Some(grant),
         rep_a.command_bus.dispatch(
             &owner_ctx,
@@ -412,7 +412,7 @@ async fn handover_resumes_after_crash_and_rejects_stale_in_flight_tokens() -> Re
     let grant = crate::seat::acquire(rep_a.command_bus.as_ref(), &owner_ctx)
         .await
         .map_err(|e| e.to_string())?;
-    let Err(err_tok_post) = store_pg::licensing::seat_lease_repo::with_seat_grant(
+    let Err(err_tok_post) = aifina_store_pg::licensing::seat_lease_repo::with_seat_grant(
         Some(grant),
         rep_a.command_bus.dispatch(
             &owner_ctx,

@@ -2,10 +2,10 @@
 //!
 //! Reads `AIFINA_I35A_PG_DSN` (must point to an isolated temporary PostgreSQL 19 instance).
 
-use docs::archive::org_archive_v1::{ArchiveAccessCtx, ExternalLogPosition, OrgArchiveManifestV1};
+use aifina_docs::archive::org_archive_v1::{ArchiveAccessCtx, ExternalLogPosition, OrgArchiveManifestV1};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
-use store_pg::org_archive_pg::{
+use aifina_store_pg::org_archive_pg::{
     OrgArchiveSliceStore, SliceRequest, SliceState, capture_org_slice_pg19,
 };
 

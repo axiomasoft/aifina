@@ -1,11 +1,11 @@
 //! Exercise two-leg protection and the read audit on an installed SQLite journal.
 use super::analytics::{VIEW, query};
-use analytics::turnover::Turnover;
-use kernel::*;
-use ports::QueryRequest;
+use aifina_analytics::turnover::Turnover;
+use aifina_core::*;
+use aifina_ports::QueryRequest;
 use rusqlite::{Connection, params};
 use serde_json::json;
-use testkit::journal_fixture::{
+use aifina_testkit::journal_fixture::{
     CASH_VERSION, JournalFixture, RECEIVABLE_VERSION, cash_and_receivable_accounts,
 };
 
@@ -17,7 +17,7 @@ fn analytics_smoke_report_smoke_two_leg_scope_and_audit() -> Result<(), Box<dyn 
         "../../../../../migrations/sqlite/0003_sdk_baseline_tables_strict.sql"
     ))?;
     conn.execute_batch("BEGIN IMMEDIATE")?;
-    let mut ctx = testkit::human_ctx("owner");
+    let mut ctx = aifina_testkit::human_ctx("owner");
     conn.execute_batch(&cash_and_receivable_accounts(ctx.org_id.as_str(), "EUR"))?;
     let dir = PrefixedUlid::generate("dir")?;
     conn.execute("INSERT INTO ref_direction(org_id,id,created_at,name,name_sort_key,is_active,hierarchy_path) VALUES(?1,?2,1,'Unit','unit',1,'/')",params![ctx.org_id.as_str(),dir.as_str()])?;

@@ -3,11 +3,11 @@ use super::{
     settlement::{Advance, document, unique},
     *,
 };
-use bridges::finbridge::{DatedAmount, PostingPlan};
-use kernel::{BusinessDate, JournalEntryId, Money, TaxId, canonicalize_jcs_string};
+use aifina_bridges::finbridge::{DatedAmount, PostingPlan};
+use aifina_core::{BusinessDate, JournalEntryId, Money, TaxId, canonicalize_jcs_string};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tax::{
+use aifina_tax::{
     adapters::{dispatch::PackHost, events, records::TaxContext},
     domain::pack::{Manifest, PackData},
     ports::CountryTaxPackRunner,
@@ -77,7 +77,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
             .wasm_module_sha256
             .ok_or_else(|| invalid("missing USN component digest"))?;
         let mut runner =
-            tax_host::CountryPackHost.component(&module, &digest, ctx.org_id.as_str(), now)?;
+            aifina_tax_host::CountryPackHost.component(&module, &digest, ctx.org_id.as_str(), now)?;
         let output = runner.run_period_procedure(
             "RU_USN_THRESHOLD_EVAL",
             &canonicalize_jcs_string(&batch).map_err(invalid)?,

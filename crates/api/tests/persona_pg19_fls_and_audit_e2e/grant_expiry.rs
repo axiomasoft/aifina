@@ -6,14 +6,14 @@ mod resource_grants;
 mod treasury_fixture;
 
 use super::*;
-use store_sqlite::engines::bank::treasury_requests::{APPROVE, CREATE};
+use aifina_store_sqlite::engines::bank::treasury_requests::{APPROVE, CREATE};
 use treasury_fixture::TreasuryFixture;
 
 #[tokio::test]
 async fn grant_expiry_concurrent_role_updates_and_payment_replay() -> Result<(), String> {
     let (pg, su) = TestDatabase::create("aifina_api_p24_r3", true).await?;
 
-    store_pg::apply_data_plane_p26_licensing_migrations(&su)
+    aifina_store_pg::apply_data_plane_p26_licensing_migrations(&su)
         .await
         .map_err(|e| e.to_string())?;
     let ten_id = TenantId::parse("ten_01J00000000000000000000078").map_err(|e| e.to_string())?;
@@ -359,7 +359,7 @@ async fn grant_expiry_concurrent_role_updates_and_payment_replay() -> Result<(),
         (&ctx_cfo, &proof_cfo, "idem-r3-pg-m3-create-02", &pay_by_cfo),
     ] {
         treasury
-            .with_registry(api::authz_cqrs::with_human_proof_ctx(
+            .with_registry(aifina_api::authz_cqrs::with_human_proof_ctx(
                 Some(proof.clone()),
                 state.command_bus.dispatch(
                     ctx,
@@ -379,7 +379,7 @@ async fn grant_expiry_concurrent_role_updates_and_payment_replay() -> Result<(),
         idempotency_key: "idem-r3-pg-m3-upsert-01".to_owned(),
         payload: json!({ "bankAccount": acct }),
     };
-    let rec1 = api::authz_cqrs::with_human_proof_ctx(
+    let rec1 = aifina_api::authz_cqrs::with_human_proof_ctx(
         Some(proof_own.clone()),
         state
             .command_bus
@@ -391,7 +391,7 @@ async fn grant_expiry_concurrent_role_updates_and_payment_replay() -> Result<(),
 
     // CFO confirms first payment -> clears latch!
     treasury
-        .with_registry(api::authz_cqrs::with_human_proof_ctx(
+        .with_registry(aifina_api::authz_cqrs::with_human_proof_ctx(
             Some(proof_cfo),
             state.command_bus.dispatch(
                 &ctx_cfo,
@@ -406,7 +406,7 @@ async fn grant_expiry_concurrent_role_updates_and_payment_replay() -> Result<(),
         .map_err(|e| e.to_string())?;
 
     // Replay the original upsert through live PG19 cmd_receipt -> idempotency_replayed == true!
-    let rec_replay = api::authz_cqrs::with_human_proof_ctx(
+    let rec_replay = aifina_api::authz_cqrs::with_human_proof_ctx(
         Some(proof_own.clone()),
         state.command_bus.dispatch(&ctx_owner_chief, upsert_env),
     )
@@ -419,7 +419,7 @@ async fn grant_expiry_concurrent_role_updates_and_payment_replay() -> Result<(),
 
     // Owner's subsequent approval MUST succeed because replay did NOT re-arm the cleared latch!
     treasury
-        .with_registry(api::authz_cqrs::with_human_proof_ctx(
+        .with_registry(aifina_api::authz_cqrs::with_human_proof_ctx(
             Some(proof_own),
             state.command_bus.dispatch(
                 &ctx_owner,

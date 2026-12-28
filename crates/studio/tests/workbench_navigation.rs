@@ -2,12 +2,12 @@
 #[path = "support/persona.rs"]
 mod persona;
 
-use kernel::{BusinessDate, DocumentId, ProblemDetails, TenantCtx};
+use aifina_core::{BusinessDate, DocumentId, ProblemDetails, TenantCtx};
 use persona::{ReceiptBus, context};
-use ports::{BoxFuture, CommandEnvelope, QueryPage, QueryRequest, SemanticQuery};
+use aifina_ports::{BoxFuture, CommandEnvelope, QueryPage, QueryRequest, SemanticQuery};
 use serde_json::{Value, json};
 use std::sync::Mutex;
-use studio::{
+use aifina_studio::{
     adapters::persona::resolve,
     axf_compiler::{AxfCompiler, ShellMutation, ShellPersona},
     chief_workbench_schema,

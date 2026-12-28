@@ -1,6 +1,6 @@
 //! Boundary evidence from the verified extractor and the draft-only mapper.
-use kernel::{BusinessDate, PartyId, PrefixedUlid, canonicalize_jcs_bytes};
-use migration::{
+use aifina_core::{BusinessDate, PartyId, PrefixedUlid, canonicalize_jcs_bytes};
+use aifina_migration::{
     ingest::{AfmigAdapter, MigrationSourceAdapter},
     mapper::ai_coa_mapper::{AiCoaMapper, MappingError, SubcontoType},
     normalize::party_inn_kpp_dedup::{
@@ -8,8 +8,8 @@ use migration::{
     },
 };
 use std::io::{Cursor, Write};
-use testkit::extractor_archive::afmig;
-use xml_xsd::XmlXsdError;
+use aifina_testkit::extractor_archive::afmig;
+use aifina_xml_xsd::XmlXsdError;
 type Error = Box<dyn std::error::Error>;
 
 #[test]

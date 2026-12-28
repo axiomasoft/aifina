@@ -4,16 +4,16 @@ use crate::{
     ApiConfig, ApiState, BearerSession, build_router,
     routes::{bank_runtime::BankRuntime, bank_statements::attempts},
 };
-use authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
+use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
 use axum::{Router, body::Body, http::Request};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::SigningKey;
 use http_body_util::BodyExt;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, OrgId, PaymentId, ProblemDetails, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_bytes,
 };
-use ports::{
+use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, EgressPort, EgressRequest,
     EgressResponse, QueryPage, QueryRequest, SemanticQuery,
 };
@@ -23,7 +23,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering::SeqCst},
 };
 use std::time::Instant;
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::tax,
     engines::bank::proxyma::Proxyma,
     local_authority_anchor::{AuthoritySealPayload, LocalAuthorityAnchor},
@@ -31,7 +31,7 @@ use store_sqlite::{
     treasury::SqliteBankStore,
 };
 use tower::ServiceExt;
-use treasury::statement_import::{
+use aifina_treasury::statement_import::{
     ACCEPT_COMMAND, ImportContractPolicy, READ_RECEIPT_QUERY, REQUEST_SYNC_COMMAND,
     STAGE_FILE_COMMAND,
 };
@@ -249,7 +249,7 @@ async fn setup() -> Result<Fixture, Error> {
         "CREATE TABLE _aifina_authority_state(id INTEGER PRIMARY KEY,writer_epoch INTEGER,active_lineage_id TEXT) STRICT;
          INSERT INTO _aifina_authority_state VALUES(1,1,'local');",
     )?;
-    store_sqlite::adapters::apply_data_plane_migrations(db)?;
+    aifina_store_sqlite::adapters::apply_data_plane_migrations(db)?;
     db.execute(
         "INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings)
          VALUES(?1,?2,1,'Synthetic Org','RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{}')",
@@ -275,9 +275,9 @@ async fn setup() -> Result<Fixture, Error> {
     let store = Arc::new(SqliteBankStore(host.clone(), Arc::new(RwLock::new(seal))));
     let gateway = Arc::new(Gateway::default());
     state.bank = Some(Arc::new(BankRuntime {
-        payment_mfa_keys: licensing::TrustedKeyRing::empty(),
+        payment_mfa_keys: aifina_licensing::TrustedKeyRing::empty(),
         preflight_dir: dir.path().join("preflight"),
-        keys: licensing::TrustedKeyRing::empty(),
+        keys: aifina_licensing::TrustedKeyRing::empty(),
         invalid_webhook_signatures: Default::default(),
         store,
         transport: Arc::new(Proxyma {
@@ -579,8 +579,8 @@ async fn v2_bank_attempts_rbac_idempotency_recovery_and_rollback() -> Result<(),
         .uri(accept_path.as_str())
         .body(Body::empty())?;
     assert!(crate::middleware::inv_bill2_bypass::grant(&empty_seat_req).is_none());
-    let sample_grant = ports::licensing::seat_lease::SeatLeaseGrant {
-        lease_id: kernel::PrefixedUlid::parse_with_prefix("lse", "lse_01J00000000000000000000001")?,
+    let sample_grant = aifina_ports::licensing::seat_lease::SeatLeaseGrant {
+        lease_id: aifina_core::PrefixedUlid::parse_with_prefix("lse", "lse_01J00000000000000000000001")?,
         lease_token: "seat-tok-1".to_owned(),
         fencing_seq: 1,
         pool_epoch: 1,
@@ -593,7 +593,7 @@ async fn v2_bank_attempts_rbac_idempotency_recovery_and_rollback() -> Result<(),
         .uri(accept_path.as_str())
         .header(
             "X-Seat-Grant",
-            kernel::canonicalize_jcs_string(&sample_grant)?,
+            aifina_core::canonicalize_jcs_string(&sample_grant)?,
         )
         .body(Body::empty())?;
     assert!(crate::middleware::inv_bill2_bypass::grant(&good_seat_req).is_some());

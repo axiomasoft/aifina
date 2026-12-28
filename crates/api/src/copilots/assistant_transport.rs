@@ -1,11 +1,11 @@
 //! Session-scoped model boundary for direct, HTTP MCP and native invocations.
 use crate::mcp::McpServices;
-use authz::PiiScrubber;
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
-use org::pii_vault::{AadContextParts, PiiEnvelopeCrypto};
-use ports::SubjectKeySlotRef;
+use aifina_authz::PiiScrubber;
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
+use aifina_org::pii_vault::{AadContextParts, PiiEnvelopeCrypto};
+use aifina_ports::SubjectKeySlotRef;
 use serde_json::Value;
-use store_sqlite::adapters::assistant_metering::VaultUpdate;
+use aifina_store_sqlite::adapters::assistant_metering::VaultUpdate;
 use zeroize::Zeroizing;
 
 fn failure(_: impl std::fmt::Display) -> ProblemDetails {

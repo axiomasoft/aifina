@@ -1,6 +1,6 @@
 use super::*;
-use kernel::{CurrencyCode, canonicalize_jcs_string};
-use ports::{CmsMetadata, HumanActorProof, SignRequest, VerificationReport, XsdValidationReport};
+use aifina_core::{CurrencyCode, canonicalize_jcs_string};
+use aifina_ports::{CmsMetadata, HumanActorProof, SignRequest, VerificationReport, XsdValidationReport};
 
 struct StubXsd {
     accept: bool,

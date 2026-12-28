@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 

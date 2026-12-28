@@ -1,6 +1,6 @@
 use super::super::journal_host::initialize;
-use kernel::{CommandReceiptId, OrgId, PrefixedUlid, TenantId};
-use ports::CommandEnvelope;
+use aifina_core::{CommandReceiptId, OrgId, PrefixedUlid, TenantId};
+use aifina_ports::CommandEnvelope;
 use serde_json::json;
 
 #[tokio::test]
@@ -67,7 +67,7 @@ async fn tenant_binding_precedes_receipt_and_mismatch_on_every_command()
 #[tokio::test]
 async fn native_payroll_reads_check_binding_in_both_transaction_modes()
 -> Result<(), Box<dyn std::error::Error>> {
-    use ports::{QueryRequest, SemanticQuery};
+    use aifina_ports::{QueryRequest, SemanticQuery};
     let (_temp, _, _, org, init) = initialize().await?;
     let engine = &init.core.engine;
     let ctx = engine.local_tenant_context(CommandReceiptId::generate())?;
@@ -110,7 +110,7 @@ async fn native_payroll_reads_check_binding_in_both_transaction_modes()
 }
 
 async fn register_owner(
-    host: &store_sqlite::standalone_db_opener::SqliteLifecycleHost,
+    host: &aifina_store_sqlite::standalone_db_opener::SqliteLifecycleHost,
     org: &OrgId,
     tenant: &TenantId,
 ) -> Result<(), Box<dyn std::error::Error>> {

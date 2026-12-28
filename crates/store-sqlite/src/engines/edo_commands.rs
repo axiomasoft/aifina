@@ -1,12 +1,12 @@
 //! Mailbox commands and worker transitions on the caller's existing tenant transaction.
-use kernel::{DocumentId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use ports::{
+use aifina_core::{DocumentId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_ports::{
     BoxFuture, QueryPage,
     edo::{EdoBoxId, EdoEnvelopeRef, UniversalMessageCode},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
+use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
 
 /// Queue a mailbox pull.
 pub const SYNC: &str = "edo.sync.trigger";
@@ -79,7 +79,7 @@ struct ReplyRequest {
     envelope_id: DocumentId,
     code: UniversalMessageCode,
     reason_text: Option<String>,
-    legacy_receipt: Option<[ports::CustodyBlobRef; 2]>,
+    legacy_receipt: Option<[aifina_ports::CustodyBlobRef; 2]>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -92,7 +92,7 @@ pub(crate) struct HistoryEventTime {
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct Effect {
     pub mailbox: Mailbox,
-    pub legacy_receipt: Option<[ports::CustodyBlobRef; 2]>,
+    pub legacy_receipt: Option<[aifina_ports::CustodyBlobRef; 2]>,
     pub reply: Option<(EdoEnvelopeRef, UniversalMessageCode, Option<String>)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_events: Option<Vec<HistoryEventTime>>,

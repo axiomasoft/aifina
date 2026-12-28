@@ -4,7 +4,7 @@ use super::tests::{
     account_id, build_osv_lines, ctx, osv_request, osv_request_with_layer, raw_leg_with_fx,
 };
 use crate::reports::trial_balance_osv::OsvRow;
-use kernel::{CurrencyCode, OrgId};
+use aifina_core::{CurrencyCode, OrgId};
 use serde_json::json;
 
 #[test]

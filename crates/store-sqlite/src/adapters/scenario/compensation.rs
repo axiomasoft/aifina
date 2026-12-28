@@ -1,6 +1,6 @@
 //! Route a full red reversal only to a calendar month open in every emitted book.
 use super::{Param, ProblemDetails, ScenarioJournal, Step, invalid};
-use kernel::BusinessDate;
+use aifina_core::BusinessDate;
 use std::collections::BTreeSet;
 
 pub(super) async fn posting_date<D: ScenarioJournal>(
@@ -70,7 +70,7 @@ pub(super) async fn posting_date<D: ScenarioJournal>(
             return Ok(day);
         }
     }
-    Err(kernel::problem_from_code(
+    Err(aifina_core::problem_from_code(
         "aifina.ledger.period_closed",
         "No open posting period for scenario compensation",
     )

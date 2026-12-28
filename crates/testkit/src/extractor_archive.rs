@@ -1,5 +1,5 @@
 //! Signed 1C extractor archives and spreadsheets for migration-ingest tests.
-use kernel::canonicalize_jcs_bytes;
+use aifina_core::canonicalize_jcs_bytes;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Write};

@@ -1,7 +1,7 @@
 //! Verify Proxyma's signed, normalized notification after provider-specific verification at ingress.
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, VerifyingKey};
-use kernel::{OrgId, PaymentId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes, jcs_sha256_hex};
+use aifina_core::{OrgId, PaymentId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 

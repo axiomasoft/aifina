@@ -72,13 +72,13 @@ pub(super) async fn open_local_core(
 
 pub(super) fn authority_write_mode(core: &RustOpaque<AifinaLocalCore>) -> String {
     match core.engine.write_mode() {
-        store_sqlite::local_authority_anchor::InstanceWriteMode::ActiveWriter => {
+        aifina_store_sqlite::local_authority_anchor::InstanceWriteMode::ActiveWriter => {
             "ACTIVE_WRITER".to_owned()
         }
-        store_sqlite::local_authority_anchor::InstanceWriteMode::ClonedInstanceReadOnly => {
+        aifina_store_sqlite::local_authority_anchor::InstanceWriteMode::ClonedInstanceReadOnly => {
             "CLONED_INSTANCE_READ_ONLY".to_owned()
         }
-        store_sqlite::local_authority_anchor::InstanceWriteMode::FencedReconciliationMode => {
+        aifina_store_sqlite::local_authority_anchor::InstanceWriteMode::FencedReconciliationMode => {
             "FENCED_RECONCILIATION_MODE".to_owned()
         }
     }

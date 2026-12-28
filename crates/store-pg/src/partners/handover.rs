@@ -3,13 +3,13 @@
 
 use std::sync::Arc;
 
-use licensing::TarifflerSignedSnapshotV1;
-use partners::PartnerError;
-use partners::client_handover::{
+use aifina_licensing::TarifflerSignedSnapshotV1;
+use aifina_partners::PartnerError;
+use aifina_partners::client_handover::{
     DurableHandoverRecord, HandoverRequest, HandoverTarifflerSnapshotProvider,
     PartnerHandoverRepository,
 };
-use ports::BoxFuture;
+use aifina_ports::BoxFuture;
 use sqlx::{PgPool, Row};
 
 use crate::placement_router::PlacementRouter;
@@ -251,11 +251,11 @@ impl PgPartnerHandoverRepository {
         req: &HandoverRequest,
         binding: &HandoverIntentBinding,
     ) -> Result<HandoverInitiationOutcome, PartnerError> {
-        let handover_id = kernel::PrefixedUlid::generate("hnd")
+        let handover_id = aifina_core::PrefixedUlid::generate("hnd")
             .map_err(|e| PartnerError::Backend(format!("ULID failed: {e}")))?
             .as_str()
             .to_owned();
-        let mchd_task_id = kernel::PrefixedUlid::generate("tsk")
+        let mchd_task_id = aifina_core::PrefixedUlid::generate("tsk")
             .map_err(|e| PartnerError::Backend(format!("ULID failed: {e}")))?
             .as_str()
             .to_owned();
@@ -690,7 +690,7 @@ impl PgHandoverTarifflerSnapshotProvider {
         tenant_account_id: &str,
         snapshot: &TarifflerSignedSnapshotV1,
     ) -> Result<(), PartnerError> {
-        let jcs = kernel::canonicalize_jcs_string(snapshot)
+        let jcs = aifina_core::canonicalize_jcs_string(snapshot)
             .map_err(|e| PartnerError::Backend(format!("tariffler snapshot JCS failed: {e}")))?;
         sqlx::query(
             "INSERT INTO aifina_cp.cp_handover_tariffler_snapshot (tenant_account_id, snapshot_jcs, updated_at)

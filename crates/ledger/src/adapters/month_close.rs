@@ -3,7 +3,7 @@
 #[path = "month_close/policy_storage.rs"]
 pub mod policy_storage;
 
-use kernel::{PrefixedUlid, ProblemDetails, canonicalize_jcs_string};
+use aifina_core::{PrefixedUlid, ProblemDetails, canonicalize_jcs_string};
 use serde::Deserialize;
 
 use crate::application::month_close_dag::MonthCloseDagOrchestrator;

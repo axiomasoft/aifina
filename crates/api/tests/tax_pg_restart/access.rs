@@ -1,7 +1,7 @@
 //! Query each tax table under both runtime policies using the real eight-GUC prologue.
-use kernel::TenantCtx;
+use aifina_core::TenantCtx;
 use sqlx::{AssertSqlSafe, PgPool};
-use store_pg::{TenantPrologueCtx, TenantTx, TenantTxPrologue};
+use aifina_store_pg::{TenantPrologueCtx, TenantTx, TenantTxPrologue};
 
 pub(super) async fn seal(
     pool: &PgPool,
@@ -11,7 +11,7 @@ pub(super) async fn seal(
     let p = TenantPrologueCtx::from_verified_tenant_ctx(owner, 1, false)?;
     let mut tx = TenantTx::begin(pool, TenantTxPrologue::write(p)).await?;
     assert_eq!(
-        sqlx::query(testkit::tax_scenario::SEAL)
+        sqlx::query(aifina_testkit::tax_scenario::SEAL)
             .execute(tx.conn())
             .await?
             .rows_affected(),
@@ -53,7 +53,7 @@ pub(super) async fn verify(
     owner: &TenantCtx,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let foreign = super::ctx();
-    let tables = schema_gen::tax_tables::tax_tables();
+    let tables = aifina_schema_gen::tax_tables::tax_tables();
     for role in ["axioma_app", "axioma_ledger_guard"] {
         for ctx in [owner, &foreign] {
             let mut tx = role_tx(pool, ctx, role, false).await?;

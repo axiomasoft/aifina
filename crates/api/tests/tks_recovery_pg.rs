@@ -1,15 +1,15 @@
 //! Real PG delivery transactions, epoch cutover, and durable custody.
-use kernel::TenantCtx;
+use aifina_core::TenantCtx;
 use serde_json::json;
 use sqlx::AssertSqlSafe;
 use std::sync::{Arc, OnceLock};
-use store_pg::{
+use aifina_store_pg::{
     PerOrgTokenBucket, PgFileCustody, PgPool, PgSemanticQuery, PlacementRouter, TenantPrologueCtx,
     TenantTx, TenantTxPrologue,
     adapters::{ru_tks::PgDeliveryStore, tax},
     begin_read_tx, begin_write_tx, metadata_database as database, with_pg_custody_context,
 };
-use testkit::{TestPg19, tks_history::ORG, tks_receipts::*};
+use aifina_testkit::{TestPg19, tks_history::ORG, tks_receipts::*};
 
 #[expect(
     dead_code,
@@ -215,7 +215,7 @@ async fn run(case: &Case, pg: &TestPg19, db: &'static str) -> TestResult {
     assert_eq!(final_writer.verify(true).await?, Some(original));
     let query = PgSemanticQuery::new(Arc::clone(&final_writer.router));
     let receipt = journal_host::query(&query, c, "ru.tks.pdo", json!({"submissionId":ID})).await?;
-    assert_eq!(kernel::canonicalize_jcs_string(&receipt)?, PDO);
+    assert_eq!(aifina_core::canonicalize_jcs_string(&receipt)?, PDO);
     final_writer.close().await
 }
 

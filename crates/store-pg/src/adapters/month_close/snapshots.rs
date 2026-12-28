@@ -1,8 +1,8 @@
 //! PostgreSQL 19 WORM snapshot persistence helpers for VAT Art. 170 and PBU 18/02.
 
-use kernel::{JournalEntryId, PrefixedUlid, ProblemDetails};
-use ledger::domain::month_close::deferred_tax::{DeferredTaxBalanceSnap, DeferredTaxItemSnap};
-use ledger::domain::month_close::stages_tax::Vat170ProportionSnapshot;
+use aifina_core::{JournalEntryId, PrefixedUlid, ProblemDetails};
+use aifina_ledger::domain::month_close::deferred_tax::{DeferredTaxBalanceSnap, DeferredTaxItemSnap};
+use aifina_ledger::domain::month_close::stages_tax::Vat170ProportionSnapshot;
 
 use super::db_err;
 

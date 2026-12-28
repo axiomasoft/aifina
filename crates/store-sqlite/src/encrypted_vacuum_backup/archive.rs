@@ -1,7 +1,7 @@
 //! Close the CAS manifest over the sealed artifacts in the exact VACUUM snapshot.
 use super::*;
 use crate::local_vault_cas_adapter::LocalVaultCasAdapter;
-use kernel::OrgId;
+use aifina_core::OrgId;
 
 fn corrupt(e: impl ToString) -> BackupError {
     BackupError::CasBlobMissingOrCorrupt(e.to_string())

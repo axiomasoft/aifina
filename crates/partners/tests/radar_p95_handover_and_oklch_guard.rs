@@ -7,20 +7,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use ed25519_dalek::SigningKey;
-use licensing::{
+use aifina_licensing::{
     AxlicIssuerService, FundingMode, PlaneCQuotasV1, TarifflerSignedSnapshotV1,
     TarifflerSnapshotPayloadV1, TrustedKeyRing,
 };
-use partners::PartnerError;
-use partners::client_handover::{
+use aifina_partners::PartnerError;
+use aifina_partners::client_handover::{
     ClientHandoverSaga, DurableHandoverRecord, HandoverRequest, HandoverTarifflerSnapshotProvider,
     PartnerHandoverRepository,
 };
-use partners::oklch_brand_compiler::{
+use aifina_partners::oklch_brand_compiler::{
     MIN_DELTA_E_OK, OklchBrandCompiler, RED_STORNO_HUE_MAX_DEG, RED_STORNO_HUE_MIN_DEG,
     WCAG_AA_MIN_CONTRAST,
 };
-use ports::BoxFuture;
+use aifina_ports::BoxFuture;
 use serde_json::Value;
 
 struct SimulatedHandoverRepo {
@@ -281,7 +281,7 @@ fn oklch_compiler_blocks_red_storno_hue_and_enforces_wcag_aa() -> Result<(), Str
         compiled.delta_e_ok_vs_red_storno
     );
 
-    let light_surface = partners::oklch_brand_compiler::OklchColor {
+    let light_surface = aifina_partners::oklch_brand_compiler::OklchColor {
         l: 0.985,
         c: 0.005,
         h: compiled.light_accent.h,

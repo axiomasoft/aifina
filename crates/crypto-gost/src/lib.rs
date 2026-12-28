@@ -30,8 +30,8 @@ use cms::content_info::ContentInfo;
 use cms::signed_data::SignedData;
 use der::Decode as _;
 use der07::{Decode as CmsDecode, Encode as CmsEncode};
-use kernel::{BusinessDate, ProblemDetails};
-use ports::{
+use aifina_core::{BusinessDate, ProblemDetails};
+use aifina_ports::{
     CadesLevel, CmsMetadata, CmsSignature, CryptoProvider, HumanActorProof, SignRequest,
     VerificationReport,
 };
@@ -293,7 +293,7 @@ pub fn check_skzi_fsb_gate(skzi: &SkziIdentity, as_of: BusinessDate) -> Result<(
     let prod = skzi.product.to_ascii_lowercase();
     let ver = skzi.version.trim();
     if prod.contains("cryptopro") && ver.starts_with("4.") {
-        return Err(kernel::problem_from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.crypto.expired_skzi",
             format!("CryptoPro CSP {ver} FSB certificate expired on 2026-01-15 (hard block)"),
         ));
@@ -301,14 +301,14 @@ pub fn check_skzi_fsb_gate(skzi: &SkziIdentity, as_of: BusinessDate) -> Result<(
     if prod.contains("vipnet") && ver.starts_with("4.4.8") {
         let cutoff = BusinessDate::new(2026, 12, 28).unwrap_or(as_of);
         if as_of >= cutoff {
-            return Err(kernel::problem_from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.crypto.expired_skzi",
                 format!("ViPNet CSP {ver} FSB certificate SF/124-4702 expired on 2026-12-28"),
             ));
         }
     }
     if prod.is_empty() || ver.is_empty() {
-        return Err(kernel::problem_from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.crypto.expired_skzi",
             "Unknown or uncertified SKZI product/version blocked fail-closed",
         ));

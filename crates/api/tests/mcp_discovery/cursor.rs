@@ -1,6 +1,6 @@
 use super::*;
-use api::mcp::pagination::{JcsBudget, PageError, SafePageBuilder};
-use kernel::{OrgId, TenantId, canonicalize_jcs_bytes};
+use aifina_api::mcp::pagination::{JcsBudget, PageError, SafePageBuilder};
+use aifina_core::{OrgId, TenantId, canonicalize_jcs_bytes};
 
 #[test]
 fn continuation_authenticates_the_entire_listing_scope() {

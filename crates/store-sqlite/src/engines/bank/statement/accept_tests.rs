@@ -5,11 +5,11 @@ use crate::engines::bank::statement::{
     import_poll,
     tests::{Db, setup},
 };
-use kernel::{BusinessDate, CurrencyCode, DateRange, Money, ProblemDetails};
-use ports::{BankStatementEntryStatus as Status, RawBankStatementEntry};
+use aifina_core::{BusinessDate, CurrencyCode, DateRange, Money, ProblemDetails};
+use aifina_ports::{BankStatementEntryStatus as Status, RawBankStatementEntry};
 use rusqlite::{TransactionBehavior, params};
 use std::collections::BTreeMap;
-use treasury::statement_import::{CoverageStatus, INTERACTIVE_IMPORT_VERSION};
+use aifina_treasury::statement_import::{CoverageStatus, INTERACTIVE_IMPORT_VERSION};
 
 type Err = Box<dyn std::error::Error>;
 type TestResult = Result<(), Err>;
@@ -186,7 +186,7 @@ async fn z117_six_items_deferred_pickup_and_background_poll_overlap() -> TestRes
             db.tx(),
             &f.ctx,
             &f.cid,
-            &ports::RawBankStatementBatch {
+            &aifina_ports::RawBankStatementBatch {
                 account20: ACC0.into(),
                 period,
                 entries: vec![prior_dup.clone()],

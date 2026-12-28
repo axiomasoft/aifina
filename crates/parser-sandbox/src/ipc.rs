@@ -52,19 +52,19 @@ pub enum WorkerRequest {
         /// Expected uploaded container.
         format: crate::tabular_batch::WorkbookFormat,
         /// Caller ceilings, clamped to the worker hard limits.
-        quota: ports::SandboxQuota,
+        quota: aifina_ports::SandboxQuota,
     },
     /// Normalize acquiring evidence inside the isolated parser.
     ParseAcquiring {
         /// CSV or workbook grammar.
-        format: ports::tabular::AcquiringFormat,
+        format: aifina_ports::tabular::AcquiringFormat,
         /// Resource ceilings applied before normalization.
-        quota: ports::SandboxQuota,
+        quota: aifina_ports::SandboxQuota,
     },
     /// Parse a bank statement against the authenticated account catalog.
     ParseBankStatement {
         /// Trusted account currencies and requested booking interval.
-        catalog: ports::tabular::BankFileCatalog,
+        catalog: aifina_ports::tabular::BankFileCatalog,
     },
     /// Run a parser that a higher-level crate registered with the worker binary
     /// (`worker::WorkerExtension`). The sandbox crate stays free of domain types.

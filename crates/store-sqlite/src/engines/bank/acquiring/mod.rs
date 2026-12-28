@@ -6,23 +6,23 @@ use crate::engines::bank::{
     storage::{encode_value, invalid, optional_row, scope},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use kernel::{BusinessDate, Money, PaymentId, ProblemDetails, TenantCtx, jcs_sha256_hex};
-use parser_sandbox::{SandboxedParserHost, resolve_parser_worker_binary};
-use ports::tabular::{
+use aifina_core::{BusinessDate, Money, PaymentId, ProblemDetails, TenantCtx, jcs_sha256_hex};
+use aifina_parser_sandbox::{SandboxedParserHost, resolve_parser_worker_binary};
+use aifina_ports::tabular::{
     AcquiringFormat, AcquiringRegistryParserPort, Channel, ParsedAcquiringRegistry, SlipOperation,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use tax::ports::{TaxStorePort, contracts::TaxContext};
-use treasury::acquiring::{
+use aifina_tax::ports::{TaxStorePort, contracts::TaxContext};
+use aifina_treasury::acquiring::{
     posting_service::Posting,
     reconciliation_engine::{
         AcquiringReconciliationEngine, ReceiptEvidence, ReceiptLink, SettlementMatch, payout,
     },
 };
-pub use treasury::adapters::sql::acquiring_journal::{AcquiringJournal, JournalMapping, group};
+pub use aifina_treasury::adapters::sql::acquiring_journal::{AcquiringJournal, JournalMapping, group};
 
-pub use treasury::adapters::bank::acquiring::{RECONCILE, VIEW};
+pub use aifina_treasury::adapters::bank::acquiring::{RECONCILE, VIEW};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -53,7 +53,7 @@ struct File {
 }
 impl File {
     fn parse(&self) -> Result<ParsedAcquiringRegistry, ProblemDetails> {
-        if self.file_base64.len() > parser_sandbox::ipc::MAX_IPC_FRAME_BYTES.div_ceil(3) * 4 {
+        if self.file_base64.len() > aifina_parser_sandbox::ipc::MAX_IPC_FRAME_BYTES.div_ceil(3) * 4 {
             return Err(invalid("register exceeds parser limit"));
         }
         let worker = resolve_parser_worker_binary().ok_or_else(|| {
@@ -98,7 +98,7 @@ pub(crate) async fn reconcile(
             .ok_or_else(|| invalid("missing settlement"))?,
         )
     };
-    let currency = kernel::CurrencyCode::RUB;
+    let currency = aifina_core::CurrencyCode::RUB;
     let (original, date) = if let Some(c) = &credit {
         if c.entry.amount.currency != currency
             || c.entry.amount.minor <= 0
@@ -117,7 +117,7 @@ pub(crate) async fn reconcile(
                 .settlement_date,
         )
     };
-    let statement_scope = treasury::dedup::StatementScope {
+    let statement_scope = aifina_treasury::dedup::StatementScope {
         org: ctx.org_id.clone(),
         account: account.parse().map_err(invalid)?,
     };
@@ -181,7 +181,7 @@ pub(crate) async fn reconcile(
     let mut channel = String::new();
     enum Allocation {
         Hold,
-        Provisional(Vec<kernel::PrefixedUlid>),
+        Provisional(Vec<aifina_core::PrefixedUlid>),
         Final(Vec<ReceiptLink>),
     }
     let matched = if let Some(f) = &file {

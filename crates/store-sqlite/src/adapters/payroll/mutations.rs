@@ -3,18 +3,18 @@
 use std::collections::BTreeMap;
 
 use futures_util::FutureExt;
-use kernel::{
+use aifina_core::{
     Money, PrefixedUlid, ProblemDetails, QtyMicro, canonicalize_jcs_string,
     domain::temporal::{TemporalSlice, ValidInterval},
 };
-use ledger::application::posting_pipeline::PostingPipeline;
-use ledger::domain::coa::{AccountVersion, BookScope, LegInput, LegSide};
-use ledger::domain::dimensions::HotDimensionSlots;
-use ledger::domain::journal::{
+use aifina_ledger::application::posting_pipeline::PostingPipeline;
+use aifina_ledger::domain::coa::{AccountVersion, BookScope, LegInput, LegSide};
+use aifina_ledger::domain::dimensions::HotDimensionSlots;
+use aifina_ledger::domain::journal::{
     JournalEntry, JournalLine, JournalPair, PostingGroup, ReconBridgeCode,
 };
-use ledger::ports::coa::CoaRepository;
-use ports::ports::payroll::{PayrollRepoMutation, PayrollRepoReceipt, SensitivePayrollPosting};
+use aifina_ledger::ports::coa::CoaRepository;
+use aifina_ports::ports::payroll::{PayrollRepoMutation, PayrollRepoReceipt, SensitivePayrollPosting};
 use rusqlite::{OptionalExtension, params};
 
 use crate::adapters::coa::SqliteCoaRepository;

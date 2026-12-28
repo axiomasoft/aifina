@@ -9,7 +9,7 @@ use crate::middleware::RlsPrologue8Guc;
 use crate::router::{ApiConfig, PartnerSessionBinding};
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
-use kernel::{ActorId, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
+use aifina_core::{ActorId, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 

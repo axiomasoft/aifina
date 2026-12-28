@@ -1,8 +1,8 @@
 use super::{Repository, db, invalid};
-use kernel::ProblemDetails;
-use kernel::{BusinessDate, DocumentId, PrefixedUlid, QtyScaled11};
-use ledger::domain::posting::PostingLine;
-use ledger::{
+use aifina_core::ProblemDetails;
+use aifina_core::{BusinessDate, DocumentId, PrefixedUlid, QtyScaled11};
+use aifina_ledger::domain::posting::PostingLine;
+use aifina_ledger::{
     domain::balance::Movement,
     domain::{balance::Resource, documents::print_number},
 };

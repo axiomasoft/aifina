@@ -1,7 +1,7 @@
 //! One authenticated selection per scoped stream. The transaction owns its successor.
 use super::{service::*, *};
-use bridges::finbridge::{AdmittedDelivery, CollectionMember, DeliveryRecord, FactError};
-use kernel::{canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_bridges::finbridge::{AdmittedDelivery, CollectionMember, DeliveryRecord, FactError};
+use aifina_core::{canonicalize_jcs_string, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -151,7 +151,7 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
                 }
             }
         }
-        let predecessor = if processed <= kernel::IJSON_MAX_SAFE_INT {
+        let predecessor = if processed <= aifina_core::IJSON_MAX_SAFE_INT {
             let slot = Some(json!({"previous":processed}));
             let command = source.envelope(ctx, INGEST, Value::Null, slot)?;
             command.idempotency_key

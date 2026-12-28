@@ -5,9 +5,9 @@ use crate::{
     payments::payee_preflight::{AccountChange, PayeePreflightFacts},
 };
 use PaymentRequestState::*;
-use authz::adaptive_sod::InMemorySodAuditSink;
-use kernel::CurrencyCode;
-use ports::RawBankStatementEntry;
+use aifina_authz::adaptive_sod::InMemorySodAuditSink;
+use aifina_core::CurrencyCode;
+use aifina_ports::RawBankStatementEntry;
 
 mod governance;
 

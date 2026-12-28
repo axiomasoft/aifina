@@ -2,7 +2,7 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::sync::Barrier;
 use wasm_encoder::{BlockType, Instruction::*};
-use wasm_host::{
+use aifina_wasm_host::{
     AotError, DeploymentProfile, EPOCH_TICK_MS, SignedCwasmEnvelope, load_verified_cwasm_ram,
     precompile_from_verified_wasm,
 };
@@ -199,7 +199,7 @@ fn signed_components_replay_on_verified_aot() -> Result {
                 engine,
                 &compiled,
                 env,
-                &wasm_host::AotCacheKey::compute(engine, bytes, WorkloadClass::MicroHook),
+                &aifina_wasm_host::AotCacheKey::compute(engine, bytes, WorkloadClass::MicroHook),
                 &wasm_sha256,
                 &trusted,
             )

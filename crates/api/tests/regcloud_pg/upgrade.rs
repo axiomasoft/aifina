@@ -1,10 +1,10 @@
 //! Exercise the populated predecessor without the current baseline or omnibus migrations.
 pub(super) use super::predecessor::deny;
 use super::{TestRes, predecessor, role_tx};
-use kernel::{TaxId, TenantCtx};
+use aifina_core::{TaxId, TenantCtx};
 use sqlx::AssertSqlSafe;
-use store_pg::{PgPool, PgStoreError, TenantPrologueCtx, adapters::tax};
-use testkit::{TestPg19, regcloud::*, vat_scenario::fixtures::P41_ORG_ID as ORG};
+use aifina_store_pg::{PgPool, PgStoreError, TenantPrologueCtx, adapters::tax};
+use aifina_testkit::{TestPg19, regcloud::*, vat_scenario::fixtures::P41_ORG_ID as ORG};
 
 const APP: &str = "axioma_app";
 const GUARD: &str = "axioma_ledger_guard";

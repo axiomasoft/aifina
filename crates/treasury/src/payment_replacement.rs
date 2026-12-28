@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::{ActorId, Money, PartyId, PaymentId, ProblemDetails, jcs_sha256_hex};
+use aifina_core::{ActorId, Money, PartyId, PaymentId, ProblemDetails, jcs_sha256_hex};
 use serde::Serialize;
 
 use crate::{
@@ -383,11 +383,11 @@ mod tests {
         dedup::{StatementDedupEngine, StatementScope},
         execution_limit_guard::{ExecutionLimitGuard, HandoffRequest},
     };
-    use authz::adaptive_sod::{
+    use aifina_authz::adaptive_sod::{
         AdaptiveSodEngine, InMemorySodAuditSink, SodExecutionContext, SodGovernanceMode,
     };
-    use kernel::{ActorKind, BusinessDate, CurrencyCode, OrgId, PrefixedUlid};
-    use ports::{BankStatementEntryStatus, RawBankStatementEntry};
+    use aifina_core::{ActorKind, BusinessDate, CurrencyCode, OrgId, PrefixedUlid};
+    use aifina_ports::{BankStatementEntryStatus, RawBankStatementEntry};
     use std::time::Instant;
 
     fn rub(n: i64) -> Money {

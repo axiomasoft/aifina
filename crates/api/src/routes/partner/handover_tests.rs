@@ -10,18 +10,18 @@ use crate::router::{ApiConfig, PartnerSessionBinding};
 use axum::http::{Request, StatusCode};
 use ed25519_dalek::SigningKey;
 use http_body_util::BodyExt;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
 };
-use licensing::{
+use aifina_licensing::{
     AxlicIssuerService, FundingMode, PlaneCQuotasV1, TarifflerSignedSnapshotV1,
     TarifflerSnapshotPayloadV1, TrustedKeyRing,
 };
-use partners::client_handover::{DurableHandoverRecord, HandoverTarifflerSnapshotProvider};
-use ports::{CommandBus, CommandReceipt};
+use aifina_partners::client_handover::{DurableHandoverRecord, HandoverTarifflerSnapshotProvider};
+use aifina_ports::{CommandBus, CommandReceipt};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use std::collections::{BTreeMap, BTreeSet};
-use store_pg::{PgPartnerHandoverRepository, PlacementRouter};
+use aifina_store_pg::{PgPartnerHandoverRepository, PlacementRouter};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
@@ -215,7 +215,7 @@ fn make_pctx(
         sandbox: false,
         placement_epoch: 1,
     };
-    let human_actor_proof = with_proof.then(|| ports::HumanActorProof {
+    let human_actor_proof = with_proof.then(|| aifina_ports::HumanActorProof {
         actor_user_id: aid,
         session_id: sid,
         proof_token: "proof_test_token".to_owned(),
@@ -446,7 +446,7 @@ async fn z97_handover_router_reports_missing_services_with_no_sla() {
         assert!(val["supportChannel"].is_null());
         assert_eq!(val["serviceNotice"], "support_unavailable_no_sla");
         assert_eq!(
-            kernel::canonicalize_jcs_bytes(&val).expect("jcs"),
+            aifina_core::canonicalize_jcs_bytes(&val).expect("jcs"),
             raw,
             "problem body must be RFC 8785 JCS canonical"
         );

@@ -2,7 +2,7 @@
 
 use std::num::NonZeroU32;
 
-use kernel::{BusinessDate, PrefixedUlid};
+use aifina_core::{BusinessDate, PrefixedUlid};
 use serde::{Deserialize, Serialize};
 
 /// Largest page a caller may request from a settlement list.

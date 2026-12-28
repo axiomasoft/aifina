@@ -15,10 +15,10 @@ pub use mig_3gate_recon::{
     run_3gate_reconciliation, verify_gate1_arrow_batches, verify_gate2_osv_parity,
     verify_gate3_open_items_60_62,
 };
-pub use olap::OlapError;
+pub use aifina_olap::OlapError;
 
 /// Crate identifier.
-pub const CRATE_NAME: &str = "migration";
+pub const CRATE_NAME: &str = "aifina-migration";
 
 #[cfg(test)]
 #[path = "../tests/bsl_safe_mode_static_audit_test.rs"]
@@ -53,11 +53,11 @@ pub mod parallel_run {
 #[cfg(test)]
 mod migration_core_smoke {
     use super::*;
-    use kernel::{
+    use aifina_core::{
         ActorId, BusinessDate, CurrencyCode, JournalEntryId, Money, OrgId, PartyId, PrefixedUlid,
         QtyMicro, RoundingMode, canonicalize_jcs_string,
     };
-    use ledger::domain::{
+    use aifina_ledger::domain::{
         coa::{AccountClass, LegSide},
         journal::storno::StornoMode,
     };

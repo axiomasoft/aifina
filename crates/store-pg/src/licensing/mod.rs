@@ -14,14 +14,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use jiff::Timestamp;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
 };
-use licensing::{
+use aifina_licensing::{
     AXLIC_SCHEMA_JSON, AxlicSchemaValidator, EnvelopePayloadV1, HwTraitKind, TrustedKeyRing,
     compile_axlic_schema_validator, parse_iso_utc_epoch_secs,
 };
-use ports::{BoxFuture, EntitlementEnvelope, EntitlementMode, EntitlementPort, QuotaCheckVerdict};
+use aifina_ports::{BoxFuture, EntitlementEnvelope, EntitlementMode, EntitlementPort, QuotaCheckVerdict};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -201,7 +201,7 @@ impl ActivateAxlicInput {
             if let Some(s) = env_val.as_str() {
                 return Ok(s.to_owned());
             }
-            return kernel::canonicalize_jcs_string(env_val).map_err(|e| {
+            return aifina_core::canonicalize_jcs_string(env_val).map_err(|e| {
                 ProblemDetails::from_code(
                     "aifina.validation.invalid_payload",
                     format!("invalid envelope JSON: {e}"),
@@ -209,7 +209,7 @@ impl ActivateAxlicInput {
             });
         }
         if payload.get("envelopeVersion").is_some() {
-            return kernel::canonicalize_jcs_string(payload).map_err(|e| {
+            return aifina_core::canonicalize_jcs_string(payload).map_err(|e| {
                 ProblemDetails::from_code(
                     "aifina.validation.invalid_payload",
                     format!("invalid envelope JSON: {e}"),
@@ -325,7 +325,7 @@ mod quota_conversion_tests {
     #[test]
     fn optional_and_extra_quotas_map_to_port_envelope() -> Result<(), Box<dyn std::error::Error>> {
         let payload: EnvelopePayloadV1 = serde_json::from_value(serde_json::json!({
-            "schema": licensing::AXLIC_PAYLOAD_SCHEMA_V1_1,
+            "schema": aifina_licensing::AXLIC_PAYLOAD_SCHEMA_V1_1,
             "productCode": "aifina", "edition": "enterprise",
             "envelopeId": "ext_01J00000000000000000000001", "envelopeSeq": 1,
             "accountId": "ten_01J00000000000000000000001", "issuedAt": "2026-12-01T00:00:00Z",

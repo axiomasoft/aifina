@@ -1,19 +1,19 @@
 //! Delegation of CoA, DimensionSet, and Journal traits on `SqliteSettlementRepository`.
 
-use kernel::{
+use aifina_core::{
     AccountId, JournalEntryId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string,
     domain::temporal::{TemporalSlice, ValidInterval},
 };
-use ledger::application::intern_dimension_set::verify_posting_dimensions;
-use ledger::domain::coa::{AccountVersion, BookScope, CoaProfileRecord, NewAccountIdentity};
-use ledger::domain::dimensions::{
+use aifina_ledger::application::intern_dimension_set::verify_posting_dimensions;
+use aifina_ledger::domain::coa::{AccountVersion, BookScope, CoaProfileRecord, NewAccountIdentity};
+use aifina_ledger::domain::dimensions::{
     CanonicalDimensionSet, ExtraDimTypeCode, HotSlotCode, InternedDimensionSet,
 };
-use ledger::domain::journal::sealed::SealedGroup;
-use ledger::ports::coa::CoaRepository;
-use ledger::ports::dimensions::DimensionSetRepository;
-use ledger::ports::journal::JournalRepository;
-use ports::ports::temporal::TemporalRepository;
+use aifina_ledger::domain::journal::sealed::SealedGroup;
+use aifina_ledger::ports::coa::CoaRepository;
+use aifina_ledger::ports::dimensions::DimensionSetRepository;
+use aifina_ledger::ports::journal::JournalRepository;
+use aifina_ports::ports::temporal::TemporalRepository;
 
 use crate::adapters::coa::SqliteCoaRepository;
 
@@ -206,7 +206,7 @@ impl JournalRepository for SqliteSettlementRepository<'_> {
     async fn account_versions(
         &mut self,
         ids: &std::collections::BTreeSet<PrefixedUlid>,
-    ) -> Result<ledger::ports::journal::AccountVersions, ProblemDetails> {
+    ) -> Result<aifina_ledger::ports::journal::AccountVersions, ProblemDetails> {
         SqliteCoaRepository::new(self.conn)
             .posting_versions(self.ctx, ids, db_err)
             .await

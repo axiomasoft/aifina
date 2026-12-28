@@ -1,10 +1,10 @@
 //! Identical dated facts and production journal commands on both stores.
 use super::forecast_cases::{Check, DECEMBER, JULY, JUNE};
-use kernel::{JournalEntryId, OrgId, canonicalize_jcs_string};
-use ledger::domain::dimensions::{ExtraDimTypeCode, canonicalize_extra_dimensions};
+use aifina_core::{JournalEntryId, OrgId, canonicalize_jcs_string};
+use aifina_ledger::domain::dimensions::{ExtraDimTypeCode, canonicalize_extra_dimensions};
 use serde_json::json;
 use std::fmt::Write;
-use testkit::{
+use aifina_testkit::{
     document_scenario::Call,
     journal_fixture::{CASH_VERSION, JournalFixture, cash_and_receivable_accounts},
     vat_scenario::fixtures,
@@ -128,7 +128,7 @@ pub(super) fn sources(org: &OrgId, pg: bool) -> Check<(String, Vec<Call>)> {
             80_000_000,
         ),
     ] {
-        let recorded = kernel::BusinessDate::parse(start)?.to_utc_midnight_ms()?;
+        let recorded = aifina_core::BusinessDate::parse(start)?.to_utc_midnight_ms()?;
         writeln!(sql,"INSERT INTO tax_obligation(org_id,id,created_at,tax_code,period_key,due_on,amount_minor,status,deadline_rule_version_id)
             VALUES('{org}','{id}',{recorded},'{code}','{period}','{due}',{amount},'ACCRUED','tax_01J00000000000000000000099');")?;
     }

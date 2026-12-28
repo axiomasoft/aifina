@@ -77,7 +77,7 @@ pub(super) fn run(tool: &Tool, request: &[u8]) -> Result<Vec<u8>> {
     .collect();
     args.push(executable.as_os_str().into());
     args.extend(["/provider", "--", "/provider"].map(OsString::from));
-    parser_sandbox::assert_bwrap_argv_hardened(&args)?;
+    aifina_parser_sandbox::assert_bwrap_argv_hardened(&args)?;
     let status = Command::new("/usr/bin/timeout")
         .args([
             "--kill-after=1",
@@ -100,7 +100,7 @@ pub(super) fn run(tool: &Tool, request: &[u8]) -> Result<Vec<u8>> {
     output.rewind()?;
     let mut result = Vec::new();
     output.read_to_end(&mut result)?;
-    kernel::scan_json_strict(&result)?;
+    aifina_core::scan_json_strict(&result)?;
     Ok(result)
 }
 

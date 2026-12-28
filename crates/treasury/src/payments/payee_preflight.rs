@@ -1,6 +1,6 @@
 //! Evidence evaluated before a payment draft can be offered for upload.
-use kernel::{OrgId, PartyId};
-use ports::ValidatedPaymentOrder58n;
+use aifina_core::{OrgId, PartyId};
+use aifina_ports::ValidatedPaymentOrder58n;
 
 /// Independent confirmation of a change to the payee's registered requisites.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

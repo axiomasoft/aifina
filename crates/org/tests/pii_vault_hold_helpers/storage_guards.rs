@@ -23,7 +23,7 @@ pub(crate) async fn verify_pg19_worm_view_and_slot_guards(
         opt_key_id,
     } = ctx;
     use sqlx::Row;
-    use store_pg::{TenantPrologueCtx, TenantTx, TenantTxPrologue};
+    use aifina_store_pg::{TenantPrologueCtx, TenantTx, TenantTxPrologue};
 
     // 1. PG19 security_invoker view `pii_destruction_act`: org_a sees >=1 row, org_b sees 0 rows via `aifina_runtime`!
     let count_a: i64 = {

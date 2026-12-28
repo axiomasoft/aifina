@@ -1,12 +1,12 @@
 //! Authenticate the detached worker ceremony against the selected TUF target.
 use super::trust::{VerifiedTarget, invalid};
 use crate::ports::contracts::InstallRequest;
-use axioma_content_watch::{
+use erp_sdk_content_watch::{
     NormChange, ProfileResult, ReviewPolicy, ReviewQueue, ReviewRule, VerifierInput, verify_change,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signature, VerifyingKey};
-use kernel::{
+use aifina_core::{
     ActorId, BusinessDate, OrgId, ProblemDetails, canonicalize_jcs_bytes, jcs_sha256_hex,
     scan_json_strict,
 };

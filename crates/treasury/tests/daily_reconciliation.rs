@@ -1,7 +1,7 @@
 //! Independent settled movement and sealed ledger differences.
 #![forbid(unsafe_code)]
-use kernel::{CurrencyCode, MoneyError, WireMoney};
-use treasury::reconciler::DailyBalanceReconciler;
+use aifina_core::{CurrencyCode, MoneyError, WireMoney};
+use aifina_treasury::reconciler::DailyBalanceReconciler;
 
 #[test]
 fn movement_and_gl_differences_keep_their_signs_and_currency() -> Result<(), MoneyError> {

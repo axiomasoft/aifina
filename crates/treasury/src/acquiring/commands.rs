@@ -1,6 +1,6 @@
 //! Typed payloads for the acquiring command boundary.
-use kernel::{BusinessDate, PrefixedUlid};
-use ports::{AcquiringSlipRegistry, CommandEnvelope};
+use aifina_core::{BusinessDate, PrefixedUlid};
+use aifina_ports::{AcquiringSlipRegistry, CommandEnvelope};
 use serde::{Deserialize, Serialize};
 
 /// Import a registry or reconcile a persisted credit in the caller's organization.
@@ -31,7 +31,7 @@ pub enum AcquiringCommand {
         /// Acquiring batch to which the document belongs.
         batch_id: PrefixedUlid,
         /// Registered supporting document.
-        document_id: kernel::DocumentId,
+        document_id: aifina_core::DocumentId,
         /// Document recognition date.
         recognized_on: BusinessDate,
     },

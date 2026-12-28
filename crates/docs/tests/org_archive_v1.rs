@@ -1,6 +1,6 @@
 //! Contract verification tests for `aifina.org_archive.v1` (I34, Z92/Z93, E60, rollback).
 
-use docs::archive::org_archive_v1::{
+use aifina_docs::archive::org_archive_v1::{
     ALL_DATA_CLASSES, ArchiveAccessCtx, ArchiveArtifactEntry, ArchiveClassInventory,
     ArchiveCompleteness, ArchiveDataClass, ArchiveDocumentEntry, ArchiveException, ArchiveMoney,
     ArchiveQueueEntry, ArchiveRequestIdentity, BookCurrencyControlTotal, ExternalDependency,

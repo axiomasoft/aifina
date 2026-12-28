@@ -1,5 +1,5 @@
 [package]
-name = "reghub"
+name = "aifina-reghub"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,13 +10,13 @@ publish.workspace = true
 
 [features]
 default = ["tuf"]
-tuf = ["axioma-marketplace/tuf"]
+tuf = ["erp-sdk-marketplace/tuf"]
 
 [dependencies]
-kernel.workspace = true
-ports.workspace = true
-studio.workspace = true
-docs.workspace = true
+aifina-core.workspace = true
+aifina-ports.workspace = true
+aifina-studio.workspace = true
+aifina-docs.workspace = true
 base64.workspace = true
 ed25519-dalek.workspace = true
 sha2.workspace = true
@@ -24,7 +24,7 @@ hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 subtle.workspace = true
-axioma-marketplace.workspace = true
+erp-sdk-marketplace.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

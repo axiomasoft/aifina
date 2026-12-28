@@ -1,6 +1,6 @@
 //! Atomic recovery bundle format and hash-chained history verification.
 
-use kernel::{PrefixedUlid, ProblemDetails, canonicalize_jcs_bytes};
+use aifina_core::{PrefixedUlid, ProblemDetails, canonicalize_jcs_bytes};
 use serde::{Deserialize, Serialize};
 
 use super::model::{

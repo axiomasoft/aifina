@@ -5,17 +5,17 @@ use crate::{
     begin_write_tx,
 };
 use aifina_config_payroll::payroll_attendance::{AttendanceTransaction, PayrollAccount};
-use kernel::{
+use aifina_core::{
     BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx, domain::temporal::TemporalSlice,
     jcs_sha256_hex,
 };
-use ledger::domain::coa::BookScope;
-use ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
-use store_sqlite::adapters::sibling::{
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
+use aifina_store_sqlite::adapters::sibling::{
     attendance::{Admission, write},
     attendance_sql,
 };
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 type Result<T> = std::result::Result<T, ProblemDetails>;
 
 impl AttendanceTransaction for PgSettlementRepository<'_> {
@@ -64,12 +64,12 @@ impl CommandBus for AttendanceWriter<'_> {
     ) -> BoxFuture<'a, Result<CommandReceipt>> {
         Box::pin(async move {
             if crate::current_pg_sandbox_mode() {
-                return Err(bridges::sibling::denied());
+                return Err(aifina_bridges::sibling::denied());
             }
             if self.admission.is_catering() {
                 self.admission.check(ctx, &cmd)?;
             }
-            let digest = jcs_sha256_hex(&cmd.payload).map_err(bridges::sibling::deal::invalid)?;
+            let digest = jcs_sha256_hex(&cmd.payload).map_err(aifina_bridges::sibling::deal::invalid)?;
             let route = self
                 .router
                 .resolve(ctx.org_id.as_str())
@@ -109,7 +109,7 @@ impl CommandBus for AttendanceWriter<'_> {
                 })
             })
             .await
-            .map_err(bridges::sibling::unavailable)?
+            .map_err(aifina_bridges::sibling::unavailable)?
         })
     }
 }

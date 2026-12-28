@@ -1,15 +1,15 @@
 use super::mandate::Mandate;
 use super::*;
-use authz::{HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence};
+use aifina_authz::{HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use crypto_gost::{
+use aifina_crypto_gost::{
     SkziCryptoProvider, SkziIdentity,
     detached_signature::{SignatureSubmission, SigningTarget, prepare_signature, submit_signature},
     streebog_256,
 };
 use ed25519_dalek::SigningKey;
-use kernel::{ActorId, BusinessDate, Money, OrgId};
-use ports::{
+use aifina_core::{ActorId, BusinessDate, Money, OrgId};
+use aifina_ports::{
     CadesLevel, CmsSignature, CryptoProvider, DetachedCadesBesSignature, EgressPort,
     FileCustodyPort, HumanActorProof, QueryRequest, SemanticQuery, XsdValidator,
 };
@@ -195,7 +195,7 @@ impl Runtime {
             return Err(denied());
         }
         // An operator-supplied verifier must pass the same deployment gate as local SKZI.
-        crypto_gost::check_skzi_fsb_gate(
+        aifina_crypto_gost::check_skzi_fsb_gate(
             &SkziIdentity {
                 product: self.settings.skzi_product.clone(),
                 version: self.settings.skzi_version.clone(),
@@ -296,7 +296,7 @@ impl Runtime {
                 .join(r.envelope_id.as_str())
                 .join(format!("{}.json", hex::encode(digest)));
             let raw = std::fs::read(path).map_err(|_| unavailable())?;
-            kernel::scan_json_strict(&raw).map_err(|_| unavailable())?;
+            aifina_core::scan_json_strict(&raw).map_err(|_| unavailable())?;
             let value: Value = serde_json::from_slice(&raw).map_err(|_| unavailable())?;
             let hash = hex::encode(body_hash(&value)?);
             Ok((

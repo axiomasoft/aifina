@@ -10,16 +10,16 @@ use super::{
     load_posting_policy, preview_movements, visible,
 };
 use crate::{invalid, model::PrimaryDocument};
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, PrefixedUlid, ProblemDetails, TenantCtx, WireMoney,
     jcs_sha256_hex,
 };
-use ledger::domain::balance::Resource;
-use ports::QueryPage;
+use aifina_ledger::domain::balance::Resource;
+use aifina_ports::QueryPage;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
+use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
 
 const PREVIEW_DOMAIN: &str = "aifina.docs.posting_preview.v1";
 

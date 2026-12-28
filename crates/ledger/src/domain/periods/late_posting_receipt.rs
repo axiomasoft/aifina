@@ -4,7 +4,7 @@ use super::{
     late_document_router::CorrectionOrigin,
 };
 use crate::domain::{coa::BookScope, journal::ReconBridgeCode};
-use kernel::{
+use aifina_core::{
     ActorKind, BusinessDate, DocumentId, JournalEntryId, PrefixedUlid, ProblemDetails, TenantCtx,
     WireMoney, canonicalize_jcs_string,
 };

@@ -15,15 +15,15 @@ pub(crate) mod selection_accept;
 pub(crate) mod selection_review;
 pub(crate) mod stage;
 /// Persisted bank statement row codecs and SQL loaders.
-pub use treasury::adapters::sql::statement_rows as rows;
-use treasury::dedup::IncrementalPositionMode;
+pub use aifina_treasury::adapters::sql::statement_rows as rows;
+use aifina_treasury::dedup::IncrementalPositionMode;
 
 /// Resolve one persisted statement from the current organization's transaction.
 pub async fn statement_row(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
     id: &PrefixedUlid,
-) -> Result<Option<treasury::dedup::StatementRow>, ProblemDetails> {
+) -> Result<Option<aifina_treasury::dedup::StatementRow>, ProblemDetails> {
     crate::engines::bank::treasury_shield::admitted(db, ctx, id.as_str()).await?;
     Ok(rows::load(
         db,
@@ -36,19 +36,19 @@ pub async fn statement_row(
 }
 
 use crate::engines::bank::storage::{encode, invalid};
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DateRange, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx,
     WireMoney, jcs_sha256_hex,
 };
-use ports::{RawBankStatementBatch, tabular::BankFileFormat};
+use aifina_ports::{RawBankStatementBatch, tabular::BankFileFormat};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
-use tax::ports::TaxStorePort;
-use treasury::dedup::{StatementDedupEngine, StatementScope};
+use aifina_tax::ports::TaxStorePort;
+use aifina_treasury::dedup::{StatementDedupEngine, StatementScope};
 
 /// Reuse the ledger's currency-specific sealed account balance on the active transaction.
 pub trait StatementStore:
-    TaxStorePort + ports::DualDbSqlTx + crate::engines::bank::acquiring::AcquiringJournal
+    TaxStorePort + aifina_ports::DualDbSqlTx + crate::engines::bank::acquiring::AcquiringJournal
 {
     /// Dialect expression for the active archive in tax_pack_install i.
     const PACK_HEX: &'static str;
@@ -71,7 +71,7 @@ pub trait StatementStore:
         org: &str,
         code: &str,
         currency: CurrencyCode,
-        day: kernel::BusinessDate,
+        day: aifina_core::BusinessDate,
     ) -> impl std::future::Future<Output = Result<i64, ProblemDetails>> + Send;
     /// Persist a new local unsigned payment order draft on this transaction.
     fn create_payment_order_tx(
@@ -85,21 +85,21 @@ pub trait StatementStore:
         ctx: &TenantCtx,
         id: &PrefixedUlid,
     ) -> impl std::future::Future<
-        Output = Result<Option<treasury::dedup::StatementRow>, ProblemDetails>,
+        Output = Result<Option<aifina_treasury::dedup::StatementRow>, ProblemDetails>,
     > + Send;
     /// Commit a document-linked posting group inside this active transaction.
     fn commit_posting_group_tx(
         &mut self,
         ctx: &TenantCtx,
-        group: ledger::domain::journal::PostingGroup,
+        group: aifina_ledger::domain::journal::PostingGroup,
         key: &str,
         now: i64,
     ) -> impl std::future::Future<
-        Output = Result<ledger::domain::journal::sealed::SealedGroup, ProblemDetails>,
+        Output = Result<aifina_ledger::domain::journal::sealed::SealedGroup, ProblemDetails>,
     > + Send;
 }
 
-pub use treasury::adapters::bank::statement::{CATEGORIZE, IMPORT, SYNC, TRANSACTIONS};
+pub use aifina_treasury::adapters::bank::statement::{CATEGORIZE, IMPORT, SYNC, TRANSACTIONS};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -354,7 +354,7 @@ async fn merge(
         .await?;
     }
     for (e, tx_id) in batch.entries.iter().zip(resolved_ids) {
-        if e.status == ports::BankStatementEntryStatus::PostedSettled && !e.is_credit {
+        if e.status == aifina_ports::BankStatementEntryStatus::PostedSettled && !e.is_credit {
             crate::engines::bank::treasury_shield::reconcile(db, ctx, id, tx_id.as_str(), e)
                 .await?;
         }
@@ -392,7 +392,7 @@ pub(crate) async fn transactions(
 // The statement wire shape is a host projection: aifina-treasury is a strict domain crate
 // (lint L10 forbids untyped JSON in its public signatures), so it lives next to its only caller.
 fn view(
-    row: &treasury::dedup::StatementRow,
+    row: &aifina_treasury::dedup::StatementRow,
     draft_link: Option<&draft::DraftLink>,
     article_history: Option<&article::ArticleHistory>,
 ) -> serde_json::Value {
@@ -433,9 +433,9 @@ fn view(
 }
 
 pub(crate) use draft::categorize;
-pub use treasury::adapters::bank::check_close;
+pub use aifina_treasury::adapters::bank::check_close;
 
-fn has_stable_ref(entry: &ports::RawBankStatementEntry) -> bool {
+fn has_stable_ref(entry: &aifina_ports::RawBankStatementEntry) -> bool {
     (!entry.provider_tx_id_mutable && !entry.external_entry_id.trim().is_empty())
         || entry
             .sbp_trx_id
@@ -445,10 +445,10 @@ fn has_stable_ref(entry: &ports::RawBankStatementEntry) -> bool {
 
 fn ensure_unreferenced_order_not_permuted(
     scope: &StatementScope,
-    prior: &[treasury::dedup::StatementRow],
-    incoming: &[ports::RawBankStatementEntry],
+    prior: &[aifina_treasury::dedup::StatementRow],
+    incoming: &[aifina_ports::RawBankStatementEntry],
 ) -> Result<(), ProblemDetails> {
-    let mut prior_groups = BTreeMap::<String, Vec<&treasury::dedup::StatementRow>>::new();
+    let mut prior_groups = BTreeMap::<String, Vec<&aifina_treasury::dedup::StatementRow>>::new();
     for row in prior {
         if !has_stable_ref(&row.entry) {
             prior_groups
@@ -457,10 +457,10 @@ fn ensure_unreferenced_order_not_permuted(
                 .push(row);
         }
     }
-    let mut incoming_groups = BTreeMap::<String, Vec<&ports::RawBankStatementEntry>>::new();
+    let mut incoming_groups = BTreeMap::<String, Vec<&aifina_ports::RawBankStatementEntry>>::new();
     for entry in incoming {
         if !has_stable_ref(entry) {
-            let fp = treasury::dedup::econ_fp_sha256(scope, entry).map_err(invalid)?;
+            let fp = aifina_treasury::dedup::econ_fp_sha256(scope, entry).map_err(invalid)?;
             incoming_groups.entry(fp).or_default().push(entry);
         }
     }

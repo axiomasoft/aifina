@@ -5,10 +5,10 @@
 //! production calendar does not confirm the due date (returning `scheduledDays: [5, 25, 28]`
 //! strictly as non-binding reference hints), and never emits chief-accountant tax calculation keys.
 
-use kernel::{ProblemDetails, TenantCtx};
-use ports::QueryPage;
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::QueryPage;
 use serde_json::{Value, json};
-use tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
+use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
 
 /// Canonical `SemanticQuery` view key for the nearest unpaid tax obligation and coverage.
 pub const VIEW: &str = "tax.deadline.nearest";

@@ -3,8 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use kernel::PrefixedUlid;
-use schema_gen::{
+use aifina_core::PrefixedUlid;
+use aifina_schema_gen::{
     DualDbDdlCompiler, month_close_tables, payroll_tables, rls_manifest::pre_tax_table_specs,
 };
 use serde_json::{Value, json};

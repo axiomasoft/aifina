@@ -1,5 +1,5 @@
 [package]
-name = "bridges"
+name = "aifina-bridges"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,13 +12,13 @@ publish.workspace = true
 finbridge-test-fixtures = []
 
 [dependencies]
-axioma-integrations.workspace = true
+erp-sdk-integrations.workspace = true
 uuid.workspace = true
-kernel.workspace = true
+aifina-core.workspace = true
 jiff = { workspace = true, features = ["serde"] }
-ports.workspace = true
-ledger.workspace = true
-tax.workspace = true
+aifina-ports.workspace = true
+aifina-ledger.workspace = true
+aifina-tax.workspace = true
 base64.workspace = true
 ed25519-dalek.workspace = true
 hmac.workspace = true

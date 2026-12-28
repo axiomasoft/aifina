@@ -1,16 +1,16 @@
 //! Encrypted native OCR writer, authorized query and EDO worker on the same ledger.
 #![forbid(unsafe_code)]
-use client_bridge::api::*;
-use kernel::{OrgId, ProblemDetails, TenantCtx, TenantId};
-use ports::CommandReceipt;
+use aifina_client_bridge::api::*;
+use aifina_core::{OrgId, ProblemDetails, TenantCtx, TenantId};
+use aifina_ports::CommandReceipt;
 use serde_json::json;
 use std::path::Path;
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::apply_data_plane_migrations,
     engines::edo_commands::{Change, EdoWorkStore},
     rusqlite::Connection,
 };
-use testkit::{
+use aifina_testkit::{
     document_scenario::Call,
     edo_delivery_scenario::{Res, sync},
     ocr_attachment_scenario::*,
@@ -100,7 +100,7 @@ async fn encrypted_attachment_contract() -> Res {
 }
 
 async fn attachment_writer() -> Res {
-    let mount = store_sqlite::engines::ocr::receipt_root()?;
+    let mount = aifina_store_sqlite::engines::ocr::receipt_root()?;
     let root = mount.as_path();
     let (_tmp, dir, seal, _, init) = initialize_for(OrgId::parse(ORG)?).await?;
     let mut core = init.core;
@@ -290,7 +290,7 @@ async fn isolation(core: &Core, root: &Path, ctx: &TenantCtx, id: &str) -> Res {
            [foreign.org_id.as_str(),ORG,&doc(2)]).expect_err("cross-org primary");
         assert_eq!(error.sqlite_error().map(|e| e.extended_code), Some(787));
         tx.commit()?;
-        use testkit::license::{signed_license, test_signing_key};
+        use aifina_testkit::license::{signed_license, test_signing_key};
         let activation = Call::new(
             "lic.envelope.override",
             "license-foreign",
@@ -444,7 +444,7 @@ async fn fiscal_qr(core: &Core, root: &Path, ctx: &TenantCtx) -> Res<String> {
         (5, "CLEAN", bytes.len() - 1),
     ] {
         let stale = json!({"engine":"ClamAV","version":[1,5,version],"verdict":verdict,"sizeBytes":size,"mimeType":"image/png"});
-        std::fs::write(&file, kernel::canonicalize_jcs_bytes(&stale)?)?;
+        std::fs::write(&file, aifina_core::canonicalize_jcs_bytes(&stale)?)?;
         denied(send(bus, ctx, &c).await, 422, INVALID)?;
     }
     std::fs::write(&file, receipt)?;

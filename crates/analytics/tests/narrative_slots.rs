@@ -1,16 +1,16 @@
 //! Literal validation and trace-bound narrative assembly.
 #![forbid(unsafe_code)]
-use analytics::{
+use aifina_analytics::{
     cfo_whatif::verified_narrative_assembler::{
         NarrativePart::{Slot, Text},
         NumberSlot, VerifiedNarrative, VerifiedPart, ZeroRawNumberValidator,
     },
     drilldown::uri_codec::{DrilldownScope, DrilldownToken},
 };
-use kernel::{
+use aifina_core::{
     AccountId, ActorId, BusinessDate, CurrencyCode, DateRange, OrgId, ProblemDetails, WireMoney,
 };
-use ledger::domain::coa::BookScope;
+use aifina_ledger::domain::coa::BookScope;
 use std::collections::BTreeMap;
 
 const RAW: &str = "aifina.ai.raw_number_forbidden";

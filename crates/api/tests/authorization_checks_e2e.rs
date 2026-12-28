@@ -23,19 +23,19 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use api::{ApiConfig, ApiState, BearerSession};
-use authz::{
+use aifina_api::{ApiConfig, ApiState, BearerSession};
+use aifina_authz::{
     JournalLineRow, PayrollAccrualInput, SodGovernanceMode, TrustedMfaEvidence, UserRoleAssignment,
 };
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, CurrencyCode, Money, OrgId, ProblemDetails, SessionId,
     TenantCtx, TenantId, canonicalize_jcs_string,
 };
-use ports::{
+use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, HumanActorProof, QueryPage,
     QueryRequest, SemanticQuery,
 };

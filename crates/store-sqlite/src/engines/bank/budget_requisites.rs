@@ -5,8 +5,8 @@ use super::{
 };
 pub use aifina_pack_ru_wasm::bank::budget_requisites::Instruction;
 use aifina_pack_ru_wasm::bank::order_58n_builder::PaymentHeader as Header;
-use kernel::{Money, PaymentId, ProblemDetails};
-use ports::ValidatedPaymentOrder58n;
+use aifina_core::{Money, PaymentId, ProblemDetails};
+use aifina_ports::ValidatedPaymentOrder58n;
 use serde::{Deserialize, Serialize};
 
 /// Actual payer of a third-party unified payment.

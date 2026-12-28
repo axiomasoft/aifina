@@ -1,5 +1,5 @@
 //! Hardened `sqlite3mc 2.8.0` connection opener facade over
-//! [`axioma_store_sqlite::standalone_db_opener`], attaching AiFina's journal ceiling guard
+//! [`erp_sdk_store_sqlite::standalone_db_opener`], attaching AiFina's journal ceiling guard
 //! and settlement connection authorizer on every opened connection.
 
 #![deny(unsafe_code)]
@@ -22,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use crate::storage_safety_gate::{StorageSafetyGate, StorageSafetyGuard};
-pub use axioma_store_sqlite::standalone_db_opener::{
+pub use erp_sdk_store_sqlite::standalone_db_opener::{
     DeviceProfile, SqliteOpenError, SyncProfile, WalShutdownReport,
     checkpoint_wal_truncate_with_lock, parse_sqlite_version_triple, verify_foreign_keys_barrier,
 };
@@ -50,7 +50,7 @@ pub fn open_hardened_connection(
     let guard =
         StorageSafetyGate::check(path, !read_only).map_err(crate::desktop_storage::open_error)?;
     let conn =
-        axioma_store_sqlite::standalone_db_opener::open_hardened_connection_unlocked_with_hook(
+        erp_sdk_store_sqlite::standalone_db_opener::open_hardened_connection_unlocked_with_hook(
             guard.canonical_db_path(),
             dek,
             read_only,

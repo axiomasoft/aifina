@@ -9,8 +9,8 @@ use crate::{
     },
     reconcile::three_gate_service::reconcile_opening,
 };
-use kernel::{ActorId, QtyMicro};
-use ledger::domain::{
+use aifina_core::{ActorId, QtyMicro};
+use aifina_ledger::domain::{
     coa::{AccountClass, LegInput, LegSide},
     journal::{JournalEntry, JournalLine, JournalPair, PostingGroup, ReconBridgeCode},
 };

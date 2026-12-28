@@ -1,6 +1,6 @@
 //! Read-only proposal revision preview, diff and integrity-verified decision gate.
 use super::invalid;
-use kernel::{
+use aifina_core::{
     ActorKind, BusinessDate, CurrencyCode, OrgId, ProblemDetails, TenantCtx, WireMoney,
     jcs_sha256_hex,
 };
@@ -510,7 +510,7 @@ pub(crate) fn guard_proposal_decision_from_source_impl(
 mod tests {
     use super::*;
     use crate::personas::owner_cockpit_schema::OwnerActionCenter;
-    use kernel::{ActorId, CommandReceiptId, SessionId, TenantId};
+    use aifina_core::{ActorId, CommandReceiptId, SessionId, TenantId};
 
     fn ctx(org_seq: u64, actor_kind: ActorKind) -> TenantCtx {
         TenantCtx {

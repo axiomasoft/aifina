@@ -1,11 +1,11 @@
 //! Concrete FinBridge movements. Amounts and tax policy come from verified inputs.
 use super::{FactDetails, FactType, ValidatedFact, deferred_revenue, posting::*};
-use kernel::{Money, MoneyError};
-use ledger::domain::{
+use aifina_core::{Money, MoneyError};
+use aifina_ledger::domain::{
     coa::AccountPolicyValidator,
     settlement::{PeriodLockState, PinnedAdvanceVatCoordinator, TelescopicVatAllocator},
 };
-use tax::domain::entry_kind::EntryKind;
+use aifina_tax::domain::entry_kind::EntryKind;
 
 use ProjectionError::State;
 
@@ -256,7 +256,7 @@ pub(in crate::finbridge) fn plan(
     {
         return Err(State("incomplete external identity mapping"));
     }
-    use ledger::domain::periods::statutory_policy::require_sha256_hex;
+    use aifina_ledger::domain::periods::statutory_policy::require_sha256_hex;
     require_sha256_hex("packSha256", &rule.pinned.pack_sha256)?;
     require_sha256_hex("ruleSnapshotHash", &rule.pinned.rule_snapshot_hash)?;
     if !(0..=rule.pinned.rate.den()).contains(&rule.pinned.rate.num()) {
@@ -455,7 +455,7 @@ pub struct AccountBasisSummary {
     /// Inclusive cutoff cursor H.
     pub cutoff_cursor: i64,
     /// Reporting currency for all aggregated minor amounts.
-    pub currency: kernel::CurrencyCode,
+    pub currency: aifina_core::CurrencyCode,
     /// Reconciliation rule version and methodologist approval flag.
     pub rule: ReconciliationRuleVersion,
     /// Raw GL debit balance on 62.01.
@@ -492,7 +492,7 @@ impl AccountBasisSummary {
     /// Evaluate local completeness when a donor third total may be absent (legacy two-sum receipt).
     pub fn completeness_status(
         &self,
-        donor_open_exposures: Option<kernel::WireMoney>,
+        donor_open_exposures: Option<aifina_core::WireMoney>,
     ) -> Result<ThreeWayStatus, ProjectionError> {
         let Some(donor) = donor_open_exposures else {
             return Ok(ThreeWayStatus::IncompleteTwoOfThree);
@@ -557,7 +557,7 @@ fn classify_reclass(
 pub fn summarize_account_basis<'a>(
     scope: &AccountingScope,
     cutoff_cursor: i64,
-    currency: kernel::CurrencyCode,
+    currency: aifina_core::CurrencyCode,
     rule: ReconciliationRuleVersion,
     postings: impl IntoIterator<Item = RecordedPosting<'a>>,
 ) -> Result<AccountBasisSummary, ProjectionError> {
@@ -680,7 +680,7 @@ pub struct DonorExposureBasis {
     /// Classification corresponding to the account-76 subaccount.
     pub kind: ExposureKind,
     /// Signed exposure amount reported by the source.
-    pub amount: kernel::WireMoney,
+    pub amount: aifina_core::WireMoney,
 }
 
 /// Per-basis difference computed as `local - donor`.
@@ -704,7 +704,7 @@ pub struct ThreeWayReconciliation {
     /// Rule version and methodologist approval flag evaluated.
     pub rule: ReconciliationRuleVersion,
     /// Currency verified across all totals and items.
-    pub currency: kernel::CurrencyCode,
+    pub currency: aifina_core::CurrencyCode,
     /// Inclusive cutoff cursor H.
     pub cutoff_cursor: i64,
     /// Comparable local receivables minus source open receivables.
@@ -730,9 +730,9 @@ pub fn assess_legacy_receipt(_receipt: &super::reconciliation::Reconciliation) -
 /// Every delta uses `local - donor`; equality of the first two totals never authorizes cutover.
 pub fn compare_three_way(
     local: &AccountBasisSummary,
-    donor_open_ar: kernel::WireMoney,
-    donor_unapplied_cash: kernel::WireMoney,
-    donor_open_exposures: Option<kernel::WireMoney>,
+    donor_open_ar: aifina_core::WireMoney,
+    donor_unapplied_cash: aifina_core::WireMoney,
+    donor_open_exposures: Option<aifina_core::WireMoney>,
     donor_items: Option<&[DonorExposureBasis]>,
 ) -> Result<ThreeWayReconciliation, ProjectionError> {
     use std::collections::{BTreeMap, BTreeSet};
@@ -840,7 +840,7 @@ pub fn compare_three_way(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel::{
+    use aifina_core::{
         BusinessDate, CurrencyCode, DateRange, OrgId, PartyId, PrefixedUlid, RationalRate,
         RoundingMode, TenantId, WireMoney, jcs_sha256_hex,
     };
@@ -882,7 +882,7 @@ mod tests {
                 legal_document: None,
             },
             vat_rule: VatRule {
-                pinned: ledger::domain::periods::statutory_policy::PinnedTaxRate {
+                pinned: aifina_ledger::domain::periods::statutory_policy::PinnedTaxRate {
                     rule_version_id: PrefixedUlid::parse("tax_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
                     pack_sha256: jcs_sha256_hex(&json!("basis-pack")).unwrap(),
                     rule_snapshot_hash: jcs_sha256_hex(&json!("basis-rule")).unwrap(),
@@ -960,7 +960,7 @@ mod tests {
             canonical_bytes: Vec::new(),
         };
         let rate = VatRule {
-            pinned: ledger::domain::periods::statutory_policy::PinnedTaxRate {
+            pinned: aifina_ledger::domain::periods::statutory_policy::PinnedTaxRate {
                 rule_version_id: PrefixedUlid::parse("tax_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
                 pack_sha256: jcs_sha256_hex(&json!("basis-pack")).unwrap(),
                 rule_snapshot_hash: jcs_sha256_hex(&json!("basis-rule")).unwrap(),
@@ -1280,9 +1280,9 @@ mod tests {
         );
 
         // i64 overflow is rejected with real MAX_GL_MINOR postings, while cancelling i128 sums succeed.
-        let ceil_amt = rub(kernel::MAX_GL_MINOR);
+        let ceil_amt = rub(aifina_core::MAX_GL_MINOR);
         let neg_ceil = rub(-kernel::MAX_GL_MINOR);
-        let count = usize::try_from(i64::MAX / kernel::MAX_GL_MINOR).unwrap() + 1;
+        let count = usize::try_from(i64::MAX / aifina_core::MAX_GL_MINOR).unwrap() + 1;
         let max_plans: Vec<PostingPlan> = (0..count)
             .map(|i| {
                 plan_fixture(
@@ -1329,7 +1329,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             balanced.gl_receivables,
-            kernel::MAX_GL_MINOR * (i64::try_from(count).unwrap() - 1)
+            aifina_core::MAX_GL_MINOR * (i64::try_from(count).unwrap() - 1)
         );
 
         // Mismatched currency in completeness check is rejected without mixing.

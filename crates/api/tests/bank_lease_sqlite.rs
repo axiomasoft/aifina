@@ -6,17 +6,17 @@ mod bank_lease;
 mod journal_host;
 use bank_lease::*;
 use ed25519_dalek::SigningKey;
-use kernel::{TenantCtx, TenantId};
+use aifina_core::{TenantCtx, TenantId};
 use rusqlite::Connection;
 use std::sync::{Arc, RwLock};
-use store_pg::metadata_database as database;
-use store_sqlite::{
+use aifina_store_pg::metadata_database as database;
+use aifina_store_sqlite::{
     adapters::tax,
     local_authority_anchor::{AuthoritySealPayload, LocalAuthorityAnchor, LocalDbAuthorityState},
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
     treasury::SqliteBankStore,
 };
-use treasury::sync_worker::*;
+use aifina_treasury::sync_worker::*;
 const DB: &str = "unused";
 
 struct Local(tempfile::TempDir);
@@ -84,11 +84,11 @@ impl Local {
             "INSERT INTO core_organization(id,tenant_account_id) VALUES(?1,?2)",
             [c.org_id.as_str(), c.tenant_id.as_str()],
         )?;
-        let outbox = schema_gen::baseline_table_specs()
+        let outbox = aifina_schema_gen::baseline_table_specs()
             .into_iter()
             .find(|t| t.name == "sync_outbox")
             .ok_or("outbox")?;
-        db.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+        db.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
             &outbox,
         )?)?;
         if let Some(pending) = legacy {
@@ -111,7 +111,7 @@ impl Local {
 fn enqueue(db: &Connection, c: &TenantCtx, tag: &str) -> Check<String> {
     let call = qr(tag);
     let request = TenantCtx {
-        correlation_id: kernel::CommandReceiptId::generate(),
+        correlation_id: aifina_core::CommandReceiptId::generate(),
         ..c.clone()
     };
     let receipt = tax::command(db, &request, call.key, &call.body, &call.idempotency, 1)?;
@@ -182,7 +182,7 @@ async fn claim(
     c: &TenantCtx,
     tag: &str,
     now: i64,
-) -> Result<Progress, kernel::ProblemDetails> {
+) -> Result<Progress, aifina_core::ProblemDetails> {
     store
         .apply(c, Transition::Claim(qr(tag).idempotency), now)
         .await
@@ -375,7 +375,7 @@ async fn reply_after_lease_deadline_stays_pending_without_successor() -> Check {
             _: &'a TenantCtx,
             w: &'a Reservation,
             now: i64,
-        ) -> ports::BoxFuture<'a, Result<Reply, kernel::ProblemDetails>> {
+        ) -> aifina_ports::BoxFuture<'a, Result<Reply, aifina_core::ProblemDetails>> {
             assert!(matches!(w.operation, Operation::Refresh));
             assert_eq!(now, 1000);
             self.0.store(16001, Ordering::SeqCst);
@@ -415,7 +415,7 @@ async fn nonrefresh_unauthorized_dispatches_only_after_committed_refresh_claim()
             ctx: &'a TenantCtx,
             w: &'a Reservation,
             now: i64,
-        ) -> ports::BoxFuture<'a, Result<Reply, kernel::ProblemDetails>> {
+        ) -> aifina_ports::BoxFuture<'a, Result<Reply, aifina_core::ProblemDetails>> {
             Box::pin(async move {
                 if now == 800 {
                     assert!(matches!(w.operation, Operation::Qr(_)));

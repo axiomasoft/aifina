@@ -2,16 +2,16 @@
 
 use std::{collections::BTreeMap, error::Error};
 
-use kernel::{
+use aifina_core::{
     AccountId, ActorId, ActorKind, BusinessDate, CommandReceiptId, OrgId, PrefixedUlid, SessionId,
     TenantCtx, TenantId, domain::temporal::TemporalSlice,
 };
-use ledger::domain::coa::{BookScope, ReportingRole};
-use ledger::domain::dimensions::{ExtraDimTypeCode, canonicalize_extra_dimensions};
-use ledger::ports::{coa::CoaRepository, dimensions::DimensionSetRepository};
+use aifina_ledger::domain::coa::{BookScope, ReportingRole};
+use aifina_ledger::domain::dimensions::{ExtraDimTypeCode, canonicalize_extra_dimensions};
+use aifina_ledger::ports::{coa::CoaRepository, dimensions::DimensionSetRepository};
 use serde_json::json;
-use store_sqlite::adapters::coa::{SqliteCoaRepository, apply_coa_dimensions_migration};
-use store_sqlite::rusqlite::{Connection, TransactionBehavior, params};
+use aifina_store_sqlite::adapters::coa::{SqliteCoaRepository, apply_coa_dimensions_migration};
+use aifina_store_sqlite::rusqlite::{Connection, TransactionBehavior, params};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 

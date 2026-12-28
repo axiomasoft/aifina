@@ -1,6 +1,6 @@
 //! The pinned statutory register and independent revised stream after surrender.
 use super::*;
-use kernel::{BusinessDate, Money, scan_json_strict};
+use aifina_core::{BusinessDate, Money, scan_json_strict};
 use std::collections::BTreeMap;
 
 // (interest, depreciation, closing obligation, closing carrying value).
@@ -58,7 +58,7 @@ pub(super) fn schedule(revised: bool) -> Res<Vec<Expected>> {
         let from = format!("{}-{:02}-01", 2026 + (m - 1) / 12, (m - 1) % 12 + 1);
         let cash = |key: &str| -> Res<i64> {
             let value: Money = serde_json::from_value(e[key].clone())?;
-            assert_eq!(value.currency, kernel::CurrencyCode::RUB);
+            assert_eq!(value.currency, aifina_core::CurrencyCode::RUB);
             Ok(value.minor)
         };
         let changed = revised && m > 12;

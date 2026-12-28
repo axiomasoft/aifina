@@ -5,10 +5,10 @@
 //! - `SOD-08` cross-INN ban on `/api/v1/partner/tax/batch-sign`
 //! - `DTCG oklch` white-label theme (`PUT`/`GET`, `#E60000` adaptation, owner-only authz).
 
-use authz::TrustedMfaEvidence;
+use aifina_authz::TrustedMfaEvidence;
 use hyper::{Method, StatusCode};
-use kernel::{ActorId, SessionId, canonicalize_jcs_string};
-use ports::HumanActorProof;
+use aifina_core::{ActorId, SessionId, canonicalize_jcs_string};
+use aifina_ports::HumanActorProof;
 use serde_json::json;
 
 use super::{

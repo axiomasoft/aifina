@@ -9,11 +9,11 @@ use crate::{
     standalone_db_opener::SqliteLifecycleHost,
 };
 use futures_util::FutureExt;
-use kernel::{ProblemDetails, TenantCtx};
-use ports::BoxFuture;
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::BoxFuture;
 use std::sync::{Arc, RwLock};
-use tax::adapters::storage::failure;
-use treasury::sync_worker::{BankWorkStore, Progress, Transition};
+use aifina_tax::adapters::storage::failure;
+use aifina_treasury::sync_worker::{BankWorkStore, Progress, Transition};
 /// Local worker store. The external seal must still match the active writer.
 pub struct SqliteBankStore(
     pub Arc<SqliteLifecycleHost>,
@@ -118,8 +118,8 @@ impl BankWorkStore for SqliteBankStore {
     fn find_draft_job<'a>(
         &'a self,
         ctx: &'a TenantCtx,
-        order_id: &'a kernel::PaymentId,
-    ) -> BoxFuture<'a, Result<Option<treasury::sync_worker::DraftJobRef>, ProblemDetails>> {
+        order_id: &'a aifina_core::PaymentId,
+    ) -> BoxFuture<'a, Result<Option<aifina_treasury::sync_worker::DraftJobRef>, ProblemDetails>> {
         Box::pin(async move {
             let org_id = ctx.org_id.as_str().to_owned();
             let id = order_id.as_str().to_owned();
@@ -139,7 +139,7 @@ impl BankWorkStore for SqliteBankStore {
                     match rows.next().map_err(|e| {
                         crate::standalone_db_opener::SqliteOpenError::Backend(e.to_string())
                     })? {
-                        Some(r) => Ok(Some(treasury::sync_worker::DraftJobRef {
+                        Some(r) => Ok(Some(aifina_treasury::sync_worker::DraftJobRef {
                             job_id: r.get::<_, String>(0).map_err(|e| {
                                 crate::standalone_db_opener::SqliteOpenError::Backend(e.to_string())
                             })?,
@@ -188,8 +188,8 @@ impl crate::engines::bank::statement::StatementStore for Transaction<'_> {
         &mut self,
         org: &str,
         code: &str,
-        currency: kernel::CurrencyCode,
-        day: kernel::BusinessDate,
+        currency: aifina_core::CurrencyCode,
+        day: aifina_core::BusinessDate,
     ) -> impl Future<Output = Result<i64, ProblemDetails>> + Send {
         std::future::ready(
             self.0
@@ -215,10 +215,10 @@ impl crate::engines::bank::statement::StatementStore for Transaction<'_> {
     fn load_statement_row_tx(
         &mut self,
         ctx: &TenantCtx,
-        id: &kernel::PrefixedUlid,
-    ) -> impl Future<Output = Result<Option<treasury::dedup::StatementRow>, ProblemDetails>> + Send
+        id: &aifina_core::PrefixedUlid,
+    ) -> impl Future<Output = Result<Option<aifina_treasury::dedup::StatementRow>, ProblemDetails>> + Send
     {
-        let res = treasury::adapters::sql::statement_rows::load(
+        let res = aifina_treasury::adapters::sql::statement_rows::load(
             self,
             ctx,
             "AND id=$2",
@@ -232,10 +232,10 @@ impl crate::engines::bank::statement::StatementStore for Transaction<'_> {
     fn commit_posting_group_tx(
         &mut self,
         ctx: &TenantCtx,
-        group: ledger::domain::journal::PostingGroup,
+        group: aifina_ledger::domain::journal::PostingGroup,
         key: &str,
         now: i64,
-    ) -> impl Future<Output = Result<ledger::domain::journal::sealed::SealedGroup, ProblemDetails>> + Send
+    ) -> impl Future<Output = Result<aifina_ledger::domain::journal::sealed::SealedGroup, ProblemDetails>> + Send
     {
         let res = crate::adapters::journal::commit_document(self.0, ctx, group, key, now)
             .now_or_never()
@@ -251,11 +251,11 @@ fn payment_order_smoke_direct_insert_rejects_nonzero_payer_kpp() -> rusqlite::Re
         "PRAGMA foreign_keys=ON; CREATE TABLE core_organization (id TEXT PRIMARY KEY) STRICT;",
     )?;
     db.execute_batch(MIGRATION)?;
-    let org = kernel::OrgId::generate();
-    let account = kernel::PaymentId::generate();
-    let conn = kernel::PaymentId::generate();
-    let order = kernel::PaymentId::generate();
-    let payee = kernel::PartyId::generate();
+    let org = aifina_core::OrgId::generate();
+    let account = aifina_core::PaymentId::generate();
+    let conn = aifina_core::PaymentId::generate();
+    let order = aifina_core::PaymentId::generate();
+    let payee = aifina_core::PartyId::generate();
     db.execute("INSERT INTO core_organization VALUES (?1)", [org.as_str()])?;
     db.execute("INSERT INTO bnk_connection (id,org_id,provider_code,proxyma_secret_ref) VALUES (?1,?2,'tochka','secret')",[conn.as_str(),org.as_str()])?;
     db.execute(

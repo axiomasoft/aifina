@@ -2,7 +2,7 @@
 //!
 //! The OpenAPI schema derive is behind the `openapi` feature so the port layer stays free of
 //! HTTP dependencies for every other consumer.
-use kernel::{CurrencyCode, Money, WireMoney, money::validate_canonical_int_string};
+use aifina_core::{CurrencyCode, Money, WireMoney, money::validate_canonical_int_string};
 use serde::{Deserialize, Serialize};
 
 /// Canonical wire representation of Money (`minor` strictly `type: "string"`, NO `format`!).

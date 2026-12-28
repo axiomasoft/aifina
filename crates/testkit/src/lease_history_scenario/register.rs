@@ -1,7 +1,7 @@
 //! Shared pre-lease register, chart, parent keys and rollback evidence.
 use super::*;
-use kernel::{AccountId, OrgId};
-use schema_gen::{DualDbDdlCompiler, asset_tables};
+use aifina_core::{AccountId, OrgId};
+use aifina_schema_gen::{DualDbDdlCompiler, asset_tables};
 use std::fmt::Write;
 
 /// Ordered child and parent keys on both engines.

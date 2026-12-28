@@ -1,15 +1,15 @@
 //! PostgreSQL 19 [`CoaRepository`] implementation (profile headers, account identities, lookups).
 
-use kernel::{
+use aifina_core::{
     AccountId, BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx,
     domain::temporal::{TemporalSlice, ValidInterval},
 };
-use ledger::domain::coa::{
+use aifina_ledger::domain::coa::{
     AccountClass, AccountKind, AccountVersion, BookScope, CoaProfileRecord, FxRevalMode,
     NewAccountIdentity, ReportingRole,
 };
-use ledger::domain::dimensions::{HotSlotCode, SubkontoSchema};
-use ledger::ports::coa::CoaRepository;
+use aifina_ledger::domain::dimensions::{HotSlotCode, SubkontoSchema};
+use aifina_ledger::ports::coa::CoaRepository;
 use sqlx::Row;
 
 use super::{PgCoaRepository, db_err, invalid};
@@ -323,7 +323,7 @@ impl PgCoaRepository<'_> {
         ctx: &TenantCtx,
         ids: &std::collections::BTreeSet<PrefixedUlid>,
         missing: impl FnOnce(&'static str) -> ProblemDetails,
-    ) -> Result<ledger::ports::journal::AccountVersions, ProblemDetails> {
+    ) -> Result<aifina_ledger::ports::journal::AccountVersions, ProblemDetails> {
         let keys = ids.iter().map(PrefixedUlid::as_str).collect::<Vec<_>>();
         let rows = self.fetch_versions(ctx, &keys).await?;
         if rows.len() != keys.len() {

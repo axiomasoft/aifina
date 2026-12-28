@@ -3,14 +3,14 @@
 #[path = "../../bridges/tests/support/launch.rs"]
 mod launch;
 
-use api::{ApiState, DelegatedReadGrant, GrantVersionMeta, build_router};
-use authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_api::{ApiState, DelegatedReadGrant, GrantVersionMeta, build_router};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use axum::{
     Router,
     body::{Body, to_bytes},
     http::{Method, Request},
 };
-use bridges::sibling::{
+use aifina_bridges::sibling::{
     DELEGATED_READ_PROFILE_V1, Placement, body_sha256_hex,
     revocation::{
         DEFAULT_REVOCATION_ENDPOINT_PROFILE, HEADER_PROXYMA_PROFILE, HEADER_WEBHOOK_ID,
@@ -20,15 +20,15 @@ use bridges::sibling::{
     },
 };
 use ed25519_dalek::SigningKey;
-use kernel::{ActorId, CommandReceiptId, OrgId, ProblemDetails, TenantCtx};
+use aifina_core::{ActorId, CommandReceiptId, OrgId, ProblemDetails, TenantCtx};
 use launch::{claims, sign};
-use ports::{
+use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery,
 };
-use schema_gen::{DualDbDdlCompiler, baseline_table_specs, sibling_replay::replay_schema};
+use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs, sibling_replay::replay_schema};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
-use store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
+use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
 use tower::ServiceExt;
 use zeroize::Zeroizing;
 
@@ -153,7 +153,7 @@ async fn build_two_replicas() -> Result<
     for spec in baseline_table_specs() {
         db.execute_batch(&DualDbDdlCompiler::compile_sqlite_strict(&spec)?)?;
     }
-    store_sqlite::adapters::tax::migrate(db)?;
+    aifina_store_sqlite::adapters::tax::migrate(db)?;
     db.execute_batch(&replay_schema(false)?)?;
     db.execute_batch(
         &include_str!("fixtures/sibling/identities.sql").replace("'SIBLING'", "'EXT_DEALS'"),

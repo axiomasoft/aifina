@@ -1,6 +1,6 @@
 //! Classification of differences between management and statutory pre-tax profit.
 use super::super::coa::BookScope;
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

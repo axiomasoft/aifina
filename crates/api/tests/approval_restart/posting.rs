@@ -1,19 +1,19 @@
 //! Prepare signed documents through MCP and verify durable posting after restart.
 use super::{Test, actor_seats::ActorSeats, decision, journal_host, licensed_bus, write};
-use api::{
+use aifina_api::{
     ApiConfig, ApiState,
     mcp::{McpJsonRpcRequest, dispatch_stateless_mcp},
 };
 use ed25519_dalek::{Signer, SigningKey};
 use http_body_util::BodyExt;
-use kernel::{ActorKind, CommandReceiptId, PrefixedUlid, TenantCtx, canonicalize_jcs_bytes};
-use ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
+use aifina_core::{ActorKind, CommandReceiptId, PrefixedUlid, TenantCtx, canonicalize_jcs_bytes};
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::Arc;
-use store_pg::{PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, with_pg_custody_context};
-use store_sqlite::adapters::hitl::{Source, TOOL};
-use testkit::{document_scenario::Call, journal_fixture::cash_and_receivable_accounts};
+use aifina_store_pg::{PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, with_pg_custody_context};
+use aifina_store_sqlite::adapters::hitl::{Source, TOOL};
+use aifina_testkit::{document_scenario::Call, journal_fixture::cash_and_receivable_accounts};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
@@ -23,7 +23,7 @@ impl CommandBus for Observed {
         &'a self,
         ctx: &'a TenantCtx,
         cmd: CommandEnvelope,
-    ) -> BoxFuture<'a, Result<CommandReceipt, kernel::ProblemDetails>> {
+    ) -> BoxFuture<'a, Result<CommandReceipt, aifina_core::ProblemDetails>> {
         Box::pin(async move {
             let reply = self.0.dispatch(ctx, cmd).await?;
             self.1
@@ -229,7 +229,7 @@ pub(super) async fn exercise(
         source.org_id = c.org_id.clone();
         source.grant_id = PrefixedUlid::generate("grt")?;
         for group in source.postings.values_mut() {
-            group.document_id = Some(kernel::DocumentId::parse(doc)?);
+            group.document_id = Some(aifina_core::DocumentId::parse(doc)?);
         }
         let mut tx = write(admin, c).await?;
         sqlx::query(

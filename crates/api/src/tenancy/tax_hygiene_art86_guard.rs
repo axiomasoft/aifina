@@ -14,13 +14,13 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 
-use kernel::{OrgId, ProblemDetails, ProblemViolation};
+use aifina_core::{OrgId, ProblemDetails, ProblemViolation};
 use serde::{Deserialize, Serialize};
 
 /// Active SoD governance mode (`org_setting.authz.governance_mode`), owned by `aifina-authz`.
 ///
 /// NOTE: `SOD-08` (`aifina.auth.tax_hygiene_cross_inn_ban`) is strictly blocking in BOTH modes!
-pub use authz::SodGovernanceMode;
+pub use aifina_authz::SodGovernanceMode;
 
 /// Single document/payment target inside a batch-signing request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,7 +120,7 @@ impl ClientDirectEgressPolicy {
             EgressMode::ClientDirect => Ok(()),
             EgressMode::DedicatedOrgTunnel { tunnel_org_id } => {
                 if tunnel_org_id != &req.org_id {
-                    return Err(kernel::problem_from_code(
+                    return Err(aifina_core::problem_from_code(
                         "aifina.auth.tax_hygiene_cross_inn_ban",
                         format!(
                             "dedicated egress tunnel belongs to `{}`, cannot route direct bank/TKS session for `{}` (Art. 86 NK RF)",
@@ -132,7 +132,7 @@ impl ClientDirectEgressPolicy {
             }
             EgressMode::SharedCorporateTunnel { owner_org_id } => {
                 if owner_org_id != &req.org_id {
-                    return Err(kernel::problem_from_code(
+                    return Err(aifina_core::problem_from_code(
                         "aifina.auth.tax_hygiene_cross_inn_ban",
                         format!(
                             "independent legal entity `{}` cannot route direct bank/TKS session through foreign corporate tunnel `{}` (Art. 86 NK RF)",
@@ -197,7 +197,7 @@ impl TaxHygieneArt86Guard {
         if distinct_orgs.len() > 1 || distinct_inns.len() > 1 {
             let inns_csv = distinct_inns.into_iter().collect::<Vec<_>>().join(", ");
             let orgs_csv = distinct_orgs.into_iter().collect::<Vec<_>>().join(", ");
-            return Err(kernel::problem_from_code("aifina.auth.tax_hygiene_cross_inn_ban",
+            return Err(aifina_core::problem_from_code("aifina.auth.tax_hygiene_cross_inn_ban",
                 format!(
                     "SOD-08 (Art. 86 NK RF): batch signing across multiple legal entities/INNs is strictly prohibited (orgs=[{orgs_csv}], inns=[{inns_csv}])"
                 ),
@@ -221,7 +221,7 @@ impl TaxHygieneArt86Guard {
         grant: Option<&PartnerClientGrantRecord>,
     ) -> Result<(), ProblemDetails> {
         let Some(g) = grant else {
-            return Err(kernel::problem_from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.auth.mchd_required",
                 format!(
                     "L0 partner gateway `{partner_firm_id}` lacks an active cp_partner_client_grant with MChD 003 for org `{org_id}`"
@@ -229,7 +229,7 @@ impl TaxHygieneArt86Guard {
             ));
         };
         if g.partner_firm_id != partner_firm_id || &g.org_id != org_id || !g.has_active_mchd_003() {
-            return Err(kernel::problem_from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.auth.mchd_required",
                 format!(
                     "L0 partner gateway `{partner_firm_id}` for org `{org_id}` requires ACTIVE grant with non-empty mchd_registry_guid (status=`{}`, has_mchd={})",

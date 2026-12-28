@@ -1,8 +1,8 @@
 //! Verified collection ingestion and committed-prefix reads shared by native and server delivery.
 use super::{Result, invalid, retained::Input, service::*};
-use bridges::finbridge::cursor_wire;
-use kernel::{CommandReceiptId, TenantCtx};
-use ports::{CommandBus, SemanticQuery};
+use aifina_bridges::finbridge::cursor_wire;
+use aifina_core::{CommandReceiptId, TenantCtx};
+use aifina_ports::{CommandBus, SemanticQuery};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -165,7 +165,7 @@ impl Service {
         *pending = Some((owner.clone(), collection.clone()));
         let mut request = ctx.clone();
         request.correlation_id = CommandReceiptId::generate();
-        let digest = kernel::jcs_sha256_hex(collection).map_err(invalid)?;
+        let digest = aifina_core::jcs_sha256_hex(collection).map_err(invalid)?;
         let payload = json!({"selection":digest,"grant":owner,"attempt":request.correlation_id});
         let retain = self.send(bus, &request, RETAIN, payload);
         let retained = SELECTION.scope(collection.clone(), retain).await;
@@ -197,7 +197,7 @@ impl Service {
         if index > members.len() {
             return Err(invalid("invalid retained index"));
         }
-        let digest = kernel::jcs_sha256_hex(collection).map_err(invalid)?;
+        let digest = aifina_core::jcs_sha256_hex(collection).map_err(invalid)?;
         let owner = grant(ctx)?;
         for (index, member) in members.iter().enumerate().skip(index) {
             let mut command_ctx = ctx.clone();

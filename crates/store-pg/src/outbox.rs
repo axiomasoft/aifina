@@ -4,8 +4,8 @@ use crate::{
     PgStoreError, TenantPrologueCtx, WorkerPool, begin_write_tx, pool_factory::aifina_pg_roles,
     tenant_tx::map_sqlx_error,
 };
-pub use axioma_store_pg::outbox::*;
-use ports::OutboxEvent;
+pub use erp_sdk_store_pg::outbox::*;
+use aifina_ports::OutboxEvent;
 use sqlx::PgConnection;
 
 /// Insert on the caller's worker transaction and return the number of chunks.
@@ -20,7 +20,7 @@ pub async fn batch_insert_outbox_chunked(
             .await
             .map_err(|e| map_sqlx_error(e, "sys_outbox"))?;
     if login == role && role == crate::PoolProfile::BackgroundWorker.expected_role() {
-        return axioma_store_pg::outbox::batch_insert_outbox_chunked(conn, events).await;
+        return erp_sdk_store_pg::outbox::batch_insert_outbox_chunked(conn, events).await;
     }
     if login != worker || role != worker {
         return Err(PgStoreError::InvalidPoolRole(format!(

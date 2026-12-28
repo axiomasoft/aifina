@@ -1,7 +1,7 @@
 //! Core SDK [`SchemaModule`] facade re-exporting universal Axioma modules from
-//! [`axioma_schema_gen::schemas::core`] alongside AiFina-specific operational schema modules.
+//! [`erp_sdk_schema_gen::schemas::core`] alongside AiFina-specific operational schema modules.
 
-pub use axioma_schema_gen::schemas::core::{
+pub use erp_sdk_schema_gen::schemas::core::{
     AxiomaCoreSchema, banking, edo, integrations, multi_country, pinning_and_cas, sync,
 };
 

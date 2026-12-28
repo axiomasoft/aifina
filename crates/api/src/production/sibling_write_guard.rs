@@ -6,9 +6,9 @@
 //! acquire an additional seat lease.
 
 use crate::ApiState;
-use bridges::sibling::{denied, unavailable};
-use kernel::{ActorId, ActorKind, ProblemDetails, TenantCtx};
-use ports::licensing::seat_lease::SeatLeaseGrant;
+use aifina_bridges::sibling::{denied, unavailable};
+use aifina_core::{ActorId, ActorKind, ProblemDetails, TenantCtx};
+use aifina_ports::licensing::seat_lease::SeatLeaseGrant;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
@@ -454,7 +454,7 @@ fn parse_strict_json_header<T: serde::de::DeserializeOwned>(
         );
     }
     let bytes = first.as_bytes();
-    kernel::scan_json_strict(bytes).map_err(|e| {
+    aifina_core::scan_json_strict(bytes).map_err(|e| {
         ProblemDetails::from_code(err_code, format!("invalid {header_name} JSON: {e}"))
             .with_status(403)
     })?;

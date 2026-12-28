@@ -1,6 +1,6 @@
 use super::*;
 use signed_setup::SetupBus;
-use testkit::finbridge::{AccountingSetup, SettlementSetup};
+use aifina_testkit::finbridge::{AccountingSetup, SettlementSetup};
 
 const DEFERRED: &[&str] = &[
     "RSBU/62.01/98.01/4",

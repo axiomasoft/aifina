@@ -1,10 +1,10 @@
 //! Native-bridge negotiation, channel availability, and rollback guard for
 //! versioned interactive bank statement imports (B33a / B21).
 
-use kernel::{ProblemDetails, canonicalize_jcs_string};
+use aifina_core::{ProblemDetails, canonicalize_jcs_string};
 use serde_json::{Value, json};
-use treasury::adapters::bank::{command_ability, query_ability};
-use treasury::statement_import::{
+use aifina_treasury::adapters::bank::{command_ability, query_ability};
+use aifina_treasury::statement_import::{
     ACCEPT_COMMAND, CANCEL_COMMAND, ClientChannel, INTERACTIVE_IMPORT_VERSION,
     ImportContractPolicy, LEGACY_IMPORT_COMMAND, LOOKUP_BY_INTENT_QUERY, READ_ATTEMPT_QUERY,
     READ_RECEIPT_QUERY, REQUEST_SYNC_COMMAND, STAGE_FILE_COMMAND, UNPROCESSED_REPORT_QUERY,

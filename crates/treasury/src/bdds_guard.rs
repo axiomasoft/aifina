@@ -1,5 +1,5 @@
 //! Reservations against one organization's cash-flow budget line.
-use kernel::{Money, OrgId, PrefixedUlid, ProblemDetails};
+use aifina_core::{Money, OrgId, PrefixedUlid, ProblemDetails};
 use serde::{Deserialize, Serialize};
 
 pub(crate) fn invalid(detail: impl ToString) -> ProblemDetails {

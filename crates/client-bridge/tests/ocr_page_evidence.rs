@@ -1,7 +1,7 @@
 //! Observe exactly what the production orchestrator passes to the model port.
 #![forbid(unsafe_code)]
-use authz::bank_memo::UntrustedData;
-use docs::{
+use aifina_authz::bank_memo::UntrustedData;
+use aifina_docs::{
     model::{PrimaryDocument, PrimaryKind},
     ocr::{
         arithmetic_integrity::{ArithmeticIntegrityChecker, InvoiceOrigin},
@@ -10,14 +10,14 @@ use docs::{
     },
     ports::{OcrAuditPort, OcrDecoderPort},
 };
-use kernel::{BusinessDate, OrgId, ProblemDetails};
-use ports::{
+use aifina_core::{BusinessDate, OrgId, ProblemDetails};
+use aifina_ports::{
     BoxFuture, CustodyBlobRef, OcrExtractionRequest, OcrExtractionResult, OcrPort, OcrSecurityFlag,
     SandboxQuota,
     ocr::{OcrPage, PreparedOcrExtraction},
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
-use testkit::{edo_delivery_scenario::Res, ocr_evidence_scenario::invoice};
+use aifina_testkit::{edo_delivery_scenario::Res, ocr_evidence_scenario::invoice};
 
 #[derive(Default)]
 struct Boundary(AtomicUsize);
@@ -169,7 +169,7 @@ fn historical_rate_requires_archival_provenance() -> Res {
         );
         assert!(err.detail.starts_with("INV-DOC-01"));
     }
-    doc.lines[0].vat_rate = kernel::RationalRate::new(20, 100)?;
+    doc.lines[0].vat_rate = aifina_core::RationalRate::new(20, 100)?;
     for totals in [&mut doc.header.totals, &mut doc.lines[0].totals] {
         totals.vat.minor = 4000000;
         totals.gross.minor = 24000000;

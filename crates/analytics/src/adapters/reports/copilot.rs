@@ -14,8 +14,8 @@ use crate::{
     month_close::osv_before_after_simulator::{TrialBalance, TrialBalanceRow, simulate},
     reports::{Snapshot, Unit, trial_balance_osv::Accounts},
 };
-use kernel::{AccountId, ProblemDetails, RationalRate, RoundingMode, TenantCtx, WireMoney};
-use ledger::domain::coa::LegSide;
+use aifina_core::{AccountId, ProblemDetails, RationalRate, RoundingMode, TenantCtx, WireMoney};
+use aifina_ledger::domain::coa::LegSide;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;

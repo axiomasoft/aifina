@@ -3,9 +3,9 @@ use crate::{
     invalid, model::PrimaryDocument, ports::PrimaryDocumentRepository,
     scaled_qty_price::validate_document,
 };
-use kernel::{DocumentId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
-use ledger::domain::balance::Resource;
-use ports::{
+use aifina_core::{DocumentId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
+use aifina_ledger::domain::balance::Resource;
+use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery,
 };
 use serde::Deserialize;

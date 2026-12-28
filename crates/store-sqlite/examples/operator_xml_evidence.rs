@@ -3,11 +3,11 @@
 //! <schema-id>.xsd and <code>.in.xml, <code>.out.xml, <code>.reason.txt for each code.
 //! Reason files contain the exact expected UTF-8 text without a trailing newline.
 #![forbid(unsafe_code)]
-use parser_sandbox::SandboxedParserHost;
-use ports::{XsdValidator, edo::UniversalMessageCode::*};
+use aifina_parser_sandbox::SandboxedParserHost;
+use aifina_ports::{XsdValidator, edo::UniversalMessageCode::*};
 use sha2::{Digest, Sha256};
 use std::{fs, path::PathBuf};
-use store_sqlite::engines::universal_messages_us::UniversalMessage;
+use aifina_store_sqlite::engines::universal_messages_us::UniversalMessage;
 
 const SCHEMA: &str = "ON_UNIVSOOB_1_997_00_05_01_01";
 

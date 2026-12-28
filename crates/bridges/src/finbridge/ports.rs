@@ -1,5 +1,5 @@
 //! Read side of the caller's scoped accounting unit of work.
-use kernel::UnitOfWork;
+use aifina_core::UnitOfWork;
 
 use super::{
     AccountingScope, AdvanceVatHints, OriginalEffect, PostingPlan, PostingState, ProjectionError,

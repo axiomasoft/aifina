@@ -9,7 +9,7 @@ mod posting;
 pub use posting::{ProjectionDecision, QuarantineReason, project, project_envelope};
 
 use jsonschema::Validator;
-use kernel::{WireMoney, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_core::{WireMoney, canonicalize_jcs_string, jcs_sha256_hex};
 use serde_json::{Value, json};
 use std::sync::Arc;
 

@@ -1,5 +1,5 @@
 //! Daily settlement and general-ledger balance reconciliation.
-use kernel::{BusinessDate, MoneyError, WireMoney};
+use aifina_core::{BusinessDate, MoneyError, WireMoney};
 
 /// Independent statement arithmetic and ledger variances.
 #[derive(Debug, PartialEq, Eq)]

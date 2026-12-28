@@ -1,6 +1,6 @@
 //! Verify printed settlement accounts against independent supplier master data.
-use kernel::{OrgId, PartyId, ProblemDetails};
-use ports::ocr::BankAccountValidationPort;
+use aifina_core::{OrgId, PartyId, ProblemDetails};
+use aifina_ports::ocr::BankAccountValidationPort;
 
 /// Read-only BEC check on the extracted payee account.
 pub struct BecAntiFraudEngine;

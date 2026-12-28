@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{BusinessDate, CurrencyCode, OrgId, PartyId, PrefixedUlid, ProblemDetails};
+use aifina_core::{BusinessDate, CurrencyCode, OrgId, PartyId, PrefixedUlid, ProblemDetails};
 
 use crate::domain::coa::BookScope;
 

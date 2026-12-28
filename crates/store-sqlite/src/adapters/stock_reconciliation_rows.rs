@@ -1,12 +1,12 @@
 //! Current-transaction stock facts and lineage projection.
 use super::{hitl::invalid, stock_storage::*};
 use aifina_config_trade::{TradePolicy, unbilled::*};
-use kernel::*;
+use aifina_core::*;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeMap;
-use stock::{Pool, shortage::ShortPosition};
-use tax::ports::TaxStorePort;
+use aifina_stock::{Pool, shortage::ShortPosition};
+use aifina_tax::ports::TaxStorePort;
 pub(super) type Result<T> = std::result::Result<T, ProblemDetails>;
 
 #[derive(Deserialize, Default)]
@@ -14,7 +14,7 @@ pub(super) struct Settings {
     #[serde(default)]
     pub inventory: TradePolicy,
     #[serde(rename = "authz.governance_mode")]
-    pub governance: Option<authz::SodGovernanceMode>,
+    pub governance: Option<aifina_authz::SodGovernanceMode>,
 }
 pub(super) async fn settings(db: &mut impl TaxStorePort, org: &OrgId) -> Result<Settings> {
     let sql = "SELECT CAST(settings AS TEXT) AS settings FROM core_organization WHERE id=$1";
@@ -49,7 +49,7 @@ impl Ground {
             return Ok(None);
         }
 
-        use ledger::domain::{
+        use aifina_ledger::domain::{
             journal::ReconBridgeCode,
             periods::late_document_router::{CorrectionOrigin, LateDocumentRouter},
             settlement::PeriodLockState,
@@ -62,7 +62,7 @@ impl Ground {
             if let Some(lock) = closed.first() {
                 let row=one(db,"SELECT CAST(policy_jcs AS TEXT) AS policy FROM fin_statutory_policy_version WHERE org_id=$1 AND valid_from<=$2 AND recorded_at<=$3 ORDER BY valid_from DESC,recorded_at DESC,id DESC LIMIT 1",vec![org.into(),self.date.to_string().into(),run.now.into()]).await?;
                 let p =
-                    ledger::adapters::periods::storage::decode_policy(row.get("policy").cloned())?;
+                    aifina_ledger::adapters::periods::storage::decode_policy(row.get("policy").cloned())?;
                 let router = LateDocumentRouter {
                     materiality: p.materiality,
                     simplified: p.simplified,
@@ -95,11 +95,11 @@ impl Ground {
                 let av=one(db,"SELECT v.id,CAST(v.subkonto_schema AS TEXT) AS dims FROM fin_account_version v JOIN fin_account a ON a.org_id=v.org_id AND a.id=v.account_id
                     WHERE a.org_id=$1 AND a.code=$2 AND a.book_scope=$3 AND a.currency=$4 AND v.valid_from<=$5 AND (v.valid_to IS NULL OR v.valid_to>$5) AND v.recorded_at<=$6 AND (v.superseded_at IS NULL OR v.superseded_at>$6) ORDER BY v.recorded_at DESC,v.id DESC LIMIT 1",
                     vec![run.ctx.org_id.as_str().into(),code.into(),book.into(),amount.currency.as_str().into(),self.date.to_string().into(),run.now.into()]).await?;
-                let dims = ledger::domain::dimensions::SubkontoSchema::parse_json(&av["dims"])?;
+                let dims = aifina_ledger::domain::dimensions::SubkontoSchema::parse_json(&av["dims"])?;
                 let extra = dims
                     .required_dims
                     .iter()
-                    .any(|d| matches!(d, ledger::domain::dimensions::DimCode::Extra(_)));
+                    .any(|d| matches!(d, aifina_ledger::domain::dimensions::DimCode::Extra(_)));
                 let mut line = json!({"leg":{"accountVersionId":av["id"],"side":side,"amount":amount,"baseAmount":amount,"hotSlots":self.dims.hot_slots,"extraDims":{}},"nuAmount":zero,"qtyMicro":"0"});
                 if extra {
                     line["leg"]["extraDims"] = json!(self.dims.inventory_extra_dims);
@@ -152,7 +152,7 @@ pub(super) async fn high(db: &mut impl TaxStorePort, org: &OrgId) -> Result<i64>
 }
 
 use super::stock::{Execution, StockWriter};
-use ledger::{
+use aifina_ledger::{
     application::periods::cost_adjustment::{PostCostAdjustmentCommand, terminal_key},
     domain::periods::vat_lineage_types::{LotLineageGraph, LotRetainedSink, OwnedLotTransfer},
 };
@@ -318,7 +318,7 @@ pub(super) async fn adjustment(
         doc.post(db, run, [INPUT_TAX, PAYABLE], vat, doc.date, "vat")
             .await?;
     }
-    let cmd = ledger::application::periods::cost_adjustment::PostCostAdjustmentCommand {
+    let cmd = aifina_ledger::application::periods::cost_adjustment::PostCostAdjustmentCommand {
         document_id: doc.doc.ok_or_else(|| invalid("missing document"))?,
         lot_id: a.lot_id,
         economic_date: doc.date,

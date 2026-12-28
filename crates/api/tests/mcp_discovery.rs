@@ -1,5 +1,5 @@
 //! Permission, continuation and argument checks on the stateless MCP surface.
-use api::{
+use aifina_api::{
     ApiState,
     mcp::{
         McpJsonRpcRequest,
@@ -7,8 +7,8 @@ use api::{
         dispatch_stateless_mcp,
     },
 };
-use authz::{AbilityBitMask, PersonaId, SodGovernanceMode, UserRoleAssignment};
-use kernel::{ActorId, ActorKind, CommandReceiptId, SessionId, TenantCtx};
+use aifina_authz::{AbilityBitMask, PersonaId, SodGovernanceMode, UserRoleAssignment};
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, SessionId, TenantCtx};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -17,7 +17,7 @@ mod context;
 #[path = "mcp_discovery/cursor.rs"]
 mod cursor;
 
-fn owner() -> Result<(ApiState, TenantCtx), kernel::ProblemDetails> {
+fn owner() -> Result<(ApiState, TenantCtx), aifina_core::ProblemDetails> {
     let state = ApiState::new(Default::default(), Default::default());
     let role = PersonaId::Owner;
     let ctx = TenantCtx {

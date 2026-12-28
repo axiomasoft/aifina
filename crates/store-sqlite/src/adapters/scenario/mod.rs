@@ -1,14 +1,14 @@
 //! A frozen batch of internal statement postings, recorded in the existing receipt transaction.
 use super::hitl::{denied, invalid};
 use futures_util::FutureExt;
-use kernel::{CommandReceiptId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use ports::{
+use aifina_core::{CommandReceiptId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_ports::{
     QueryPage,
     scenario::{Direction, ReviewDigestQuery, ReviewedPosting, receipt_key},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tax::ports::{Param, TaxStorePort};
+use aifina_tax::ports::{Param, TaxStorePort};
 macro_rules! bind { ($($v:expr),* $(,)?)=>{vec![$(Param::from($v)),*]} }
 mod admission;
 mod compensation;
@@ -17,7 +17,7 @@ pub mod sibling;
 #[cfg(test)]
 mod sibling_smoke;
 use admission::{Plan, Signed, Step};
-use treasury::autopilot::PostingDecision;
+use aifina_treasury::autopilot::PostingDecision;
 
 /// Freeze a signed batch and execute its first step.
 pub const START: &str = "scenario.bank.start";
@@ -110,8 +110,8 @@ pub async fn apply(
     pg: bool,
 ) -> Result<String, ProblemDetails> {
     use super::agent_events::{RUN, SESSION};
-    tax::adapters::dispatch::authorize(ctx, ability(cmd), !pg)?;
-    tax::adapters::dispatch::verify_org(db, ctx).await?;
+    aifina_tax::adapters::dispatch::authorize(ctx, ability(cmd), !pg)?;
+    aifina_tax::adapters::dispatch::verify_org(db, ctx).await?;
     let org = ctx.org_id.as_str();
     if let Some(phase) = sibling::direction(cmd) {
         return sibling::effect(db, ctx, phase, raw, key, now).await;
@@ -265,7 +265,7 @@ async fn journal(
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Posted {
-        entry_id: kernel::JournalEntryId,
+        entry_id: aifina_core::JournalEntryId,
     }
     let raw = db.journal(ctx, command, payload, key, now).await?;
     Ok(serde_json::from_str::<Posted>(&raw)
@@ -316,8 +316,8 @@ pub async fn digest(
     raw: &str,
     pg: bool,
 ) -> Result<QueryPage, ProblemDetails> {
-    tax::adapters::dispatch::authorize(ctx, ability(DIGEST), !pg)?;
-    tax::adapters::dispatch::verify_org(db, ctx).await?;
+    aifina_tax::adapters::dispatch::authorize(ctx, ability(DIGEST), !pg)?;
+    aifina_tax::adapters::dispatch::verify_org(db, ctx).await?;
     let q: ReviewDigestQuery = serde_json::from_str(raw).map_err(invalid)?;
     // Link the immutable event to its exact committed execution. PG enforces
     // group visibility via RLS. Native must check every line of every book.
@@ -364,7 +364,7 @@ pub async fn digest(
         .iter()
         .map(|r| serde_json::from_str(&r["result"]).map_err(invalid))
         .collect::<Result<Vec<ReviewedPosting>, _>>()?;
-    let digest = treasury::review_digest::morning_post_hoc_review_digest(&ctx.org_id, q, postings)?;
+    let digest = aifina_treasury::review_digest::morning_post_hoc_review_digest(&ctx.org_id, q, postings)?;
     Ok(QueryPage {
         data: serde_json::to_value(digest).map_err(invalid)?,
         next_cursor: None,
@@ -400,8 +400,8 @@ pub fn sqlite(
             .map(|r| r.data)
             .and_then(|v| canonicalize_jcs_string(&v).map_err(invalid));
     }
-    let fingerprint = kernel::jcs_sha256_hex(&(cmd, raw)).map_err(invalid)?;
-    let envelope = ports::CommandEnvelope {
+    let fingerprint = aifina_core::jcs_sha256_hex(&(cmd, raw)).map_err(invalid)?;
+    let envelope = aifina_ports::CommandEnvelope {
         command_key: cmd.into(),
         idempotency_key: key.into(),
         payload: json!({"fingerprint":fingerprint}),

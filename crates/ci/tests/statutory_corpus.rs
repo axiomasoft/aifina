@@ -1,5 +1,5 @@
 //! Exercise the real CLI against independent, unversioned copies of the sealed tree.
-use kernel::canonicalize_jcs_bytes;
+use aifina_core::canonicalize_jcs_bytes;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path, process::Command};
@@ -74,7 +74,7 @@ fn run(root: &Path, expected: Option<&str>) -> Result<()> {
 }
 #[test]
 fn sealed_leaves_and_semantic_refusals() -> Result<()> {
-    let repo = ci::discover_repo_root()?;
+    let repo = aifina_ci::discover_repo_root()?;
     let source = repo.join(HARNESS);
     baseline(&source)?;
     for (case, reason) in [

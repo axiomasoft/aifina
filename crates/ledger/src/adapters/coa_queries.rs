@@ -1,6 +1,6 @@
 //! Typed semantic query selectors & parser for Chart of Accounts and `BLAKE3` dimension sets.
 
-use kernel::{PrefixedUlid, ProblemDetails, domain::temporal::TemporalSlice, scan_json_strict};
+use aifina_core::{PrefixedUlid, ProblemDetails, domain::temporal::TemporalSlice, scan_json_strict};
 use serde::Deserialize;
 
 use crate::domain::coa::BookScope;

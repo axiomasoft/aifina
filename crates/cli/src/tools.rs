@@ -1,5 +1,5 @@
 use super::*;
-use kernel::{CurrencyCode, Money, jcs_sha256_hex};
+use aifina_core::{CurrencyCode, Money, jcs_sha256_hex};
 use serde_json::json;
 use std::{
     collections::BTreeMap,
@@ -85,7 +85,7 @@ pub(super) async fn invoke(name: &str, a: &Value) -> Result<Value> {
             json!({"goal":a["goal"],"level":a["preferredLevel"],"targets":a["targetEntities"],"steps":match field("preferredLevel")?{"L1_STUDIO"=>["aifina add page","aifina check --json"],"L2A_WASM"=>["aifina add hook","aifina test"],"L2B_APP"=>["aifina_get_schema af-app-bridge-sep1865","aifina inspect sdk"],_=>["aifina inspect sdk","aifina test --dual-db"]}}),
         ),
         "aifina_validate_studio_yaml" => {
-            let f = studio::adapters::yaml_loader::load_file(&file(field("yamlPath")?)?)?;
+            let f = aifina_studio::adapters::yaml_loader::load_file(&file(field("yamlPath")?)?)?;
             serde_json::from_slice(&f.jcs).map_err(invalid)
         }
         "aifina_validate_ui_schema" => {
@@ -131,9 +131,9 @@ pub(super) fn validate_ui(doc: Value) -> Result<()> {
         .map_err(invalid)?
         .validate(&doc)
         .map_err(invalid)?;
-    studio::domain::catalog_guard::CatalogGuard::from_schema()
+    aifina_studio::domain::catalog_guard::CatalogGuard::from_schema()
         .map_err(|e| invalid(format!("{e:?}")))?
-        .validate_renderer_document(&ports::UiSchemaDocument {
+        .validate_renderer_document(&aifina_ports::UiSchemaDocument {
             form_key: "sdk".into(),
             version: 1,
             schema_sha256: jcs_sha256_hex(&doc).map_err(invalid)?,
@@ -232,7 +232,7 @@ fn inspect_sdk(a: &Value) -> Result<Value> {
             "entity": "ent_sales_order",
             "action": "add_field",
             "readOnly": !can_edit,
-            "fallbackSlot": studio::ui_plugin_l1::FALLBACK_EXTRA_ATTRIBUTES_SLOT,
+            "fallbackSlot": aifina_studio::ui_plugin_l1::FALLBACK_EXTRA_ATTRIBUTES_SLOT,
         });
     } else if let Some(release) = docs_release {
         let root = docs_resource::resolve_docs_root();
@@ -258,11 +258,11 @@ fn inspect_sdk(a: &Value) -> Result<Value> {
     if include_slots {
         if order {
             out["slots"] = json!([{
-                "slot": studio::ui_plugin_l1::FALLBACK_EXTRA_ATTRIBUTES_SLOT,
+                "slot": aifina_studio::ui_plugin_l1::FALLBACK_EXTRA_ATTRIBUTES_SLOT,
                 "kind": "fallback",
                 "component": "AfField",
                 "targetEntity": "ent_sales_order",
-                "forbiddenForThirdParty": [studio::ui_plugin_l1::FORBIDDEN_THIRD_PARTY_SLOT],
+                "forbiddenForThirdParty": [aifina_studio::ui_plugin_l1::FORBIDDEN_THIRD_PARTY_SLOT],
             }]);
         } else {
             out["slots"] = json!([]);

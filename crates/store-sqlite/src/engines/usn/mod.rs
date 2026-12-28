@@ -10,11 +10,11 @@ mod vat_cut;
 pub use cash::{SelectedCash, commit_selected_cash};
 pub use vat_cut::UsnStore;
 
-use kernel::{ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string};
+use aifina_core::{ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use tax::{
+use aifina_tax::{
     adapters::dispatch::{self, PackHost},
     domain::pack::{Manifest, PackData},
     ports::{CountryTaxPackRunner, Param, TaxStorePort},
@@ -188,7 +188,7 @@ pub async fn query(
         }
         "tax.evaluate_thresholds" => {
             dispatch::verify_org(db, ctx).await?;
-            let date = tax::adapters::thresholds::as_of(filters)?;
+            let date = aifina_tax::adapters::thresholds::as_of(filters)?;
             thresholds::historical(db, ctx, date).await
         }
         _ => dispatch::query(db, ctx, key, filters, now).await,

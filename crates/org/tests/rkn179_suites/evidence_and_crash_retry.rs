@@ -4,17 +4,17 @@ use std::sync::Arc;
 
 use ed25519_dalek::SigningKey;
 use jiff::ToSpan;
-use kernel::OrgId;
-use org::pii_vault::retention::utc_date_from_epoch_secs;
-use org::pii_vault::{
+use aifina_core::OrgId;
+use aifina_org::pii_vault::retention::utc_date_from_epoch_secs;
+use aifina_org::pii_vault::{
     BlindIndexFieldKind, CipherSlot, CrashBoundary, CreateSubjectInput, DestructionReasonCode,
     DestructionSlot, ISPDN_IDENTIFIER, InMemoryExternalRetentionKeyring, OperationalReadRequest,
     PiiVaultService, RetentionBasis, Rkn179SignerEvidenceMode, SubjectCategory,
     verify_rkn179_evidence_artifacts,
 };
-use render::TypstDocumentRenderAdapter;
+use aifina_render::TypstDocumentRenderAdapter;
 use sha2::{Digest, Sha256};
-use store_sqlite::rusqlite::params;
+use aifina_store_sqlite::rusqlite::params;
 use zeroize::Zeroizing;
 
 use crate::pii_vault_hold_helpers::{
@@ -35,7 +35,7 @@ async fn rkn179_typst_pdfa_evidence_worm_guard_ledger_hash_and_crash_retry() -> 
                  INSERT INTO sys_audit_record (id, created_at, org_id, actor_kind, actor_id, action, object_type, object_id, reason, correlation_id, record_hash)
                  VALUES ('aud_01J00000000000000000000300', 1000, 'org_01J00000000000000000000301', 'human', 'usr_01J00000000000000000000301', 'ledger.entry.post', 'fin_journal_entry', 'jrn_01J00000000000000000000301', 'ok', 'cmd_1', '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef');",
             )
-            .map_err(|e| org::pii_vault::PiiVaultError::Storage(e.to_string()))
+            .map_err(|e| aifina_org::pii_vault::PiiVaultError::Storage(e.to_string()))
         })
         .map_err(|e| e.to_string())?;
 
@@ -45,10 +45,10 @@ async fn rkn179_typst_pdfa_evidence_worm_guard_ledger_hash_and_crash_retry() -> 
                 let mut h = Sha256::new();
                 let l: String = c
                     .query_row("SELECT id || '|' || description || '|' || amount_minor FROM fin_journal_entry", [], |r| r.get(0))
-                    .map_err(|e| org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
+                    .map_err(|e| aifina_org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
                 let a: String = c
                     .query_row("SELECT id || '|' || action || '|' || object_id FROM sys_audit_record WHERE id = 'aud_01J00000000000000000000300'", [], |r| r.get(0))
-                    .map_err(|e| org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
+                    .map_err(|e| aifina_org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
                 h.update(l.as_bytes());
                 h.update(a.as_bytes());
                 Ok(hex::encode(h.finalize()))
@@ -155,7 +155,7 @@ async fn rkn179_typst_pdfa_evidence_worm_guard_ledger_hash_and_crash_retry() -> 
             .ok_or("read must be fenced while destruction is pending")?;
         assert!(matches!(
             fence_err,
-            org::pii_vault::PiiVaultError::DestructionPendingFence(_)
+            aifina_org::pii_vault::PiiVaultError::DestructionPendingFence(_)
         ));
     }
 
@@ -209,8 +209,8 @@ async fn rkn179_typst_pdfa_evidence_worm_guard_ledger_hash_and_crash_retry() -> 
     // Exactly 1 WORM act & 1 destruction journal event; WORM UPDATE/DELETE blocked; ledger hash unchanged!
     let (act_cnt, jrn_cnt): (i64, i64) = store
         .with_conn(|c| {
-            let a: i64 = c.query_row("SELECT COUNT(*) FROM pii_destruction_act WHERE subject_id = ?1", params![subj_id], |r| r.get(0)).map_err(|e| org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
-            let j: i64 = c.query_row("SELECT COUNT(*) FROM sys_audit_record WHERE object_id = ?1 AND action = 'pii.subject.destroyed'", params![subj_id], |r| r.get(0)).map_err(|e| org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
+            let a: i64 = c.query_row("SELECT COUNT(*) FROM pii_destruction_act WHERE subject_id = ?1", params![subj_id], |r| r.get(0)).map_err(|e| aifina_org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
+            let j: i64 = c.query_row("SELECT COUNT(*) FROM sys_audit_record WHERE object_id = ?1 AND action = 'pii.subject.destroyed'", params![subj_id], |r| r.get(0)).map_err(|e| aifina_org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
             assert!(c.execute("UPDATE pii_vault_destruction_act SET act_number = 'HACK' WHERE subject_id = ?1", params![subj_id]).is_err());
             assert!(c.execute("DELETE FROM pii_vault_destruction_act WHERE subject_id = ?1", params![subj_id]).is_err());
             Ok((a, j))

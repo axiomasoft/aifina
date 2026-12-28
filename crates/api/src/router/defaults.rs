@@ -1,6 +1,6 @@
 use crate::tenancy::{SignableTarget, SodGovernanceMode, TaxHygieneArt86Guard};
-use kernel::{CommandReceiptId, OrgId, ProblemDetails, TenantCtx};
-use ports::{
+use aifina_core::{CommandReceiptId, OrgId, ProblemDetails, TenantCtx};
+use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, CustodyBlobRef, CustodyHoldMode,
     CustodyHoldReceipt, CustodyIntegrityVerdict, CustodyPutReceipt, FileCustodyPort, QueryPage,
     QueryRequest, SemanticQuery,
@@ -252,7 +252,7 @@ impl FileCustodyPort for InMemoryFileCustody {
             if let Ok(holds) = self.holds.lock()
                 && holds.contains_key(&key)
             {
-                return Err(kernel::problem_from_code(
+                return Err(aifina_core::problem_from_code(
                     "aifina.archive.legal_hold_locked",
                     format!("blob `{}` is protected by 402-FZ WORM/Legal Hold", key.1),
                 ));

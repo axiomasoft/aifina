@@ -17,9 +17,9 @@ mod occupancy_smoke;
 pub mod reads;
 pub mod settlement;
 
-use kernel::{BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx};
-use ports::ExternalRetentionKeyringPort;
-use ports::ports::payroll::{
+use aifina_core::{BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ports::ExternalRetentionKeyringPort;
+use aifina_ports::ports::payroll::{
     DynSyncPayrollRepo, HrEfs1OutboxRecord, HrEmploymentRecord, HrPersonRecord,
     PayrollCommandHandler, PayrollRepoAnswer, PayrollRepoMutation, PayrollRepoQuery,
     PayrollRepoReceipt, VerifiedNpdReceiptRecord, org_time_zone_or_default,
@@ -37,7 +37,7 @@ pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
         .with_status(409)
         .with_hint("Reduce the FTE fraction or choose an interval with available capacity.");
         problem.problem_type = "urn:aifina:problem:hr:staffing_fte_exceeded".into();
-        problem.category = kernel::ProblemKind::ConflictFailure.as_category().into();
+        problem.category = aifina_core::ProblemKind::ConflictFailure.as_category().into();
         return problem;
     }
     let (code, status) = if detail.contains("ERR_TEMPORAL_OVERLAP") {
@@ -355,7 +355,7 @@ impl DynSyncPayrollRepo for SqlitePayrollRepo<'_> {
 #[cfg(test)]
 mod org_time_zone_tests {
     use super::*;
-    use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantId};
+    use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantId};
 
     fn zone_for(setting: Option<&str>) -> Result<String, ProblemDetails> {
         let conn = Connection::open_in_memory().map_err(db_err)?;

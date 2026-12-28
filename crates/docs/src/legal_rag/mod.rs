@@ -7,8 +7,8 @@ mod tests;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
-use authz::{PiiScrubber, bank_memo::UntrustedData};
-use kernel::{BusinessDate, DocumentId, PrefixedUlid, ProblemDetails, UlidError};
+use aifina_authz::{PiiScrubber, bank_memo::UntrustedData};
+use aifina_core::{BusinessDate, DocumentId, PrefixedUlid, ProblemDetails, UlidError};
 use r0_substring_guard::{reject, verified_card};
 
 /// Effective interval and publication date shared by all retrieval layers.

@@ -4,8 +4,8 @@
 mod pg_databases;
 pub mod support;
 
-use kernel::{ActorId, CommandReceiptId, PrefixedUlid, TenantCtx};
-use licensing::{
+use aifina_core::{ActorId, CommandReceiptId, PrefixedUlid, TenantCtx};
+use aifina_licensing::{
     CreditReserveRequest, CreditSettleRequest, TrustedKeyRing, Tx1LeaseBinding,
     versioned::axlic_issuer::sign_payload_value_as_axlic,
 };
@@ -13,13 +13,13 @@ use pg_databases::TestDatabases;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::Arc;
-use store_pg::{
+use aifina_store_pg::{
     PgEntitlementStore, PgLicensingConfig, PlacementFreezeState, PlacementRouter, PodRoute,
     PodTierKind, TenantPrologueCtx, apply_control_plane_migrations, begin_write_tx,
     licensing::credits::CreditEvent,
 };
 use support::metadata_database::{apply_dp_ddl, seed_pg_org_and_accounts};
-use testkit::{
+use aifina_testkit::{
     human_ctx,
     license::{signed_license, test_signing_key},
 };
@@ -236,7 +236,7 @@ async fn budget_and_chat_isolation() -> Result<(), Error> {
     chat(&pool, &ctx, &other).await?;
     let pod = store(&pool, &ctx, None)?;
     let key = test_signing_key();
-    let mut ring = licensing::versioned::TrustedKeyRing::empty();
+    let mut ring = aifina_licensing::versioned::TrustedKeyRing::empty();
     ring.insert(KEY, key.verifying_key());
     let mut template: Value = serde_json::from_str(&signed_license(&key)?)?;
     let payload = &mut template["envelope"]["payload"];
@@ -277,7 +277,7 @@ async fn budget_and_chat_isolation() -> Result<(), Error> {
         });
     }
     tx.commit().await?;
-    let settle = |hold: store_pg::licensing::CreditReserveOutcome| CreditSettleRequest {
+    let settle = |hold: aifina_store_pg::licensing::CreditReserveOutcome| CreditSettleRequest {
         tenant_account_id: tenant.into(),
         billing_month: "2027-01".into(),
         operation_key: hold.operation_key_uuid,

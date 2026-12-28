@@ -2,13 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{CurrencyCode, ProblemDetails};
-use ledger::domain::month_close::readiness::originals::{
+use aifina_core::{CurrencyCode, ProblemDetails};
+use aifina_ledger::domain::month_close::readiness::originals::{
     DEFAULT_MAX_ORIGINAL_PAGES, ORIGINAL_MATCH_ROUTE, OriginalMatchingPort, OriginalPairPage,
     OriginalPairRecord, OriginalSideVersion, OriginalTransition, PairResolutionState,
     evaluate_original_readiness,
 };
-use ledger::domain::month_close::readiness::{
+use aifina_ledger::domain::month_close::readiness::{
     ProviderState, ReadinessAction, ReadinessPermissions, evaluate_readiness,
 };
 

@@ -1,5 +1,5 @@
 use super::*;
-use kernel::BusinessDate;
+use aifina_core::BusinessDate;
 use sha2::{Digest, Sha256};
 
 /// Post newest first. Each earlier day is an isolated ledger prefix, with no opening activity.

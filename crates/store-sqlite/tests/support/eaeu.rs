@@ -4,9 +4,9 @@ use super::store::adapters::{journal, tax};
 use super::store::engines::tks::approval::ABILITY;
 use aifina_config_marketplaces::report::fingerprint;
 use aifina_config_marketplaces::{invalid, report::ReportLine};
-use authz::TrustedMfaEvidence;
-use kernel::*;
-use ports::HumanActorProof;
+use aifina_authz::TrustedMfaEvidence;
+use aifina_core::*;
+use aifina_ports::HumanActorProof;
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde_json::{Value, json};
 

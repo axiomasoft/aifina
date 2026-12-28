@@ -2,14 +2,14 @@
 use super::*;
 use axum::http::HeaderMap;
 use base64::engine::general_purpose::STANDARD;
-use kernel::canonicalize_jcs_string;
-use licensing::TrustedKeyRing;
+use aifina_core::canonicalize_jcs_string;
+use aifina_licensing::TrustedKeyRing;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     sync::atomic::{AtomicU64, Ordering},
 };
-use store_sqlite::local_authority_anchor::LocalDbAuthorityState;
+use aifina_store_sqlite::local_authority_anchor::LocalDbAuthorityState;
 
 #[path = "bank_notifications_negative.rs"]
 mod negative;

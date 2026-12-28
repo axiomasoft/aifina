@@ -1,13 +1,13 @@
 //! Rebuild a production package in the restored store with an isolated structural schema.
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use org::pii_vault::SignedWormActHistory;
+use aifina_org::pii_vault::SignedWormActHistory;
 use std::{
     fs::File,
     io::{Cursor, Read},
     process::Command,
 };
-use store_sqlite::{adapters::archive::restore_files, encrypted_vacuum_backup::*};
+use aifina_store_sqlite::{adapters::archive::restore_files, encrypted_vacuum_backup::*};
 use zip::{ZipArchive, ZipWriter};
 
 pub(super) fn configured_child() -> Res<bool> {
@@ -123,7 +123,7 @@ impl Backups<'_> {
         let replay = BackupWormReplayContext {
             keyring: vault.keys.as_ref(),
             worm_history: history,
-            required_cutoff_utc_ms: kernel::BusinessDate::parse("2049-01-03")?
+            required_cutoff_utc_ms: aifina_core::BusinessDate::parse("2049-01-03")?
                 .to_utc_midnight_ms()?,
             verifying_key: &vk,
         };

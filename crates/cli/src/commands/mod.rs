@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use sha2::{Digest, Sha256};
 
 const MAX_BYTES: u64 = 16 * 1024 * 1024;

@@ -1,5 +1,5 @@
 use super::*;
-use ports::{CustodyBlobRef, FileCustodyPort};
+use aifina_ports::{CustodyBlobRef, FileCustodyPort};
 use serde_json::json;
 
 /// Immutable accounting evidence bound to the committed checkpoint.
@@ -11,7 +11,7 @@ impl Certificate {
     /// Render exactly the evidence stored as canonical JSON.
     pub fn artifacts(&self) -> Result<[(&'static str, Vec<u8>); 2], ProblemDetails> {
         let row = serde_json::from_str(&self.evidence).map_err(failure)?;
-        let pdf = render::skd_pivot_xlsx::render_report(
+        let pdf = aifina_render::skd_pivot_xlsx::render_report(
             "Opening reconciliation",
             self.run.as_str(),
             &[row],

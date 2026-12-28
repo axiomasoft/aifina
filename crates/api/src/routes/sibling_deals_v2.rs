@@ -4,9 +4,9 @@
 //! keeping legacy v1 responses (`receipt.data = { invoiceId }`) intact for N-1 clients.
 
 use crate::wire::{ResponseMeta, SuccessEnvelope};
-use bridges::sibling::uuid_v7;
-use kernel::{CommandReceiptId, DocumentId, ProblemDetails, TenantCtx};
-use ports::CommandReceipt;
+use aifina_bridges::sibling::uuid_v7;
+use aifina_core::{CommandReceiptId, DocumentId, ProblemDetails, TenantCtx};
+use aifina_ports::CommandReceipt;
 use serde_json::{Value, json};
 
 /// Canonical C42b/C48b sibling draft receipt contract version.
@@ -168,7 +168,7 @@ pub(crate) fn rewrite_replayed_jcs_if_v2(stored_json: &str) -> Result<String, Pr
             return Ok(stored_json.to_owned());
         };
         if version.as_str() != Some(RECEIPT_SCHEMA_V2) {
-            return Err(bridges::sibling::deal::unsupported_schema_version(format!(
+            return Err(aifina_bridges::sibling::deal::unsupported_schema_version(format!(
                 "unsupported sibling receipt schemaVersion; expected {RECEIPT_SCHEMA_V2}"
             )));
         }
@@ -195,14 +195,14 @@ pub(crate) fn rewrite_replayed_jcs_if_v2(stored_json: &str) -> Result<String, Pr
         if let Some(meta) = root.get_mut("meta").and_then(Value::as_object_mut) {
             meta.insert("idempotencyReplayed".to_owned(), json!(true));
         }
-        return kernel::canonicalize_jcs_string(&val)
+        return aifina_core::canonicalize_jcs_string(&val)
             .map_err(|e| receipt_mismatch(format!("failed to canonicalize receiptV2: {e}")));
     }
     let Some(version) = root.get("schemaVersion").cloned() else {
         return Ok(stored_json.to_owned());
     };
     if version.as_str() != Some(RECEIPT_SCHEMA_V2) {
-        return Err(bridges::sibling::deal::unsupported_schema_version(format!(
+        return Err(aifina_bridges::sibling::deal::unsupported_schema_version(format!(
             "unsupported sibling receipt schemaVersion; expected {RECEIPT_SCHEMA_V2}"
         )));
     }
@@ -220,7 +220,7 @@ pub(crate) fn rewrite_replayed_jcs_if_v2(stored_json: &str) -> Result<String, Pr
         data: val,
     };
     validate_and_sync_receipt_v2(&mut fake)?;
-    kernel::canonicalize_jcs_string(&fake.data)
+    aifina_core::canonicalize_jcs_string(&fake.data)
         .map_err(|e| receipt_mismatch(format!("failed to canonicalize receiptV2: {e}")))
 }
 
@@ -266,7 +266,7 @@ pub(crate) fn normalize_http_receipt_jcs_if_v2(
             return Ok(stored_json.to_owned());
         };
         if version.as_str() != Some(RECEIPT_SCHEMA_V2) {
-            return Err(bridges::sibling::deal::unsupported_schema_version(format!(
+            return Err(aifina_bridges::sibling::deal::unsupported_schema_version(format!(
                 "unsupported sibling receipt schemaVersion; expected {RECEIPT_SCHEMA_V2}"
             )));
         }
@@ -293,14 +293,14 @@ pub(crate) fn normalize_http_receipt_jcs_if_v2(
         if let Some(meta) = root.get_mut("meta").and_then(Value::as_object_mut) {
             meta.insert("idempotencyReplayed".to_owned(), json!(replayed));
         }
-        return kernel::canonicalize_jcs_string(&val)
+        return aifina_core::canonicalize_jcs_string(&val)
             .map_err(|e| receipt_mismatch(format!("failed to canonicalize receiptV2: {e}")));
     }
     let Some(version) = root.get("schemaVersion").cloned() else {
         return Ok(stored_json.to_owned());
     };
     if version.as_str() != Some(RECEIPT_SCHEMA_V2) {
-        return Err(bridges::sibling::deal::unsupported_schema_version(format!(
+        return Err(aifina_bridges::sibling::deal::unsupported_schema_version(format!(
             "unsupported sibling receipt schemaVersion; expected {RECEIPT_SCHEMA_V2}"
         )));
     }
@@ -328,7 +328,7 @@ pub(crate) fn normalize_http_receipt_jcs_if_v2(
             next_cursor: None,
         },
     };
-    kernel::canonicalize_jcs_string(&env)
+    aifina_core::canonicalize_jcs_string(&env)
         .map_err(|e| receipt_mismatch(format!("failed to canonicalize receiptV2: {e}")))
 }
 
@@ -341,7 +341,7 @@ pub(crate) fn prepare_command_receipt_envelope_jcs(
 ) -> Result<String, ProblemDetails> {
     if let Some(version) = receipt.data.get("schemaVersion") {
         if version.as_str() != Some(RECEIPT_SCHEMA_V2) {
-            return Err(bridges::sibling::deal::unsupported_schema_version(format!(
+            return Err(aifina_bridges::sibling::deal::unsupported_schema_version(format!(
                 "unsupported sibling receipt schemaVersion; expected {RECEIPT_SCHEMA_V2}"
             )));
         }
@@ -356,7 +356,7 @@ pub(crate) fn prepare_command_receipt_envelope_jcs(
         meta.idempotency_replayed = false;
     } else {
         let invoice = serde_json::from_value::<DocumentId>(receipt.data["invoiceId"].clone())
-            .map_err(bridges::sibling::unavailable)?;
+            .map_err(aifina_bridges::sibling::unavailable)?;
         receipt.data = json!({ "invoiceId": invoice });
         meta.cmd_receipt_id = Some(receipt.cmd_receipt_id.to_string());
         meta.policy_epoch = ctx.policy_epoch;
@@ -366,7 +366,7 @@ pub(crate) fn prepare_command_receipt_envelope_jcs(
         data: receipt.data,
         meta,
     };
-    kernel::canonicalize_jcs_string(&env)
+    aifina_core::canonicalize_jcs_string(&env)
         .map_err(|e| receipt_mismatch(format!("failed to canonicalize receiptV2: {e}")))
 }
 

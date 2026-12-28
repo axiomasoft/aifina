@@ -1,14 +1,14 @@
 //! Commit a lower sequence behind a higher one, reopen the reader, and rebuild from all visible facts.
 use super::{direct, guards, open, query};
-use kernel::{CurrencyCode, TenantCtx};
-use ledger::{
+use aifina_core::{CurrencyCode, TenantCtx};
+use aifina_ledger::{
     application::rollup_projection_builder::{Grain, RollupProjectionBuilder},
     domain::journal::sealed::SealedGroup,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use store_pg::PgPool;
-use testkit::{
+use aifina_store_pg::PgPool;
+use aifina_testkit::{
     TestPg19,
     journal_probe::{Probe, snapshot},
 };

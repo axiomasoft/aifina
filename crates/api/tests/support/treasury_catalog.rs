@@ -1,6 +1,6 @@
 //! Previous treasury deployments have the same columns and keys but no article policies.
 use super::{Check, scenario::*};
-use kernel::{OrgId, TenantId};
+use aifina_core::{OrgId, TenantId};
 pub(super) const TABLES: [(&str, i64); 6] = [
     ("trs_bdds_limit", 3),
     ("trs_budget_scope", 3),

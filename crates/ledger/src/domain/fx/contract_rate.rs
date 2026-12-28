@@ -1,6 +1,6 @@
 //! Contractual UE rate calculation (`CBR_SPOT`, `CBR_PLUS_PCT`, `CORRIDOR`, `FIXED_RATE`).
 
-use kernel::{BusinessDate, Money, PrefixedUlid, ProblemDetails, RoundingMode, div_rounded};
+use aifina_core::{BusinessDate, Money, PrefixedUlid, ProblemDetails, RoundingMode, div_rounded};
 
 use super::{
     ContractFxRule, ExchangeQuote, FxClauseMode, FxRateResolver, MAX_GL_MINOR, RATE_NANO_SCALE,

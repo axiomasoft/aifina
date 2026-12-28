@@ -1,8 +1,8 @@
 //! Seven-step MChD `003` (`EMCHD_1`) validator (`v2/06 §2`, FNS Order 1001).
 
 use encoding_rs::WINDOWS_1251;
-use kernel::{BusinessDate, Money, PrefixedUlid, ProblemDetails};
-use ports::{CadesLevel, CmsSignature, CryptoProvider, XsdValidator};
+use aifina_core::{BusinessDate, Money, PrefixedUlid, ProblemDetails};
+use aifina_ports::{CadesLevel, CmsSignature, CryptoProvider, XsdValidator};
 use quick_xml::{Reader, XmlVersion, events::Event};
 use serde::{Deserialize, Serialize};
 
@@ -116,7 +116,7 @@ struct Parsed {
 }
 
 fn rej(m: impl Into<String>) -> ProblemDetails {
-    kernel::problem_from_code("aifina.edo.mchd_invalid_or_revoked", m)
+    aifina_core::problem_from_code("aifina.edo.mchd_invalid_or_revoked", m)
 }
 fn e503(m: &str) -> ProblemDetails {
     ProblemDetails::from_code("aifina.infra.upstream_unavailable", m).with_status(503)

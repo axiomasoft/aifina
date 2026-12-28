@@ -1,13 +1,13 @@
 //! One-shot, network-isolated model process. Only cleaned RGB samples reach Docling.
 use super::{invalid, unavailable};
-use authz::bank_memo::UntrustedData;
+use aifina_authz::bank_memo::UntrustedData;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use docs::{
+use aifina_docs::{
     ocr::pdf_hidden_span_sanitizer::{DecodedPage, PdfSpan, Rect},
     ports::{OcrAuditPort, OcrDecoderPort},
 };
-use kernel::ProblemDetails;
-use ports::{
+use aifina_core::ProblemDetails;
+use aifina_ports::{
     BoxFuture, OcrExtractionRequest, OcrExtractionResult, OcrPort, OcrSecurityFlag, SandboxQuota,
     ocr::{OcrExtractedCell, OcrPage, PreparedOcrExtraction},
 };
@@ -126,7 +126,7 @@ fn run<T: serde::de::DeserializeOwned>(
         "--",
         "/usr/bin/bwrap",
     ]);
-    child.args(parser_sandbox::BWRAP_MANDATORY_ARGS);
+    child.args(aifina_parser_sandbox::BWRAP_MANDATORY_ARGS);
     for path in ["/usr", "/lib", "/lib64", "/bin"] {
         if std::path::Path::new(path).exists() {
             child.args(["--ro-bind", path, path]);
@@ -200,9 +200,9 @@ impl OcrDecoderPort for Docling<'_> {
             return Err(invalid("unsupported document type"));
         }
         if matches!(self.mime, "image/png" | "image/jpeg") {
-            let bin = parser_sandbox::resolve_parser_worker_binary()
+            let bin = aifina_parser_sandbox::resolve_parser_worker_binary()
                 .ok_or_else(|| unavailable("parser worker missing"))?;
-            let (r, raw) = parser_sandbox::SandboxedParserHost::new(bin, None)
+            let (r, raw) = aifina_parser_sandbox::SandboxedParserHost::new(bin, None)
                 .decode_raster(bytes.data(), limits)?;
             let right = i32::try_from(r.width).map_err(invalid)?;
             let top = i32::try_from(r.height).map_err(invalid)?;
@@ -326,7 +326,7 @@ impl OcrPort for Docling<'_> {
             }
             remaining(self.deadline)?;
             Ok(PreparedOcrExtraction {
-                raw_text_hash_sha256: kernel::jcs_sha256_hex(&cells).map_err(invalid)?,
+                raw_text_hash_sha256: aifina_core::jcs_sha256_hex(&cells).map_err(invalid)?,
                 cells,
                 security_flags: Default::default(),
             })

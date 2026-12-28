@@ -1,9 +1,9 @@
 //! Sealed reports on the already-routed, eight-GUC TenantTx snapshot.
 use crate::{PgStoreError, TenantTx};
-pub use analytics::adapters::reports::registered;
-use analytics::adapters::reports::{self, Report};
-use kernel::{ProblemDetails, TenantCtx};
-use ports::QueryPage;
+pub use aifina_analytics::adapters::reports::registered;
+use aifina_analytics::adapters::reports::{self, Report};
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::QueryPage;
 use sqlx::AssertSqlSafe;
 
 fn backend(e: sqlx::Error) -> ProblemDetails {
@@ -26,7 +26,7 @@ pub(crate) async fn query(
     )?;
     let requested = p.projection_accounts();
     if !requested.is_empty() {
-        use analytics::adapters::reports::copilot;
+        use aifina_analytics::adapters::reports::copilot;
         let sql = AssertSqlSafe(format!(
             "SELECT COUNT(*) FROM ({}) AS eligible WHERE id = ANY($5::text[])",
             copilot::ACCOUNTS

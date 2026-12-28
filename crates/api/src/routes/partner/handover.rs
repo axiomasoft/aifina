@@ -19,10 +19,10 @@ use axum::response::Response;
 use axum::routing::post;
 use axum::{Router, body::Body};
 use bytes::Bytes;
-use kernel::{ActorKind, ProblemDetails};
-use partners::PartnerError;
-use partners::client_handover::{ClientHandoverSaga, HandoverRequest};
-use ports::{BoxFuture, CommandEnvelope};
+use aifina_core::{ActorKind, ProblemDetails};
+use aifina_partners::PartnerError;
+use aifina_partners::client_handover::{ClientHandoverSaga, HandoverRequest};
+use aifina_ports::{BoxFuture, CommandEnvelope};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -95,7 +95,7 @@ pub(crate) trait HandoverControlPlane: Send + Sync {
     ) -> BoxFuture<'a, Result<Option<ActiveEngagementBinding>, PartnerError>>;
 }
 
-impl HandoverControlPlane for store_pg::PgPartnerHandoverRepository {
+impl HandoverControlPlane for aifina_store_pg::PgPartnerHandoverRepository {
     fn verify_owner_and_eio<'a>(
         &'a self,
         org_id: &'a str,
@@ -128,7 +128,7 @@ pub(crate) trait EngagementEpochLookup: Send + Sync {
     ) -> BoxFuture<'a, Result<Option<i64>, PartnerError>>;
 }
 
-impl EngagementEpochLookup for store_pg::PgPartnerEpochRepository {
+impl EngagementEpochLookup for aifina_store_pg::PgPartnerEpochRepository {
     fn live_max_engagement_epoch<'a>(
         &'a self,
         org_id: &'a str,
@@ -147,7 +147,7 @@ pub(super) fn handover_router() -> Router<Arc<ApiState>> {
 }
 
 pub(crate) fn json_problem(status: StatusCode, body: &Value) -> Response<Body> {
-    let bytes = kernel::canonicalize_jcs_bytes(body)
+    let bytes = aifina_core::canonicalize_jcs_bytes(body)
         .unwrap_or_else(|_| serde_json::to_vec(body).unwrap_or_default());
     Response::builder()
         .status(status)
@@ -372,7 +372,7 @@ async fn handle_client_handover(
         idempotency_key: idemp_key.clone(),
         now_secs,
     };
-    let binding = store_pg::HandoverIntentBinding {
+    let binding = aifina_store_pg::HandoverIntentBinding {
         expected_partner_firm_id: confirmation.expected_partner_firm_id,
         expected_grant_id: confirmation.expected_grant_id,
         expected_engagement_epoch: confirmation.expected_engagement_epoch,
@@ -382,7 +382,7 @@ async fn handle_client_handover(
                 .unwrap_or_else(|| HANDOVER_INTENT.to_owned()),
         ),
     };
-    match store_pg::with_handover_binding(binding, saga.execute(&req)).await {
+    match aifina_store_pg::with_handover_binding(binding, saga.execute(&req)).await {
         Ok(res) => {
             let now_ms = jiff::Timestamp::now().as_millisecond();
             state.partner_epoch_cache.apply_handover(

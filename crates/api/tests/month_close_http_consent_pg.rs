@@ -10,27 +10,27 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use api::{ApiConfig, ApiState, BearerSession};
-use authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
+use aifina_api::{ApiConfig, ApiState, BearerSession};
+use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
-use kernel::{ActorId, CurrencyCode, SessionId, TenantCtx, WireMoney, canonicalize_jcs_string};
-use ledger::adapters::month_close::MonthCloseQuery;
-use ledger::domain::coa::BookScope;
-use ledger::domain::month_close::consent::{
+use aifina_core::{ActorId, CurrencyCode, SessionId, TenantCtx, WireMoney, canonicalize_jcs_string};
+use aifina_ledger::adapters::month_close::MonthCloseQuery;
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::month_close::consent::{
     BudgetSliceRef, CLOSE_CONSENT_SCHEMA_V2, CloseConfirmationV2,
 };
-use ledger::domain::month_close::precheck::PrecheckReport;
-use ledger::domain::month_close::readiness::{
+use aifina_ledger::domain::month_close::precheck::PrecheckReport;
+use aifina_ledger::domain::month_close::readiness::{
     MandatorySourcePorts, ReadinessAggregationInput, ReadinessPermissions, WarningAcknowledgement,
 };
 use licensed_bus::licensed_bus;
 use pg_session::client as seat_client;
 use seat_client::license as licensed_bus;
 use serde_json::{Value, json};
-use store_pg::{
+use aifina_store_pg::{
     PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, TenantPrologueCtx,
     adapters::month_close::{
         apply_month_close_history_migration, compute_close_financial_fingerprint_pg,
@@ -38,12 +38,12 @@ use store_pg::{
     },
     begin_read_tx, metadata_database as database,
 };
-use testkit::TestPg19;
-use testkit::document_scenario::Call;
-use testkit::month_close_fixtures::{
+use aifina_testkit::TestPg19;
+use aifina_testkit::document_scenario::Call;
+use aifina_testkit::month_close_fixtures::{
     close_elections_json, rub_json, seed_weekday_production_calendar_sql,
 };
-use testkit::month_close_scenario::seed_month_close_tax_pack_sql;
+use aifina_testkit::month_close_scenario::seed_month_close_tax_pack_sql;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
@@ -135,7 +135,7 @@ async fn set_setting(admin: &PgPool, org: &str, key: &str, val: &str) -> Result<
         .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
-    let id = kernel::PrefixedUlid::generate("set")
+    let id = aifina_core::PrefixedUlid::generate("set")
         .map_err(|e| e.to_string())?
         .to_string();
     sqlx::query(
@@ -263,9 +263,9 @@ async fn build_v2_confirmation(
 #[tokio::test]
 async fn j08a_http_pg_consent_v2_replay_object_id_and_rollback() -> Result<(), String> {
     let pg = shared_pg()?;
-    let mut owner = testkit::human_ctx("chief_accountant");
+    let mut owner = aifina_testkit::human_ctx("chief_accountant");
     owner.policy_epoch = 1;
-    let foreign = testkit::human_ctx("chief_accountant");
+    let foreign = aifina_testkit::human_ctx("chief_accountant");
     let lic_epoch = 42_i64;
     let period_epoch = 7_i64;
 
@@ -339,10 +339,10 @@ async fn j08a_http_pg_consent_v2_replay_object_id_and_rollback() -> Result<(), S
     // Bootstrap CoA, close policy, direction/article, and period inputs on real PG19.
     let seed_bus = PgCommandBus::new(router.clone(), admission.clone());
     let seed_bus = licensed_bus(seed_bus, router.clone())?;
-    let dir_id = kernel::PrefixedUlid::generate("dir")
+    let dir_id = aifina_core::PrefixedUlid::generate("dir")
         .map_err(|e| e.to_string())?
         .to_string();
-    let art_id = kernel::PrefixedUlid::generate("art")
+    let art_id = aifina_core::PrefixedUlid::generate("art")
         .map_err(|e| e.to_string())?
         .to_string();
     {

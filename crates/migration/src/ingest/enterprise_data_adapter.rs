@@ -1,8 +1,8 @@
 //! Standalone EnterpriseData exchange.
 use super::source_adapter::StagedAmounts;
 use super::{DonorTopology, MigrationSourceAdapter, NormalizedImport};
-use kernel::{CurrencyCode, PrefixedUlid};
-use xml_xsd::{
+use aifina_core::{CurrencyCode, PrefixedUlid};
+use aifina_xml_xsd::{
     XmlXsdError,
     enterprise_data_stream::{EnterpriseKind, stream_enterprise_data},
 };

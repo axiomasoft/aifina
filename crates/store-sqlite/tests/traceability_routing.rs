@@ -1,8 +1,8 @@
 //! Independent destination and effective-date controls for both routing implementations.
 #![cfg(test)]
-use kernel::*;
+use aifina_core::*;
 use serde_json::json;
-use store_sqlite::engines::trade_traceability::*;
+use aifina_store_sqlite::engines::trade_traceability::*;
 type Check = Result<(), Box<dyn std::error::Error>>;
 const REPORT: &str = "KND_1169010";
 const PURCHASE: &str = "PURCHASE_WITH_VAT";

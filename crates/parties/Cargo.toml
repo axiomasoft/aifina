@@ -1,5 +1,5 @@
 [package]
-name = "parties"
+name = "aifina-parties"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,9 +9,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-kernel.workspace = true
-ports.workspace = true
-axioma-parties.workspace = true
+aifina-core.workspace = true
+aifina-ports.workspace = true
+erp-sdk-parties.workspace = true
 serde.workspace = true
 
 [dev-dependencies]

@@ -5,17 +5,17 @@ use super::{
 };
 use crate::api::ProblemDetailsDto;
 use ed25519_dalek::SigningKey;
-use kernel::{OrgId, PrefixedUlid};
+use aifina_core::{OrgId, PrefixedUlid};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
-use store_sqlite::local_authority_anchor::{
+use aifina_store_sqlite::local_authority_anchor::{
     AuthorityAnchorError, AuthoritySealPayload, LocalAuthorityAnchor,
 };
-use store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter;
-use store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
-use store_sqlite::three_slot_keystore::ThreeSlotKeystoreFile;
+use aifina_store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter;
+use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
+use aifina_store_sqlite::three_slot_keystore::ThreeSlotKeystoreFile;
 use zeroize::Zeroizing;
 
 struct BootstrapRollbackGuard {
@@ -312,7 +312,7 @@ impl LocalCoreEngine {
                     ) STRICT;",
                 )
                 .map_err(|e| {
-                    store_sqlite::standalone_db_opener::SqliteOpenError::Backend(
+                    aifina_store_sqlite::standalone_db_opener::SqliteOpenError::Backend(
                         e.to_string(),
                     )
                 })?;
@@ -320,14 +320,14 @@ impl LocalCoreEngine {
                     "INSERT INTO _aifina_authority_state
                      (id, origin_lineage_id, active_lineage_id, writer_epoch, effect_seq, verifying_key_hex)
                      VALUES (1, ?1, ?2, 1, 0, ?3);",
-                    store_sqlite::rusqlite::params![
+                    aifina_store_sqlite::rusqlite::params![
                         &lineage_id,
                         &lineage_id,
                         &verifying_key_hex
                     ],
                 )
                 .map_err(|e| {
-                    store_sqlite::standalone_db_opener::SqliteOpenError::Backend(
+                    aifina_store_sqlite::standalone_db_opener::SqliteOpenError::Backend(
                         e.to_string(),
                     )
                 })?;

@@ -1,5 +1,5 @@
 [package]
-name = "ports"
+name = "aifina-ports"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,15 +9,15 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-kernel = { workspace = true }
-axioma-ports = { workspace = true }
+aifina-core = { workspace = true }
+erp-sdk-ports = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 utoipa = { workspace = true, optional = true }
 
 # OpenAPI schema derives for the wire DTOs; only the HTTP API enables it.
 [features]
-openapi = ["dep:utoipa", "axioma-ports/openapi"]
+openapi = ["dep:utoipa", "erp-sdk-ports/openapi"]
 
 [lints]
 workspace = true

@@ -3,10 +3,10 @@ use super::{
     DB, database, guards_and_upgrade::configure_pg_org_and_period, initialize, licensed_bus, open,
     payroll_handler, placement,
 };
-use kernel::TenantCtx;
+use aifina_core::TenantCtx;
 use std::sync::Arc;
-use store_pg::{PgPool, PgSemanticQuery};
-use testkit::{
+use aifina_store_pg::{PgPool, PgSemanticQuery};
+use aifina_testkit::{
     TestPg19, month_close_fixtures::seed_weekday_production_calendar_sql,
     month_close_scenario::seed_month_close_tax_pack_sql,
 };
@@ -14,11 +14,11 @@ use testkit::{
 pub(super) async fn open_with_payroll(
     pg: &TestPg19,
     contexts: &[&TenantCtx],
-    journal: Arc<testkit::payroll_egress::ReceiptJournal>,
+    journal: Arc<aifina_testkit::payroll_egress::ReceiptJournal>,
 ) -> Result<(PgPool, crate::pg_session::SessionBus, PgSemanticQuery), String> {
     let (pool, bus, reads) = open(pg, contexts).await?;
     // HR hires require the same external custody across host restarts.
-    static KEYS: std::sync::LazyLock<Arc<org::pii_vault::InMemoryExternalRetentionKeyring>> =
+    static KEYS: std::sync::LazyLock<Arc<aifina_org::pii_vault::InMemoryExternalRetentionKeyring>> =
         std::sync::LazyLock::new(Arc::default);
     let bus = licensed_bus(bus, placement(&pool, contexts))?.with_migration_keyring(KEYS.clone());
     Ok((

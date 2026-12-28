@@ -12,14 +12,14 @@ use crate::{
     routes::sibling_deals::{command_response, receipt_response},
     wire::{sibling_host, sibling_test_token},
 };
-use authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use axum::body::{Body, to_bytes};
 use axum::http::Request;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, DocumentId, OrgId, PrefixedUlid, TenantCtx,
     canonicalize_jcs_string, jcs_sha256_hex,
 };
-use ports::{CommandReceipt, licensing::seat_lease::SeatLeaseGrant};
+use aifina_ports::{CommandReceipt, licensing::seat_lease::SeatLeaseGrant};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -37,7 +37,7 @@ const DOC_P4: &str = "doc_00000000000000000000000004";
 const LEASE_1: &str = "lse_01J00000000000000000000001";
 
 fn ctx_with_epoch(epoch: u64) -> TestResult<TenantCtx> {
-    let mut ctx = testkit::human_ctx("builtin.chief_accountant");
+    let mut ctx = aifina_testkit::human_ctx("builtin.chief_accountant");
     ctx.tenant_id = TENANT.parse()?;
     ctx.org_id = OrgId::parse(ORG)?;
     ctx.actor_id = ActorId::parse(USER)?;
@@ -467,7 +467,7 @@ async fn z291_http_sqlite_replay_and_body_conflict_preserve_single_draft_and_rec
         });
         let app = app.clone();
         let path = path.clone();
-        let bytes = kernel::canonicalize_jcs_bytes(body).unwrap_or_default();
+        let bytes = aifina_core::canonicalize_jcs_bytes(body).unwrap_or_default();
         async move {
             let req = Request::post(path)
                 .header("X-Sibling-Token", tok)
@@ -545,14 +545,14 @@ impl StubDealV2CommandBus {
     }
 }
 
-impl ports::CommandBus for StubDealV2CommandBus {
+impl aifina_ports::CommandBus for StubDealV2CommandBus {
     fn dispatch<'a>(
         &'a self,
         _ctx: &'a TenantCtx,
-        cmd: ports::CommandEnvelope,
-    ) -> ports::BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
+        cmd: aifina_ports::CommandEnvelope,
+    ) -> aifina_ports::BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        assert_eq!(cmd.command_key, bridges::sibling::deal::CREATE);
+        assert_eq!(cmd.command_key, aifina_bridges::sibling::deal::CREATE);
         let res = self
             .receipt
             .lock()
@@ -566,13 +566,13 @@ impl ports::CommandBus for StubDealV2CommandBus {
 }
 
 struct NoopSemanticQuery;
-impl ports::SemanticQuery for NoopSemanticQuery {
+impl aifina_ports::SemanticQuery for NoopSemanticQuery {
     fn execute<'a>(
         &'a self,
         _ctx: &'a TenantCtx,
-        _q: ports::QueryRequest,
-    ) -> ports::BoxFuture<'a, Result<ports::QueryPage, ProblemDetails>> {
-        Box::pin(async { Err(bridges::sibling::unavailable("unused in POST test")) })
+        _q: aifina_ports::QueryRequest,
+    ) -> aifina_ports::BoxFuture<'a, Result<aifina_ports::QueryPage, ProblemDetails>> {
+        Box::pin(async { Err(aifina_bridges::sibling::unavailable("unused in POST test")) })
     }
 }
 
@@ -582,7 +582,7 @@ impl ports::SemanticQuery for NoopSemanticQuery {
 /// `production/sibling.rs` requires PG or SQLite for external identity resolution;
 /// all Barriers 6..9 (fingerprint, replay probe, lease claim, `CommandBus`, `receiptV2`
 /// validation, and idempotency commit) run verbatim.
-fn non_sqlite_v2_app(bus: Arc<dyn ports::CommandBus>) -> TestResult<(axum::Router, Arc<ApiState>)> {
+fn non_sqlite_v2_app(bus: Arc<dyn aifina_ports::CommandBus>) -> TestResult<(axum::Router, Arc<ApiState>)> {
     let state = ApiState::with_inner_cqrs(
         ApiConfig::default(),
         bus,
@@ -727,7 +727,7 @@ async fn send_v2_http(
         c["jti"] = json!(jti);
     });
     let path = crate::routes::sibling_deals::PATH.replace("{dealUuid}", DEAL);
-    let bytes = kernel::canonicalize_jcs_bytes(body)?;
+    let bytes = aifina_core::canonicalize_jcs_bytes(body)?;
     let req = Request::post(path)
         .header("X-Sibling-Token", tok)
         .header("Idempotency-Key", k4)

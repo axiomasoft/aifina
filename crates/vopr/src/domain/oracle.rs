@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::{RationalRate, RoundingMode, canonicalize_jcs_bytes, div_rounded};
-use ledger::domain::journal::storno::consume_ceiling;
+use aifina_core::{RationalRate, RoundingMode, canonicalize_jcs_bytes, div_rounded};
+use aifina_ledger::domain::journal::storno::consume_ceiling;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -189,7 +189,7 @@ fn eval_law4(th: &[ThresholdEvent], cl: &[ClearingEvent]) -> Result<[u8; 32], St
 }
 
 impl ShadowOracle {
-    /// Computes exact tax via `kernel::div_rounded` with explicit `RoundingMode`.
+    /// Computes exact tax via `aifina_core::div_rounded` with explicit `RoundingMode`.
     pub fn calc_tax(base: i64, rate: RationalRate, rounding: RoundingMode) -> Result<i64, String> {
         let num = i128::from(base) * i128::from(rate.num());
         let q = div_rounded(num, i128::from(rate.den()), rounding).map_err(|e| e.to_string())?;
@@ -221,7 +221,7 @@ impl ShadowOracle {
             .insert((entry.org.clone(), entry.entry_id.clone()), entry);
     }
 
-    /// Consumes storno ceiling via `ledger::domain::journal::storno::consume_ceiling`.
+    /// Consumes storno ceiling via `aifina_ledger::domain::journal::storno::consume_ceiling`.
     pub fn apply_storno_ceiling(&mut self, org: &str, oid: &str, delta: i64) -> Result<(), String> {
         let k = (org.to_owned(), oid.to_owned());
         let (orig, used) = self

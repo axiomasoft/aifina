@@ -7,7 +7,7 @@ use crate::engines::vat::{
     row_codec::{SqlParam, SqlRow},
     sql_repo::{SqlRuVatRepo, VatSqlDriver},
 };
-use kernel::{CurrencyCode, DocumentId, JournalEntryId, OrgId, TaxId, TenantCtx};
+use aifina_core::{CurrencyCode, DocumentId, JournalEntryId, OrgId, TaxId, TenantCtx};
 
 /// Registration inputs derived from the admitted fact and sealed posting.
 pub struct AdvanceRegister<'a> {
@@ -41,7 +41,7 @@ impl AdvanceRegister<'_> {
         });
         if let Some(body) = &self.positive_request {
             let key = "ru.vat.advance.open";
-            tax::adapters::dispatch::authorize(ctx, dispatch::command_ability(key), standalone)?;
+            aifina_tax::adapters::dispatch::authorize(ctx, dispatch::command_ability(key), standalone)?;
             let raw = dispatch::dispatch(&mut repo, &ctx.org_id, key, body, self.reference(), now)
                 .await?
                 .ok_or_else(|| invalid("missing VAT registration"))?;

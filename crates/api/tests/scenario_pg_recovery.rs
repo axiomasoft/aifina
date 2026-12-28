@@ -20,14 +20,14 @@ use axum::{Router, body::Bytes, http::StatusCode};
 use bank::*;
 use evidence::*;
 use journal_host::*;
-use kernel::{OrgId, TenantCtx, canonicalize_jcs_bytes};
-use ports::{CommandBus, CommandEnvelope};
+use aifina_core::{OrgId, TenantCtx, canonicalize_jcs_bytes};
+use aifina_ports::{CommandBus, CommandEnvelope};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::{sync::OnceLock, time::Duration};
-use store_pg::{PgPool, TenantPrologueCtx, begin_write_tx, metadata_database as database};
-use store_sqlite::adapters::scenario;
-use testkit::{
+use aifina_store_pg::{PgPool, TenantPrologueCtx, begin_write_tx, metadata_database as database};
+use aifina_store_sqlite::adapters::scenario;
+use aifina_testkit::{
     TestPg19, document_scenario::Call, journal_fixture::cash_and_receivable_accounts,
     period_scenario,
 };
@@ -387,7 +387,7 @@ async fn recover_pivot() -> Check {
     let partial = inspect(&pool, c, Phase::Partial).await?;
     partial.preserves(&blocked);
     assert_eq!(partial.2[4].4, "2026-05-01");
-    let reads = store_pg::PgSemanticQuery::new(placement(&pool, &contexts));
+    let reads = aifina_store_pg::PgSemanticQuery::new(placement(&pool, &contexts));
     partial.digest(&reads, c, &peer, 1).await?;
     let replay = success(
         http_post_as(
@@ -441,7 +441,7 @@ async fn recover_pivot() -> Check {
     )?;
     assert_eq!(replay["meta"]["cmdReceiptId"], done.1[4].4);
     assert_eq!(inspect(&pool, c, Phase::Done).await?, done);
-    let reads = store_pg::PgSemanticQuery::new(placement(&pool, &contexts));
+    let reads = aifina_store_pg::PgSemanticQuery::new(placement(&pool, &contexts));
     done.digest(&reads, c, &peer, 0).await?;
     drop((reads, a));
     pool.close().await;

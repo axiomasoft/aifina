@@ -1,15 +1,15 @@
 //! Guards, rounding, Hamilton tie-break, advisory locks, scope boundaries, write-off unalloc,
 //! authoritative account roles, and contract-accurate tripartite netting tests.
 
-use kernel::{DocumentId, MoneyAllocation, PartyId, PrefixedUlid, RoundingMode};
-use ledger::adapters::settlement as settlement_dispatch;
-use ledger::application::settlement_allocation_engine::SettlementAllocationEngine;
-use ledger::application::settlement_commands::{
+use aifina_core::{DocumentId, MoneyAllocation, PartyId, PrefixedUlid, RoundingMode};
+use aifina_ledger::adapters::settlement as settlement_dispatch;
+use aifina_ledger::application::settlement_allocation_engine::SettlementAllocationEngine;
+use aifina_ledger::application::settlement_commands::{
     ConfigureSettlementAccountsCommand, NettingLegInput, TripartiteNettingCommand,
     UnallocateBatchCommand, WriteOffOpenItemCommand,
 };
-use ledger::domain::coa::{AccountKind, BookScope, ReportingRole};
-use ledger::domain::settlement::{
+use aifina_ledger::domain::coa::{AccountKind, BookScope, ReportingRole};
+use aifina_ledger::domain::settlement::{
     ContractAdvisoryLock, ContractLockKey, OpenItemStatus, PinnedAdvanceVatCoordinator,
     SettlementSide, TelescopicVatAllocator,
 };
@@ -39,7 +39,7 @@ fn guards_rounding_tiebreak_advisory_locks_and_write_off_unallocation() {
         MoneyAllocation::allocate_keyed(m(1, "USD"), &[("b_key", 1), ("a_key", 1)]).expect("alloc");
     assert_eq!((alloc["a_key"].minor, alloc["b_key"].minor), (1, 0));
 
-    let org = kernel::OrgId::generate();
+    let org = aifina_core::OrgId::generate();
     let p = PartyId::generate();
     let c1 = PrefixedUlid::parse("cnt_01J00000000000000000000001").expect("c1");
     let c2 = PrefixedUlid::parse("cnt_01J00000000000000000000002").expect("c2");

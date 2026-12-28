@@ -2,8 +2,8 @@
 use crate::document_scenario::Call;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::{CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes, jcs_sha256_hex};
-use ports::{CommandBus, CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
+use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes, jcs_sha256_hex};
+use aifina_ports::{CommandBus, CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
 use serde_json::{Value, json};
 use std::time::Instant;
 
@@ -238,7 +238,7 @@ pub fn waybill(n: i64, minor: i64, overlay: bool) -> Call {
     )
 }
 /// Child facts with one unique parent, never a line cross product.
-pub fn lines(org: &kernel::OrgId) -> String {
+pub fn lines(org: &aifina_core::OrgId) -> String {
     let mut sql = String::new();
     for (branch, key, count, value) in [
         ("routes", "distance_km_scaled11", 10, "230000000000"),

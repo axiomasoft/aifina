@@ -24,8 +24,8 @@ async fn dual_persona_smoke_http() -> Result<(), Error> {
     let db = tx.conn()?;
     let other = OrgId::generate();
     db.execute("INSERT INTO core_organization(id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,0,'Other','RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{}')",[other.as_str()])?;
-    let local_id = kernel::DocumentId::generate();
-    let foreign_id = kernel::DocumentId::generate();
+    let local_id = aifina_core::DocumentId::generate();
+    let foreign_id = aifina_core::DocumentId::generate();
     for (org, id) in [(&f.org, &local_id), (&other, &foreign_id)] {
         db.execute_batch(
             &include_str!("../../../testkit/fixtures/primary_document/seed.sql")
@@ -69,7 +69,7 @@ async fn dual_persona_smoke_http() -> Result<(), Error> {
     let tx = f.host.begin_immediate_write().await?;
     let db = tx.conn()?;
     for idx in 1..=3 {
-        let extra_id = kernel::DocumentId::generate();
+        let extra_id = aifina_core::DocumentId::generate();
         let ext = format!(r#"{{"sellerTitle":{{"number":"UPD-{idx}"}}}}"#);
         db.execute(
             "INSERT INTO doc_header(org_id,id,created_at,doc_type,status,economic_date,doc_date,direction_id,currency,total_minor,total_tax_minor,origin,ext,draft_revision)
@@ -111,7 +111,7 @@ async fn dual_persona_smoke_http() -> Result<(), Error> {
             .0,
         403
     );
-    let date = kernel::BusinessDate::parse("2026-06-05")?;
+    let date = aifina_core::BusinessDate::parse("2026-06-05")?;
     f.state
         .set_clock_override_epoch_secs(Some(date.to_utc_midnight_ms()? / 1000));
     f.state
@@ -131,11 +131,11 @@ async fn dual_persona_smoke_http() -> Result<(), Error> {
         ],
     )?;
     db.execute("INSERT INTO info_register_version(org_id,id,resource_id,valid_from,recorded_at,value_json)
-        VALUES(?1,?2,?3,'2026-01-01',1,?4)",[f.org.as_str(),kernel::PrefixedUlid::generate("inf")?.as_str(),f.account.as_str(),
+        VALUES(?1,?2,?3,'2026-01-01',1,?4)",[f.org.as_str(),aifina_core::PrefixedUlid::generate("inf")?.as_str(),f.account.as_str(),
         &json!({"art76Frozen":{"minor":"0","currency":"RUB"},"irreducibleMin":{"minor":"0","currency":"RUB"},"fullDebitStop":false}).to_string()])?;
     for (day, amount) in [("2026-05-29", 175), ("2026-06-05", 250)] {
         db.execute("INSERT INTO bnk_daily_balance(org_id,id,account_id,balance_date,currency_code,opening_minor,inflow_minor,outflow_minor,closing_minor,gl_closing_minor,movement_variance_minor,variance_minor,status)
-            VALUES(?1,?2,?3,?4,'RUB',?5,0,0,?5,?5,0,0,'RECONCILED')",store_sqlite::rusqlite::params![f.org.as_str(),PaymentId::generate().as_str(),f.account.as_str(),day,amount])?;
+            VALUES(?1,?2,?3,?4,'RUB',?5,0,0,?5,?5,0,0,'RECONCILED')",aifina_store_sqlite::rusqlite::params![f.org.as_str(),PaymentId::generate().as_str(),f.account.as_str(),day,amount])?;
     }
     tx.commit()?;
     let owner = read("/api/v1/ui/screens/studio.owner_cockpit", None).await?;
@@ -200,8 +200,8 @@ async fn chief_workbench_live_http_completeness_and_revocation() -> Result<(), E
         [other.as_str()],
     )?;
     let mut local_ids = Vec::with_capacity(24);
-    let first_id = kernel::DocumentId::from_parts(1, 0, 1);
-    let foreign_id = kernel::DocumentId::from_parts(2, 0, 99);
+    let first_id = aifina_core::DocumentId::from_parts(1, 0, 1);
+    let foreign_id = aifina_core::DocumentId::from_parts(2, 0, 99);
     for (org, id) in [(&f.org, &first_id), (&other, &foreign_id)] {
         db.execute_batch(
             &include_str!("../../../testkit/fixtures/primary_document/seed.sql")
@@ -211,22 +211,22 @@ async fn chief_workbench_live_http_completeness_and_revocation() -> Result<(), E
         db.execute(
             "INSERT INTO doc_primary_header(org_id,id,primary_kind,economic_date,doc_signed_on,currency_code,minor_exponent,net_minor,vat_minor,gross_minor)
              VALUES(?1,?2,'UPD_503','2026-02-13','2026-02-13','RUB',2,0,0,0)",
-            store_sqlite::rusqlite::params![org.as_str(), id.as_str()],
+            aifina_store_sqlite::rusqlite::params![org.as_str(), id.as_str()],
         )?;
     }
     local_ids.push(first_id.as_str().to_owned());
     for n in 2..=24 {
-        let id = kernel::DocumentId::from_parts(1, 0, n);
+        let id = aifina_core::DocumentId::from_parts(1, 0, n);
         let ext = json!({"sellerTitle":{"number":format!("UPD-{n}")}}).to_string();
         db.execute(
             "INSERT INTO doc_header(org_id,id,created_at,doc_type,status,economic_date,doc_date,direction_id,currency,total_minor,total_tax_minor,origin,ext,draft_revision)
              VALUES(?1,?2,0,'ADVANCE','DRAFT','2026-02-13',0,'dir_00000000000000000000000006','RUB',0,0,'NATIVE',?3,0)",
-            store_sqlite::rusqlite::params![f.org.as_str(), id.as_str(), ext],
+            aifina_store_sqlite::rusqlite::params![f.org.as_str(), id.as_str(), ext],
         )?;
         db.execute(
             "INSERT INTO doc_primary_header(org_id,id,primary_kind,economic_date,doc_signed_on,currency_code,minor_exponent,net_minor,vat_minor,gross_minor)
              VALUES(?1,?2,'UPD_503','2026-02-13','2026-02-13','RUB',2,0,0,0)",
-            store_sqlite::rusqlite::params![f.org.as_str(), id.as_str()],
+            aifina_store_sqlite::rusqlite::params![f.org.as_str(), id.as_str()],
         )?;
         local_ids.push(id.as_str().to_owned());
     }
@@ -324,7 +324,7 @@ async fn chief_workbench_live_http_completeness_and_revocation() -> Result<(), E
 #[tokio::test]
 async fn owner_cockpit_live_http_missing_account_and_revocation() -> Result<(), Error> {
     let f = setup_schema(false, true).await?;
-    let date = kernel::BusinessDate::parse("2026-12-21")?;
+    let date = aifina_core::BusinessDate::parse("2026-12-21")?;
     f.state
         .set_clock_override_epoch_secs(Some(date.to_utc_midnight_ms()? / 1000));
     let owner_session = treasury::persona_session(&f, PersonaId::Owner)?;
@@ -349,7 +349,7 @@ async fn owner_cockpit_live_http_missing_account_and_revocation() -> Result<(), 
     db.execute(
         "INSERT INTO bnk_daily_balance(org_id,id,account_id,balance_date,currency_code,opening_minor,inflow_minor,outflow_minor,closing_minor,gl_closing_minor,movement_variance_minor,variance_minor,status)
          VALUES(?1,?2,?3,'2026-12-21','RUB',42000000,0,0,42000000,41999900,0,100,'GAP_DETECTED')",
-        store_sqlite::rusqlite::params![f.org.as_str(), PaymentId::generate().as_str(), f.account.as_str()],
+        aifina_store_sqlite::rusqlite::params![f.org.as_str(), PaymentId::generate().as_str(), f.account.as_str()],
     )?;
     tx.commit()?;
 
@@ -419,7 +419,7 @@ async fn primary_accountant_primary_docs_http() -> Result<(), Error> {
     let tx = f.host.begin_immediate_write().await?;
     let db = tx.conn()?;
     let mut ids = Vec::new();
-    let first_id = kernel::DocumentId::generate();
+    let first_id = aifina_core::DocumentId::generate();
     db.execute_batch(
         &include_str!("../../../testkit/fixtures/primary_document/seed.sql")
             .replace("{org}", f.org.as_str())
@@ -436,7 +436,7 @@ async fn primary_accountant_primary_docs_http() -> Result<(), Error> {
     )?;
     ids.push(first_id);
     for idx in 2..=4 {
-        let id = kernel::DocumentId::generate();
+        let id = aifina_core::DocumentId::generate();
         let ext = format!(r#"{{"sellerTitle":{{"number":"PRI-{idx}"}}}}"#);
         db.execute(
             "INSERT INTO doc_header(org_id,id,created_at,doc_type,status,economic_date,doc_date,direction_id,currency,total_minor,total_tax_minor,origin,ext,draft_revision)

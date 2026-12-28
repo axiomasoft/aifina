@@ -10,24 +10,24 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ed25519_dalek::SigningKey;
-use kernel::PrefixedUlid;
-use licensing::{
+use aifina_core::PrefixedUlid;
+use aifina_licensing::{
     AxlicIssueParams, AxlicIssuerService, FundingMode, InstanceContour, LeaseMode, PlaneCQuotasV1,
     TarifflerSignedSnapshotV1, TarifflerSnapshotPayloadV1, TksSubmissionProvider, TrustedKeyRing,
     parse_and_verify_axlic, parse_iso_utc_epoch_secs,
 };
-use partners::PartnerError;
-use partners::client_handover::{HandoverRequest, PartnerHandoverRepository as _};
+use aifina_partners::PartnerError;
+use aifina_partners::client_handover::{HandoverRequest, PartnerHandoverRepository as _};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
-use store_pg::control_plane::apply_control_plane_migrations;
-use store_pg::{
+use aifina_store_pg::control_plane::apply_control_plane_migrations;
+use aifina_store_pg::{
     DATA_PLANE_P27_PARTNER_TX2_DDL_SQL, DirectAxlicCommitOutcome, DirectAxlicWorkerClaim,
     GRACE_BASIS_GRANTED, GRACE_BASIS_SUSPENDED_NO_BASIS, HandoverIntentBinding,
     PgHandoverTarifflerSnapshotProvider, PgPartnerHandoverRepository, PlacementRouter,
     TenantPrologueCtx, begin_read_tx,
 };
-use testkit::TestPg19;
+use aifina_testkit::TestPg19;
 
 const CLUSTER_INIT_SQL: &str =
     include_str!("../../../infra/pg19/init/00_cluster_roles_and_extensions.sql");
@@ -195,7 +195,7 @@ impl TestIssuer {
             .service
             .compile_and_sign(&snapshot, &params)
             .map_err(|p| format!("compile_and_sign failed: {} ({})", p.code, p.detail))?;
-        kernel::canonicalize_jcs_string(&verified.envelope)
+        aifina_core::canonicalize_jcs_string(&verified.envelope)
             .map_err(|e| format!("axlic JCS failed: {e}"))
     }
 }

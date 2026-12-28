@@ -21,25 +21,25 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use api::{ApiConfig, ApiState, BearerSession, KillSwitchSnapshot, PgServerConfig};
-use authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_api::{ApiConfig, ApiState, BearerSession, KillSwitchSnapshot, PgServerConfig};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, PrefixedUlid, ProblemDetails, SessionId,
     TenantCtx, TenantId,
 };
-use ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, OutboxEvent, SemanticQuery};
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, OutboxEvent, SemanticQuery};
 use serde_json::{Value, json};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{AssertSqlSafe, PgPool};
-use store_pg::control_plane::{
+use aifina_store_pg::control_plane::{
     PodCatalogEntry, PodStatus, PodTierKind, TenantAccountRecord, TenantPodRepo,
     apply_control_plane_migrations, apply_data_plane_p23_migrations,
 };
-use store_pg::{
+use aifina_store_pg::{
     DATA_PLANE_IDEMPOTENCY_DDL_SQL, DataPlanePoolFactory, HARD_MAX_CONCURRENT_OLTP_PER_ORG,
     PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL, PerOrgTokenBucket,
     PgCommandBus, PgSemanticQuery, PlacementFreezeState, PlacementRouter, PodRoute,
@@ -108,7 +108,7 @@ struct Server {
 }
 
 fn article_body(serial: u64, name: &str) -> Result<Vec<u8>, String> {
-    kernel::canonicalize_jcs_bytes(&json!({"id":format!("art_{serial:026}"),"name":name,"articleKind":"PNL_REV","nuDeductibleMode":"DEDUCTIBLE_100","isSensitive":false})).map_err(|e|e.to_string())
+    aifina_core::canonicalize_jcs_bytes(&json!({"id":format!("art_{serial:026}"),"name":name,"articleKind":"PNL_REV","nuDeductibleMode":"DEDUCTIBLE_100","isSensitive":false})).map_err(|e|e.to_string())
 }
 
 fn repo_root() -> PathBuf {

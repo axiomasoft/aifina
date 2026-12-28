@@ -7,7 +7,7 @@ mod verify;
 
 use std::collections::BTreeMap;
 
-use kernel::PartyId;
+use aifina_core::PartyId;
 use serde_json::{Value, json};
 
 use crate::document_scenario::Call;

@@ -4,18 +4,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use kernel::{CustomRecordId, jcs_sha256_hex, scan_json_strict};
-use parser_sandbox::bwrap_runner::assert_bwrap_argv_hardened;
-use parser_sandbox::{
+use aifina_core::{CustomRecordId, jcs_sha256_hex, scan_json_strict};
+use aifina_parser_sandbox::bwrap_runner::assert_bwrap_argv_hardened;
+use aifina_parser_sandbox::{
     ERR_SANDBOX_OS_UNSUPPORTED, IsolatedProcError, IsolatedProcSpec, TargetOs as HostOs,
     build_isolated_proc_bwrap_argv,
 };
-use ports::UiSchemaDocument;
+use aifina_ports::UiSchemaDocument;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use studio::domain::catalog_guard::CatalogGuard;
-use studio::domain::schema_builder::{Column, FormSchema};
-use wasm_host::{DeploymentProfile, MAX_HOOK_WASM_BYTES, WorkloadClass, validate_wasm_policy};
+use aifina_studio::domain::catalog_guard::CatalogGuard;
+use aifina_studio::domain::schema_builder::{Column, FormSchema};
+use aifina_wasm_host::{DeploymentProfile, MAX_HOOK_WASM_BYTES, WorkloadClass, validate_wasm_policy};
 
 use crate::ReleaseGateError;
 use crate::domain::{

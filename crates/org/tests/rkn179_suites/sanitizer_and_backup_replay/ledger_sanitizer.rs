@@ -6,7 +6,7 @@ impl CommandBus for RecordingBus {
         &'a self,
         _ctx: &'a TenantCtx,
         cmd: CommandEnvelope,
-    ) -> BoxFuture<'a, Result<CommandReceipt, kernel::ProblemDetails>> {
+    ) -> BoxFuture<'a, Result<CommandReceipt, aifina_core::ProblemDetails>> {
         Box::pin(async move {
             Ok(CommandReceipt {
                 cmd_receipt_id: CommandReceiptId::from_parts(1_760_000_000_000, 0, 1),
@@ -51,7 +51,7 @@ async fn ledger_sanitizer_middleware_and_ai_forbidden_guard() -> Result<(), Stri
                 .iter()
                 .any(|v| v.code == PII_LEAK_VIOLATION_CODE)
         );
-        let jcs = kernel::canonicalize_jcs_string(&err).map_err(|e| e.to_string())?;
+        let jcs = aifina_core::canonicalize_jcs_string(&err).map_err(|e| e.to_string())?;
         assert!(
             !jcs.contains(raw_val),
             "RFC 9457 error MUST NOT echo leaking PII value"

@@ -55,7 +55,7 @@ impl<'a> Authority<'a> {
 
     fn verify(
         &self,
-        db: &store_sqlite::rusqlite::Connection,
+        db: &aifina_store_sqlite::rusqlite::Connection,
     ) -> Check<(LocalAuthorityAnchor, LocalDbAuthorityState)> {
         let (lineage_id,epoch,seq):(String,i64,i64)=db.query_row(
             "SELECT active_lineage_id,writer_epoch,effect_seq FROM _aifina_authority_state WHERE id=1",

@@ -1,12 +1,12 @@
-//! Thin RU bank wrapper delegating to `treasury::adapters::sql::treasury_requests`.
+//! Thin RU bank wrapper delegating to `aifina_treasury::adapters::sql::treasury_requests`.
 use crate::engines::bank::{
     order_58n_loader::PaymentRules, payment_orders, statement::StatementStore,
 };
-use kernel::{PartyId, PrefixedUlid, ProblemDetails, TenantCtx};
-use ports::{DualDbSqlTx, SqlParam, SqlRow, ValidatedPaymentOrder58n};
+use aifina_core::{PartyId, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ports::{DualDbSqlTx, SqlParam, SqlRow, ValidatedPaymentOrder58n};
 use serde_json::Value;
 use std::path::Path;
-pub use treasury::adapters::sql::treasury_requests::{
+pub use aifina_treasury::adapters::sql::treasury_requests::{
     APPROVAL_QUEUE, APPROVE, AUTHORIZATION, ApprovalContext, BATCH, BINDING, CALENDAR, CANCEL,
     CREATE, DEFERRAL_ATTEMPT_KEY_PREFIX, DEFERRAL_AUTHORIZATION, DEFERRAL_DECIDE,
     DEFERRAL_GRANT_KEY_PREFIX, DEFERRAL_HISTORY_KEY_PREFIX, DEFERRAL_LOOKUP,
@@ -14,7 +14,7 @@ pub use treasury::adapters::sql::treasury_requests::{
     ESCALATION_REJECT, ESCALATION_REREVIEW, HISTORY, LIMITS, MANAGE, PLAN_FACT, PREFLIGHT_DIR,
     PUBLISH, READ, REPLACE, SETTLE, TreasurySqlHost, approval_queue, command_ability, query,
 };
-use treasury::dedup::StatementRow;
+use aifina_treasury::dedup::StatementRow;
 
 pub(crate) fn invalid(detail: impl std::fmt::Display) -> ProblemDetails {
     crate::engines::bank::storage::invalid(detail)
@@ -131,7 +131,7 @@ pub(super) async fn command(
     } else {
         PaymentRules::active(db, ctx).await
     };
-    let result = treasury::adapters::sql::treasury_requests::command(
+    let result = aifina_treasury::adapters::sql::treasury_requests::command(
         &mut Host(db, rules),
         ctx,
         key,
@@ -142,7 +142,7 @@ pub(super) async fn command(
     // The treasury service now holds the request and statement locks. Refuse
     // an unrelated debit before committing the allocation and budget changes.
     if key == SETTLE {
-        use treasury::treasury_commands::TreasuryCommand;
+        use aifina_treasury::treasury_commands::TreasuryCommand;
         let TreasuryCommand::Settle {
             id: request,
             statement_id: id,

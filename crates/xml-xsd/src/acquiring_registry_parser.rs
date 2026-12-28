@@ -3,8 +3,8 @@ use crate::{
     CalamineParseOptions, CellValue, parse_calamine_bytes,
     zip_bomb_guard::{ZipGuardPolicy, inspect_zip_archive},
 };
-use kernel::{BusinessDate, Money, ProblemDetails};
-use ports::{
+use aifina_core::{BusinessDate, Money, ProblemDetails};
+use aifina_ports::{
     AcquiringSlip, AcquiringSlipRegistry, SandboxQuota,
     tabular::{AcquiringFormat, Channel, ParsedAcquiringRegistry, SlipEvidence},
 };

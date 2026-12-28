@@ -5,11 +5,11 @@ use axum::{
     http::HeaderMap,
     response::Response,
 };
-use kernel::ProblemDetails;
-use ports::QueryRequest;
+use aifina_core::ProblemDetails;
+use aifina_ports::QueryRequest;
 use std::sync::Arc;
-use store_pg::adapters::journal::analytics::VIEW;
-use studio::adapters::{
+use aifina_store_pg::adapters::journal::analytics::VIEW;
+use aifina_studio::adapters::{
     DraftState, WindowSession,
     spreadsheet::{
         EXTENDED_MAX_ROWS, PasteCapability, PasteColumnSpec, PasteColumnType, PasteRejection,
@@ -41,7 +41,7 @@ pub(crate) async fn query(
         }
         if let Some(v) = q.filters.get("minWalLsn")
             && v.as_str()
-                .and_then(store_pg::placement_router::parse_valid_pg_lsn)
+                .and_then(aifina_store_pg::placement_router::parse_valid_pg_lsn)
                 .is_none()
         {
             return Err("invalid minimum WAL LSN".into());
@@ -105,7 +105,7 @@ pub(crate) async fn logistics_variance(
         && c.parsed_body.get("currentStart").is_some()
         && c.parsed_body.get("currentEnd").is_some();
 
-    let req: analytics::reports::logistics_variance::LogisticsVarianceRequest = if is_scoped
+    let req: aifina_analytics::reports::logistics_variance::LogisticsVarianceRequest = if is_scoped
         || (!has_inline_periods && has_period_bounds)
     {
         // Never trust client-supplied totals for direction-scoped callers or server-sourced queries:
@@ -115,7 +115,7 @@ pub(crate) async fn logistics_variance(
             .get("orgId")
             .and_then(serde_json::Value::as_str)
         {
-            Some(raw) => match kernel::OrgId::parse(raw) {
+            Some(raw) => match aifina_core::OrgId::parse(raw) {
                 Ok(id) => id,
                 Err(_) => {
                     return jcs_problem_response(
@@ -283,7 +283,7 @@ pub(crate) async fn logistics_variance(
             }
         }
     };
-    match analytics::reports::logistics_variance::evaluate_logistics_variance(
+    match aifina_analytics::reports::logistics_variance::evaluate_logistics_variance(
         &c.tenant_ctx.org_id,
         req,
     ) {
@@ -293,10 +293,10 @@ pub(crate) async fn logistics_variance(
 }
 
 type SessionOwner = (
-    kernel::TenantId,
-    kernel::OrgId,
-    kernel::ActorId,
-    kernel::SessionId,
+    aifina_core::TenantId,
+    aifina_core::OrgId,
+    aifina_core::ActorId,
+    aifina_core::SessionId,
 );
 
 pub(crate) type GridSessions = OwnerSessions<WindowSession>;
@@ -311,11 +311,11 @@ pub(crate) struct FormSessions {
 
 type ScopedInstanceKey = (SessionOwner, String, String);
 type AttemptOutcomeKey = (
-    kernel::TenantId,
-    kernel::OrgId,
-    kernel::ActorId,
+    aifina_core::TenantId,
+    aifina_core::OrgId,
+    aifina_core::ActorId,
     String,
-    kernel::PrefixedUlid,
+    aifina_core::PrefixedUlid,
 );
 
 const MAX_SCOPED_INSTANCES: usize = 1024;
@@ -323,18 +323,18 @@ const MAX_SCOPED_INSTANCES: usize = 1024;
 #[derive(Default)]
 struct ScopedFormRegistry {
     instances: std::collections::BTreeMap<ScopedInstanceKey, ScopedDocumentForm>,
-    doc_owners: std::collections::BTreeMap<String, (kernel::TenantId, kernel::OrgId)>,
-    doc_schemas: std::collections::BTreeMap<String, (String, kernel::CurrencyCode)>,
-    row_owners: std::collections::BTreeMap<(kernel::TenantId, kernel::OrgId, String), String>,
+    doc_owners: std::collections::BTreeMap<String, (aifina_core::TenantId, aifina_core::OrgId)>,
+    doc_schemas: std::collections::BTreeMap<String, (String, aifina_core::CurrencyCode)>,
+    row_owners: std::collections::BTreeMap<(aifina_core::TenantId, aifina_core::OrgId, String), String>,
     /// Session-independent committed operation receipts for cross-session recovery reconciliation.
     op_outcomes: std::collections::BTreeMap<AttemptOutcomeKey, (u64, u64, serde_json::Value)>,
 }
 
 fn record_attempt_outcome(
     reg: &mut ScopedFormRegistry,
-    ctx: &kernel::TenantCtx,
+    ctx: &aifina_core::TenantCtx,
     document_id: &str,
-    op: &kernel::PrefixedUlid,
+    op: &aifina_core::PrefixedUlid,
     receipt: &serde_json::Value,
 ) {
     let mut stored = receipt.clone();
@@ -366,25 +366,25 @@ impl From<ProblemDetails> for FormHandleError {
 
 struct ScopedDocumentForm {
     schema_id: String,
-    currency: kernel::CurrencyCode,
+    currency: aifina_core::CurrencyCode,
     sequence: u64,
     revision: u32,
-    latest_op: Option<kernel::PrefixedUlid>,
+    latest_op: Option<aifina_core::PrefixedUlid>,
     /// Addressed money cells keyed by `(row_id, field)` so `price` never overwrites `amount`.
     cells: std::collections::BTreeMap<(String, String), i64>,
     refs: std::collections::BTreeMap<(String, String), serde_json::Value>,
-    range_keys: Vec<kernel::PrefixedUlid>,
+    range_keys: Vec<aifina_core::PrefixedUlid>,
     paste_doc: Option<TypedPasteDocument>,
-    paste_total: Option<kernel::Money>,
+    paste_total: Option<aifina_core::Money>,
     paste_rows:
         std::collections::BTreeMap<String, std::collections::BTreeMap<String, serde_json::Value>>,
 }
 
-fn format_qty_scaled_11(value: kernel::QtyScaled11) -> String {
+fn format_qty_scaled_11(value: aifina_core::QtyScaled11) -> String {
     let raw = value.0;
     let sign = if raw < 0 { "-" } else { "" };
     let abs = raw.unsigned_abs();
-    let scale = kernel::QtyScaled11::SCALE.unsigned_abs();
+    let scale = aifina_core::QtyScaled11::SCALE.unsigned_abs();
     let whole = abs / scale;
     let frac = abs % scale;
     if frac == 0 {
@@ -496,7 +496,7 @@ fn typed_cell_to_json(val: TypedCellValue) -> serde_json::Value {
 }
 
 impl ScopedDocumentForm {
-    fn new(schema_id: String, currency: kernel::CurrencyCode) -> Self {
+    fn new(schema_id: String, currency: aifina_core::CurrencyCode) -> Self {
         Self {
             schema_id,
             currency,
@@ -512,7 +512,7 @@ impl ScopedDocumentForm {
         }
     }
 
-    fn compute_total(&self) -> Result<kernel::Money, ProblemDetails> {
+    fn compute_total(&self) -> Result<aifina_core::Money, ProblemDetails> {
         if let Some(total) = self.paste_total {
             return Ok(total);
         }
@@ -528,7 +528,7 @@ impl ScopedDocumentForm {
                 })?;
             }
         }
-        Ok(kernel::Money {
+        Ok(aifina_core::Money {
             minor: total,
             currency: self.currency,
         })
@@ -611,9 +611,9 @@ impl ScopedDocumentForm {
 
 fn ensure_registered_document(
     reg: &ScopedFormRegistry,
-    ctx: &kernel::TenantCtx,
+    ctx: &aifina_core::TenantCtx,
     document_id: &str,
-) -> Result<(String, kernel::CurrencyCode), ProblemDetails> {
+) -> Result<(String, aifina_core::CurrencyCode), ProblemDetails> {
     let Some((owner_tenant, owner_org)) = reg.doc_owners.get(document_id) else {
         return Err(ProblemDetails::from_code(
             "aifina.studio.document_not_found",
@@ -640,7 +640,7 @@ fn ensure_registered_document(
 
 fn verify_owned_row(
     reg: &ScopedFormRegistry,
-    ctx: &kernel::TenantCtx,
+    ctx: &aifina_core::TenantCtx,
     document_id: &str,
     row_id: &str,
 ) -> Result<(), ProblemDetails> {
@@ -669,7 +669,7 @@ fn verify_owned_row(
 impl FormSessions {
     fn handle(
         &self,
-        ctx: &kernel::TenantCtx,
+        ctx: &aifina_core::TenantCtx,
         body: serde_json::Value,
     ) -> Result<serde_json::Value, FormHandleError> {
         let has_doc = body.get("documentId").is_some();
@@ -740,7 +740,7 @@ impl FormSessions {
                 .get("currency")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("RUB");
-            let currency: kernel::CurrencyCode =
+            let currency: aifina_core::CurrencyCode =
                 serde_json::from_value(serde_json::Value::String(currency_raw.to_owned()))
                     .map_err(|e| invalid(&e.to_string()))?;
             let raw_rows = body
@@ -751,7 +751,7 @@ impl FormSessions {
             for item in raw_rows {
                 let s = item.as_str().ok_or_else(|| invalid("invalid row key"))?;
                 parsed_rows.push(
-                    kernel::PrefixedUlid::parse(s)
+                    aifina_core::PrefixedUlid::parse(s)
                         .map_err(|e| invalid(&e.to_string()))?
                         .to_string(),
                 );
@@ -833,7 +833,7 @@ impl FormSessions {
                 .get("clientOpId")
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| invalid("missing operation"))?;
-            let op = kernel::PrefixedUlid::parse(op_str).map_err(|e| invalid(&e.to_string()))?;
+            let op = aifina_core::PrefixedUlid::parse(op_str).map_err(|e| invalid(&e.to_string()))?;
             let outcome_key = (
                 ctx.tenant_id.clone(),
                 ctx.org_id.clone(),
@@ -850,7 +850,7 @@ impl FormSessions {
                 }));
             };
             if *policy_epoch != ctx.policy_epoch || *staff_epoch != ctx.staff_epoch {
-                return Err(studio::adapters::pending_recovery::safe_access_denied().into());
+                return Err(aifina_studio::adapters::pending_recovery::safe_access_denied().into());
             }
             return Ok(receipt.clone());
         }
@@ -888,7 +888,7 @@ impl FormSessions {
                 .get("currency")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("RUB");
-            let currency: kernel::CurrencyCode =
+            let currency: aifina_core::CurrencyCode =
                 serde_json::from_value(serde_json::Value::String(currency_raw.to_owned()))
                     .map_err(|e| invalid(&e.to_string()))?;
             if !reg.instances.contains_key(&key) && reg.instances.len() >= MAX_SCOPED_INSTANCES {
@@ -921,7 +921,7 @@ impl FormSessions {
                 while form.range_keys.len() < needed {
                     let next_idx = form.range_keys.len() as u64 + 1;
                     let row_ulid =
-                        kernel::PrefixedUlid::from_parts("row", 0, rand_hi, base_lo | next_idx)
+                        aifina_core::PrefixedUlid::from_parts("row", 0, rand_hi, base_lo | next_idx)
                             .map_err(|e| invalid(&e.to_string()))?;
                     form.range_keys.push(row_ulid);
                 }
@@ -971,13 +971,13 @@ impl FormSessions {
                 .into());
             }
             let doc_ulid =
-                kernel::PrefixedUlid::parse(&document_id).map_err(|e| invalid(&e.to_string()))?;
+                aifina_core::PrefixedUlid::parse(&document_id).map_err(|e| invalid(&e.to_string()))?;
             let op_str = body
                 .get("clientOpId")
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| invalid("missing operation"))?;
-            let op = kernel::PrefixedUlid::parse(op_str).map_err(|e| invalid(&e.to_string()))?;
-            let currency: kernel::CurrencyCode = serde_json::from_value(
+            let op = aifina_core::PrefixedUlid::parse(op_str).map_err(|e| invalid(&e.to_string()))?;
+            let currency: aifina_core::CurrencyCode = serde_json::from_value(
                 body.get("currency")
                     .cloned()
                     .ok_or_else(|| invalid("missing currency"))?,
@@ -1002,7 +1002,7 @@ impl FormSessions {
             let mut row_ids = Vec::with_capacity(raw_rows.len());
             for item in raw_rows {
                 let s = item.as_str().ok_or_else(|| invalid("invalid row key"))?;
-                row_ids.push(kernel::PrefixedUlid::parse(s).map_err(|e| invalid(&e.to_string()))?);
+                row_ids.push(aifina_core::PrefixedUlid::parse(s).map_err(|e| invalid(&e.to_string()))?);
             }
             let raw_cols = body
                 .get("columns")
@@ -1032,13 +1032,13 @@ impl FormSessions {
                 .with_status(503)
                 .into());
             }
-            let owned_doc_rows: Vec<kernel::PrefixedUlid> = reg
+            let owned_doc_rows: Vec<aifina_core::PrefixedUlid> = reg
                 .row_owners
                 .iter()
                 .filter(|((t, o, _), doc)| {
                     t == &ctx.tenant_id && o == &ctx.org_id && doc.as_str() == document_id.as_str()
                 })
-                .filter_map(|((_, _, rid), _)| kernel::PrefixedUlid::parse(rid).ok())
+                .filter_map(|((_, _, rid), _)| aifina_core::PrefixedUlid::parse(rid).ok())
                 .collect();
             let form = reg
                 .instances
@@ -1139,17 +1139,17 @@ impl FormSessions {
             .ok_or_else(|| invalid("missing or empty rowId"))?
             .to_owned();
         let row_id =
-            kernel::PrefixedUlid::parse(&row_id_str).map_err(|e| invalid(&e.to_string()))?;
+            aifina_core::PrefixedUlid::parse(&row_id_str).map_err(|e| invalid(&e.to_string()))?;
         let op_str = body
             .get("clientOpId")
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| invalid("missing operation"))?;
-        let op = kernel::PrefixedUlid::parse(op_str).map_err(|e| invalid(&e.to_string()))?;
+        let op = aifina_core::PrefixedUlid::parse(op_str).map_err(|e| invalid(&e.to_string()))?;
         let field = body
             .get("field")
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| invalid("missing field binding"))?;
-        let field_kind = studio::adapters::receipt_profile::validate_edit_field(&schema_id, field)?;
+        let field_kind = aifina_studio::adapters::receipt_profile::validate_edit_field(&schema_id, field)?;
         // Verify trusted row ownership BEFORE calculation or advancing sequence/latest_op.
         verify_owned_row(&reg, ctx, &document_id, row_id.as_str())?;
         let raw_value = body
@@ -1223,7 +1223,7 @@ impl FormSessions {
         if field_kind != "money" {
             return Err(invalid("unsupported value kind for single-cell edit").into());
         }
-        let money: kernel::Money =
+        let money: aifina_core::Money =
             serde_json::from_value(raw_value).map_err(|e| invalid(&e.to_string()))?;
         if money.currency != doc_currency {
             return Err(ProblemDetails::from_code(
@@ -1283,7 +1283,7 @@ impl FormSessions {
         }
         form.sequence += 1;
         form.latest_op = Some(op.clone());
-        let final_total = form.compute_total().unwrap_or(kernel::Money {
+        let final_total = form.compute_total().unwrap_or(aifina_core::Money {
             minor: total,
             currency: money.currency,
         });
@@ -1320,7 +1320,7 @@ pub(crate) struct OwnerSessions<T>(
 );
 
 impl<T: Default> OwnerSessions<T> {
-    fn session(&self, c: &kernel::TenantCtx) -> Result<Arc<T>, ProblemDetails> {
+    fn session(&self, c: &aifina_core::TenantCtx) -> Result<Arc<T>, ProblemDetails> {
         let owner = (
             c.tenant_id.clone(),
             c.org_id.clone(),
@@ -1360,7 +1360,7 @@ pub(crate) async fn grid_window(
     Extension(c): Extension<PipelineRequestContext>,
     Extension(grids): Extension<Arc<GridSessions>>,
 ) -> Response {
-    use studio::adapters::grid_window::WindowRequest;
+    use aifina_studio::adapters::grid_window::WindowRequest;
     let request: WindowRequest = match serde_json::from_value(c.parsed_body.clone()) {
         Ok(request) => request,
         Err(e) => {
@@ -1404,8 +1404,8 @@ pub(crate) async fn form_preview(
 /// Serve the shared built-in screen through the authenticated pipeline.
 #[utoipa::path(get,path="/api/v1/ui/screens/ledger.manual_memo",tag="studio",responses((status=200,description="Managed form schema")))]
 pub(crate) async fn account_screen(Extension(c): Extension<PipelineRequestContext>) -> Response {
-    use ports::UiSchemaProvider;
-    match studio::adapters::AccountCard
+    use aifina_ports::UiSchemaProvider;
+    match aifina_studio::adapters::AccountCard
         .get_ui_schema(&c.tenant_ctx, "ledger.manual_memo")
         .await
     {
@@ -1424,18 +1424,18 @@ mod copilot_preview;
 mod tests {
     use super::*;
     use crate::{ApiConfig, BearerSession, build_router};
-    use authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
+    use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
     use axum::{body::Body, http::Request};
     use http_body_util::BodyExt;
-    use kernel::{
+    use aifina_core::{
         ActorId, ActorKind, JournalEntryId, OrgId, SessionId, TenantId, canonicalize_jcs_bytes,
     };
     use serde_json::{Value, json};
-    use store_pg::{
+    use aifina_store_pg::{
         PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, PlacementFreezeState,
         PlacementRouter, PodRoute, PodTierKind,
     };
-    use testkit::journal_fixture::{
+    use aifina_testkit::journal_fixture::{
         CASH_VERSION, JournalFixture, RECEIVABLE_VERSION, cash_and_receivable_accounts,
     };
     use tower::ServiceExt;
@@ -1544,7 +1544,7 @@ mod tests {
     async fn placed_grid_denies_another_tenant_even_with_matching_epoch()
     -> Result<(), Box<dyn std::error::Error>> {
         let (_dir, app) = seeded_router(|db, org| {
-            db.execute_batch(&testkit::journal_grid::seed(org)?)?;
+            db.execute_batch(&aifina_testkit::journal_grid::seed(org)?)?;
             let changed = db.execute(
                 "UPDATE core_organization SET tenant_account_id=?2 WHERE id=?1",
                 rusqlite::params![org.as_str(), TenantId::generate().as_str()],
@@ -1556,7 +1556,7 @@ mod tests {
             .header("Authorization", "Bearer reader")
             .header("Content-Type", "application/json")
             .body(Body::from(canonicalize_jcs_bytes(
-                &testkit::journal_grid::request(200),
+                &aifina_testkit::journal_grid::request(200),
             )?))?;
         let reply = app.oneshot(req).await?;
         assert_eq!(reply.status(), 403);
@@ -1570,7 +1570,7 @@ mod tests {
     #[tokio::test]
     async fn grid_window_smoke_http() -> Result<(), Box<dyn std::error::Error>> {
         let (_dir, app) = seeded_router(|db, org| {
-            db.execute_batch(&testkit::journal_grid::seed(org)?)?;
+            db.execute_batch(&aifina_testkit::journal_grid::seed(org)?)?;
             Ok(())
         })?;
         let url = "/api/v1/analytics/grid-window";
@@ -1593,12 +1593,12 @@ mod tests {
         };
         for limit in [79, 201] {
             assert_eq!(
-                post(url, testkit::journal_grid::request(limit)).await?.0,
+                post(url, aifina_testkit::journal_grid::request(limit)).await?.0,
                 422
             );
         }
-        assert_eq!(post(url, testkit::journal_grid::request(200)).await?.0, 200);
-        testkit::journal_grid::verify(async |q| {
+        assert_eq!(post(url, aifina_testkit::journal_grid::request(200)).await?.0, 200);
+        aifina_testkit::journal_grid::verify(async |q| {
             let (status, value) = post(url, q).await?;
             assert_eq!(status, 200, "{value}");
             Ok(value)
@@ -2280,7 +2280,7 @@ mod tests {
     #[test]
     fn query_attempt_outcome_recovers_across_sessions_and_isolates_revocation()
     -> Result<(), Box<dyn std::error::Error>> {
-        use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
+        use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
         let forms = FormSessions::default();
         let tenant = TenantId::generate();
         let org_a = OrgId::generate();
@@ -2497,7 +2497,7 @@ mod tests {
         });
         let make_ctx =
             |directions: &str| -> Result<PipelineRequestContext, Box<dyn std::error::Error>> {
-                let tctx = kernel::TenantCtx {
+                let tctx = aifina_core::TenantCtx {
                     org_id: org.clone(),
                     tenant_id: tenant.clone(),
                     actor_id: actor.clone(),
@@ -2506,7 +2506,7 @@ mod tests {
                     active_role_id: PersonaId::Owner.as_str().into(),
                     policy_epoch: 1,
                     staff_epoch: 1,
-                    correlation_id: kernel::CommandReceiptId::generate(),
+                    correlation_id: aifina_core::CommandReceiptId::generate(),
                     visible_direction_ids: directions.into(),
                     read_sensitive: false,
                     operational_unit_id: None,

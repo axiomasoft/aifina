@@ -1,8 +1,8 @@
 //! AI credit ledger types, quota checks, and per-period budget queries on PostgreSQL 19.
 
-use kernel::{ProblemDetails, TenantCtx};
-use licensing::{extract_period_ym_from_epoch_secs, parse_period_ym};
-use ports::QuotaCheckVerdict;
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_licensing::{extract_period_ym_from_epoch_secs, parse_period_ym};
+use aifina_ports::QuotaCheckVerdict;
 use sqlx::Row;
 
 use super::PgEntitlementStore;

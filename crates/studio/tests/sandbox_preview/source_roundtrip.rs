@@ -1,6 +1,6 @@
 //! Exercise the public patcher against the independently authored schema example.
 use super::*;
-use studio::{application::publish_gatekeeper::prepare_revision, sync::ast_patcher::patch_title};
+use aifina_studio::{application::publish_gatekeeper::prepare_revision, sync::ast_patcher::patch_title};
 
 #[test]
 fn seeded_title_sequences_preserve_surrounding_source_and_ir() -> Result {

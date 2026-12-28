@@ -7,14 +7,14 @@ use super::art170_types::{
     Account19Item, Account19Pool, Art170BatchSnapshot, Art170CoaProfile, Art170ItemSplit,
     Art170Policy, MonthlyShipment, QuarterlyExpensesExVat, QuarterlyShipmentsExVat,
 };
-use kernel::{
+use aifina_core::{
     CurrencyCode, JournalEntryId, Money, OrgId, PrefixedUlid, ProblemDetails, RoundingMode, TaxId,
     canonicalize_jcs_string,
 };
-use ledger::domain::month_close::inputs::{Vat170Input, Vat170PoolKind};
-use ledger::domain::month_close::stages_tax::Vat170Plan;
-use ledger::domain::month_close::{CloseStage, PlannedCloseEntry};
-use ledger::domain::periods::statutory_policy::PinnedMonthClosePolicy;
+use aifina_ledger::domain::month_close::inputs::{Vat170Input, Vat170PoolKind};
+use aifina_ledger::domain::month_close::stages_tax::Vat170Plan;
+use aifina_ledger::domain::month_close::{CloseStage, PlannedCloseEntry};
+use aifina_ledger::domain::periods::statutory_policy::PinnedMonthClosePolicy;
 use serde_json::{Value, json};
 
 use crate::engines::ports::{RuVatPackConfig, RuVatSeparatePropRow};
@@ -67,7 +67,7 @@ pub(super) fn installed_stage_6v_pack(
     pack_data_jcs: &str,
     manifest_jcs: &str,
 ) -> Result<Option<(String, RuVatPackConfig)>, ProblemDetails> {
-    let manifest: tax::domain::pack::Manifest =
+    let manifest: aifina_tax::domain::pack::Manifest =
         serde_json::from_str(manifest_jcs).map_err(db_err)?;
     let Some(digest) = manifest.wasm_module_sha256 else {
         return Ok(None);

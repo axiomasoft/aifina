@@ -3,10 +3,10 @@
 //! duplicating identical messages, or attaching foreign/mismatched receipts (`J25d`).
 
 use super::{demands::forbidden, invalid};
-use authz::{PersonaId, ability_catalog::lookup_ability};
-use kernel::{ActorKind, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use ports::sql::SqlParam;
-use tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
+use aifina_authz::{PersonaId, ability_catalog::lookup_ability};
+use aifina_core::{ActorKind, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_ports::sql::SqlParam;
+use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
 
 #[cfg(test)]
 #[path = "tests/receipt_events.rs"]
@@ -195,7 +195,7 @@ fn is_lower_sha256(s: &str) -> bool {
 }
 
 fn new_prefixed(prefix: &str) -> Result<String, ProblemDetails> {
-    let raw = kernel::TaxId::generate().to_string();
+    let raw = aifina_core::TaxId::generate().to_string();
     let suffix = raw
         .split_once('_')
         .map(|(_, s)| s)

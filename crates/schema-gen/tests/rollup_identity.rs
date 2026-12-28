@@ -1,6 +1,6 @@
 //! Adding a physical stripe cannot change the logical key of a journal movement.
 #![forbid(unsafe_code)]
-use schema_gen::{
+use aifina_schema_gen::{
     DualDbDdlCompiler, MutabilityPolicy, baseline_table_specs, universal_journal_tables,
 };
 

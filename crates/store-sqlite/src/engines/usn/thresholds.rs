@@ -1,7 +1,7 @@
 //! Net historical income takes precedence only for units with a configured opening.
 use super::*;
 use crate::engines::vat::codec::mk_money;
-use kernel::{BusinessDate, Money};
+use aifina_core::{BusinessDate, Money};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -41,7 +41,7 @@ pub(super) async fn historical(
         );
         scoped.insert(key, row);
     }
-    tax::adapters::thresholds::project(db, ctx, date, |unit, window, rule| {
+    aifina_tax::adapters::thresholds::project(db, ctx, date, |unit, window, rule| {
         let Some(&row) = scoped.get(&(unit, window, rule)) else {
             return Ok(None);
         };

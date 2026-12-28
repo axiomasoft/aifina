@@ -28,10 +28,10 @@ pub use run_snapshot::{
 };
 
 use hmac::{Hmac, Mac};
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
-use ledger::adapters::month_close;
-use ports::ports::payroll::{PayrollCommandHandler, uses_controlled_egress};
-use schema_gen::{DualDbDdlCompiler, month_close_tables, payroll_tables};
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_ledger::adapters::month_close;
+use aifina_ports::ports::payroll::{PayrollCommandHandler, uses_controlled_egress};
+use aifina_schema_gen::{DualDbDdlCompiler, month_close_tables, payroll_tables};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{AssertSqlSafe, PgPool};
@@ -87,7 +87,7 @@ pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
     } else {
         ("aifina.ledger.storage_error", 500)
     };
-    kernel::problem_from_code(code, detail).with_status(status)
+    aifina_core::problem_from_code(code, detail).with_status(status)
 }
 
 /// Redacts HR PII from outbox/changelog payloads with a host-keyed HMAC and runs pre-TX egress
@@ -215,7 +215,7 @@ pub async fn dispatch(
         .map(Some);
     }
     if key == "ledger.month_close.run" {
-        bridges::finbridge::lock_close(
+        aifina_bridges::finbridge::lock_close(
             &mut crate::adapters::tax::transaction::Transaction(conn),
             ctx.org_id.as_str(),
         )
@@ -236,10 +236,10 @@ async fn dispatch_confirmed_v2(
     now_ms: i64,
     license_admission_epoch: Option<i64>,
 ) -> Result<String, ProblemDetails> {
-    use ledger::domain::month_close::consent::{
+    use aifina_ledger::domain::month_close::consent::{
         CloseConfirmationV2, reject_incompatible_write_version,
     };
-    use ledger::domain::month_close::readiness::ReadinessPermissions;
+    use aifina_ledger::domain::month_close::readiness::ReadinessPermissions;
 
     let schema_ver = payload
         .get("schemaVersion")
@@ -330,7 +330,7 @@ async fn dispatch_confirmed_v2(
     reason = "TX2 dispatcher carries connection, tenant context, command envelope, and admitted license epoch"
 )]
 pub async fn dispatch_or_payroll(
-    handler: Option<&dyn ports::ports::payroll::PayrollCommandHandler>,
+    handler: Option<&dyn aifina_ports::ports::payroll::PayrollCommandHandler>,
     conn: &mut sqlx::PgConnection,
     ctx: &TenantCtx,
     key: &str,
@@ -379,7 +379,7 @@ pub async fn apply_month_close_migration(pool: &PgPool) -> Result<(), PgStoreErr
     for table in month_close_tables::new_tables()
         .into_iter()
         .chain(payroll_tables::new_tables())
-        .chain(schema_gen::asset_tables::tables())
+        .chain(aifina_schema_gen::asset_tables::tables())
     {
         let sql = DualDbDdlCompiler::compile_pg19(&table).map_err(|e| backend(e.to_string()))?;
         sqlx::raw_sql(AssertSqlSafe(sql))
@@ -394,7 +394,7 @@ pub async fn apply_month_close_migration(pool: &PgPool) -> Result<(), PgStoreErr
             .await
             .map_err(|e| backend(e.to_string()))?;
     if !vault_installed {
-        sqlx::raw_sql(org::PG19_PII_VAULT_DDL)
+        sqlx::raw_sql(aifina_org::PG19_PII_VAULT_DDL)
             .execute(&mut *tx)
             .await
             .map_err(|e| backend(e.to_string()))?;

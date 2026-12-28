@@ -2,7 +2,7 @@
 
 use crate::engines::bank::{BankDataError, StatementLine};
 use jiff::civil::Time;
-use ports::{BankStatementEntryStatus, RawBankStatementEntry};
+use aifina_ports::{BankStatementEntryStatus, RawBankStatementEntry};
 use std::ops::Range;
 
 /// The configured half-open window may cross midnight. Only the bank supplies posting status.

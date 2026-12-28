@@ -2,8 +2,8 @@
 
 use std::path::PathBuf;
 
-use kernel::{ActorId, PrefixedUlid, ProblemDetails, SessionId};
-use ports::{
+use aifina_core::{ActorId, PrefixedUlid, ProblemDetails, SessionId};
+use aifina_ports::{
     BankConnectorPort, BoxFuture, CadesLevel, CmsMetadata, CmsSignature, CommandBus,
     CommandEnvelope, CommandReceipt, CryptoProvider, DocumentRenderPort, EdoProviderPort,
     EgressPort, EntitlementPort, FileCustodyPort, GostSignerPort, HumanActorProof, OcrPort,
@@ -64,12 +64,12 @@ struct MockPorts;
 impl CommandBus for MockPorts {
     fn dispatch<'a>(
         &'a self,
-        _ctx: &'a kernel::TenantCtx,
+        _ctx: &'a aifina_core::TenantCtx,
         _envelope: CommandEnvelope,
     ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
         Box::pin(async {
             Ok(CommandReceipt {
-                cmd_receipt_id: kernel::CommandReceiptId::generate(),
+                cmd_receipt_id: aifina_core::CommandReceiptId::generate(),
                 status_code: 200,
                 data: serde_json::json!({}),
                 idempotency_replayed: false,
@@ -81,7 +81,7 @@ impl CommandBus for MockPorts {
 impl SemanticQuery for MockPorts {
     fn execute<'a>(
         &'a self,
-        _ctx: &'a kernel::TenantCtx,
+        _ctx: &'a aifina_core::TenantCtx,
         _request: QueryRequest,
     ) -> BoxFuture<'a, Result<QueryPage, ProblemDetails>> {
         Box::pin(async {

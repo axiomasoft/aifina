@@ -4,7 +4,7 @@ pub(super) mod posting;
 pub(super) mod reconciliation;
 pub(super) mod sequence;
 
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DateRange, Money, MoneyError, OrgId, WireMoney, money::decimal_i64,
 };
 use serde::Deserialize;
@@ -15,13 +15,13 @@ use thiserror::Error;
 pub enum FactError {
     /// Invalid or ambiguous JSON before deserialization.
     #[error(transparent)]
-    Lexical(#[from] kernel::LexicalJsonError),
+    Lexical(#[from] aifina_core::LexicalJsonError),
     /// Malformed JSON or invalid typed field.
     #[error(transparent)]
     Field(#[from] serde_json::Error),
     /// RFC 8785 serialization failed.
     #[error(transparent)]
-    Canonical(#[from] kernel::JcsError),
+    Canonical(#[from] aifina_core::JcsError),
     /// The local schema could not compile.
     #[error("invalid embedded FinBridge schema: {0}")]
     SchemaDefinition(String),

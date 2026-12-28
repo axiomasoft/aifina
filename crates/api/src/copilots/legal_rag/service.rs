@@ -1,10 +1,10 @@
 //! Deploy-time registry allowlist, mTLS gateway and dossier signing identity.
 use crate::adapters::payroll_egress::PayrollGateway;
-use kernel::ProblemDetails;
-use ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
+use aifina_core::ProblemDetails;
+use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
 use serde::Deserialize;
 use std::{path::PathBuf, sync::Arc};
-use store_sqlite::engines::art54_1_ru_registries::{RegistryConfig, RegistryHost};
+use aifina_store_sqlite::engines::art54_1_ru_registries::{RegistryConfig, RegistryHost};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -64,4 +64,4 @@ pub fn configured(
     })))
 }
 
-pub use store_pg::adapters::legal_evidence::seal;
+pub use aifina_store_pg::adapters::legal_evidence::seal;

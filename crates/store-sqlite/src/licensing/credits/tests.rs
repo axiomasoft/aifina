@@ -4,11 +4,11 @@ use crate::{
     licensing::{SqliteLicensingConfig, apply_sqlite_licensing_migrations},
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
 };
-use licensing::{
+use aifina_licensing::{
     TrustedKeyRing, Tx1LeaseBinding, versioned::axlic_issuer::sign_payload_value_as_axlic,
 };
 use serde_json::{Value, json};
-use testkit::license::{signed_license, test_signing_key};
+use aifina_testkit::license::{signed_license, test_signing_key};
 
 const DEC: i64 = 1_798_761_599;
 const JAN: i64 = DEC + 1;
@@ -27,7 +27,7 @@ async fn credits_year_boundary_and_debt() -> Result<(), Error> {
         local_instance_id: None,
         local_hw_traits: None,
     })?;
-    let mut ring = licensing::versioned::TrustedKeyRing::empty();
+    let mut ring = aifina_licensing::versioned::TrustedKeyRing::empty();
     ring.insert(KEY, key.verifying_key());
     let mut template: Value = serde_json::from_str(&signed_license(&key)?)?;
     let mut activate = |db: &Connection, seq, slot: &str, now| -> Result<(), Error> {
@@ -219,7 +219,7 @@ async fn credits_year_boundary_and_debt() -> Result<(), Error> {
 #[tokio::test]
 async fn credits_conversation_isolation() -> Result<(), Error> {
     use crate::chat_vault::DesktopChatVault;
-    use authz::{PiiScrubber, pii_vault_isolated::EphemeralVault};
+    use aifina_authz::{PiiScrubber, pii_vault_isolated::EphemeralVault};
     use std::time::{Duration, Instant};
     let (_dir, host, ctx) = fixture().await?;
     let mut scrubber = PiiScrubber::new(ctx.session_id, &["Alice"])?;

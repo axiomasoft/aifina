@@ -1,7 +1,7 @@
 //! Reconcile prior deductions against sealed statutory debits before claiming another tranche.
 
-use kernel::{CurrencyCode, Money, ProblemDetails};
-use ledger::domain::settlement::TelescopicVatAllocator;
+use aifina_core::{CurrencyCode, Money, ProblemDetails};
+use aifina_ledger::domain::settlement::TelescopicVatAllocator;
 
 use super::{
     codec::{err_pd, map_db_error},

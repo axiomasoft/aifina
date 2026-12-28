@@ -1,6 +1,6 @@
 //! Port 3: Multi-operator EDO & GIS EPD port (`EdoProviderPort`).
 
-use kernel::{OrgId, PrefixedUlid, ProblemDetails};
+use aifina_core::{OrgId, PrefixedUlid, ProblemDetails};
 use serde::{Deserialize, Serialize};
 
 use crate::{BoxFuture, HumanActorProof};
@@ -174,7 +174,7 @@ pub trait EdoProviderPort: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel::canonicalize_jcs_bytes;
+    use aifina_core::canonicalize_jcs_bytes;
 
     #[test]
     fn edo_port_and_us_codec_roundtrip() {

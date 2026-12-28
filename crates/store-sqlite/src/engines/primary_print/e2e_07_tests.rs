@@ -5,15 +5,15 @@ use crate::engines::vat::advance_book_planner::{
     AdvanceClearBookInput, AdvanceOpenBookInput, plan_advance_open_books, plan_shipment_books,
 };
 use crate::engines::vat::vat_books_1137_service::{FourDateCutoffInput, VatBooks1137Service};
-use docs::model::PrimaryDocument;
-use docs::posting::{CreditMode, PrimaryDocRecorder, ReceiptPolicy, ReceiptVat};
+use aifina_docs::model::PrimaryDocument;
+use aifina_docs::posting::{CreditMode, PrimaryDocRecorder, ReceiptPolicy, ReceiptVat};
 use encoding_rs::WINDOWS_1251;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, JournalEntryId, Money, OrgId,
     PartyId, SessionId, TaxId, TenantCtx, TenantId,
 };
-use ledger::domain::settlement::TaxPeriodLockState;
-use render::{BlueEsigStamp, PdfaProfile};
+use aifina_ledger::domain::settlement::TaxPeriodLockState;
+use aifina_render::{BlueEsigStamp, PdfaProfile};
 use rusqlite::{Connection, params};
 use serde_json::json;
 
@@ -123,7 +123,7 @@ async fn e2e_07_advance_12200000_line_5b_rnpt_books_11a_7a_and_render_saved() {
 
     db.execute_batch("BEGIN IMMEDIATE;").expect("tx");
     use crate::adapters::tax::command;
-    use docs::storage::{CREATE, PRINT};
+    use aifina_docs::storage::{CREATE, PRINT};
     let now = 1_800_000_000_000;
     let created = command(&db, &ctx, CREATE, &payload, "e2e07-create-0001", now).expect("save");
     db.execute_batch("COMMIT;").expect("commit");

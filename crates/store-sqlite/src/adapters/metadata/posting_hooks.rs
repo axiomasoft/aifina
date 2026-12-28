@@ -1,25 +1,25 @@
 //! Execute installed components on the admitted posting connection for both dialects.
 use super::invalid;
-use docs::posting_pipeline::{
+use aifina_docs::posting_pipeline::{
     PostingHookRegistration as HookReg, PostingPipelineInput as PipeIn,
     SixPhasePostingPipeline as Pipe,
 };
-use docs::posting_sandbox::PostingSandbox;
-use docs::transaction::PrimaryTransaction;
-use kernel::{
+use aifina_docs::posting_sandbox::PostingSandbox;
+use aifina_docs::transaction::PrimaryTransaction;
+use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, ExtensionId, ProblemDetails, TenantCtx, WireMoney,
     canonicalize_jcs_string,
 };
-use ledger::domain::journal::{PostingGroup, ReconBridgeCode};
+use aifina_ledger::domain::journal::{PostingGroup, ReconBridgeCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     sync::{Arc, LazyLock},
 };
-use studio::hooks::lifecycle_runner::{Hook, HookFailure, ordered_hooks};
-use tax::ports::{DualDbSqlTx, Param, TaxStorePort};
-use wasm_host::{DeploymentProfile, WasmHostRuntime};
+use aifina_studio::hooks::lifecycle_runner::{Hook, HookFailure, ordered_hooks};
+use aifina_tax::ports::{DualDbSqlTx, Param, TaxStorePort};
+use aifina_wasm_host::{DeploymentProfile, WasmHostRuntime};
 
 #[path = "posting_journal.rs"]
 mod journal;
@@ -93,7 +93,7 @@ fn prepare(
         let Some(install) = manifest.posting_hook else {
             continue;
         };
-        if install.component_hex.len() > wasm_host::MAX_HOOK_WASM_BYTES * 2 {
+        if install.component_hex.len() > aifina_wasm_host::MAX_HOOK_WASM_BYTES * 2 {
             return Err(invalid("Oversized posting component"));
         }
         let bytes = hex::decode(install.component_hex).map_err(invalid)?;

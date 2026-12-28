@@ -5,7 +5,7 @@ use super::{
     rounded_advance::{mismatch, single},
     sql_repo::{Args, SqlRuVatRepo, VatSqlDriver},
 };
-use kernel::{DocumentId, JournalEntryId, Money, PartyId, PrefixedUlid, ProblemDetails, TaxId};
+use aifina_core::{DocumentId, JournalEntryId, Money, PartyId, PrefixedUlid, ProblemDetails, TaxId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 

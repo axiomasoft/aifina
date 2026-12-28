@@ -26,7 +26,7 @@ pub(super) async fn boot(fixture: &VaultFixture) -> Result<Arc<ApiState>, String
         let sk = ed25519_dalek::SigningKey::from_bytes(&lic_seed);
         let payload = serde_json::json!({
             "schema": "axioma.entitlement.envelope.v1",
-            "productCode": licensing::PRODUCT_CODE,
+            "productCode": aifina_licensing::PRODUCT_CODE,
             "envelopeId": "env_01J00000000000000000000099",
             "envelopeSeq": 1,
             "accountId": ten_id.as_str(),
@@ -49,7 +49,7 @@ pub(super) async fn boot(fixture: &VaultFixture) -> Result<Arc<ApiState>, String
                 "quotas": { "maxActiveOrgs": 10, "maxConcurrentSeats": 10, "maxStorageBytes": "10737418240", "monthlyAiCreditsMinor": "500000" }
             }
         });
-        let p_bytes = kernel::canonicalize_jcs_bytes(&payload).map_err(|e| e.to_string())?;
+        let p_bytes = aifina_core::canonicalize_jcs_bytes(&payload).map_err(|e| e.to_string())?;
         let sig = base64::engine::general_purpose::STANDARD.encode(sk.sign(&p_bytes).to_bytes());
         let raw_axlic = serde_json::json!({
             "envelopeVersion": 1,
@@ -58,7 +58,7 @@ pub(super) async fn boot(fixture: &VaultFixture) -> Result<Arc<ApiState>, String
             "signatureEd25519": sig
         })
         .to_string();
-        let boot_ctx = kernel::TenantCtx {
+        let boot_ctx = aifina_core::TenantCtx {
             tenant_id: ten_id.clone(),
             org_id: org_id.clone(),
             actor_id: admin_actor.clone(),
@@ -67,7 +67,7 @@ pub(super) async fn boot(fixture: &VaultFixture) -> Result<Arc<ApiState>, String
             active_role_id: "builtin.instance_admin".to_owned(),
             policy_epoch: 1,
             staff_epoch: 1,
-            correlation_id: kernel::CommandReceiptId::generate(),
+            correlation_id: aifina_core::CommandReceiptId::generate(),
             visible_direction_ids: "*".to_owned(),
             read_sensitive: false,
             operational_unit_id: None,

@@ -1,11 +1,11 @@
 //! SQLite semantic read views for tax period locks, amendment deltas, VAT registers, and lot lineage.
 use super::db_err;
-use kernel::{CurrencyCode, DocumentId, Money, PrefixedUlid, ProblemDetails, TenantCtx};
-use ledger::adapters::{
+use aifina_core::{CurrencyCode, DocumentId, Money, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ledger::adapters::{
     journal_queries::{VatRegisterAccess, VatRegisterFilter},
     settlement_queries::{CreatedCursor, PageSize, page_boundary},
 };
-use ports::QueryPage;
+use aifina_ports::QueryPage;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::collections::HashMap;

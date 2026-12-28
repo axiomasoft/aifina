@@ -1,5 +1,5 @@
 //! Plan/fact variance for income and cash budgets and unit contribution economics.
-use kernel::{Money, MoneyError, RationalRate, RoundingMode, apply_rational_rate};
+use aifina_core::{Money, MoneyError, RationalRate, RoundingMode, apply_rational_rate};
 
 /// Variance in the budget line's currency and relative to absolute plan.
 pub struct PlanFact {

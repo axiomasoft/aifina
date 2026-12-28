@@ -6,15 +6,15 @@
 //! F06 handoff validation against `doc_primary_header`, and real `ocr::storage::identify`
 //! database checks for asymmetric EDO/scan arrival order (`Z150`).
 
-use docs::ocr::scan_edo_dedup::{DealIdentity, OriginalSource};
-use kernel::{
+use aifina_docs::ocr::scan_edo_dedup::{DealIdentity, OriginalSource};
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, DocumentId, Money, OrgId,
     PartyId, PrefixedUlid, SessionId, TenantCtx, TenantId,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use store_sqlite::adapters::tax;
-use store_sqlite::engines::ocr::{
+use aifina_store_sqlite::adapters::tax;
+use aifina_store_sqlite::engines::ocr::{
     self,
     attempt_binding::{SourceAttemptInput, bind_source_sqlite},
     verified_fields::{
@@ -22,7 +22,7 @@ use store_sqlite::engines::ocr::{
         export_confirmed_for_f06_sqlite, read_snapshot_sqlite, record_late_reocr_proposal_sqlite,
     },
 };
-use store_sqlite::rusqlite::{Connection, TransactionBehavior};
+use aifina_store_sqlite::rusqlite::{Connection, TransactionBehavior};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -93,7 +93,7 @@ fn seed_primary_doc(
     conn.execute(
         "INSERT INTO doc_header(id,org_id,created_at,doc_type,number,doc_date,economic_date,party_id,direction_id,status,currency,total_minor,total_tax_minor,origin,ext,draft_revision) \
          VALUES(?1,?2,1,'UPD_503',NULL,1797206400,?3,?4,NULL,'DRAFT','RUB',?5,0,'EDO',?6,1)",
-        store_sqlite::rusqlite::params![
+        aifina_store_sqlite::rusqlite::params![
             doc_id.as_str(),
             ctx.org_id.as_str(),
             date,
@@ -105,12 +105,12 @@ fn seed_primary_doc(
     conn.execute(
         "INSERT INTO doc_primary_header(id,org_id,primary_kind,economic_date,doc_signed_on,currency_code,minor_exponent,net_minor,vat_minor,gross_minor) \
          VALUES(?1,?2,'UPD_503',?3,?3,'RUB',2,?4,0,?4)",
-        store_sqlite::rusqlite::params![doc_id.as_str(), ctx.org_id.as_str(), date, gross_minor],
+        aifina_store_sqlite::rusqlite::params![doc_id.as_str(), ctx.org_id.as_str(), date, gross_minor],
     )?;
     conn.execute(
         "INSERT INTO doc_primary_line(id,org_id,document_id,line_no,qty_scaled_11,price_scaled_11,rate_num,rate_den,rounding_mode,net_minor,vat_minor,gross_minor) \
          VALUES(?1,?2,?3,1,'100000000000',?4,0,100,'HALF_UP',?5,0,?5)",
-        store_sqlite::rusqlite::params![
+        aifina_store_sqlite::rusqlite::params![
             line_id,
             ctx.org_id.as_str(),
             doc_id.as_str(),

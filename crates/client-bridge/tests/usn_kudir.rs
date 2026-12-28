@@ -1,13 +1,13 @@
 //! USN onboarding and book recognition on the encrypted native command/query paths.
 #![forbid(unsafe_code)]
-use client_bridge::api::*;
-use kernel::{OrgId, canonicalize_jcs_string};
+use aifina_client_bridge::api::*;
+use aifina_core::{OrgId, canonicalize_jcs_string};
 use serde_json::{Value, json};
 use std::{error::Error, path::Path};
-use store_sqlite::adapters::tax;
-use store_sqlite::rusqlite::Connection;
-use store_sqlite::standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection};
-use testkit::{document_scenario::Call, tax_history, usn_scenario as sc, vat_scenario::fixtures};
+use aifina_store_sqlite::adapters::tax;
+use aifina_store_sqlite::rusqlite::Connection;
+use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection};
+use aifina_testkit::{document_scenario::Call, tax_history, usn_scenario as sc, vat_scenario::fixtures};
 use zeroize::Zeroizing;
 #[macro_use]
 #[path = "support/journal_host.rs"]

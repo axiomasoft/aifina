@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use kernel::{AccountId, Money, PrefixedUlid, ProblemDetails, domain::temporal::ValidInterval};
+use aifina_core::{AccountId, Money, PrefixedUlid, ProblemDetails, domain::temporal::ValidInterval};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::dimensions::{ExtraDimTypeCode, HotDimensionSlots, SubkontoSchema};

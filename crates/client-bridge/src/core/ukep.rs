@@ -1,10 +1,10 @@
 //! Native signing preflight runs before the bus reserves the SQLite writer.
 use super::LocalCoreEngine;
 use crate::{adapters::NativeSemanticQuery, api::CommandEnvelopeDto};
-use kernel::{ProblemDetails, TenantCtx};
-use ports::{CommandEnvelope, CommandReceipt};
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::{CommandEnvelope, CommandReceipt};
 use serde_json::Value;
-use store_sqlite::engines::ukep;
+use aifina_store_sqlite::engines::ukep;
 
 impl LocalCoreEngine {
     pub(super) async fn dispatch_with_signing(
@@ -35,7 +35,7 @@ impl LocalCoreEngine {
                 || body["challenge"].as_object().is_none_or(|m| m.len() != 4)
                 || body["signature"].as_object().is_none_or(|m| m.len() != 3)
             {
-                return Err(store_sqlite::adapters::ru_tks::approval::forbidden());
+                return Err(aifina_store_sqlite::adapters::ru_tks::approval::forbidden());
             }
         }
         let runtime = crate::UKEP_CONNECTOR

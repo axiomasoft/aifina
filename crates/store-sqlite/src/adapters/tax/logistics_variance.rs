@@ -4,10 +4,10 @@
 //! Enforces strict server-side row-level filtering by `ctx.visible_direction_ids` using bound
 //! SQL parameters so rows from hidden directions are never returned, summed, or leaked.
 
-use kernel::{ProblemDetails, TenantCtx};
-use ports::QueryPage;
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::QueryPage;
 use serde_json::{Value, json};
-use tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
+use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
 
 /// Canonical `SemanticQuery` view key for server-sourced logistics variance period rows.
 pub const VIEW: &str = "analytics.logistics_variance.rows";
@@ -68,7 +68,7 @@ async fn load_period(
     ctx: &TenantCtx,
     spec: &PeriodSpec<'_>,
 ) -> Result<PeriodTotals, ProblemDetails> {
-    let mut params: Vec<ports::sql::SqlParam> = vec![
+    let mut params: Vec<aifina_ports::sql::SqlParam> = vec![
         ctx.org_id.as_str().into(),
         spec.start_day.into(),
         spec.end_day.into(),

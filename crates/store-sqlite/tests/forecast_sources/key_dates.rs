@@ -1,7 +1,7 @@
 //! Real encrypted SQLite end-to-end checks for separated first-deficit/minimum dates,
 //! restricted role denial, snapshot reload after mismatch, closed archives, and rollback parity.
 use super::*;
-use treasury::forecast::{
+use aifina_treasury::forecast::{
     CashGapForecastEngine,
     cash_gap_engine::{DatedAmount, PeriodWindow, WindowStatus},
     query::{ForecastDay, Quantiles},
@@ -276,7 +276,7 @@ async fn e8_closed_archive_and_empty_window_on_sqlite() -> Test {
     let series = parse_series(&s["dailySeries"])?;
     assert_eq!(series.len(), 30);
 
-    let archive_forecast = treasury::forecast::CashGapForecast {
+    let archive_forecast = aifina_treasury::forecast::CashGapForecast {
         free_cash_b0: serde_json::from_value(s["freeCashB0"].clone())?,
         ens_upcoming_reserve: serde_json::from_value(s["ensUpcomingReserve"].clone())?,
         daily_series: series,

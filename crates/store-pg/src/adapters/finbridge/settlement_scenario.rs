@@ -11,15 +11,15 @@ mod signed_setup;
 use crate::{PgCommandBus, PlacementRouter};
 use ed25519_dalek::SigningKey;
 use finbridge_host::{FixtureDb, Host};
-use kernel::{ActorKind, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
-use ports::{CommandBus, CommandEnvelope};
+use aifina_core::{ActorKind, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_ports::{CommandBus, CommandEnvelope};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use store_sqlite::adapters::finbridge::{
+use aifina_store_sqlite::adapters::finbridge::{
     fixtures::{Case, facts::*, matrix, retained, service},
     service::INGEST,
 };
-use testkit::finbridge::SettlementSetup;
+use aifina_testkit::finbridge::SettlementSetup;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 #[tokio::test]
@@ -38,7 +38,7 @@ async fn settlement(host: Host, pack: String, at: i64) -> TestResult {
     let service = service(&ctx, &signer);
     let send = async |payload: Value, expected: &str| -> TestResult {
         let mut request = ctx.clone();
-        request.correlation_id = kernel::CommandReceiptId::generate();
+        request.correlation_id = aifina_core::CommandReceiptId::generate();
         let receipt = service
             .dispatch(&host.bus, &request, INGEST, payload)
             .await?;
@@ -145,14 +145,14 @@ async fn settlement(host: Host, pack: String, at: i64) -> TestResult {
 
 #[tokio::test]
 async fn delivery_authority_precedes_postgres_receipts_and_pool_access() {
-    use store_sqlite::adapters::finbridge::service::{CONFIRM, RETAIN, WAKEUP};
+    use aifina_store_sqlite::adapters::finbridge::service::{CONFIRM, RETAIN, WAKEUP};
     let bus = PgCommandBus::new(Arc::new(PlacementRouter::new_empty()), Arc::default());
     let ctx = TenantCtx {
-        org_id: kernel::OrgId::generate(),
-        tenant_id: kernel::TenantId::generate(),
-        actor_id: kernel::ActorId::generate(),
-        session_id: kernel::SessionId::generate(),
-        correlation_id: kernel::CommandReceiptId::generate(),
+        org_id: aifina_core::OrgId::generate(),
+        tenant_id: aifina_core::TenantId::generate(),
+        actor_id: aifina_core::ActorId::generate(),
+        session_id: aifina_core::SessionId::generate(),
+        correlation_id: aifina_core::CommandReceiptId::generate(),
         actor_kind: ActorKind::Service,
         active_role_id: "chief_accountant".into(),
         policy_epoch: 1,
@@ -172,7 +172,7 @@ async fn delivery_authority_precedes_postgres_receipts_and_pool_access() {
     }
     let svc = service(&ctx, &SigningKey::from_bytes(&[13; 32]));
     let mut other = ctx.clone();
-    other.tenant_id = kernel::TenantId::generate();
+    other.tenant_id = aifina_core::TenantId::generate();
     assert_eq!(
         svc.dispatch(&bus, &other, CONFIRM, json!({}))
             .await
@@ -282,7 +282,7 @@ async fn retained_case(mut host: Host) -> TestResult {
     let result = canonicalize_jcs_string(
         &json!({"aggregateId":ctx.org_id,"outcome":"REFUSED_GL_RANGE","evidence":payload}),
     )?;
-    let id = kernel::CommandReceiptId::generate();
+    let id = aifina_core::CommandReceiptId::generate();
     let prologue = crate::TenantPrologueCtx::from_verified_tenant_ctx(&ctx, 1, false)?;
     let mut tx = crate::begin_write_tx(&runtime, &prologue).await?;
     sqlx::query("INSERT INTO cmd_receipt(id,org_id,command_type,idempotency_key,payload_sha256,status,status_code,result_json,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'COMPLETED',201,$6,1,1)")

@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 pub(crate) fn spawn(
-    state: Arc<api::ApiState>,
+    state: Arc<aifina_api::ApiState>,
     pod: Option<String>,
     stop: CancellationToken,
 ) -> tokio::task::JoinHandle<()> {
@@ -19,7 +19,7 @@ pub(crate) fn spawn(
                     let drain = stream::iter(places).for_each_concurrent(
                         4,
                         |(tenant, org, epoch)| async move {
-                            if let Err(e) = store_pg::adapters::metadata::studio_index::build(
+                            if let Err(e) = aifina_store_pg::adapters::metadata::studio_index::build(
                                 router, tenant, org, epoch,
                             )
                             .await

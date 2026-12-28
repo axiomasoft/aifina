@@ -1,11 +1,11 @@
 use super::{Repository, db, invalid};
-use kernel::ProblemDetails;
-use kernel::{BusinessDate, CurrencyCode, Money, TenantCtx};
-use ledger::{
+use aifina_core::ProblemDetails;
+use aifina_core::{BusinessDate, CurrencyCode, Money, TenantCtx};
+use aifina_ledger::{
     adapters::{journal_queries::JournalQuery, queries::MetadataQuery},
     domain::registers::{Checkpoint, balance_as_of},
 };
-use ports::{QueryPage, ports::temporal::TemporalRepository};
+use aifina_ports::{QueryPage, ports::temporal::TemporalRepository};
 use serde_json::{Value, json};
 /// Execute one typed query on the selected tenant connection.
 pub async fn query_metadata(
@@ -91,7 +91,7 @@ impl Repository<'_> {
                 .unwrap_or(Value::Null)),
             MetadataQuery::Studio(module, report) => {
                 let mut tx = crate::adapters::tax::transaction::Transaction(self.conn);
-                let raw = docs::adapters::studio_revision::view(
+                let raw = aifina_docs::adapters::studio_revision::view(
                     &mut tx,
                     self.ctx,
                     self.sandbox,

@@ -1,9 +1,9 @@
 //! Literal revision and monetary oracles for the managed form host.
 #![forbid(unsafe_code)]
 #![cfg(test)]
-use kernel::{CurrencyCode, Money, MoneyError, PrefixedUlid};
+use aifina_core::{CurrencyCode, Money, MoneyError, PrefixedUlid};
 use std::collections::BTreeMap;
-use studio::{
+use aifina_studio::{
     adapters::{form_checkpoint, paste_spreadsheet},
     domain::form_session::{
         DirtyConeDag, FormError, FormSession, PasteTsvRange, parse_excel_money_minor,

@@ -1,5 +1,5 @@
 //! Resource ordering, exact scaling and adaptive balance distribution.
-use kernel::{PrefixedUlid, ProblemDetails, QtyMicro, QtyScaled11};
+use aifina_core::{PrefixedUlid, ProblemDetails, QtyMicro, QtyScaled11};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

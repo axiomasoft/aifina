@@ -1,8 +1,8 @@
 use super::*;
-use ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
+use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-use store_sqlite::engines::bank::proxyma::Proxyma;
-use treasury::sync_worker::sweep;
+use aifina_store_sqlite::engines::bank::proxyma::Proxyma;
+use aifina_treasury::sync_worker::sweep;
 
 #[derive(Default)]
 struct Journal(AtomicUsize);

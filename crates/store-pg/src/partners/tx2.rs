@@ -1,7 +1,7 @@
 //! Data Plane TX2 enforcement for `partner_confirmation_tokens` and `agt_autonomy_grants`
 //! (`issuer_engagement_id` / `engagement_epoch`) returning HTTP `409` on stale engagement epochs.
 
-use partners::PartnerError;
+use aifina_partners::PartnerError;
 use sqlx::{PgPool, Row};
 
 use crate::pool_factory::PgStoreError;

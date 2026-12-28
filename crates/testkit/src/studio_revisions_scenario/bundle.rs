@@ -1,7 +1,7 @@
 //! Deterministic publisher, independent of the SDK parser and its digest projection.
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::{canonicalize_jcs_bytes, jcs_sha256_hex};
+use aifina_core::{canonicalize_jcs_bytes, jcs_sha256_hex};
 use serde_json::{Value, json};
 
 pub(super) const PLATE: &str = "01963a90-1100-7000-8000-000000000002";

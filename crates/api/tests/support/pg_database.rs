@@ -3,11 +3,11 @@
 use std::sync::OnceLock;
 
 use sqlx::{AssertSqlSafe, PgPool, postgres::PgPoolOptions};
-use store_pg::{
+use aifina_store_pg::{
     DATA_PLANE_IDEMPOTENCY_DDL_SQL, PG19_8GUC_AND_PAIRED_RLS_DDL_SQL,
     PG19_SDK_BASELINE_TABLES_RLS_SQL, apply_control_plane_migrations,
 };
-use testkit::TestPg19;
+use aifina_testkit::TestPg19;
 use tokio::sync::Mutex;
 
 const ADMIN_PASSWORD: &str = "api_fixture_admin";

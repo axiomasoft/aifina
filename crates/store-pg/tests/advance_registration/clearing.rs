@@ -1,6 +1,6 @@
 //! Allocate real signed lots through the settlement writer and consume its sealed legs.
 use super::*;
-use ledger::application::settlement_commands::SettlementReceipt;
+use aifina_ledger::application::settlement_commands::SettlementReceipt;
 
 pub(super) async fn document(
     host: &Host,
@@ -54,7 +54,7 @@ pub(super) async fn clear(
 struct Allocation {
     body: Value,
     tranche: Value,
-    batches: Vec<kernel::PrefixedUlid>,
+    batches: Vec<aifina_core::PrefixedUlid>,
 }
 
 // One shipment. FIFO consumes both April 2 lots and only one minor unit

@@ -4,12 +4,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
+use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
-use kernel::{ActorId, ActorKind, OrgId, ProblemDetails, SessionId, TaxId, TenantCtx, TenantId};
-use ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
+use aifina_core::{ActorId, ActorKind, OrgId, ProblemDetails, SessionId, TaxId, TenantCtx, TenantId};
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -567,16 +567,16 @@ struct StubPrepareQuery {
     return_id: TaxId,
 }
 
-impl ports::SemanticQuery for StubPrepareQuery {
+impl aifina_ports::SemanticQuery for StubPrepareQuery {
     fn execute<'a>(
         &'a self,
         _ctx: &'a TenantCtx,
-        req: ports::QueryRequest,
-    ) -> BoxFuture<'a, Result<ports::QueryPage, ProblemDetails>> {
+        req: aifina_ports::QueryRequest,
+    ) -> BoxFuture<'a, Result<aifina_ports::QueryPage, ProblemDetails>> {
         let return_id = self.return_id.clone();
         Box::pin(async move {
             assert_eq!(req.view_key, "ru.tks.prepare");
-            Ok(ports::QueryPage {
+            Ok(aifina_ports::QueryPage {
                 data: json!({
                     "aggregateId": return_id,
                     "formKnd": "1151001",
@@ -606,7 +606,7 @@ impl CommandBus for StubSubmitBus {
         Box::pin(async move {
             assert_eq!(
                 cmd.command_key,
-                store_pg::adapters::ru_tks::submission_orchestrator::SUBMIT
+                aifina_store_pg::adapters::ru_tks::submission_orchestrator::SUBMIT
             );
             calls.fetch_add(1, Ordering::SeqCst);
             Ok(CommandReceipt {
@@ -624,9 +624,9 @@ impl CommandBus for StubSubmitBus {
 
 #[tokio::test]
 async fn submit_verifies_url_body_binding_factor_recovery_and_close() -> TestResult {
-    use authz::TrustedMfaEvidence;
-    use ports::HumanActorProof;
-    use store_pg::adapters::ru_tks::approval;
+    use aifina_authz::TrustedMfaEvidence;
+    use aifina_ports::HumanActorProof;
+    use aifina_store_pg::adapters::ru_tks::approval;
 
     let calls = Arc::new(AtomicUsize::new(0));
     let org_a = OrgId::generate();
@@ -676,7 +676,7 @@ async fn submit_verifies_url_body_binding_factor_recovery_and_close() -> TestRes
         active_role_id: PersonaId::ChiefAccountant.as_str().into(),
         policy_epoch: 1,
         staff_epoch: 1,
-        correlation_id: kernel::CommandReceiptId::generate(),
+        correlation_id: aifina_core::CommandReceiptId::generate(),
         visible_direction_ids: "*".into(),
         read_sensitive: false,
         operational_unit_id: None,

@@ -1,11 +1,11 @@
 //! Port 4: Bank connector port (`BankConnectorPort`) with Money Execution Ban (0 auto-debit).
 
-use kernel::{BusinessDate, DateRange, Money, OrgId, PrefixedUlid, ProblemDetails};
+use aifina_core::{BusinessDate, DateRange, Money, OrgId, PrefixedUlid, ProblemDetails};
 use serde::{Deserialize, Serialize};
 
 use crate::{BoxFuture, HumanActorProof};
 
-pub use axioma_ports::{BankConnectionId, BankStatementEntryStatus};
+pub use erp_sdk_ports::{BankConnectionId, BankStatementEntryStatus};
 
 /// Settlement network reported by the provider for a posted entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

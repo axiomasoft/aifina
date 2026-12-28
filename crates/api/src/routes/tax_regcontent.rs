@@ -17,9 +17,9 @@ pub(crate) const COMMAND: &str = "tax.regcontent.apply_bundle";
 
 pub(crate) fn authorize(
     state: &ApiState,
-    ctx: &kernel::TenantCtx,
+    ctx: &aifina_core::TenantCtx,
     now: i64,
-) -> Result<(), kernel::ProblemDetails> {
+) -> Result<(), aifina_core::ProblemDetails> {
     let (_, denial) = state.authz.evaluate_and_record_trace(
         ctx,
         "tax.regcontent.manage",
@@ -29,14 +29,14 @@ pub(crate) fn authorize(
     denial.map_or(Ok(()), Err)
 }
 
-pub(crate) fn ensure_apply_enabled(state: &ApiState) -> Result<(), kernel::ProblemDetails> {
+pub(crate) fn ensure_apply_enabled(state: &ApiState) -> Result<(), aifina_core::ProblemDetails> {
     if state
         .regcontent_apply_enabled
         .load(std::sync::atomic::Ordering::Acquire)
     {
         return Ok(());
     }
-    Err(kernel::ProblemDetails::from_code(
+    Err(aifina_core::ProblemDetails::from_code(
         "aifina.tax.regcontent_apply_disabled",
         "regulatory content bundle application is closed; installer journal reads remain available",
     )

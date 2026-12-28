@@ -6,7 +6,7 @@ use super::{
     CurrencyTotals, EntryDisposition, INTERACTIVE_IMPORT_VERSION, ImportAttemptView,
     LEGACY_IMPORT_COMMAND,
 };
-use kernel::{BusinessDate, CurrencyCode, DateRange, PaymentId, WireMoney};
+use aifina_core::{BusinessDate, CurrencyCode, DateRange, PaymentId, WireMoney};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -134,12 +134,12 @@ pub struct CompatibilityExamplePair {
 ///
 /// # Errors
 /// Returns an error only if the built-in date literals fail validation.
-pub fn z119_z129_compatibility_pair() -> Result<CompatibilityExamplePair, kernel::ProblemDetails> {
+pub fn z119_z129_compatibility_pair() -> Result<CompatibilityExamplePair, aifina_core::ProblemDetails> {
     let day = BusinessDate::parse("2026-12-21").map_err(|e| {
-        kernel::ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
+        aifina_core::ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
     })?;
     let period = DateRange::new(day, day).map_err(|e| {
-        kernel::ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
+        aifina_core::ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
     })?;
     let conn_id = PaymentId::from_parts(1, 0, 9);
     let acc_id = PaymentId::from_parts(1, 0, 10);

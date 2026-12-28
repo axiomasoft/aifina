@@ -7,27 +7,27 @@ use std::time::Instant;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use cel::{Interrupt, Value as CelValue};
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, JournalEntryId, Money, OrgId, PartyId, PrefixedUlid, QtyMicro,
 };
-use ledger::domain::coa::{BookScope, LegInput, LegSide};
-use ledger::domain::dimensions::HotDimensionSlots;
-use ledger::domain::journal::storno::{
+use aifina_ledger::domain::coa::{BookScope, LegInput, LegSide};
+use aifina_ledger::domain::dimensions::HotDimensionSlots;
+use aifina_ledger::domain::journal::storno::{
     Reversal, StornoMode, StornoScope, consume_ceiling, reverse_full_entry, validate_reversal,
 };
-use ledger::domain::journal::{JournalEntry, JournalLine, JournalPair, ReconBridgeCode};
-use ledger::domain::periods::late_document_router::{CorrectionOrigin, LateDocumentRouter};
-use ledger::domain::periods::period_lock_state_machine::{
+use aifina_ledger::domain::journal::{JournalEntry, JournalLine, JournalPair, ReconBridgeCode};
+use aifina_ledger::domain::periods::late_document_router::{CorrectionOrigin, LateDocumentRouter};
+use aifina_ledger::domain::periods::period_lock_state_machine::{
     PeriodLockStateMachine, PeriodTransition,
 };
-use ledger::domain::settlement::{ContractAdvisoryLock, ContractLockKey, PeriodLockState};
-use parser_sandbox::atcp_archive::decode_archive;
-use schema_gen::{DualDbDdlCompiler, baseline_table_specs};
-use store_sqlite::adapters::apply_data_plane_migrations;
-use store_sqlite::standalone_db_opener::{
+use aifina_ledger::domain::settlement::{ContractAdvisoryLock, ContractLockKey, PeriodLockState};
+use aifina_parser_sandbox::atcp_archive::decode_archive;
+use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs};
+use aifina_store_sqlite::adapters::apply_data_plane_migrations;
+use aifina_store_sqlite::standalone_db_opener::{
     DeviceProfile, SqliteLifecycleHost, SqliteOpenError, SyncProfile, verify_foreign_keys_barrier,
 };
-use tax::domain::cel::{Aggregates, Predicate, RuleError};
+use aifina_tax::domain::cel::{Aggregates, Predicate, RuleError};
 use zeroize::Zeroizing;
 
 use super::{BoxErr, elapsed_ms, wrap};

@@ -1,7 +1,7 @@
 //! Shared Dual-DB assertions for functional-currency guards, automatic in-transaction `52`
 //! spot revaluation during currency conversions, and statutory `57.01` transit turnover/balance.
 
-use kernel::DocumentId;
+use aifina_core::DocumentId;
 use serde_json::{Value, json};
 
 use crate::document_scenario::Call;

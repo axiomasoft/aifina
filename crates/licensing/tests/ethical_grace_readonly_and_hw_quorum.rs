@@ -11,7 +11,7 @@ mod hardware_quorum;
 use std::collections::{BTreeMap, BTreeSet};
 
 use ed25519_dalek::SigningKey;
-use licensing::{
+use aifina_licensing::{
     AXLIC_SCHEMA_JSON, CANONICAL_HW_TRAITS, ClockAnchorCheckInput, ClockGuardVerdict,
     CreditBudgetInvariant, EntitlementEvaluationInput, EntitlementStateMachine, HwBindingV1,
     HwQuorumVerdict, HwTraitKind, MonotonicClockGuard, OperationLicenseClass, OrgQuotaCandidate,
@@ -20,7 +20,7 @@ use licensing::{
     parse_iso_utc_epoch_secs, reconstruct_secret_3_of_5, select_active_orgs_under_quota,
     split_secret_3_of_5_deterministic, verify_hw_quorum,
 };
-use ports::EntitlementMode;
+use aifina_ports::EntitlementMode;
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -51,7 +51,7 @@ fn build_signed_payload(
     paid_through_period: Option<&str>,
     updates_until: &str,
     active_slots: &[&str],
-) -> Result<licensing::VerifiedAxlicEnvelope, String> {
+) -> Result<aifina_licensing::VerifiedAxlicEnvelope, String> {
     let schema: Value = serde_json::from_str(AXLIC_SCHEMA_JSON).map_err(|e| e.to_string())?;
     let mut payload = schema["examples"][0]["payload"].clone();
     payload["planeAInstance"]["graceDays"] = json!(grace_days);
@@ -68,10 +68,10 @@ fn build_signed_payload(
 }
 
 fn eval_at(
-    payload: &licensing::EnvelopePayloadV1,
+    payload: &aifina_licensing::EnvelopePayloadV1,
     now_secs: i64,
     all_paid_periods_closed: bool,
-) -> Result<licensing::EntitlementEvaluationResult, String> {
+) -> Result<aifina_licensing::EntitlementEvaluationResult, String> {
     EntitlementStateMachine::evaluate_state(&EntitlementEvaluationInput {
         payload,
         now_secs,

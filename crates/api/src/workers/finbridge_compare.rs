@@ -1,6 +1,6 @@
 //! Strictly read-only, fixed-watermark comparison pass (B3) with zero ACK and zero writes.
 use super::*;
-use bridges::finbridge::{FactValidator, billium::BilliumRouteProfile};
+use aifina_bridges::finbridge::{FactValidator, billium::BilliumRouteProfile};
 
 /// One verified, unmodified signed page collected during a read-only comparison.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -273,13 +273,13 @@ fn detect_out_of_order(body: &str, after: i64) -> Option<(i64, i64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bridges::finbridge::TrustedSource;
+    use aifina_bridges::finbridge::TrustedSource;
     use ed25519_dalek::SigningKey;
-    use kernel::{OrgId, TenantId};
-    use ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, EgressResponse};
+    use aifina_core::{OrgId, TenantId};
+    use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, EgressResponse};
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use store_sqlite::adapters::finbridge::fixtures::{facts::signed_payload, service};
+    use aifina_store_sqlite::adapters::finbridge::fixtures::{facts::signed_payload, service};
 
     struct PanicWriteBus(AtomicUsize);
     impl CommandBus for PanicWriteBus {
@@ -308,14 +308,14 @@ mod tests {
 
     impl CompareEgress {
         fn fact(&self, cursor: i64) -> Value {
-            let signed = store_sqlite::adapters::finbridge::fixtures::facts::signed_fact(
+            let signed = aifina_store_sqlite::adapters::finbridge::fixtures::facts::signed_fact(
                 &self.donor_key,
                 0,
                 0,
                 |f| {
                     f["cursorSeq"] = json!(cursor.to_string());
                     f["sellerRef"] = json!(self.seller);
-                    store_sqlite::adapters::finbridge::fixtures::facts::change_identity(
+                    aifina_store_sqlite::adapters::finbridge::fixtures::facts::change_identity(
                         f,
                         &format!("pay_01JEF901A2B3C4D5E6F7G8{cursor:04}"),
                     );
@@ -396,9 +396,9 @@ mod tests {
         let mut ctx = TenantCtx {
             tenant_id: TenantId::parse("ten_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
             org_id: OrgId::parse("org_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
-            actor_id: kernel::ActorId::from_parts(1_700_000_000_000, 0, 1),
-            actor_kind: kernel::ActorKind::Service,
-            session_id: kernel::SessionId::from_parts(1_700_000_000_000, 0, 1),
+            actor_id: aifina_core::ActorId::from_parts(1_700_000_000_000, 0, 1),
+            actor_kind: aifina_core::ActorKind::Service,
+            session_id: aifina_core::SessionId::from_parts(1_700_000_000_000, 0, 1),
             active_role_id: "chief_accountant".to_owned(),
             policy_epoch: 1,
             staff_epoch: 1,

@@ -1,14 +1,14 @@
 //! One pinned gateway script and independent persisted expectations for both hosts.
 use super::{CONN, Check, Host, TenantCtx};
-use kernel::{ProblemDetails, canonicalize_jcs_bytes};
-use ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
+use aifina_core::{ProblemDetails, canonicalize_jcs_bytes};
+use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering::SeqCst},
 };
-use store_sqlite::engines::bank::proxyma::Proxyma;
-use treasury::sync_worker::*;
+use aifina_store_sqlite::engines::bank::proxyma::Proxyma;
+use aifina_treasury::sync_worker::*;
 
 pub(super) const KEY: &str = "metadata-contract-refresh";
 pub(super) const RACE: &str = "metadata-contract-contenders";

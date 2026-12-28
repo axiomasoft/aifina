@@ -4,13 +4,13 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use client_bridge::api::{
+use aifina_client_bridge::api::{
     KeystoreUnlockCredential, dispatch_command, open_local_core, query_metadata, shutdown_graceful,
 };
-use kernel::{OrgId, canonicalize_jcs_string};
+use aifina_core::{OrgId, canonicalize_jcs_string};
 use serde_json::{Value, json};
-use store_sqlite::rusqlite::params;
-use testkit::settlement_scenario::fx::{
+use aifina_store_sqlite::rusqlite::params;
+use aifina_testkit::settlement_scenario::fx::{
     FxScenarioState, assert_money as assert_money_eq, fx_policy_call, target_pay,
 };
 use tokio::sync::Barrier;

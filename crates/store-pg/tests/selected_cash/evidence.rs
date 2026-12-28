@@ -1,6 +1,6 @@
 use super::*;
-use ports::{QueryRequest, SemanticQuery};
-use store_sqlite::adapters::finbridge::fixtures::Database;
+use aifina_ports::{QueryRequest, SemanticQuery};
+use aifina_store_sqlite::adapters::finbridge::fixtures::Database;
 
 use std::collections::BTreeMap;
 

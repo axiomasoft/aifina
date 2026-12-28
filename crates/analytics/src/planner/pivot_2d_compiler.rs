@@ -1,6 +1,6 @@
 //! Independent fact branches reduced to the same (row, column) grain before alignment.
 use super::query_cost_guard::{EAGER_CELLS, Expansion, QueryCostGuard};
-use kernel::{CurrencyCode, Money, OrgId, PrefixedUlid};
+use aifina_core::{CurrencyCode, Money, OrgId, PrefixedUlid};
 use std::collections::BTreeMap;
 
 /// A single observation at the native grain of one branch.
@@ -158,7 +158,7 @@ mod tests {
         let id = PrefixedUlid::from_parts("acc", 0, 0, 1)?;
         let org = OrgId::from_parts(0, 0, 1);
         let fact = |n| {
-            Ok::<_, kernel::MoneyError>(PivotFact {
+            Ok::<_, aifina_core::MoneyError>(PivotFact {
                 org: org.clone(),
                 row: id.clone(),
                 column: id.clone(),

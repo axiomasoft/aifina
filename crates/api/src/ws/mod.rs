@@ -4,7 +4,7 @@
 //! - Upgrade requires `Sec-WebSocket-Protocol: aifina.intents.v1, ticket.<b64url>`
 //! - Response header strictly `Sec-WebSocket-Protocol: aifina.intents.v1` (ZERO `ticket.*` echo!)
 //! - `orgId` channel isolation -> immediate close `1008`
-//! - `resume` / `resync_required` backed by `kernel::RingBuffer`
+//! - `resume` / `resync_required` backed by `aifina_core::RingBuffer`
 //! - Instant close `4001` upon `staff_epoch` bump; `1001 Going Away` on `GracefulShutdown`.
 
 mod upgrade;
@@ -30,7 +30,7 @@ use axum::http::{HeaderMap, HeaderValue, Response, Uri};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::{SinkExt, StreamExt};
-use kernel::{
+use aifina_core::{
     ActorId, CommandReceiptId, OrgId, ProblemDetails, RingBuffer, RingBufferResume, SessionId,
     canonicalize_jcs_string,
 };
@@ -69,7 +69,7 @@ pub struct WsTicketRecord {
     /// Optional partner mandate / lane epochs bound at ticket issuance (`P2.7`).
     pub partner_mandate: Option<WsPartnerMandate>,
     /// Optional distributed `(policy_epoch, staff_epoch)` pairs bound at ticket issuance.
-    pub distributed_epochs: Option<(store_pg::EpochPair, store_pg::EpochPair)>,
+    pub distributed_epochs: Option<(aifina_store_pg::EpochPair, aifina_store_pg::EpochPair)>,
 }
 
 /// Live intent event stored in [`RingBuffer`] and fanned out to org-scoped WS subscribers.
@@ -220,7 +220,7 @@ impl WsIntentHub {
     pub(crate) fn bind_distributed_epochs(
         &self,
         k: &str,
-        ep: (store_pg::EpochPair, store_pg::EpochPair),
+        ep: (aifina_store_pg::EpochPair, aifina_store_pg::EpochPair),
     ) {
         if let Ok(mut t) = self.tickets.lock()
             && let Some(r) = t.get_mut(k)

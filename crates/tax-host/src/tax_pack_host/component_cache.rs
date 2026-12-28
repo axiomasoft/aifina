@@ -1,10 +1,10 @@
 //! Process-private compiled components belonging to the shared batch engine.
 use super::component_failed as problem;
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use sha2::{Digest, Sha256};
 use std::sync::{Mutex, OnceLock};
-use wasm_host::{
+use aifina_wasm_host::{
     DeploymentProfile, SignedCwasmEnvelope, WasmHostRuntime, WorkloadClass,
     load_verified_cwasm_ram, precompile_from_verified_wasm,
 };

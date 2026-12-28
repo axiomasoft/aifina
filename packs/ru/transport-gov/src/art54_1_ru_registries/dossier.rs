@@ -2,8 +2,8 @@
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::{PrefixedUlid, canonicalize_jcs_string};
-use ports::{
+use aifina_core::{PrefixedUlid, canonicalize_jcs_string};
+use aifina_ports::{
     CustodyBlobRef, CustodyHoldMode, DocumentRenderPort, StatutoryFormTemplate,
     StatutoryPdfRenderRequest,
 };
@@ -103,7 +103,7 @@ pub async fn prepare(
         "disposition": decision.disposition,
         "digest": hex::encode(Sha256::digest(&signed))
     });
-    let pdf = render::port_adapter::TypstDocumentRenderAdapter::new()
+    let pdf = aifina_render::port_adapter::TypstDocumentRenderAdapter::new()
         .render_statutory_pdf(&StatutoryPdfRenderRequest {
             org_id: org.clone(),
             template: StatutoryFormTemplate::DueDiligenceDossier,
@@ -157,7 +157,7 @@ pub async fn prepare(
 }
 
 fn verify_hold(
-    hold: &ports::CustodyHoldReceipt,
+    hold: &aifina_ports::CustodyHoldReceipt,
     expected: &CustodyBlobRef,
     until: i64,
 ) -> Result<(), ProblemDetails> {

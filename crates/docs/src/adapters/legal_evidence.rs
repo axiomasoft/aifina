@@ -1,11 +1,11 @@
 //! Dated legal and counterparty projections on the caller's verified snapshot.
 use super::hitl::{denied, invalid};
 use crate::legal_rag::{LegalAsOf, sources::LegalSources};
-use kernel::{BusinessDate, PartyId, ProblemDetails, TenantCtx};
-use ports::{DualDbSqlTx, QueryPage, QueryRequest};
+use aifina_core::{BusinessDate, PartyId, ProblemDetails, TenantCtx};
+use aifina_ports::{DualDbSqlTx, QueryPage, QueryRequest};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
-use tax::adapters::dispatch::authorize;
+use aifina_tax::adapters::dispatch::authorize;
 
 /// Signed archive import.
 pub const IMPORT: &str = "legal.sources.import";

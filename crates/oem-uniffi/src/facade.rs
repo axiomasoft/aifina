@@ -8,18 +8,18 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode as CoreCurrency, JournalEntryId, OrgId, PartyId,
     PrefixedUlid as CoreUlid, ProblemDetails, TaxId, UnitOfWork, WireMoney, apply_rational_rate,
 };
-use ledger::domain::{
+use aifina_ledger::domain::{
     coa::{AccountVersion, BookScope},
     journal::{JournalBuilder, PostingGroup},
 };
-use org::tenancy_hierarchy::CoreOrganization;
-use parties::domain::Party;
-use stock::{LockedItem, Method, Pool, PostingPlan, Receipt};
-use tax::domain::quote::{Basis, Quote, Rule, quote_lines};
+use aifina_org::tenancy_hierarchy::CoreOrganization;
+use aifina_parties::domain::Party;
+use aifina_stock::{LockedItem, Method, Pool, PostingPlan, Receipt};
+use aifina_tax::domain::quote::{Basis, Quote, Rule, quote_lines};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::Mutex;
 

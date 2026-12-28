@@ -3,7 +3,7 @@
 
 use super::PaymentTiming;
 use crate::model::AssetError;
-use kernel::{MoneyError, RationalRate};
+use aifina_core::{MoneyError, RationalRate};
 
 /// One unit of a rate or factor.
 pub const SCALE: i128 = 1_000_000_000_000_000_000;

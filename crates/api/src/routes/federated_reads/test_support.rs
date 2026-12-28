@@ -7,14 +7,14 @@
 //! Every request runs through the full 9-barrier `build_router(state)` pipeline.
 
 use crate::{ApiState, BearerSession, wire::sibling_test_token};
-use authz::{RoleAbilityGrant, SodGovernanceMode, UserRoleAssignment};
+use aifina_authz::{RoleAbilityGrant, SodGovernanceMode, UserRoleAssignment};
 use axum::{
     Router,
     body::{Body, to_bytes},
     http::Request,
 };
-use kernel::{ActorId, ActorKind, OrgId, ProblemDetails, SessionId, TenantCtx};
-use ports::{
+use aifina_core::{ActorId, ActorKind, OrgId, ProblemDetails, SessionId, TenantCtx};
+use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery,
 };
 use serde_json::Value;
@@ -22,7 +22,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
-use testkit::license::test_signing_key;
+use aifina_testkit::license::test_signing_key;
 use tower::ServiceExt;
 
 pub(crate) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -65,7 +65,7 @@ impl CommandBus for CountingCommandBus {
     ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
         self.dispatches.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {
-            Err(bridges::sibling::unavailable(
+            Err(aifina_bridges::sibling::unavailable(
                 "federated read route must never dispatch commands",
             ))
         })

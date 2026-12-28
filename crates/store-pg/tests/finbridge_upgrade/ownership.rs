@@ -11,7 +11,7 @@ async fn conflicting_owners_leave_installed_catalog_and_history_intact() -> Test
         .err()
         .ok_or("conflicting ownership migrated")?;
     drop(guard);
-    let store_pg::PgStoreError::Backend(message) = err else {
+    let aifina_store_pg::PgStoreError::Backend(message) = err else {
         return Err(err.into());
     };
     assert_eq!(
@@ -201,7 +201,7 @@ async fn refund(
     tx: &mut TenantTx<'_>,
     group: &str,
 ) -> TestResult<Result<(), ProblemDetails>> {
-    use bridges::finbridge::{AppliedReceipt, VatRule};
+    use aifina_bridges::finbridge::{AppliedReceipt, VatRule};
     let (fact, proof, body) = signed(&host.owner, 1)?;
     let stream = subscriber(tx, &host.owner, "refund").await?;
     let mut store = storage(tx, &host.owner).await?;

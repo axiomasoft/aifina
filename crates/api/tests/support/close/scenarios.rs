@@ -1,5 +1,5 @@
 use super::*;
-use kernel::{RationalRate, RoundingMode, apply_rational_rate};
+use aifina_core::{RationalRate, RoundingMode, apply_rational_rate};
 
 const PROJECT: &str = "analytics.whatif_projection";
 const TAX: &str = "analytics.whatif_tax_matrix";

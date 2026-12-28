@@ -4,12 +4,12 @@
 mod seat;
 #[path = "support/seat_client.rs"]
 mod seat_client;
-use kernel::{ActorKind, SessionId};
-use ports::HumanActorProof;
+use aifina_core::{ActorKind, SessionId};
+use aifina_ports::HumanActorProof;
 use serde_json::{Value, json};
 use std::sync::OnceLock;
-use store_pg::{TenantPrologueCtx, metadata_database as database, tenant_tx::begin_read_tx};
-use testkit::{
+use aifina_store_pg::{TenantPrologueCtx, metadata_database as database, tenant_tx::begin_read_tx};
+use aifina_testkit::{
     TestPg19,
     signature_claims_scenario::{ENV, Res},
 };

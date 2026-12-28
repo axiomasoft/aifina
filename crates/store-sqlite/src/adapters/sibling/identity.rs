@@ -1,7 +1,7 @@
 //! Shared projection of the two identity tables for both database adapters.
-use bridges::sibling::{Placement, denied, invalid};
-use kernel::{ActorId, PrefixedUlid, ProblemDetails};
-use org::{
+use aifina_bridges::sibling::{Placement, denied, invalid};
+use aifina_core::{ActorId, PrefixedUlid, ProblemDetails};
+use aifina_org::{
     ExtIdentityAlias, ExtIdentityLink, resolve_temporal_identity_across_merges,
     tenancy_hierarchy::ExternalSystemCode,
 };

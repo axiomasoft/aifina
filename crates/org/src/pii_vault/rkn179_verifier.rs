@@ -2,8 +2,8 @@
 //! retention (`>= 3 years`), and zero-subject-PII compliance verifier (`rkn179_verifier`).
 
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-use kernel::OrgId;
-use ports::FileCustodyPort;
+use aifina_core::OrgId;
+use aifina_ports::FileCustodyPort;
 use sha2::{Digest, Sha256};
 
 use crate::pii_vault::retention::compute_act_retain_until;

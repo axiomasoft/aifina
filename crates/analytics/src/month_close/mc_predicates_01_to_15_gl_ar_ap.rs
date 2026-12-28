@@ -1,12 +1,12 @@
 //! Period controls supplementing the object-level ledger precheck.
 
-pub use ledger::ports::month_close::controls::Reconciliation;
+pub use aifina_ledger::ports::month_close::controls::Reconciliation;
 
 fn differs(pair: Reconciliation) -> bool {
     pair.ledger_minor != pair.control_minor
 }
 
-pub use ledger::ports::month_close::controls::LedgerControls;
+pub use aifina_ledger::ports::month_close::controls::LedgerControls;
 
 pub(super) fn checks(
     facts: &LedgerControls,

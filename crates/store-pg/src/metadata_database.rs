@@ -1,6 +1,6 @@
 //! Common Data Plane bootstrap and tenant fixture.
 use sqlx::{AssertSqlSafe, PgPool};
-use store_pg::{
+use aifina_store_pg::{
     DATA_PLANE_IDEMPOTENCY_DDL_SQL, PG19_8GUC_AND_PAIRED_RLS_DDL_SQL,
     PG19_SDK_BASELINE_TABLES_RLS_SQL, apply_data_plane_p23_migrations,
 };

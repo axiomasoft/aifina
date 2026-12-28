@@ -2,10 +2,10 @@
 //! authorized primary-document targets with role- and module-gated commands.
 use crate::adapters::persona::destination;
 use crate::ui_plugin_l1::{ModuleEpochStatus, PlgModuleEpoch};
-use authz::PersonaId;
+use aifina_authz::PersonaId;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
-use ports::{QueryRequest, SemanticQuery};
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_ports::{QueryRequest, SemanticQuery};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};

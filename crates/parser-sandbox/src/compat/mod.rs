@@ -1,13 +1,13 @@
 //! Transitional domain-worker compatibility adapters isolated out of the generic sandbox core.
 //!
-//! New callers should import `tax_host::atcp_archive` directly and register domain workers
+//! New callers should import `aifina_tax_host::atcp_archive` directly and register domain workers
 //! through [`crate::WorkerDispatchRegistry`]. These adapters remain solely for downstream country
 //! pack crates scheduled for cleanup in Wave U1/U4.
 
 use std::sync::Arc;
 
-use kernel::ProblemDetails;
-use ports::tabular::BankFileCatalog;
+use aifina_core::ProblemDetails;
+use aifina_ports::tabular::BankFileCatalog;
 
 use crate::registry::{FnWorkerHandler, WorkerDispatchRegistry};
 

@@ -4,8 +4,8 @@ pub mod contracts;
 use std::collections::BTreeMap;
 use std::future::Future;
 
-use kernel::ProblemDetails;
-pub use ports::sql::{DualDbSqlTx, SqlCell, SqlParam, SqlRow};
+use aifina_core::ProblemDetails;
+pub use aifina_ports::sql::{DualDbSqlTx, SqlCell, SqlParam, SqlRow};
 
 /// Bound SQL values shared by the two transactional tax adapters.
 pub type Param = SqlParam;

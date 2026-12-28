@@ -1,6 +1,6 @@
 //! Cross-store history, extension references and immutable accrual contract.
 use crate::document_scenario::Call;
-use kernel::{CustomRecordId, DocumentId, PartyId, PrefixedUlid};
+use aifina_core::{CustomRecordId, DocumentId, PartyId, PrefixedUlid};
 use serde_json::{Value, json};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 

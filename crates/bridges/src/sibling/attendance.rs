@@ -1,6 +1,6 @@
 //! Sibling payroll attendance input and privacy-preserving normalization.
 use super::{deal::invalid, uuid_v7};
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, ProblemDetails, WireMoney, jcs_sha256_hex, scan_json_strict,
 };
 use serde::{Deserialize, Serialize};

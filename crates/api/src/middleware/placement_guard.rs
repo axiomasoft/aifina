@@ -1,8 +1,8 @@
 //! `org_placement` (`placement_epoch`) guard for `CommandBus` writes.
-use kernel::{ProblemDetails as P, TenantCtx};
-use ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
+use aifina_core::{ProblemDetails as P, TenantCtx};
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
 use std::{future::Future, sync::Arc};
-use store_pg::{PgPool, PlacementRouter, TenantPodRepo};
+use aifina_store_pg::{PgPool, PlacementRouter, TenantPodRepo};
 tokio::task_local! { static EXPECTED_EPOCH: i64; }
 /// Scopes expected `placement_epoch` for downstream [`PlacementGuardCommandBus`] writes.
 pub async fn with_expected_placement_epoch<F: Future>(epoch: i64, fut: F) -> F::Output {

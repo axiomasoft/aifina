@@ -4,13 +4,13 @@
 
 use std::sync::Arc;
 
-use authz::PersonaId;
+use aifina_authz::PersonaId;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Extension, Query, State};
 use axum::http::{Response, StatusCode};
 use axum::routing::get;
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -33,7 +33,7 @@ fn denied(detail: &str) -> ProblemDetails {
 
 pub(crate) fn permits_live(
     state: &ApiState,
-    ctx: &kernel::TenantCtx,
+    ctx: &aifina_core::TenantCtx,
     ability: &str,
     now: i64,
 ) -> bool {
@@ -45,7 +45,7 @@ pub(crate) fn permits_live(
 
 fn resolve_admin_scope(
     state: &ApiState,
-    ctx: &kernel::TenantCtx,
+    ctx: &aifina_core::TenantCtx,
     requested_scope: Option<&str>,
     now: i64,
 ) -> Result<(PersonaId, bool, String), ProblemDetails> {

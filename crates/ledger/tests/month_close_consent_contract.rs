@@ -1,22 +1,22 @@
 //! Contract tests for versioned v2 month-close consent and receipts (`J05a` / `Z160` `Z161` `Z164` `Z167`).
 
-use kernel::Money;
-use kernel::{CurrencyCode, JournalEntryId, PrefixedUlid, WireMoney};
-use ledger::domain::coa::BookScope;
-use ledger::domain::month_close::consent::{
+use aifina_core::Money;
+use aifina_core::{CurrencyCode, JournalEntryId, PrefixedUlid, WireMoney};
+use aifina_ledger::domain::coa::BookScope;
+use aifina_ledger::domain::month_close::consent::{
     BudgetSliceRef, CLOSE_CONSENT_SCHEMA_V2, CloseAdmissionDecision, CloseConfirmationV2,
     CloseReceiptV2, LEGACY_CLOSE_SCHEMA_V1, LEGACY_ORIGIN_UNKNOWN, legacy_run_to_receipt_v2,
     read_stored_receipt, reject_incompatible_write_version, validate_close_confirmation,
     verify_supersede_entry_sets,
 };
-use ledger::domain::month_close::precheck::{PrecheckFinding, PrecheckReport, PrecheckSeverity};
-use ledger::domain::month_close::readiness::{
+use aifina_ledger::domain::month_close::precheck::{PrecheckFinding, PrecheckReport, PrecheckSeverity};
+use aifina_ledger::domain::month_close::readiness::{
     ExceptionStatus, MonthCloseReadinessV2, ProviderReadinessSnapshot, ProviderState, ReadBoundary,
     ReadinessAction, ReadinessException, ReadinessPermissions, ReadinessProviderKind,
     WarningAcknowledgement, apply_warning_acknowledgement, evaluate_readiness,
 };
-use ledger::domain::month_close::{CloseRunStatus, gen_close_id};
-use ledger::ports::month_close::{CloseRunOutcomeKind, MonthCloseReceipt, RunMonthCloseCommand};
+use aifina_ledger::domain::month_close::{CloseRunStatus, gen_close_id};
+use aifina_ledger::ports::month_close::{CloseRunOutcomeKind, MonthCloseReceipt, RunMonthCloseCommand};
 
 /// Test helper granting all three separated rights solely for happy-path fixture setup.
 fn full_test_perms() -> ReadinessPermissions {

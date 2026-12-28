@@ -1,9 +1,9 @@
 //! SQLite snapshot reader and fenced publication of complete entry/account buckets.
 use crate::standalone_db_opener::{LocalImmediateTx, SqliteLifecycleHost, SqliteOpenError};
-pub use analytics::turnover::VIEW;
-use analytics::turnover::{COST, Turnover, cost_error};
-use kernel::{OrgId, PrefixedUlid, ProblemDetails, TenantCtx};
-use ports::{DualDbSqlTx, QueryPage, QueryRequest};
+pub use aifina_analytics::turnover::VIEW;
+use aifina_analytics::turnover::{COST, Turnover, cost_error};
+use aifina_core::{OrgId, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ports::{DualDbSqlTx, QueryPage, QueryRequest};
 use rusqlite::{Connection, params};
 
 fn backend(_: impl ToString) -> ProblemDetails {
@@ -55,7 +55,7 @@ pub fn verify_placement(conn: &Connection, org: &str, epoch: i64) -> Result<(), 
 /// A validated semantic read sharing placement, contour and audit handling.
 pub enum LedgerRead {
     /// Organization-wide close checks with the same sensitive-read audit as other reports.
-    Findings(ledger::adapters::month_close::MonthCloseQuery),
+    Findings(aifina_ledger::adapters::month_close::MonthCloseQuery),
     /// Grouped turnover.
     Turnover(Turnover),
     /// Statutory or management statement.
@@ -68,8 +68,8 @@ impl LedgerRead {
             if !ctx.read_sensitive || ctx.visible_direction_ids != "*" {
                 return Err(crate::adapters::reports::partial_error());
             }
-            let raw = kernel::canonicalize_jcs_string(&q.filters).map_err(backend)?;
-            let selector = ledger::adapters::month_close::parse_query(&q.view_key, &raw)?
+            let raw = aifina_core::canonicalize_jcs_string(&q.filters).map_err(backend)?;
+            let selector = aifina_ledger::adapters::month_close::parse_query(&q.view_key, &raw)?
                 .ok_or_else(|| backend("unknown close view"))?;
             return Ok(Self::Findings(selector));
         }

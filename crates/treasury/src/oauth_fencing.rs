@@ -1,5 +1,5 @@
-//! Single-writer OAuth refresh fencing coordinator delegated to [`axioma_banking`].
-pub use axioma_banking::oauth_fencing::OAuthRefreshFencingCoordinator;
+//! Single-writer OAuth refresh fencing coordinator delegated to [`erp_sdk_banking`].
+pub use erp_sdk_banking::oauth_fencing::OAuthRefreshFencingCoordinator;
 
 #[cfg(test)]
 mod tests {

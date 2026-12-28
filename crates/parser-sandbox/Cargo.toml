@@ -1,5 +1,5 @@
 [package]
-name = "parser-sandbox"
+name = "aifina-parser-sandbox"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [lib]
-name = "parser_sandbox"
+name = "aifina_parser_sandbox"
 path = "src/lib.rs"
 
 [[bin]]
@@ -17,7 +17,7 @@ name = "aifina-parser-sandbox-probe"
 path = "src/bin/aifina-parser-sandbox-probe.rs"
 
 [features]
-ci-shadow-uppsala = ["xml-xsd/ci-shadow-uppsala"]
+ci-shadow-uppsala = ["aifina-xml-xsd/ci-shadow-uppsala"]
 
 [dependencies]
 image = { version = "=0.25.10", default-features = false, features = ["png","jpeg"] }
@@ -25,9 +25,9 @@ rxing = { workspace = true, features = ["decoders","qrcode"] }
 sha2.workspace = true
 hex.workspace = true
 quick-xml.workspace = true
-kernel = { workspace = true }
-ports = { workspace = true }
-xml-xsd = { workspace = true }
+aifina-core = { workspace = true }
+aifina-ports = { workspace = true }
+aifina-xml-xsd = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
@@ -53,10 +53,10 @@ windows-sys = { workspace = true, features = [
 
 [dev-dependencies]
 tempfile.workspace = true
-tax.workspace = true
+aifina-tax.workspace = true
 jiff.workspace = true
 ed25519-dalek.workspace = true
-testkit.workspace = true
+aifina-testkit.workspace = true
 zip = { workspace = true }
 
 # Copy of `[workspace.lints]`: `unsafe_code` is relaxed from `forbid` to `deny` for the

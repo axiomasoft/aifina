@@ -4,15 +4,15 @@ use crate::authz_runtime::AuthzRuntime;
 use crate::{router::ApiState, wire::jcs_problem_response_with_headers};
 use axum::{body::Body, http::Response};
 use http_body_util::BodyExt;
-use kernel::{ProblemDetails, TenantCtx};
-use ports::{CommandBus, FileCustodyPort, SemanticQuery};
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::{CommandBus, FileCustodyPort, SemanticQuery};
 
 /// Production ports and the active authorization runtime for one invocation.
 pub struct McpServices<'a> {
     /// Role assignments, live PDP and session PII scrubber.
     pub authz: &'a AuthzRuntime,
     /// Secret provider for durable session dictionaries.
-    pub session_keys: std::sync::Arc<dyn ports::ExternalRetentionKeyringPort>,
+    pub session_keys: std::sync::Arc<dyn aifina_ports::ExternalRetentionKeyringPort>,
     /// Configured inference transport.
     pub assistant: Option<&'a crate::copilots::assistant_provider::AssistantHost>,
     /// Authorized domain queries.
@@ -35,7 +35,7 @@ impl McpServices<'_> {
         if raw.len() > 4 * 1024 * 1024 {
             return Err(invalid("MCP envelope exceeds 4 MiB".into()).with_status(413));
         }
-        kernel::scan_json_strict(raw.as_bytes()).map_err(|e| invalid(e.to_string()))?;
+        aifina_core::scan_json_strict(raw.as_bytes()).map_err(|e| invalid(e.to_string()))?;
         let req: McpJsonRpcRequest =
             serde_json::from_str(raw).map_err(|e| invalid(e.to_string()))?;
         if req.method == "tools/call"
@@ -86,7 +86,7 @@ pub(crate) async fn dispatch_versioned(
 ) -> Response<Body> {
     // Enforce live CP partner & transitive delegator epochs for MCP transport as well (`P2.7 §3.7`).
     if let Some(ref epoch_repo) = state.partner_epoch_repo {
-        use partners::staff_epoch_revoker::PartnerEpochRepository as _;
+        use aifina_partners::staff_epoch_revoker::PartnerEpochRepository as _;
         if let Err(e) = epoch_repo
             .validate_cp_delegations_for_actor(ctx.org_id.as_str(), ctx.actor_id.as_str())
             .await
@@ -197,5 +197,5 @@ pub(crate) async fn direct_report(
     let ctx = &pctx.tenant_ctx;
     let now = crate::middleware::current_epoch_secs(&state);
     let response = dispatch_versioned(&state, ctx, req, now, false, false, Some(key));
-    store_pg::with_pg_custody_context(ctx.clone(), pctx.held_shared_pod_permit, response).await
+    aifina_store_pg::with_pg_custody_context(ctx.clone(), pctx.held_shared_pod_permit, response).await
 }

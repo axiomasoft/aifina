@@ -1,7 +1,7 @@
 //! Promotion cutover thresholds, version guards, 1% parity verification, and REPACK space checks.
 
-use axioma_studio::promote::promote_problem;
-use kernel::ProblemDetails;
+use erp_sdk_studio::promote::promote_problem;
+use aifina_core::ProblemDetails;
 
 /// Row-count threshold triggering promotion from custom JSON storage to physical tables.
 pub const PROMOTE_THRESHOLD_ROWS: u64 = 100_000;

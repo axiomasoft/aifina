@@ -65,7 +65,7 @@ impl LegalSources {
         as_of: LegalAsOf,
         text: &str,
         limit: usize,
-        session: kernel::SessionId,
+        session: aifina_core::SessionId,
     ) -> Result<impl Serialize, ProblemDetails> {
         let term = text.trim().to_lowercase();
         if term.is_empty() {

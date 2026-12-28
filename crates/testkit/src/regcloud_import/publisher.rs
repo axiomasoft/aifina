@@ -3,8 +3,8 @@ use super::*;
 use crate::tax_bundle::signing::sha;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::Signer;
-use kernel::canonicalize_jcs_bytes;
-use ports::{CustodyBlobRef, CustodyPutReceipt, FileCustodyPort};
+use aifina_core::canonicalize_jcs_bytes;
+use aifina_ports::{CustodyBlobRef, CustodyPutReceipt, FileCustodyPort};
 use sha2::{Digest, Sha256};
 use std::{
     fs,

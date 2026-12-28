@@ -3,7 +3,7 @@
 //! `aifina-store-pg` and `aifina-store-sqlite` implement [`DynAsyncPayrollRepo`] /
 //! [`DynSyncPayrollRepo`], while `configs/payroll` implements [`PayrollCommandHandler`].
 
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, JournalEntryId, OrgId, OrgTimeZone, PartyId, PrefixedUlid,
     ProblemDetails, TenantCtx,
 };

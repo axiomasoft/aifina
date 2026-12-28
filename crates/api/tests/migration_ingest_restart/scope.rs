@@ -1,7 +1,7 @@
 //! Runtime privileges, foreign scopes and installation over populated predecessor tables.
 use super::*;
 use sqlx::AssertSqlSafe;
-use store_pg::{PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, TenantPrologueCtx, begin_write_tx};
+use aifina_store_pg::{PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, TenantPrologueCtx, begin_write_tx};
 
 const ACCESS: &str = "SELECT ARRAY[
     (SELECT count(*) FROM imp_batch WHERE org_id=$1),
@@ -157,14 +157,14 @@ pub(super) async fn upgrade(pg: &TestPg19, fresh: &PgPool) -> Check {
     }
     // Install only the historical dependency closure, before row uniqueness and anomalies.
     for name in ["imp_batch", "imp_row", "imp_migration_run"] {
-        let mut table = schema_gen::baseline_table_specs()
+        let mut table = aifina_schema_gen::baseline_table_specs()
             .into_iter()
             .find(|t| t.name == name)
             .ok_or("missing predecessor table")?;
         if name == "imp_row" {
             table.indexes.clear();
         }
-        let ddl = schema_gen::DualDbDdlCompiler::compile_pg19(&table)?;
+        let ddl = aifina_schema_gen::DualDbDdlCompiler::compile_pg19(&table)?;
         sqlx::raw_sql(AssertSqlSafe(ddl)).execute(&db).await?;
     }
     let ctx = journal_host::ctx();

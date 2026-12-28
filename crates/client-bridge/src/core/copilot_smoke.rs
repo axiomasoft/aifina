@@ -1,9 +1,9 @@
 //! Exercise the renderer and MCP entry points over an unlocked encrypted store.
 use super::journal_host::{envelope, initialize};
 use crate::api::{dispatch_command, fetch_ui_schema_v2, query_metadata};
-use kernel::{CommandReceiptId, JournalEntryId, canonicalize_jcs_string};
+use aifina_core::{CommandReceiptId, JournalEntryId, canonicalize_jcs_string};
 use serde_json::{Value, json};
-use testkit::{
+use aifina_testkit::{
     document_scenario::Call,
     journal_fixture::{
         CASH_VERSION, JournalFixture, RECEIVABLE_VERSION, cash_and_receivable_accounts,
@@ -128,7 +128,7 @@ async fn copilot_native_views_and_mcp_smoke() -> Result<(), Box<dyn std::error::
         matrix["rows"],
         json!([{"regime":"alternate","tax":money(201)},{"regime":"standard","tax":money(100)}])
     );
-    tax["scenario"]["credit"] = json!(kernel::AccountId::generate());
+    tax["scenario"]["credit"] = json!(aifina_core::AccountId::generate());
     let refused = query_metadata(
         &init.core,
         "analytics.whatif_projection".into(),

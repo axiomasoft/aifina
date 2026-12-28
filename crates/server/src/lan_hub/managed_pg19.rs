@@ -1,10 +1,10 @@
 //! Provision once, keeping the installer credential out of the long-lived API.
 use super::{Result, publish, secret};
 use std::path::Path;
-use store_pg::control_plane::office::{OFFICE_ROLES, OfficePlacement, provision_office};
+use aifina_store_pg::control_plane::office::{OFFICE_ROLES, OfficePlacement, provision_office};
 pub(super) async fn provision(
     home: &Path,
-    ctx: &kernel::TenantCtx,
+    ctx: &aifina_core::TenantCtx,
     placement: OfficePlacement<'_>,
 ) -> Result<bool> {
     let mut passwords = [const { String::new() }; 4];

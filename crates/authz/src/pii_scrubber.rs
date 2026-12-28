@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use aho_corasick::{AhoCorasick, MatchKind};
-use kernel::{ProblemDetails, SessionId};
+use aifina_core::{ProblemDetails, SessionId};
 use serde::{Deserialize, Serialize};
 
 use crate::pii_checksums::{PiiTag, SpanMatch, floor_char_boundary, scan_structured_pii};
@@ -351,7 +351,7 @@ pub fn guard_mcp_payroll_sample(distinct_people: usize) -> Result<(), ProblemDet
 #[cfg(test)]
 mod assistant_metering {
     use super::*;
-    use kernel::canonicalize_jcs_bytes;
+    use aifina_core::canonicalize_jcs_bytes;
 
     #[test]
     fn debug_omits_plaintext_dictionary_and_pending_chunks() -> Result<(), ProblemDetails> {

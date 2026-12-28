@@ -1,8 +1,8 @@
 use super::current_pg_sandbox_mode;
 use crate::placement_router::{DEFAULT_WAIT_FOR_LSN_TIMEOUT_MS, PlacementRouter, ReadRouteTarget};
 use crate::pool_factory::PgStoreError;
-use kernel::{ProblemDetails, TenantCtx};
-use ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -61,7 +61,7 @@ impl SemanticQuery for PgSemanticQuery {
         Box::pin(async move {
             if aifina_config_enterprise::query_ability(&query.view_key).is_some() {
                 if current_pg_sandbox_mode() {
-                    return Err(docs::adapters::hitl::denied());
+                    return Err(aifina_docs::adapters::hitl::denied());
                 }
                 let verified = ctx.clone();
                 return self
@@ -85,9 +85,9 @@ impl SemanticQuery for PgSemanticQuery {
                     .map_err(|e| e.to_problem_details());
             }
             if query.view_key
-                == bridges::sibling::settlement_v2::SETTLEMENT_SUBSCRIPTION_SNAPSHOT_V1_VIEW
+                == aifina_bridges::sibling::settlement_v2::SETTLEMENT_SUBSCRIPTION_SNAPSHOT_V1_VIEW
                 || query.view_key
-                    == bridges::sibling::settlement_v2::SETTLEMENT_SUBSCRIPTION_CHANGES_V1_VIEW
+                    == aifina_bridges::sibling::settlement_v2::SETTLEMENT_SUBSCRIPTION_CHANGES_V1_VIEW
             {
                 let verified = ctx.clone();
                 let view = query.view_key;
@@ -119,10 +119,10 @@ impl SemanticQuery for PgSemanticQuery {
                     .map(|(page, _)| page)
                     .map_err(|e| e.to_problem_details());
             }
-            if query.view_key == bridges::sibling::settlement_v2::SETTLEMENT_SNAPSHOT_V2_VIEW
-                || query.view_key == bridges::sibling::settlement_v2::SETTLEMENT_HISTORY_V2_VIEW
+            if query.view_key == aifina_bridges::sibling::settlement_v2::SETTLEMENT_SNAPSHOT_V2_VIEW
+                || query.view_key == aifina_bridges::sibling::settlement_v2::SETTLEMENT_HISTORY_V2_VIEW
                 || query.view_key
-                    == bridges::sibling::settlement_v2::SETTLEMENT_BATCH_SNAPSHOT_V2_VIEW
+                    == aifina_bridges::sibling::settlement_v2::SETTLEMENT_BATCH_SNAPSHOT_V2_VIEW
             {
                 let verified = ctx.clone();
                 let view = query.view_key;
@@ -154,7 +154,7 @@ impl SemanticQuery for PgSemanticQuery {
                     .map(|(page, _)| page)
                     .map_err(|e| e.to_problem_details());
             }
-            if query.view_key == store_sqlite::adapters::finbridge::service::LOOKUP {
+            if query.view_key == aifina_store_sqlite::adapters::finbridge::service::LOOKUP {
                 return crate::adapters::finbridge::query(
                     &self.router,
                     ctx,
@@ -163,7 +163,7 @@ impl SemanticQuery for PgSemanticQuery {
                 )
                 .await;
             }
-            if docs::adapters::legal_evidence::query_ability(&query.view_key).is_some() {
+            if aifina_docs::adapters::legal_evidence::query_ability(&query.view_key).is_some() {
                 return crate::adapters::legal_evidence::query(
                     &self.router,
                     ctx,
@@ -172,16 +172,16 @@ impl SemanticQuery for PgSemanticQuery {
                 )
                 .await;
             }
-            if store_sqlite::adapters::scenario::sibling::view(&query.view_key) {
-                tax::adapters::dispatch::authorize(
+            if aifina_store_sqlite::adapters::scenario::sibling::view(&query.view_key) {
+                aifina_tax::adapters::dispatch::authorize(
                     ctx,
-                    store_sqlite::adapters::scenario::ability(&query.view_key),
+                    aifina_store_sqlite::adapters::scenario::ability(&query.view_key),
                     false,
                 )?;
                 let verified = ctx.clone();
                 let view = query.view_key;
-                let raw = kernel::canonicalize_jcs_string(&query.filters)
-                    .map_err(docs::adapters::hitl::invalid)?;
+                let raw = aifina_core::canonicalize_jcs_string(&query.filters)
+                    .map_err(aifina_docs::adapters::hitl::invalid)?;
                 return self
                     .router
                     .execute_consistent_read(
@@ -200,8 +200,8 @@ impl SemanticQuery for PgSemanticQuery {
                     .map(|(page, _)| page)
                     .map_err(|e| e.to_problem_details());
             }
-            if query.view_key == store_sqlite::adapters::agent_events::LOOKUP {
-                store_sqlite::adapters::agent_events::authorize_lookup()?;
+            if query.view_key == aifina_store_sqlite::adapters::agent_events::LOOKUP {
+                aifina_store_sqlite::adapters::agent_events::authorize_lookup()?;
                 let verified = ctx.clone();
                 return self
                     .router
@@ -276,11 +276,11 @@ impl SemanticQuery for PgSemanticQuery {
                 )
                 .await;
             }
-            let filters_json = kernel::canonicalize_jcs_string(&query.filters).map_err(|e| {
+            let filters_json = aifina_core::canonicalize_jcs_string(&query.filters).map_err(|e| {
                 ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
             })?;
-            let metadata_query = ledger::adapters::queries::query(&query.view_key, &filters_json)?;
-            if migration::opening::view(&query.view_key)
+            let metadata_query = aifina_ledger::adapters::queries::query(&query.view_key, &filters_json)?;
+            if aifina_migration::opening::view(&query.view_key)
                 || crate::adapters::payroll::reads::query_ability(&query.view_key).is_some()
                 || crate::adapters::tax::query_ability(&query.view_key).is_some()
                 || crate::adapters::ru_vat::query_ability(&query.view_key).is_some()
@@ -310,7 +310,7 @@ impl SemanticQuery for PgSemanticQuery {
                         let tx = conn.unchecked_transaction().map_err(|e| {
                             PgStoreError::Backend(e.to_string()).to_problem_details()
                         })?;
-                        store_sqlite::adapters::metadata::query_metadata(
+                        aifina_store_sqlite::adapters::metadata::query_metadata(
                             &tx, &ctx, sandbox, selector,
                         )
                     })

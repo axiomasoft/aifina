@@ -11,17 +11,17 @@ use crate::{
     storage::{TYPE, load},
     transaction::PrimaryTransaction,
 };
-use kernel::{
+use aifina_core::{
     ActorKind, DocumentId, Money, ProblemDetails, QtyMicro, TenantCtx, canonicalize_jcs_string,
 };
-use ledger::domain::{
+use aifina_ledger::domain::{
     balance::{Movement, Resource, aggregate},
     documents::Correction,
 };
-use ports::{DualDbSqlTx, QueryPage};
+use aifina_ports::{DualDbSqlTx, QueryPage};
 use serde_json::json;
 use std::collections::BTreeMap;
-use tax::{
+use aifina_tax::{
     adapters::dispatch::{authorize, verify_org},
     ports::{Param, TaxStorePort},
 };

@@ -7,7 +7,7 @@ use crate::{
         stock,
     },
 };
-use kernel::{CommandReceiptId, OrgId, jcs_sha256_hex};
+use aifina_core::{CommandReceiptId, OrgId, jcs_sha256_hex};
 use serde_json::{Value, json};
 
 /// Page used by the chief workbench.

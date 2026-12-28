@@ -1,10 +1,10 @@
 //! Acquiring postings participate in the bank command's active receipt transaction.
 use crate::adapters::{coa::PgCoaRepository, journal::Repository, tax::transaction::Transaction};
-use kernel::{BusinessDate, JournalEntryId, ProblemDetails, TenantCtx, jcs_sha256_hex};
-use ledger::application::posting_pipeline::PostingPipeline;
-use store_sqlite::engines::bank::acquiring::{AcquiringJournal, JournalMapping, group};
-use tax::adapters::storage::failure;
-use treasury::acquiring::posting_service::Posting;
+use aifina_core::{BusinessDate, JournalEntryId, ProblemDetails, TenantCtx, jcs_sha256_hex};
+use aifina_ledger::application::posting_pipeline::PostingPipeline;
+use aifina_store_sqlite::engines::bank::acquiring::{AcquiringJournal, JournalMapping, group};
+use aifina_tax::adapters::storage::failure;
+use aifina_treasury::acquiring::posting_service::Posting;
 impl AcquiringJournal for Transaction<'_> {
     async fn post(
         &mut self,

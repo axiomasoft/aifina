@@ -1,15 +1,15 @@
 use super::SqliteLocalCommandBus;
-use kernel::{ProblemDetails, TenantCtx};
-use migration::ingest::staging::{self, Prepared};
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_migration::ingest::staging::{self, Prepared};
 use serde_json::Value;
-use store_sqlite::engines::ocr;
+use aifina_store_sqlite::engines::ocr;
 
 pub(super) fn open_keyring(
     seal_dir: &std::path::Path,
     db_dir: &std::path::Path,
-) -> Result<store_sqlite::three_slot_keystore::FileExternalRetentionKeyring, super::ProblemDetailsDto>
+) -> Result<aifina_store_sqlite::three_slot_keystore::FileExternalRetentionKeyring, super::ProblemDetailsDto>
 {
-    use store_sqlite::three_slot_keystore::FileExternalRetentionKeyring;
+    use aifina_store_sqlite::three_slot_keystore::FileExternalRetentionKeyring;
     FileExternalRetentionKeyring::open_outside_db_dir(
         seal_dir.join("pii-retention-keyring.json"),
         db_dir,
@@ -34,7 +34,7 @@ impl SqliteLocalCommandBus {
             staging::INGEST => {
                 staging::authorize(ctx, true)?;
                 let data =
-                    parser_worker::migration_ingest::prepare(self.cas.as_ref(), ctx, payload)
+                    aifina_parser_worker::migration_ingest::prepare(self.cas.as_ref(), ctx, payload)
                         .await?;
                 Ok((prepared, Some(data)))
             }
@@ -57,28 +57,28 @@ impl SqliteLocalCommandBus {
 
 pub(super) fn built_in_screen(id: &str) -> Option<&'static str> {
     match id {
-        "migration.wizard" => Some(migration::opening::WIZARD),
+        "migration.wizard" => Some(aifina_migration::opening::WIZARD),
         _ => None,
     }
 }
 impl SqliteLocalCommandBus {
     pub(super) fn write_intake(
         &self,
-        tx: &store_sqlite::standalone_db_opener::LocalImmediateTx,
+        tx: &aifina_store_sqlite::standalone_db_opener::LocalImmediateTx,
         ctx: &TenantCtx,
-        cmd: &ports::CommandEnvelope,
+        cmd: &aifina_ports::CommandEnvelope,
         raw: &str,
         data: Option<&Prepared>,
         now: i64,
     ) -> Result<Option<String>, ProblemDetails> {
         let key = cmd.command_key.as_str();
-        use store_sqlite::adapters::finbridge::{self, service};
-        use store_sqlite::adapters::hitl;
+        use aifina_store_sqlite::adapters::finbridge::{self, service};
+        use aifina_store_sqlite::adapters::hitl;
         if service::mutation(key) {
             return finbridge::write_local(tx, ctx, key, raw, now).map(Some);
         }
-        if store_sqlite::adapters::scenario::command(key) {
-            return store_sqlite::adapters::scenario::sqlite(
+        if aifina_store_sqlite::adapters::scenario::command(key) {
+            return aifina_store_sqlite::adapters::scenario::sqlite(
                 tx,
                 ctx,
                 key,
@@ -88,8 +88,8 @@ impl SqliteLocalCommandBus {
             )
             .map(Some);
         }
-        if key == store_sqlite::adapters::assistant_metering::WRITE {
-            return store_sqlite::adapters::assistant_metering::sqlite(
+        if key == aifina_store_sqlite::adapters::assistant_metering::WRITE {
+            return aifina_store_sqlite::adapters::assistant_metering::sqlite(
                 tx,
                 ctx,
                 now,
@@ -108,8 +108,8 @@ impl SqliteLocalCommandBus {
             )?;
             return action.receipt().map(Some);
         }
-        if key == store_sqlite::adapters::agent_events::RECORD {
-            let receipt = store_sqlite::adapters::agent_events::append(tx, ctx, now)?;
+        if key == aifina_store_sqlite::adapters::agent_events::RECORD {
+            let receipt = aifina_store_sqlite::adapters::agent_events::append(tx, ctx, now)?;
             // Match the hosted bus. Only the request fingerprint leaves the evidence journal.
             tx.conn().map_err(super::write_problem)?.execute(
                 "INSERT INTO sys_outbox(event_id,org_id,topic,payload_jcs,status,occurred_at_ms,created_at_ms)
@@ -119,7 +119,7 @@ impl SqliteLocalCommandBus {
             return Ok(Some(receipt));
         }
         if let Some(d) = data {
-            return store_sqlite::adapters::migration_ingest::write(
+            return aifina_store_sqlite::adapters::migration_ingest::write(
                 tx,
                 ctx,
                 d,
@@ -128,8 +128,8 @@ impl SqliteLocalCommandBus {
             )
             .map(Some);
         }
-        if migration::opening::command(key) {
-            return store_sqlite::adapters::onec_import::write(
+        if aifina_migration::opening::command(key) {
+            return aifina_store_sqlite::adapters::onec_import::write(
                 tx,
                 self.migration_keyring.as_ref(),
                 self.cas.as_ref(),
@@ -145,36 +145,36 @@ impl SqliteLocalCommandBus {
 }
 
 pub(super) fn authorize_command(ctx: &TenantCtx, key: &str) -> Result<(), ProblemDetails> {
-    store_sqlite::adapters::sibling::admit_unsigned_command(key)?;
-    store_sqlite::adapters::finbridge::service::authorize(ctx, key)?;
-    if let Some(ability) = store_sqlite::adapters::scenario::ability(key)
+    aifina_store_sqlite::adapters::sibling::admit_unsigned_command(key)?;
+    aifina_store_sqlite::adapters::finbridge::service::authorize(ctx, key)?;
+    if let Some(ability) = aifina_store_sqlite::adapters::scenario::ability(key)
         .or_else(|| (key == "coa.profile.bootstrap").then_some("ledger.coa.manage"))
-        .or_else(|| docs::adapters::legal_evidence::command_ability(key))
-        .or_else(|| store_sqlite::adapters::tax::command_ability(key))
-        .or_else(|| store_sqlite::adapters::ru_vat::command_ability(key))
-        .or_else(|| store_sqlite::adapters::ru_regimes::command_ability(key))
+        .or_else(|| aifina_docs::adapters::legal_evidence::command_ability(key))
+        .or_else(|| aifina_store_sqlite::adapters::tax::command_ability(key))
+        .or_else(|| aifina_store_sqlite::adapters::ru_vat::command_ability(key))
+        .or_else(|| aifina_store_sqlite::adapters::ru_regimes::command_ability(key))
     {
-        store_sqlite::adapters::tax::authorize(ctx, Some(ability), true)?;
+        aifina_store_sqlite::adapters::tax::authorize(ctx, Some(ability), true)?;
     }
-    use store_sqlite::adapters::agent_events;
-    if key == store_sqlite::adapters::assistant_metering::WRITE {
-        store_sqlite::adapters::assistant_metering::authorize()?;
+    use aifina_store_sqlite::adapters::agent_events;
+    if key == aifina_store_sqlite::adapters::assistant_metering::WRITE {
+        aifina_store_sqlite::adapters::assistant_metering::authorize()?;
     }
     if key == agent_events::RECORD {
         agent_events::Evidence::current(|_| ())?;
     }
-    if migration::opening::command(key) {
-        migration::opening::admit(ctx, key, true)?;
+    if aifina_migration::opening::command(key) {
+        aifina_migration::opening::admit(ctx, key, true)?;
     }
-    store_sqlite::engines::check_register_scope(ctx, key)
+    aifina_store_sqlite::engines::check_register_scope(ctx, key)
 }
 
 pub(super) async fn claim_confirmation(
     bus: &SqliteLocalCommandBus,
     ctx: &TenantCtx,
-    cmd: &ports::CommandEnvelope,
+    cmd: &aifina_ports::CommandEnvelope,
 ) -> Result<Option<String>, ProblemDetails> {
-    use store_sqlite::adapters::hitl;
+    use aifina_store_sqlite::adapters::hitl;
     if cmd.command_key != hitl::COMMAND {
         return Ok(None);
     }
@@ -184,7 +184,7 @@ pub(super) async fn claim_confirmation(
         .begin_immediate_write()
         .await
         .map_err(super::write_problem)?;
-    ports::DualDbSqlTx::verify_org(&mut tx, ctx).await?;
+    aifina_ports::DualDbSqlTx::verify_org(&mut tx, ctx).await?;
     let lease = hitl::lease::claim(
         tx.conn().map_err(super::write_problem)?,
         ctx,

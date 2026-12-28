@@ -8,26 +8,26 @@ mod journal_host;
 mod pg_session;
 
 use journal_host::{ctx, initialize, open, placement, query};
-use kernel::{CommandReceiptId, DocumentId, OrgId, PrefixedUlid, ProblemDetails, TenantCtx};
-use ports::{CommandBus, CommandEnvelope};
+use aifina_core::{CommandReceiptId, DocumentId, OrgId, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ports::{CommandBus, CommandEnvelope};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     sync::{Arc, OnceLock},
     time::Instant,
 };
-use store_pg::{
+use aifina_store_pg::{
     PerOrgTokenBucket, PgPool, PgStoreError, PgTx2Hook, TenantPrologueCtx,
     edo_repo::PgEdoStore,
     metadata_database as database,
     tenant_tx::{begin_read_tx, begin_write_tx},
     with_pg_tx_hook,
 };
-use store_sqlite::engines::{
+use aifina_store_sqlite::engines::{
     edo_commands::{self, Change, EdoWorkStore, Envelope},
     ocr::{self, pair_resolution::PairResolutionRecord},
 };
-use testkit::{TestPg19, edo_delivery_scenario::Res, ocr_intake_scenario::denied};
+use aifina_testkit::{TestPg19, edo_delivery_scenario::Res, ocr_intake_scenario::denied};
 
 const DB: &str = "ocr_edo_trace";
 const ORG_A: &str = "org_01J0000000000000000000000A";

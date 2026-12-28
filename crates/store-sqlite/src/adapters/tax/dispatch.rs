@@ -8,7 +8,7 @@ use crate::{
     adapters::{primary_docs, sibling},
     engines::{tks::submission_orchestrator as tks, usn::UsnStore},
 };
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -186,7 +186,7 @@ pub async fn command_in_tx(
         Route::Tax => {
             tks::command(
                 tx,
-                &tax_host::CountryPackHost,
+                &aifina_tax_host::CountryPackHost,
                 ctx,
                 key,
                 &raw,

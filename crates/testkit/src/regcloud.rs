@@ -1,7 +1,7 @@
 //! Independent upgrade and relational expectations shared by the two store harnesses.
 use crate::{tax_history, vat_scenario::fixtures};
 use filing::APPLY;
-use kernel::{OrgId, TaxId};
+use aifina_core::{OrgId, TaxId};
 
 pub mod filing;
 
@@ -24,9 +24,9 @@ pub fn predecessor(pg: bool) -> Result<String, std::io::Error> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../migrations")
         .join(if pg { "pg" } else { "sqlite" });
-    let mut sql = std::fs::read_to_string(dir.join(schema_gen::ru_usn_tables::MIGRATION))?;
+    let mut sql = std::fs::read_to_string(dir.join(aifina_schema_gen::ru_usn_tables::MIGRATION))?;
     sql.push_str(&std::fs::read_to_string(
-        dir.join(schema_gen::ru_regimes_tables::MIGRATION),
+        dir.join(aifina_schema_gen::ru_regimes_tables::MIGRATION),
     )?);
     Ok(sql)
 }

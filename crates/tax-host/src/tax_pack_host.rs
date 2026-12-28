@@ -4,7 +4,7 @@ use std::sync::{
     atomic::{AtomicU8, Ordering},
 };
 use std::time::{Duration, Instant};
-use wasm_host::{
+use aifina_wasm_host::{
     HostStoreState, PluginRuntimeState, WasmHostRuntime, WorkloadClass, create_sandboxed_store,
 };
 use wasmtime::{Store, component::Component};
@@ -125,7 +125,7 @@ impl TaxPackHost {
         digest: &str,
         org: &str,
         now: i64,
-    ) -> Result<Self, kernel::ProblemDetails> {
+    ) -> Result<Self, aifina_core::ProblemDetails> {
         let (runtime, component) = component_cache::load(wasm, digest)?;
         let at_ms = u64::try_from(now).map_err(component_failed)?;
         instantiate_guest(
@@ -178,7 +178,7 @@ impl TaxPackHost {
                 check_jcs(raw, &rows)?;
                 let parts = rows
                     .chunks(ROWS_PER_CALL)
-                    .map(|part| kernel::canonicalize_jcs_string(part).map_err(wasmtime::Error::msg))
+                    .map(|part| aifina_core::canonicalize_jcs_string(part).map_err(wasmtime::Error::msg))
                     .collect::<wasmtime::Result<_>>()?;
                 Ok((section, parts))
             }),
@@ -237,14 +237,14 @@ impl TaxPackHost {
 fn check_base_snapshot(header: &serde_json::Value) -> wasmtime::Result<()> {
     let input = header.get("input").unwrap_or(header);
     if let Some(id) = input.get("baseSnapshotId").filter(|v| !v.is_null()) {
-        kernel::TaxId::parse(id.as_str().unwrap_or_default()).map_err(wasmtime::Error::msg)?;
+        aifina_core::TaxId::parse(id.as_str().unwrap_or_default()).map_err(wasmtime::Error::msg)?;
     }
     Ok(())
 }
 
 fn check_jcs(raw: &str, value: &impl serde::Serialize) -> wasmtime::Result<()> {
-    kernel::scan_json_strict(raw.as_bytes()).map_err(wasmtime::Error::msg)?;
-    if kernel::canonicalize_jcs_string(value).map_err(wasmtime::Error::msg)? != raw {
+    aifina_core::scan_json_strict(raw.as_bytes()).map_err(wasmtime::Error::msg)?;
+    if aifina_core::canonicalize_jcs_string(value).map_err(wasmtime::Error::msg)? != raw {
         return Err(wasmtime::Error::msg(
             "declaration input must be canonical JCS",
         ));
@@ -253,18 +253,18 @@ fn check_jcs(raw: &str, value: &impl serde::Serialize) -> wasmtime::Result<()> {
 }
 
 /// Map a guest or host failure to the `aifina.tax.component_failed` problem (HTTP 422).
-pub fn component_failed(e: impl ToString) -> kernel::ProblemDetails {
-    kernel::ProblemDetails::from_code("aifina.tax.component_failed", e.to_string()).with_status(422)
+pub fn component_failed(e: impl ToString) -> aifina_core::ProblemDetails {
+    aifina_core::ProblemDetails::from_code("aifina.tax.component_failed", e.to_string()).with_status(422)
 }
 
 /// Deadline `Trap::Interrupt` is retryable infrastructure after rollback. The same trap with
 /// `HardRevoked` is a killed pack and must not be retried. Every other trap stays 422.
-fn map_guest_error(err: wasmtime::Error, store: &Store<HostStoreState>) -> kernel::ProblemDetails {
+fn map_guest_error(err: wasmtime::Error, store: &Store<HostStoreState>) -> aifina_core::ProblemDetails {
     if err.downcast_ref::<wasmtime::Trap>() == Some(&wasmtime::Trap::Interrupt) {
         let revoked = store.data().kill_state.load(Ordering::Acquire)
             == PluginRuntimeState::HardRevoked as u8;
         if revoked {
-            return kernel::ProblemDetails::from_code(
+            return aifina_core::ProblemDetails::from_code(
                 "aifina.plugin.incompatible_or_parked",
                 err.to_string(),
             )
@@ -274,7 +274,7 @@ fn map_guest_error(err: wasmtime::Error, store: &Store<HostStoreState>) -> kerne
                 "Retry without the revoked plugin or install a patched release from RegHub.",
             );
         }
-        return kernel::ProblemDetails::from_code("INFRA_RETRYABLE", err.to_string())
+        return aifina_core::ProblemDetails::from_code("INFRA_RETRYABLE", err.to_string())
             .with_status(503)
             .with_retryable(true)
             .with_hint(
@@ -290,12 +290,12 @@ impl TaxPackHost {
         &mut self,
         code: &str,
         batch: &str,
-    ) -> Result<String, kernel::ProblemDetails> {
+    ) -> Result<String, aifina_core::ProblemDetails> {
         let deltas = self
             .run_period_procedure(code, batch)
             .map_err(|err| map_guest_error(err, &self.store))?;
         let values=deltas.into_iter().map(|d|serde_json::json!({"entryKind":d.entry_kind,"sign":d.sign,"baseMinor":d.base_minor.to_string(),"taxMinor":d.tax_minor.to_string(),"account":d.gl_account_code,"tags":d.tags,"metadata":d.metadata_json})).collect::<Vec<_>>();
-        kernel::canonicalize_jcs_string(&values).map_err(component_failed)
+        aifina_core::canonicalize_jcs_string(&values).map_err(component_failed)
     }
     /// Compile a filing, streaming large batches within the per-export budget.
     pub fn compile_filing(
@@ -305,7 +305,7 @@ impl TaxPackHost {
         period: &str,
         boxes: &[(String, i64)],
         batch: &str,
-    ) -> Result<Vec<u8>, kernel::ProblemDetails> {
+    ) -> Result<Vec<u8>, aifina_core::ProblemDetails> {
         let boxes = boxes
             .iter()
             .map(|(tag_code, total_minor)| TagAggregate {
@@ -325,7 +325,7 @@ impl TaxPackHost {
             let serde_json::Value::Array(rows) = filing["input"]["rows"].take() else {
                 return Err(component_failed("expected filing rows"));
             };
-            let header = kernel::canonicalize_jcs_string(&filing).map_err(component_failed)?;
+            let header = aifina_core::canonicalize_jcs_string(&filing).map_err(component_failed)?;
             let mut payload = Vec::new();
             self.stream_chunks(
                 form,
@@ -334,7 +334,7 @@ impl TaxPackHost {
                 &header,
                 &boxes,
                 rows.chunks(ROWS_PER_CALL).map(|chunk| {
-                    kernel::canonicalize_jcs_string(&chunk)
+                    aifina_core::canonicalize_jcs_string(&chunk)
                         .map(|json| ("main", vec![json]))
                         .map_err(wasmtime::Error::msg)
                 }),

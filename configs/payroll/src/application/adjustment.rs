@@ -1,6 +1,6 @@
 use crate::domain::{displacement::Rules, payroll_err, retro, tranche};
-use kernel::ProblemDetails;
-use ports::ports::payroll::adjustment::{Adjustment, AdjustmentPlan, AdjustmentSnapshot};
+use aifina_core::ProblemDetails;
+use aifina_ports::ports::payroll::adjustment::{Adjustment, AdjustmentPlan, AdjustmentSnapshot};
 
 pub(crate) fn calculate(
     snapshot: &AdjustmentSnapshot<'_>,

@@ -7,7 +7,7 @@ use std::{
 };
 
 use aifina_pack_ru_pack_builder::release_candidate::prepare_release;
-use wasm_host::validate_wasm_policy;
+use aifina_wasm_host::validate_wasm_policy;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 fn main() -> Result<(), Box<dyn Error>> {

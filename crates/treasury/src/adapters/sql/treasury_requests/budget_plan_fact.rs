@@ -6,8 +6,8 @@ use super::super::helpers::{
 };
 use super::budget;
 use super::budget_publish::SUPPORTED_BUDGET_SCHEMA_VERSION;
-use kernel::{CurrencyCode, Money, PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex};
-use ports::DualDbSqlTx;
+use aifina_core::{CurrencyCode, Money, PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex};
+use aifina_ports::DualDbSqlTx;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -87,7 +87,7 @@ fn validate_period(month: &str) -> Result<(), ProblemDetails> {
     if month.len() != 7 || month.as_bytes().get(4) != Some(&b'-') {
         return Err(invalid("periodMonth must be YYYY-MM"));
     }
-    kernel::BusinessDate::parse(&format!("{month}-01")).map_err(invalid)?;
+    aifina_core::BusinessDate::parse(&format!("{month}-01")).map_err(invalid)?;
     Ok(())
 }
 

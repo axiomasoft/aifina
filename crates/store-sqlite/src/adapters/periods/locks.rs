@@ -1,7 +1,7 @@
 //! Native book and tax period transitions with epoch CAS under `LocalImmediateTx`.
 use super::db_err;
-use kernel::{ProblemDetails, TenantCtx};
-use ledger::{
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ledger::{
     domain::{
         periods::period_lock_state_machine::{PeriodLockStateMachine, PeriodTransition},
         settlement::PeriodLockState,

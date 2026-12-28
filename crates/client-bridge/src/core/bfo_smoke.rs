@@ -1,11 +1,11 @@
 //! Run both annual statement commands through the native encrypted host.
 use super::journal_host::{envelope, initialize};
 use crate::api::dispatch_command;
-use kernel::{CommandReceiptId, JournalEntryId, TaxId};
-use ports::{CommandEnvelope, FileCustodyPort};
+use aifina_core::{CommandReceiptId, JournalEntryId, TaxId};
+use aifina_ports::{CommandEnvelope, FileCustodyPort};
 use serde_json::json;
-use store_sqlite::engines::bfo;
-use testkit::{
+use aifina_store_sqlite::engines::bfo;
+use aifina_testkit::{
     document_scenario::Call,
     journal_fixture::{
         CASH_VERSION, JournalFixture, RECEIVABLE_VERSION, cash_and_receivable_accounts,
@@ -122,7 +122,7 @@ async fn bfo_native_generate_hold_seal_and_reopen() -> Result<(), Box<dyn std::e
         input["pdfSha256"].as_str(),
         Some(notes.sha256_hex.as_str()),
     ] {
-        let blob = ports::CustodyBlobRef(format!("vault://sha256/{}", sha.ok_or("digest")?));
+        let blob = aifina_ports::CustodyBlobRef(format!("vault://sha256/{}", sha.ok_or("digest")?));
         assert_eq!(
             engine
                 .cas

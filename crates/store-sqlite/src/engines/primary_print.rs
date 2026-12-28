@@ -1,10 +1,10 @@
-//! RU country-pack binding and temporary re-export for `docs::application::primary_print`.
+//! RU country-pack binding and temporary re-export for `aifina_docs::application::primary_print`.
 use super::upd_503_ukd_502::{self as codec, SellerTitle, Title, invalid as bad};
 use base64::{Engine, engine::general_purpose::STANDARD};
-pub use docs::application::primary_print::{PrimaryXmlProvider, query, render_saved_with};
-use docs::model::PrimaryDocument;
-use kernel::ProblemDetails;
-use render::{EmbeddedXmlAttachment, RenderedPdfaArtifact, StampMode, primary_forms_pdfa::Form};
+pub use aifina_docs::application::primary_print::{PrimaryXmlProvider, query, render_saved_with};
+use aifina_docs::model::PrimaryDocument;
+use aifina_core::ProblemDetails;
+use aifina_render::{EmbeddedXmlAttachment, RenderedPdfaArtifact, StampMode, primary_forms_pdfa::Form};
 use serde::Deserialize;
 use serde_json::Value;
 

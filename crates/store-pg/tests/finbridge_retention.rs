@@ -2,17 +2,17 @@
 #![cfg(test)]
 #![forbid(unsafe_code)]
 use ed25519_dalek::SigningKey;
-use kernel::{ActorKind, CommandReceiptId, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_core::{ActorKind, CommandReceiptId, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgPool};
-use store_pg::{
+use aifina_store_pg::{
     DATA_PLANE_IDEMPOTENCY_DDL_SQL, ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL,
     ORG_LOCAL_EPOCH_CDC_TRIGGERS_DDL_SQL, PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PgSemanticQuery,
     TenantPrologueCtx, TenantTx,
     adapters::finbridge::{Delivery, Quarantine, QuarantineIdentity, StreamBinding, storage},
     apply_data_plane_p23_migrations, begin_write_tx,
 };
-use store_sqlite::adapters::finbridge::{
+use aifina_store_sqlite::adapters::finbridge::{
     fixtures::{
         facts::signed_payload,
         retained::{member, old_key, page},

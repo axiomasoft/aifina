@@ -14,8 +14,8 @@ pub use late_decisions::{
 };
 
 use futures_util::FutureExt;
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
-use ledger::adapters::periods;
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_ledger::adapters::periods;
 use serde_json::Value;
 
 pub(crate) use periods::storage::storage_problem as db_err;

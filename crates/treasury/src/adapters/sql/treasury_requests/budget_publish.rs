@@ -2,10 +2,10 @@
 use super::super::helpers::{encode, field, inaccessible, invalid, optional_row, query_text_rows};
 use super::{TreasurySqlHost, budget, identity};
 use crate::bdds_guard::LimitPolicy;
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex,
 };
-use ports::{DualDbSqlTx, SqlParam};
+use aifina_ports::{DualDbSqlTx, SqlParam};
 use serde::Deserialize;
 use serde_json::{Value, json};
 

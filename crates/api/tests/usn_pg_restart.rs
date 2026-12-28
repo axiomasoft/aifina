@@ -2,13 +2,13 @@
 #![forbid(unsafe_code)]
 #[path = "support/pg_session.rs"]
 mod pg_session;
-use kernel::TenantCtx;
-use ports::{CommandBus, CommandEnvelope};
+use aifina_core::TenantCtx;
+use aifina_ports::{CommandBus, CommandEnvelope};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::{error::Error, sync::OnceLock};
-use store_pg::{metadata_database as database, *};
-use testkit::{TestPg19, document_scenario::Call, usn_scenario as sc, vat_scenario::fixtures};
+use aifina_store_pg::{metadata_database as database, *};
+use aifina_testkit::{TestPg19, document_scenario::Call, usn_scenario as sc, vat_scenario::fixtures};
 
 #[path = "support/journal_host.rs"]
 mod journal_host;
@@ -68,7 +68,7 @@ async fn pg19_usn_restart_fault_rollback_and_l27_lifecycle() -> Res {
     let (mut pub_c, mut pub_b) = (c.clone(), b.clone());
     (pub_c.active_role_id, pub_b.active_role_id) = ("org_admin".into(), "org_admin".into());
     let admin = initialize(pg, &[&c, &b]).await?;
-    store_pg::adapters::tax::migrate(&admin).await?;
+    aifina_store_pg::adapters::tax::migrate(&admin).await?;
     let now = jiff::Timestamp::now().as_second();
     let rel = fixtures::build_ru_vat_release(now)?;
     let rel2 = sc::build_ru_vat_later_pack(now)?;

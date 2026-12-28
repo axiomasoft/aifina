@@ -3,10 +3,10 @@ use crate::{
     build_router,
     wire::{sibling_host, sibling_test_token},
 };
-use authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
+use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
 use axum::{body::to_bytes, http::Request};
-use bridges::sibling::Placement;
-use kernel::canonicalize_jcs_bytes;
+use aifina_bridges::sibling::Placement;
+use aifina_core::canonicalize_jcs_bytes;
 use tower::ServiceExt;
 type Error = Box<dyn std::error::Error>;
 
@@ -95,7 +95,7 @@ async fn exercise(descriptors: &[Value], auditor: bool) -> Result<(), Error> {
     let app = build_router(Arc::new(s));
     let rpc = async |method: &str, name: &str, args: Value| -> Result<(u16, Value), Error> {
         let (token, _) = sibling_test_token(now, now + 45, |c| {
-            c["jti"] = json!(kernel::SessionId::generate());
+            c["jti"] = json!(aifina_core::SessionId::generate());
             c["active_role_id"] = json!(if auditor {
                 "auditor"
             } else {
@@ -139,7 +139,7 @@ async fn exercise(descriptors: &[Value], auditor: bool) -> Result<(), Error> {
         assert_eq!(result["isError"], false);
         assert_eq!(
             result["content"][0]["text"],
-            kernel::canonicalize_jcs_string(&result["structuredContent"])?
+            aifina_core::canonicalize_jcs_string(&result["structuredContent"])?
         );
         Ok(result["structuredContent"].clone())
     };
@@ -206,7 +206,7 @@ async fn exercise(descriptors: &[Value], auditor: bool) -> Result<(), Error> {
         for _ in 0..2 {
             let r = call(5, args.clone()).await?;
             assert_eq!(r["status"], "executed");
-            let id = kernel::DocumentId::parse(r["draftId"].as_str().ok_or("missing draft")?)?;
+            let id = aifina_core::DocumentId::parse(r["draftId"].as_str().ok_or("missing draft")?)?;
             if let Some(first) = &draft {
                 assert_eq!(first, &id);
             }

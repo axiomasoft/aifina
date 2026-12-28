@@ -4,17 +4,17 @@ mod launch;
 #[path = "support/sibling_host.rs"]
 mod sibling_host;
 
-use api::{ApiState, DelegatedReadGrant, build_canonical_openapi_jcs, build_router};
+use aifina_api::{ApiState, DelegatedReadGrant, build_canonical_openapi_jcs, build_router};
 use axum::{
     Router,
     body::{Body, to_bytes},
     http::{Method, Request},
 };
-use bridges::sibling::{DELEGATED_READ_PROFILE_V1, Placement, body_sha256_hex};
+use aifina_bridges::sibling::{DELEGATED_READ_PROFILE_V1, Placement, body_sha256_hex};
 use ed25519_dalek::SigningKey;
-use kernel::{ActorId, CommandReceiptId, OrgId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
+use aifina_core::{ActorId, CommandReceiptId, OrgId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
 use launch::{claims, sign};
-use ports::{
+use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery,
 };
 use serde_json::{Value, json};
@@ -22,7 +22,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
-use store_sqlite::standalone_db_opener::SqliteLifecycleHost;
+use aifina_store_sqlite::standalone_db_opener::SqliteLifecycleHost;
 use tower::ServiceExt;
 
 type Error = Box<dyn std::error::Error>;

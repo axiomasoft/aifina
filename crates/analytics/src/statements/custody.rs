@@ -1,6 +1,6 @@
 use super::{Generate, digest, invalid};
-use kernel::{ProblemDetails, TenantCtx};
-use ports::{CustodyBlobRef, CustodyHoldMode, FileCustodyPort};
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::{CustodyBlobRef, CustodyHoldMode, FileCustodyPort};
 
 pub(super) async fn attachments(
     port: &dyn FileCustodyPort,

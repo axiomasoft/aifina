@@ -1,6 +1,6 @@
 use super::*;
 use std::collections::BTreeMap;
-use testkit::journal_fixture::RECEIVABLE_VERSION;
+use aifina_testkit::journal_fixture::RECEIVABLE_VERSION;
 
 async fn revaluation(
     tx: &mut TenantTx<'_>,

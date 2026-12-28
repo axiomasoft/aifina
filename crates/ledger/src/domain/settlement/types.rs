@@ -1,6 +1,6 @@
 //! Strongly typed settlement domain records (0 country tokens, 0 untyped JSON).
 
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, JournalEntryId, Money, OrgId, PartyId, PrefixedUlid,
     ProblemDetails, RationalRate, RoundingMode,
 };
@@ -286,12 +286,12 @@ impl OpenItem {
         let allow_reval_growth =
             self.fx_settlement_mode != FxSettlementMode::None && !self.item_kind.is_advance();
         let max_bu = if allow_reval_growth {
-            kernel::MAX_GL_MINOR
+            aifina_core::MAX_GL_MINOR
         } else {
             self.orig_bu_base.minor
         };
         let max_nu = if allow_reval_growth {
-            kernel::MAX_GL_MINOR
+            aifina_core::MAX_GL_MINOR
         } else {
             self.orig_nu_base.minor
         };

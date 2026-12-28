@@ -40,12 +40,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use api::{
+use aifina_api::{
     ApiConfig, ApiState, BearerSession, KillSwitchSnapshot, SiblingJwsClaims, SiblingJwsHeader,
     WS_CLOSE_POLICY_VIOLATION, WS_CLOSE_STAFF_EPOCH_REVOKED, WS_INTENTS_SUBPROTOCOL,
     fill_ticket_entropy_with, jcs_json_response,
 };
-use authz::{SodGovernanceMode, TrustedMfaEvidence, UserRoleAssignment};
+use aifina_authz::{SodGovernanceMode, TrustedMfaEvidence, UserRoleAssignment};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
@@ -55,11 +55,11 @@ use http_body_util::{BodyExt, Full, StreamBody};
 use hyper::body::Frame;
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_bytes,
 };
-use ports::{
+use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, EntitlementMode, HumanActorProof,
     QueryPage, QueryRequest, SemanticQuery,
 };

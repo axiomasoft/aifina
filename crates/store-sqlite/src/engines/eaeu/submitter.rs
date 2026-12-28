@@ -2,13 +2,13 @@
 use super::{EaeuCompliancePolicy, bad422, statform_xml::StatFormPackage};
 use crate::engines::tks::approval::{ABILITY, forbidden};
 use aifina_config_marketplaces::invalid;
-use authz::{HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence};
+use aifina_authz::{HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use kernel::{
+use aifina_core::{
     ActorKind, BusinessDate, OrgId, PrefixedUlid, ProblemDetails, TenantCtx, WireMoney,
     canonicalize_jcs_string, jcs_sha256_hex,
 };
-use ports::{HumanActorProof, TaxAgency};
+use aifina_ports::{HumanActorProof, TaxAgency};
 use serde::Serialize;
 use serde_json::json;
 

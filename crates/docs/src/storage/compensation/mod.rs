@@ -10,15 +10,15 @@ pub use types::{
 
 use super::{field, hidden, integer, visible};
 use crate::{invalid, model::PrimaryDocument};
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, OrgId, PrefixedUlid, ProblemDetails, TenantCtx,
 };
-use ledger::domain::balance::{Resource, ScopeKind, exact_micro};
+use aifina_ledger::domain::balance::{Resource, ScopeKind, exact_micro};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 
 /// Command key for single-shot transactional compensation of stock receipt movements.
 pub const COMPENSATE_STOCK: &str = "docs.compensate_receipt_stock";

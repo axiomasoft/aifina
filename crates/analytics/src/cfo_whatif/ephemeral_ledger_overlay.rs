@@ -4,7 +4,7 @@ use crate::month_close::osv_before_after_simulator::{
     BalanceChange, TrialBalance, TrialBalanceRow,
 };
 
-use kernel::{MoneyError, WireMoney};
+use aifina_core::{MoneyError, WireMoney};
 use std::collections::BTreeMap;
 
 /// Copy only affected account rows. Dropping a scenario discards its postings.

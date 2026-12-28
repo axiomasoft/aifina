@@ -7,7 +7,7 @@ mod scenario_schema;
 pub use arguments::{ArgumentKind, ToolArgument};
 use std::{collections::BTreeMap, sync::LazyLock};
 
-use authz::is_ai_forbidden_key;
+use aifina_authz::is_ai_forbidden_key;
 use serde::Serialize;
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -24,7 +24,7 @@ pub enum ToolId {
 impl ToolId {
     /// Human-only operations remain unavailable on the MCP transport.
     pub fn ai_forbidden(self) -> bool {
-        matches!(self, Self::Business(id) if authz::McpToolRegistry::business_tool_ai_forbidden(id))
+        matches!(self, Self::Business(id) if aifina_authz::McpToolRegistry::business_tool_ai_forbidden(id))
     }
 
     /// The four stable discovery anchors.
@@ -153,8 +153,8 @@ impl ToolDefinition<'_> {
     }
 
     /// Enforce closed input objects and the same wire types described in the schema.
-    pub fn validate_arguments(&self, args: &Value) -> Result<(), kernel::ProblemDetails> {
-        use kernel::ProblemDetails;
+    pub fn validate_arguments(&self, args: &Value) -> Result<(), aifina_core::ProblemDetails> {
+        use aifina_core::ProblemDetails;
         if self.ai_forbidden() {
             return Err(ProblemDetails::from_code(
                 "aifina.auth.ai_execution_forbidden",
@@ -228,7 +228,7 @@ impl ToolDefinition<'_> {
             action["idempotent_commit"] = action["idempotentCommit"].clone();
         }
         // Hash the full descriptor including _meta, before inserting only the pin.
-        let digest = kernel::jcs_sha256_hex(&descriptor)
+        let digest = aifina_core::jcs_sha256_hex(&descriptor)
             .map_err(|_| CatalogError::InvalidDescriptor(self.logical_name.into()))?;
         descriptor["_meta"]["com.axioma/schemaPin"] = json!(format!("sha256:{digest}"));
         Ok(descriptor)
@@ -255,7 +255,7 @@ pub struct ToolCatalog<'a>(BTreeMap<String, CatalogEntry<'a>>);
 
 impl ToolCatalog<'static> {
     /// Load the validated S03.04 catalog once for both MCP entry points.
-    pub fn canonical() -> Result<&'static Self, kernel::ProblemDetails> {
+    pub fn canonical() -> Result<&'static Self, aifina_core::ProblemDetails> {
         static CATALOG: LazyLock<Result<ToolCatalog<'static>, CatalogError>> =
             LazyLock::new(|| {
                 ToolCatalog::new(
@@ -265,7 +265,7 @@ impl ToolCatalog<'static> {
                 )
             });
         CATALOG.as_ref().map_err(|e| {
-            kernel::ProblemDetails::from_code("aifina.internal.unexpected", e.to_string())
+            aifina_core::ProblemDetails::from_code("aifina.internal.unexpected", e.to_string())
         })
     }
 }
@@ -289,7 +289,7 @@ impl<'a> ToolCatalog<'a> {
             let mut fields = std::collections::BTreeSet::new();
             if tool.provenance.is_empty()
                 || tool.description.is_empty()
-                || authz::lookup_ability(tool.ability).is_none()
+                || aifina_authz::lookup_ability(tool.ability).is_none()
                 || tool.annotations.read_only_hint && tool.annotations.destructive_hint
                 || tool.arguments.iter().any(|arg| {
                     arg.name.is_empty()
@@ -330,7 +330,7 @@ impl<'a> ToolCatalog<'a> {
     /// Disclose only tools granted by the subject's authorization snapshot.
     pub fn disclose(
         &self,
-        snapshot: &authz::SubjectSnapshot,
+        snapshot: &aifina_authz::SubjectSnapshot,
         intent: &str,
         limit: usize,
     ) -> Vec<&ToolDefinition<'a>> {

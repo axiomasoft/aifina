@@ -1,5 +1,5 @@
 //! Pure validation for immutable Vaulter references and receipt metadata.
-use ports::{CustodyBlobRef, CustodyPutReceipt};
+use aifina_ports::{CustodyBlobRef, CustodyPutReceipt};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 

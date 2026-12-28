@@ -4,7 +4,7 @@ use super::{
     storage::{field, insert, missing, one},
 };
 use crate::ports::{Param, TaxStorePort};
-use kernel::{ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string};
+use aifina_core::{ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string};
 
 mod snapshot;
 use snapshot::DocumentSnapshot;
@@ -173,7 +173,7 @@ pub async fn reverse(
     let lock=one(db,"SELECT id,lock_status FROM tax_period_lock WHERE org_id=$1 AND filing_unit_id=$2 AND reporting_period=$3",vec![org.into(),unit.into(),period.into()]).await?;
     let id = TaxId::generate();
     if field(&lock, "lock_status")? == "FILED_LOCKED" {
-        let proposed_hash = kernel::jcs_sha256_hex(&(original, "reverse")).map_err(missing)?;
+        let proposed_hash = aifina_core::jcs_sha256_hex(&(original, "reverse")).map_err(missing)?;
         super::amendments::ProposalRow {
             id: &id,
             event: original.as_str(),

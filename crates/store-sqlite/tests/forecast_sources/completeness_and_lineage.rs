@@ -1,6 +1,6 @@
 //! Real encrypted SQLite end-to-end checks for completeness, opening restrictions, and lineage.
 use super::*;
-use treasury::{
+use aifina_treasury::{
     adapters::sql::forecast::{
         ForecastTaxRules,
         cockpit::{LineageVerification, load_reserve_buffer},

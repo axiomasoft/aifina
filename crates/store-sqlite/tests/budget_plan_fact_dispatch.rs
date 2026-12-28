@@ -1,17 +1,17 @@
 //! Real SQLite 3.54 STRICT end-to-end dispatch proof for B39b (`PLAN_FACT` via `storage::query`).
 //! Derives confirmed expenditure, snapshot ID, evidence refs, and reconciliation completeness
 //! directly from `trs_payment_request`, `bnk_statement_tx`, and B28-assessed `bnk_daily_balance`.
-use kernel::{
+use aifina_core::{
     ActorId, BusinessDate, CommandReceiptId, CurrencyCode, OrgId, PrefixedUlid, SessionId,
     TenantCtx, WireMoney,
 };
 use rusqlite::{Connection, TransactionBehavior, params};
-use schema_gen::budget_version_tables;
+use aifina_schema_gen::budget_version_tables;
 use serde_json::{Value, json};
 use std::time::Instant;
-use store_sqlite::adapters::tax;
-use treasury::adapters::sql::treasury_requests::{PLAN_FACT, PUBLISH, org_local_date_and_month};
-use treasury::reconciler::{DailyBalanceReconciler, DayAssessmentInput, ReconciliationStatus};
+use aifina_store_sqlite::adapters::tax;
+use aifina_treasury::adapters::sql::treasury_requests::{PLAN_FACT, PUBLISH, org_local_date_and_month};
+use aifina_treasury::reconciler::{DailyBalanceReconciler, DayAssessmentInput, ReconciliationStatus};
 
 type Err = Box<dyn std::error::Error>;
 type TestResult = Result<(), Err>;
@@ -81,8 +81,8 @@ fn sqlite_strict_plan_fact_reads_db_evidence_and_b28_reconciliation() -> TestRes
     let bdb_gap = PrefixedUlid::from_parts("bdb", 1, 0, 3)?;
 
     let tx = conn.transaction()?;
-    for spec in schema_gen::baseline_table_specs() {
-        tx.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+    for spec in aifina_schema_gen::baseline_table_specs() {
+        tx.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
             &spec,
         )?)?;
     }

@@ -1,9 +1,9 @@
-//! SPI facade re-exporting domain-neutral traits from [`axioma_authz::spi`] plus AiFina's
+//! SPI facade re-exporting domain-neutral traits from [`erp_sdk_authz::spi`] plus AiFina's
 //! typed [`PersonaCatalog`].
 
 use crate::persona_registry::PersonaSpec;
 
-pub use axioma_authz::spi::{
+pub use erp_sdk_authz::spi::{
     AbilityCatalog, DefaultKAnonymityGuard, DetectedPiiSpan, KAnonymityGuard, KAnonymityVerdict,
     MIN_K_ANONYMITY, NoopPiiPatternDetector, PersonaDescriptorSpec, PiiPatternDetector,
     SodGovernanceMode, SodRuleCatalog, SodRuleSpec, SodScope, UiDensity,

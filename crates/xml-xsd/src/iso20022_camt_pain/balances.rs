@@ -1,5 +1,5 @@
 use super::*;
-use kernel::WireMoney;
+use aifina_core::WireMoney;
 use std::collections::BTreeMap;
 
 #[derive(Deserialize)]

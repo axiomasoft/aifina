@@ -7,13 +7,13 @@
 use std::collections::BTreeSet;
 use std::time::Instant;
 
-use authz::{
+use aifina_authz::{
     AuditReadTx, BankStatementRow, ERR_SENSITIVE_SCOPE_DENIED, JournalLineRow,
     MandatorySecurityRewriter, PayrollAccrualInput, PersonaId, PersonaRoleRegistry, PiiScrubber,
     QuerySecurityMode, ReadAuditEntry, SensitivityLevel, StickyPayrollRouter, SubjectSnapshot,
     UserRoleAssignment, execute_fail_closed_audited_read, guard_mcp_payroll_sample,
 };
-use kernel::{ActorKind, CurrencyCode, Money, OrgId, ProblemDetails, SessionId};
+use aifina_core::{ActorKind, CurrencyCode, Money, OrgId, ProblemDetails, SessionId};
 use proptest::prelude::*;
 
 fn org1() -> OrgId {

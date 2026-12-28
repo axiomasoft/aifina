@@ -21,27 +21,27 @@ mod licensed_bus;
 #[path = "../../api/tests/support/seated_bus.rs"]
 mod seated_bus;
 
-use bridges::finbridge::fixtures::{
+use aifina_bridges::finbridge::fixtures::{
     AccountingSetup, Case, Database, Result as FixtureResult,
     facts::{signed_fact, signed_payload, source},
 };
 use ed25519_dalek::SigningKey;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, DocumentId, OrgId,
     PrefixedUlid, ProblemDetails, SessionId, TenantCtx, TenantId, jcs_sha256_hex,
 };
 use pg_databases::TestDatabases;
-use ports::{CommandBus, CommandEnvelope, CommandReceipt};
+use aifina_ports::{CommandBus, CommandEnvelope, CommandReceipt};
 use seated_bus::SeatedBus;
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::{collections::BTreeMap, sync::Arc};
-use store_pg::{PgPool, PgSemanticQuery, TenantPrologueCtx, begin_read_tx, begin_write_tx};
-use store_sqlite::adapters::finbridge::service::{
+use aifina_store_pg::{PgPool, PgSemanticQuery, TenantPrologueCtx, begin_read_tx, begin_write_tx};
+use aifina_store_sqlite::adapters::finbridge::service::{
     Admission, CheckpointRoute, FinBridgeProducerProfile, INGEST, REPLAY, Service,
     SubscriptionSource, TrustedSource,
 };
-use testkit::{
+use aifina_testkit::{
     finbridge::SettlementSetup,
     vat_scenario::fixtures::{BUYER_CONTRACT, BUYER_PARTY},
 };
@@ -58,7 +58,7 @@ impl CommandBus for SetupBus<'_> {
         &'a self,
         ctx: &'a TenantCtx,
         cmd: CommandEnvelope,
-    ) -> ports::BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
+    ) -> aifina_ports::BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
         Box::pin(async move {
             let mut actor = ctx.clone();
             if cmd.command_key == "tax.install_pack" {
@@ -266,7 +266,7 @@ impl PgStand {
         owner: PgPool,
         primary: TenantCtx,
         neighbor: TenantCtx,
-        existing_grant: Option<ports::licensing::seat_lease::SeatLeaseGrant>,
+        existing_grant: Option<aifina_ports::licensing::seat_lease::SeatLeaseGrant>,
     ) -> TestResult<Self> {
         let runtime = PgPool::connect(&pg.dsn(pg.src_db, "aifina_runtime", "aifina_rt_pw")).await?;
         let scoped: bool = sqlx::query_scalar(
@@ -282,7 +282,7 @@ impl PgStand {
         let bus = match existing_grant {
             Some(grant) => SeatedBus {
                 bus: licensed_bus::licensed_bus(
-                    store_pg::PgCommandBus::new(router.clone(), Arc::default()),
+                    aifina_store_pg::PgCommandBus::new(router.clone(), Arc::default()),
                     router.clone(),
                 )?,
                 grant,

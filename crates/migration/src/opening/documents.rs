@@ -1,7 +1,7 @@
 use super::*;
 use crate::parallel_run::delta_sync::{DeltaAction, PostedVersion, delta_sync};
-use kernel::jcs_sha256_hex;
-use ledger::application::red_storno_service::ReverseCommand;
+use aifina_core::jcs_sha256_hex;
+use aifina_ledger::application::red_storno_service::ReverseCommand;
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Entry {

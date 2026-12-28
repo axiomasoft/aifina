@@ -145,8 +145,8 @@ pub fn parse_decimal_to_minor_i64(raw: &str) -> Result<i64, XmlXsdError> {
     })
 }
 
-use kernel::{BusinessDate, CurrencyCode, DateRange, Money};
-use ports::{BankStatementEntryStatus, RawBankStatementBatch, RawBankStatementEntry};
+use aifina_core::{BusinessDate, CurrencyCode, DateRange, Money};
+use aifina_ports::{BankStatementEntryStatus, RawBankStatementBatch, RawBankStatementEntry};
 
 /// Outcome for one account section. Unknown accounts require explicit onboarding.
 #[derive(Debug, PartialEq, Eq)]
@@ -189,7 +189,7 @@ pub fn import_client_bank_accounts_with_errors(
 ) -> Result<
     (
         Vec<AccountImport>,
-        Vec<ports::tabular::ParsedStatementLineError>,
+        Vec<aifina_ports::tabular::ParsedStatementLineError>,
     ),
     XmlXsdError,
 > {
@@ -203,11 +203,11 @@ fn import_client_bank_accounts_inner(
 ) -> Result<
     (
         Vec<AccountImport>,
-        Vec<ports::tabular::ParsedStatementLineError>,
+        Vec<aifina_ports::tabular::ParsedStatementLineError>,
     ),
     XmlXsdError,
 > {
-    use ports::tabular::ParsedStatementLineError;
+    use aifina_ports::tabular::ParsedStatementLineError;
     // Index disjoint account intervals once. Each document can contribute one
     // movement per side, even when the file contains many daily sections.
     let mut intervals = BTreeMap::<_, BTreeMap<BusinessDate, (BusinessDate, usize)>>::new();

@@ -1,14 +1,14 @@
 //! Lifecycle of one payment request and its matching budget reservation.
 use std::collections::BTreeMap;
 
-use authz::adaptive_sod::{
+use aifina_authz::adaptive_sod::{
     AdaptiveSodEngine, BreakGlassInput, SodAuditSink, SodExecutionContext, SodGovernanceMode,
 };
-use kernel::{
+use aifina_core::{
     ActorId, BusinessDate, Money, OrgId, PartyId, PaymentId, PrefixedUlid, ProblemDetails,
     jcs_sha256_hex,
 };
-use ports::{BankStatementEntryStatus, ValidatedPaymentOrder58n};
+use aifina_ports::{BankStatementEntryStatus, ValidatedPaymentOrder58n};
 use serde::{Deserialize, Serialize};
 
 use crate::bdds_guard::{BddsBudgetGuard, Reservation, invalid};
@@ -206,7 +206,7 @@ impl PaymentRequestService {
                 Ok(())
             }
             Err(err) => {
-                if kernel::is_problem_code(&err.code, "aifina.bank.bec_account_quarantined") {
+                if aifina_core::is_problem_code(&err.code, "aifina.bank.bec_account_quarantined") {
                     self.state = PaymentRequestState::BecHold;
                 }
                 Err(err)
@@ -252,7 +252,7 @@ impl PaymentRequestService {
             evidence.verify_payment_scope(&d.org_id, d.id.as_str())?;
         }
         if self.state == PaymentRequestState::BecHold {
-            return Err(kernel::problem_from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.bank.bec_account_quarantined",
                 "Beneficiary awaiting independent verification",
             ));

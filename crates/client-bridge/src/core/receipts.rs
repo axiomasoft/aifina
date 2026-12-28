@@ -1,7 +1,7 @@
 use super::write_problem;
-use kernel::{CommandReceiptId, ProblemDetails, TenantCtx};
-use ports::{CommandEnvelope as PortsCommandEnvelope, CommandReceipt as PortsCommandReceipt};
-use store_sqlite::{
+use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx};
+use aifina_ports::{CommandEnvelope as PortsCommandEnvelope, CommandReceipt as PortsCommandReceipt};
+use aifina_store_sqlite::{
     rusqlite::{OptionalExtension, params},
     standalone_db_opener::LocalImmediateTx,
 };
@@ -13,7 +13,7 @@ pub(super) fn replay(
     payload_jcs: &str,
     expected_version: Option<i64>,
 ) -> Result<Option<PortsCommandReceipt>, ProblemDetails> {
-    use store_sqlite::adapters::scenario::sibling;
+    use aifina_store_sqlite::adapters::scenario::sibling;
     if sibling::direction(&cmd.command_key).is_some() {
         return sibling::local_replay(tx, ctx, cmd, payload_jcs);
     }
@@ -52,7 +52,7 @@ pub(super) fn replay(
 }
 
 pub(super) fn validate_key(key: &str) -> Result<(), ProblemDetails> {
-    api::validate_idempotency_key(Some(key)).map(|_| ())
+    aifina_api::validate_idempotency_key(Some(key)).map(|_| ())
 }
 
 #[test]
@@ -65,7 +65,7 @@ fn local_receipts_follow_http_key_policy() {
     ] {
         assert_eq!(
             validate_key(key),
-            api::validate_idempotency_key(Some(key)).map(|_| ())
+            aifina_api::validate_idempotency_key(Some(key)).map(|_| ())
         );
     }
 }

@@ -5,19 +5,19 @@ use super::{
     stock_storage::{available, custody, item, method, new_id, opening, pool, warehouse},
     stock_traceability as trace, stock_traceability_rows as trace_rows,
 };
-use kernel::{
+use aifina_core::{
     AccountId, BusinessDate, Money, OrgId, PrefixedUlid, ProblemDetails, QtyMicro, StockId,
     TenantCtx, canonicalize_jcs_string,
 };
-use ledger::{
+use aifina_ledger::{
     domain::balance::{Resource, ScopeKind, aggregate},
     ports::DocumentRepository,
 };
-use ports::QueryPage;
+use aifina_ports::QueryPage;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use stock::{Balance, Position, Posting, Receipt, StockError, StockPostingPort};
-use tax::{
+use aifina_stock::{Balance, Position, Posting, Receipt, StockError, StockPostingPort};
+use aifina_tax::{
     adapters::{dispatch::verify_org, storage::failure},
     ports::TaxStorePort,
 };
@@ -92,15 +92,15 @@ pub(super) fn problem(error: StockError) -> ProblemDetails {
 /// Register deltas and receipt references for the caller's existing unit of work.
 pub struct Posted {
     movement: PrefixedUlid,
-    plan: stock::PostingPlan,
+    plan: aifina_stock::PostingPlan,
     deltas: Vec<(Resource, i64)>,
 }
 
-use ledger::{
+use aifina_ledger::{
     application::periods::cost_adjustment::{CostAdjustmentReceipt, PostCostAdjustmentCommand},
     domain::periods::vat_lineage_types::LotLineageGraph,
 };
-use migration::opening::OpeningStore;
+use aifina_migration::opening::OpeningStore;
 /// Inputs already scoped to the current stock lock.
 pub type Adjustment = (
     PostCostAdjustmentCommand,
@@ -118,7 +118,7 @@ pub trait StockWriter: OpeningStore + StockPostingPort<Error = ProblemDetails> {
     async fn transfer_journal(
         &mut self,
         run: &Execution<'_>,
-        group: ledger::domain::journal::PostingGroup,
+        group: aifina_ledger::domain::journal::PostingGroup,
     ) -> Result<(), ProblemDetails>;
     /// Seal the current graph using the writer's existing ledger repository.
     async fn allocate(&mut self, run: &Execution<'_>, work: Adjustment) -> Allocation;
@@ -262,7 +262,7 @@ pub async fn post(
                 destination.custody = custody(&key)?;
             }
             let account = if sku.is_some_and(|s| s.marked) {
-                destination.custody = stock::Custody::InTransitAgent;
+                destination.custody = aifina_stock::Custody::InTransitAgent;
                 trace_rows::agent_account(tx, &source, &profile).await?
             } else {
                 to_account_id.unwrap_or_else(|| source.account.clone())
@@ -296,12 +296,12 @@ pub async fn post(
 
 impl Posted {
     pub(super) fn receipt(id: PrefixedUlid) -> Result<Self, ProblemDetails> {
-        physical(id, stock::PostingPlan::default(), 0)
+        physical(id, aifina_stock::PostingPlan::default(), 0)
     }
 }
 pub(super) fn physical(
     movement: PrefixedUlid,
-    plan: stock::PostingPlan,
+    plan: aifina_stock::PostingPlan,
     excluded: i64,
 ) -> Result<Posted, ProblemDetails> {
     let mut deltas = aggregate(plan.movements.iter().map(|m| {

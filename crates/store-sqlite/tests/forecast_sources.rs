@@ -8,18 +8,18 @@ mod commitments;
 mod completeness_and_lineage;
 #[path = "forecast_sources/key_dates.rs"]
 mod key_dates;
-use kernel::*;
+use aifina_core::*;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{journal, tax},
     standalone_db_opener::{DeviceProfile, LocalImmediateTx, SqliteLifecycleHost, SyncProfile},
 };
-use testkit::{
+use aifina_testkit::{
     document_scenario::Call,
     journal_fixture::{self, JournalFixture},
 };
-use treasury::adapters::sql::forecast::{GENERATE, VIEW};
+use aifina_treasury::adapters::sql::forecast::{GENERATE, VIEW};
 use zeroize::Zeroizing;
 
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -64,14 +64,14 @@ impl Fixture {
         };
         let tx = host.begin_immediate_write().await?;
         let db = tx.conn()?;
-        for spec in schema_gen::baseline_table_specs() {
-            db.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+        for spec in aifina_schema_gen::baseline_table_specs() {
+            db.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
                 &spec,
             )?)?;
         }
-        store_sqlite::adapters::coa::apply_coa_dimensions_migration(db)?;
+        aifina_store_sqlite::adapters::coa::apply_coa_dimensions_migration(db)?;
         journal::apply_journal_migration(db)?;
-        store_sqlite::apply_settlement_migration(db)?;
+        aifina_store_sqlite::apply_settlement_migration(db)?;
         db.execute("INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings)
             VALUES(?1,?2,1,'Company','RU','RUB','LEGAL_ENTITY',1,'ACTIVE',?3)",params![ctx.org_id.as_str(),ctx.tenant_id.as_str(),
             canonicalize_jcs_string(&json!({"bankLedgerAccounts":{(BANK):"acc_01J00000000000000000000051"}}))?])?;
@@ -254,11 +254,11 @@ async fn missing_unknown_and_ambiguous_evidence_is_atomic() -> Test {
 
 impl Fixture {
     async fn post(&mut self, version: &str, amount: i64, linked: bool, key: &str) -> Test {
-        use ledger::{
+        use aifina_ledger::{
             application::intern_dimension_set::{Blake3DimensionSetService, DimensionSetConfig},
             domain::dimensions::ExtraDimTypeCode,
         };
-        use store_sqlite::adapters::coa::SqliteCoaRepository;
+        use aifina_store_sqlite::adapters::coa::SqliteCoaRepository;
         let cash = journal_fixture::CASH_VERSION;
         let (debit, credit, index) = if amount > 0 {
             (version, cash, 0)

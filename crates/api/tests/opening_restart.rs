@@ -4,18 +4,18 @@ use pg_session::client as seat_client;
 #[path = "support/pg_session.rs"]
 mod pg_session;
 use axum::Router;
-use kernel::{TenantCtx, canonicalize_jcs_bytes};
-use migration::opening::REPORT;
-use ports::{CustodyBlobRef, FileCustodyPort};
+use aifina_core::{TenantCtx, canonicalize_jcs_bytes};
+use aifina_migration::opening::REPORT;
+use aifina_ports::{CustodyBlobRef, FileCustodyPort};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::{Arc, OnceLock};
-use store_pg::{
+use aifina_store_pg::{
     PgPool, TenantPrologueCtx, begin_write_tx, metadata_database as database,
     with_pg_custody_context,
 };
-use store_sqlite::three_slot_keystore::FileExternalRetentionKeyring;
-use testkit::{TestPg19, document_scenario::Call, vat_scenario::fixtures};
+use aifina_store_sqlite::three_slot_keystore::FileExternalRetentionKeyring;
+use aifina_testkit::{TestPg19, document_scenario::Call, vat_scenario::fixtures};
 #[path = "opening_restart/donor.rs"]
 mod donor;
 #[path = "opening_restart/evidence.rs"]
@@ -198,8 +198,8 @@ async fn opening(pg: &TestPg19, admin: &PgPool, c: &TenantCtx, root: &std::path:
     )
     .await?;
     let router = journal_host::placement(&p, &[c]);
-    let read = store_pg::PgSemanticQuery::new(router.clone());
-    let cas = store_pg::PgFileCustody::new(router, Arc::new(store_pg::PerOrgTokenBucket::new()));
+    let read = aifina_store_pg::PgSemanticQuery::new(router.clone());
+    let cas = aifina_store_pg::PgFileCustody::new(router, Arc::new(aifina_store_pg::PerOrgTokenBucket::new()));
     let report = journal_host::query(&read, c, REPORT, selector()).await?;
     evidence::certificate(&report, async |uri: &str| {
         Ok(with_pg_custody_context(
@@ -237,9 +237,9 @@ async fn postgres_cutover() -> Check {
     if let Ok(stop) = std::env::var(revisions::WORKER) {
         let c: TenantCtx = serde_json::from_str(&std::env::var("OPENING_CTX")?)?;
         let pool = PgPool::connect(&std::env::var("OPENING_DSN")?).await?;
-        let bus = store_pg::PgCommandBus::new(
+        let bus = aifina_store_pg::PgCommandBus::new(
             journal_host::placement_in(&pool, &[&c], HISTORY),
-            Arc::new(store_pg::PerOrgTokenBucket::new()),
+            Arc::new(aifina_store_pg::PerOrgTokenBucket::new()),
         )
         .with_migration_keyring(keyring(std::path::Path::new(&std::env::var(
             "OPENING_KEYS",
@@ -277,7 +277,7 @@ async fn postgres_cutover() -> Check {
     Box::pin(opening(pg, &admin, &c, root.path())).await?;
     let mut child = revisions::worker()?;
     child
-        .env("OPENING_CTX", kernel::canonicalize_jcs_string(&c)?)
+        .env("OPENING_CTX", aifina_core::canonicalize_jcs_string(&c)?)
         .env(
             "OPENING_DSN",
             pg.dsn(HISTORY, "aifina_runtime", "metadata_runtime"),
@@ -320,17 +320,17 @@ async fn postgres_cutover() -> Check {
         json!({"runId":RUN,"year":2026,"quarter":1}),
     )
     .await?;
-    let summary = xml_xsd::enterprise_data_stream::stream_enterprise_data(
+    let summary = aifina_xml_xsd::enterprise_data_stream::stream_enterprise_data(
         export["enterpriseData"]
             .as_str()
             .ok_or("missing quarter")?
             .as_bytes(),
-        kernel::CurrencyCode::USD,
+        aifina_core::CurrencyCode::USD,
         |row| {
             assert_eq!(row.reference, "doc_01J00000000000000000000090");
             assert_eq!(
                 row.amount.map(|m| (m.currency, m.minor)),
-                Some((kernel::CurrencyCode::RUB, 8_000_000))
+                Some((aifina_core::CurrencyCode::RUB, 8_000_000))
             );
             Ok(())
         },

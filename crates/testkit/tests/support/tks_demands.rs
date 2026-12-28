@@ -1,9 +1,9 @@
 //! Identical signed provider data and independent response oracles on both hosts.
 use base64::{Engine, engine::general_purpose::STANDARD};
-use kernel::{ProblemDetails, TaxId, canonicalize_jcs_bytes};
-use ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse, TksDocflowDelta};
+use aifina_core::{ProblemDetails, TaxId, canonicalize_jcs_bytes};
+use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse, TksDocflowDelta};
 use serde_json::{Value, json};
-use testkit::tks_history::ORG;
+use aifina_testkit::tks_history::ORG;
 #[path = "tks_evidence.rs"]
 mod evidence;
 use evidence::signed_by;
@@ -75,7 +75,7 @@ pub(super) async fn exercise(
     reopened: bool,
     read: impl AsyncFn() -> TestResult<Value>,
     poll: impl AsyncFn(
-        &store_sqlite::engines::tks::delivery::Operators,
+        &aifina_store_sqlite::engines::tks::delivery::Operators,
         &Gateway,
     ) -> Result<TksDocflowDelta, (u16, String)>,
 ) -> TestResult<[String; 3]> {

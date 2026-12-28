@@ -1,9 +1,9 @@
 //! Typed `aifina:localization@2.0.0` host over an already verified WASM component.
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use std::sync::{Arc, atomic::AtomicU8};
 use std::time::{Duration, Instant};
-use wasm_host::{HostStoreState, WasmHostRuntime, WorkloadClass, create_sandboxed_store};
+use aifina_wasm_host::{HostStoreState, WasmHostRuntime, WorkloadClass, create_sandboxed_store};
 use wasmtime::{Store, component::Component};
 
 use crate::tax_pack_host::{component_cache, component_failed};

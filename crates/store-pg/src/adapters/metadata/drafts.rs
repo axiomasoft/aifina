@@ -1,8 +1,8 @@
 use super::{Repository, db, invalid};
-use kernel::ProblemDetails;
-use kernel::{BusinessDate, CurrencyCode, DocumentId, Money, PrefixedUlid};
-use ledger::domain::posting::PostingLine;
-use ledger::{
+use aifina_core::ProblemDetails;
+use aifina_core::{BusinessDate, CurrencyCode, DocumentId, Money, PrefixedUlid};
+use aifina_ledger::domain::posting::PostingLine;
+use aifina_ledger::{
     domain::balance::Movement,
     domain::{
         balance::Resource,
@@ -16,7 +16,7 @@ impl DocumentRepository for Repository<'_> {
         document: &DocumentId,
         date: BusinessDate,
         currency: CurrencyCode,
-        base: Option<ledger::domain::journal::PostingGroup>,
+        base: Option<aifina_ledger::domain::journal::PostingGroup>,
         key: &str,
     ) -> Result<(), ProblemDetails> {
         let (ctx, sandbox, now) = (self.ctx, self.sandbox, self.now);
@@ -26,7 +26,7 @@ impl DocumentRepository for Repository<'_> {
 
     async fn commit_journal(
         &mut self,
-        group: ledger::domain::journal::PostingGroup,
+        group: aifina_ledger::domain::journal::PostingGroup,
         key: &str,
     ) -> Result<(), ProblemDetails> {
         crate::adapters::journal::commit_document(self.conn, self.ctx, group, key, self.now)
@@ -36,7 +36,7 @@ impl DocumentRepository for Repository<'_> {
 
     async fn reversal_draft(
         &mut self,
-        c: &ledger::domain::documents::Correction,
+        c: &aifina_ledger::domain::documents::Correction,
     ) -> Result<(), ProblemDetails> {
         self.reversal_draft(c).await
     }
@@ -105,7 +105,7 @@ impl DocumentRepository for Repository<'_> {
         .bind(line.amount.minor)
         .bind(line.tax.minor)
         .bind(
-            kernel::canonicalize_jcs_string(
+            aifina_core::canonicalize_jcs_string(
                 &serde_json::to_value(&line.resource).map_err(invalid)?,
             )
             .map_err(invalid)?,
@@ -129,7 +129,7 @@ impl DocumentRepository for Repository<'_> {
         .bind(line.amount.minor)
         .bind(line.tax.minor)
         .bind(
-            kernel::canonicalize_jcs_string(
+            aifina_core::canonicalize_jcs_string(
                 &serde_json::to_value(&line.resource).map_err(invalid)?,
             )
             .map_err(invalid)?,

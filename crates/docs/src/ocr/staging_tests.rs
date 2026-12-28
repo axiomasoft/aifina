@@ -3,9 +3,9 @@ use super::{
     xpia_orchestrator::{StagedDocument, stage_ocr_document},
 };
 use crate::ports::{OcrAuditPort, OcrDecoderPort, OcrFileCustodyPort};
-use authz::bank_memo::{TaintSource, UntrustedData};
-use kernel::{OrgId, ProblemDetails, canonicalize_jcs_bytes};
-use ports::{
+use aifina_authz::bank_memo::{TaintSource, UntrustedData};
+use aifina_core::{OrgId, ProblemDetails, canonicalize_jcs_bytes};
+use aifina_ports::{
     BoxFuture, CustodyBlobRef, CustodyHoldMode, CustodyHoldReceipt, CustodyIntegrityVerdict,
     CustodyPutReceipt, FileCustodyPort, OcrExtractionRequest, OcrExtractionResult, OcrPort,
     OcrSecurityFlag, SandboxQuota,
@@ -211,11 +211,11 @@ impl OcrPort for Recorder {
         assert_eq!(pages[0].pixels, [[255; 3], TONER, [255; 3], [255; 3]]);
         Box::pin(async {
             Ok(PreparedOcrExtraction {
-                cells: vec![ports::OcrExtractedCell {
+                cells: vec![aifina_ports::OcrExtractedCell {
                     field_key: "description".into(),
                     text_value: pages[0].text[0].clone(),
                     confidence_nano: 990_000_000,
-                    box_coords: ports::OcrCellBox {
+                    box_coords: aifina_ports::OcrCellBox {
                         page_index: 0,
                         x_milli: 0,
                         y_milli: 0,
@@ -224,7 +224,7 @@ impl OcrPort for Recorder {
                     },
                 }],
                 security_flags: Default::default(),
-                raw_text_hash_sha256: kernel::jcs_sha256_hex(&pages[0].text).expect("text digest"),
+                raw_text_hash_sha256: aifina_core::jcs_sha256_hex(&pages[0].text).expect("text digest"),
             })
         })
     }

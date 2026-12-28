@@ -2,7 +2,7 @@ use super::authenticate_and_verify_persona;
 use crate::wire::WireSignatureInput;
 use crate::{ApiConfig, ApiState};
 use ed25519_dalek::SigningKey;
-use kernel::{CommandReceiptId, OrgId, TenantId};
+use aifina_core::{CommandReceiptId, OrgId, TenantId};
 
 const NOW: i64 = 1_800_000_000;
 const PATH: &str = "/api/v1/seams/construction/ks-packages";

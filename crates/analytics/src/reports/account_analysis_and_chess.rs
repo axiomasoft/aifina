@@ -4,8 +4,8 @@ use crate::{
     planner::pivot_2d_compiler::{CellKey, PivotPlan, PivotTotals},
     rollup::lambda_tail_merger::LambdaTailPlan,
 };
-use kernel::{AccountId, BusinessDate, DateRange, Money, OrgId};
-use ledger::domain::coa::BookScope;
+use aifina_core::{AccountId, BusinessDate, DateRange, Money, OrgId};
+use aifina_ledger::domain::coa::BookScope;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One explicit allocation from rpt_rollup_corr_month or its sealed journal tail.
@@ -149,7 +149,7 @@ pub fn account_analysis(
 fn report_smoke_cost_counts_filtered_allocations_and_preserves_signed_totals()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::turnover::COST;
-    use kernel::CurrencyCode;
+    use aifina_core::CurrencyCode;
     let snapshot = Snapshot {
         org: OrgId::from_parts(0, 0, 1),
         book: BookScope::Mgmt,

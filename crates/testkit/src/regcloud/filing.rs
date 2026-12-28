@@ -4,7 +4,7 @@ use crate::{
     document_scenario::Call,
     tax_bundle::{self, BILL_DOCUMENT, DOCUMENT, Release},
 };
-use kernel::{OrgId, TaxId, canonicalize_jcs_string};
+use aifina_core::{OrgId, TaxId, canonicalize_jcs_string};
 use serde_json::{Value, json};
 
 /// Management command, distinct from initial publisher provisioning.
@@ -208,7 +208,7 @@ impl Audit {
         for row in &self.receipts {
             let (key, rest) = row.split_once('/').ok_or("command key")?;
             let (receipt, raw) = rest.split_once('/').ok_or("receipt id")?;
-            kernel::CommandReceiptId::parse(receipt).map_err(|e| e.to_string())?;
+            aifina_core::CommandReceiptId::parse(receipt).map_err(|e| e.to_string())?;
             let v: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
             let outcome = v["outcome"].as_str().ok_or("outcome")?;
             match outcome {

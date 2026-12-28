@@ -13,32 +13,32 @@ use super::{
     selection_review::{CurrencyBucketTotals, bucket_totals, conflict, forbidden},
 };
 use crate::engines::bank::storage::{encode, invalid, optional_row};
-use authz::{PersonaId, ability_catalog::lookup_ability};
-use docs::storage::{
+use aifina_authz::{PersonaId, ability_catalog::lookup_ability};
+use aifina_docs::storage::{
     posting_batch::{
         BatchRowOutcome, ConfirmedDocEntry, ConfirmedPostingBatch, compute_batch_digest,
         is_period_lock_error, require_document_post_ability,
     },
     require_sealed_group,
 };
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, Money, PaymentId, PrefixedUlid, ProblemDetails,
     QtyMicro, TenantCtx, jcs_sha256_hex,
 };
-use ledger::domain::{
+use aifina_ledger::domain::{
     coa::{BookScope, LegInput, LegSide},
     journal::{JournalEntry, JournalLine, JournalPair, PostingGroup, ReconBridgeCode},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 
 const BATCH_PREFIX: &str = "post_batch:";
 const BATCH_RECORD_KIND: &str = "STATEMENT_POSTING_BATCH";
 /// Command key for posting an explicitly confirmed list of queued statement drafts.
-pub use treasury::adapters::bank::statement::POSTING_BATCH_POST as POSTING_BATCH_COMMAND;
+pub use aifina_treasury::adapters::bank::statement::POSTING_BATCH_POST as POSTING_BATCH_COMMAND;
 /// Query key for reading confirmed batch posting status and per-row history.
-pub use treasury::adapters::bank::statement::POSTING_BATCH_STATUS as READ_POSTING_BATCH_QUERY;
+pub use aifina_treasury::adapters::bank::statement::POSTING_BATCH_STATUS as READ_POSTING_BATCH_QUERY;
 /// Contract version emitted by confirmed batch posting records.
 pub const POSTING_BATCH_VERSION: u32 = 1;
 

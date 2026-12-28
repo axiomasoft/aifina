@@ -1,9 +1,9 @@
 //! Exercise the real relay and CAS with inconsistent retention receipts, then restart.
 use super::{Case, TestResult, Writer};
-use kernel::{OrgId, ProblemDetails, TaxId};
-use ports::*;
-use store_sqlite::engines::tks::delivery::{Operators, deliver};
-use testkit::tks_receipts::{ACK_AT, CUSTODY, ID, PDO};
+use aifina_core::{OrgId, ProblemDetails, TaxId};
+use aifina_ports::*;
+use aifina_store_sqlite::engines::tks::delivery::{Operators, deliver};
+use aifina_testkit::tks_receipts::{ACK_AT, CUSTODY, ID, PDO};
 
 struct Fault<'a>(&'a dyn FileCustodyPort, &'static str);
 impl FileCustodyPort for Fault<'_> {

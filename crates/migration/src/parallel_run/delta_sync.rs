@@ -1,6 +1,6 @@
 //! L2 planning for one donor document's current sealed posting.
-use kernel::JournalEntryId;
-use ledger::domain::journal::storno::StornoMode;
+use aifina_core::JournalEntryId;
+use aifina_ledger::domain::journal::storno::StornoMode;
 
 /// A version that is currently posted, selected by tenant, organization, donor and document.
 pub struct PostedVersion {

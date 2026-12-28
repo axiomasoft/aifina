@@ -1,6 +1,6 @@
 //! Maps storage guard violations to the public document and journal error contracts.
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 
 /// Classifies a journal guard error while preserving its storage detail.
 pub fn journal(error: impl ToString) -> ProblemDetails {
@@ -25,7 +25,7 @@ pub fn journal(error: impl ToString) -> ProblemDetails {
     } else {
         "aifina.ledger.storage_error"
     };
-    kernel::problem_from_code(code, detail).with_status(if code == "aifina.ledger.storage_error" {
+    aifina_core::problem_from_code(code, detail).with_status(if code == "aifina.ledger.storage_error" {
         500
     } else {
         409

@@ -3,8 +3,8 @@ use super::cash::{Commit, SelectedCash};
 use super::onboarding::{Decision, assessment_facts};
 use super::*;
 use crate::engines::vat::codec::mk_money;
-use kernel::{BusinessDate, jcs_sha256_hex};
-use tax::domain::quote::rule_hash;
+use aifina_core::{BusinessDate, jcs_sha256_hex};
+use aifina_tax::domain::quote::rule_hash;
 pub(crate) const CATCHUP_ISF_TOPIC: &str = "ru.usn.osno_catchup_isf";
 const SQLS: &str = include_str!("sql/supersession.sql");
 type Dt = BusinessDate;
@@ -198,7 +198,7 @@ impl<D: TaxStorePort> Store<'_, D> {
         let (jur, pid) = (field(&old, "jurisdiction_id")?, c.3.id.as_str());
         let rp = sv(&[org, pid, &pr.threshold_rule, &es], &[]);
         let rid = field(&one(self.0, sq("rule")?, rp).await?, "id")?.to_owned();
-        let flt = |r: &&tax::domain::quote::Rule| {
+        let flt = |r: &&aifina_tax::domain::quote::Rule| {
             r.valid_from <= eff && r.valid_to.is_none_or(|x| x > eff)
         };
         let hash = rule_hash(c.3.data.rules.iter().filter(flt)).unwrap_or_else(|_| tr.4.to_owned());

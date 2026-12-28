@@ -4,14 +4,14 @@
 
 use std::path::Path;
 
-use kernel::{DocumentId, PartyId, PrefixedUlid};
-use store_sqlite::{
+use aifina_core::{DocumentId, PartyId, PrefixedUlid};
+use aifina_store_sqlite::{
     apply_journal_migration, apply_settlement_migration,
     rusqlite::{Connection, params},
     standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection},
     three_slot_keystore::ThreeSlotKeystoreFile,
 };
-use testkit::{
+use aifina_testkit::{
     journal_history::{history, predecessor_schema},
     settlement_scenario::fx::{
         FxScenarioState, legacy_p34_open_item_sqlite_ddl, seed_fx_reference_sql,
@@ -40,7 +40,7 @@ pub(super) fn open_standalone(store_dir: &Path, password: &str) -> Result<Connec
 pub(super) fn seed_sqlite_fx_reference(
     store_dir: &Path,
     password: &str,
-    org: &kernel::OrgId,
+    org: &aifina_core::OrgId,
 ) -> Result<(), String> {
     let conn = open_standalone(store_dir, password)?;
     let sql = seed_fx_reference_sql(false, org)?;

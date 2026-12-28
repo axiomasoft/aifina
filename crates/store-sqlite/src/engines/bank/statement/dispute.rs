@@ -6,20 +6,20 @@
 //! canonical decimal-string [`WireMoney`] amounts.
 use super::{StatementStore, intent, rows, stage};
 use crate::engines::bank::storage::{dispute_accept_enabled, encode, invalid, optional_row};
-use authz::{PersonaId, ability_catalog::lookup_ability};
-use kernel::{
+use aifina_authz::{PersonaId, ability_catalog::lookup_ability};
+use aifina_core::{
     ActorId, ActorKind, OrgId, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx, WireMoney,
 };
-use ports::RawBankStatementEntry;
+use aifina_ports::RawBankStatementEntry;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 
 const RECORD_KIND: &str = "STATEMENT_DISPUTE";
 const KEY_PREFIX: &str = "dispute:";
 
-/// CQRS keys registered in [`treasury::adapters::bank`].
-pub(crate) use treasury::adapters::bank::statement::{
+/// CQRS keys registered in [`aifina_treasury::adapters::bank`].
+pub(crate) use aifina_treasury::adapters::bank::statement::{
     DISPUTE_DECIDE as DECIDE_COMMAND, DISPUTE_OPEN as OPEN_COMMAND, DISPUTE_READ as READ_QUERY,
 };
 
@@ -157,7 +157,7 @@ pub(super) fn require_ability(
 pub(super) async fn check_period_open(
     db: &mut impl TaxStorePort,
     org: &str,
-    booking_date: kernel::BusinessDate,
+    booking_date: aifina_core::BusinessDate,
 ) -> Result<(), ProblemDetails> {
     let period_id = format!(
         "{:04}-{:02}",

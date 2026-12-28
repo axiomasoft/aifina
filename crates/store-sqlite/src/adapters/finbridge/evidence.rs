@@ -1,6 +1,6 @@
 use super::*;
-use bridges::finbridge::Reconciliation;
-use kernel::{CurrencyCode, WireMoney};
+use aifina_bridges::finbridge::Reconciliation;
+use aifina_core::{CurrencyCode, WireMoney};
 
 /// Economic identity for v1, or exact byte fingerprint for an opaque schema.
 #[derive(Clone, Copy)]

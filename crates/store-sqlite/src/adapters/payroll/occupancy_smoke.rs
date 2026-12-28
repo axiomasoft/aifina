@@ -1,7 +1,7 @@
 use super::*;
 use crate::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
-use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantId};
-use schema_gen::{DualDbDdlCompiler, baseline_table_specs};
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantId};
+use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs};
 
 type Error = Box<dyn std::error::Error>;
 const PERSON: &str = "pty_00000000000000000000000001";
@@ -135,7 +135,7 @@ async fn staffing_capacity_at_turnover() -> Result<(), Error> {
     legacy_fixture(db, ctx.org_id.as_str())?;
     crate::apply_month_close_migration(db)?;
     crate::apply_month_close_migration(db)?;
-    for spec in schema_gen::payroll_tables::new_tables() {
+    for spec in aifina_schema_gen::payroll_tables::new_tables() {
         let installed: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
             [spec.name],

@@ -1,8 +1,8 @@
 //! Render the immutable print projection through one path on both transports.
 use crate::model::{PrimaryDocument, PrimaryKind};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use kernel::{ProblemDetails, canonicalize_jcs_bytes};
-use render::{
+use aifina_core::{ProblemDetails, canonicalize_jcs_bytes};
+use aifina_render::{
     EmbeddedXmlAttachment, GostSt00012Payload, RenderSignaturePolicyGuard, RenderedPdfaArtifact,
     StampMode,
     primary_forms_pdfa::{self, Form, PrintInput},
@@ -63,7 +63,7 @@ fn print(
     RenderSignaturePolicyGuard::validate(form.profile().0, &stamp).map_err(|e| {
         if !matches!(
             e,
-            render::RenderError::FacsimileForbiddenOnStatutoryDoc { .. }
+            aifina_render::RenderError::FacsimileForbiddenOnStatutoryDoc { .. }
         ) {
             return bad(e);
         }
@@ -121,15 +121,15 @@ fn print(
 
 /// Check a dynamic payment QR against the bank registration in the same read snapshot.
 pub async fn query(
-    db: &mut impl tax::ports::TaxStorePort,
-    ctx: &kernel::TenantCtx,
+    db: &mut impl aifina_tax::ports::TaxStorePort,
+    ctx: &aifina_core::TenantCtx,
     key: &str,
     id: Option<&str>,
     now: i64,
-) -> Result<ports::QueryPage, ProblemDetails> {
+) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     let page = crate::storage::query(db, ctx, key, id).await?;
     if let Some(url) = page.data.pointer("/renderData/sbp").and_then(Value::as_str) {
-        let amount: kernel::Money =
+        let amount: aifina_core::Money =
             serde_json::from_value(page.data["document"]["header"]["totals"]["gross"].clone())
                 .map_err(bad)?;
         let rows = db

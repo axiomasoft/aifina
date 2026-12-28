@@ -1,24 +1,24 @@
 //! Boundary verification for v1 authorized primary-document target search (L76b / Z242 / Z243).
 #![forbid(unsafe_code)]
 
-use docs::{
+use aifina_docs::{
     storage::{query, query_ability},
     workbench::{
         SEARCH_SCHEMA_V1, TARGETS, TargetField, TargetKind, TargetSearchRequest, TargetStatus,
         search_targets,
     },
 };
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
 };
-use ports::sql::{DualDbSqlTx, SqlParam, SqlRow};
+use aifina_ports::sql::{DualDbSqlTx, SqlParam, SqlRow};
 use serde_json::json;
 use std::{collections::BTreeMap, future::ready};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::apply_data_plane_migrations,
     rusqlite::{Connection, Statement},
 };
-use tax::ports::{Param, TaxStorePort};
+use aifina_tax::ports::{Param, TaxStorePort};
 
 const LEGACY_SEARCH_VIEW: &str = "docs.workbench.search";
 
@@ -106,7 +106,7 @@ impl DualDbSqlTx for SqlitePort<'_> {
 }
 
 impl TaxStorePort for SqlitePort<'_> {
-    const PERIOD_INPUTS: &'static str = schema_gen::tax_tables::PERIOD_INPUTS;
+    const PERIOD_INPUTS: &'static str = aifina_schema_gen::tax_tables::PERIOD_INPUTS;
 
     fn rows(
         &mut self,
@@ -233,7 +233,7 @@ fn insert_primary_doc(conn: &Connection, d: DocSeed<'_>) -> Res {
             posted_at, posted_by, draft_revision
          ) VALUES (?1, ?2, 1, 'PRIMARY_DOCUMENT', ?3, 1, '2026-12-20',
                    ?4, ?5, 'RUB', 10000, 0, 'MANUAL', ?6, ?7, ?8, ?9)",
-        store_sqlite::rusqlite::params![
+        aifina_store_sqlite::rusqlite::params![
             d.doc_id,
             d.org.as_str(),
             posted_number,

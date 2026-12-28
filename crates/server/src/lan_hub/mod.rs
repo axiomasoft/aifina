@@ -36,7 +36,7 @@ fn secret() -> Result<String> {
 }
 
 fn key(home: &Path, name: &str, create: bool) -> Result<ed25519_dalek::SigningKey> {
-    Ok(api::pii_vault_runtime::load_or_init_external_signing_key(
+    Ok(aifina_api::pii_vault_runtime::load_or_init_external_signing_key(
         &home.join(name),
         create,
     )?)

@@ -3,16 +3,16 @@
 //! against baseline DDL + forward migration `0018` (`trs_budget_counter`).
 #![forbid(unsafe_code)]
 
-use authz::{AdaptiveSodEngine, SodGovernanceMode};
-use kernel::{
+use aifina_authz::{AdaptiveSodEngine, SodGovernanceMode};
+use aifina_core::{
     AccountId, ActorId, CommandReceiptId, OrgId, PartyId, PaymentId, PrefixedUlid, ProblemDetails,
     SessionId, TenantCtx,
 };
 use rusqlite::{Connection, params};
-use schema_gen::{DualDbDdlCompiler, baseline_table_specs, budget_version_tables};
+use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs, budget_version_tables};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Instant};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::tax,
     engines::bank::treasury_requests::{
         APPROVE, AUTHORIZATION, ApprovalContext, PREFLIGHT_DIR, SETTLE,
@@ -20,7 +20,7 @@ use store_sqlite::{
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SqliteOpenError, SyncProfile},
 };
 use tokio::sync::Barrier;
-use treasury::adapters::sql::treasury_requests::ESCALATION_REJECT;
+use aifina_treasury::adapters::sql::treasury_requests::ESCALATION_REJECT;
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -808,7 +808,7 @@ async fn dual_register_settlement_replay_and_pending_hold_rejection() -> Res {
              ) VALUES(?1,?2,?3,?4,'COMMERCIAL','1',?5,2000000,'RUB','EXPORTED_FOR_HUMAN_SIGN_IN_BANK','ext-q-1','https://bank.example/sign/ext-q-1','Approved budget payment',?6,'044525225',NULL,NULL,NULL,NULL,NULL,NULL,?7)",
             params![ids.org.as_str(), req_id.as_str(), ids.acc.as_str(), ids.payee.as_str(), DAY, PAYEE_ACC20, form],
         )?;
-        let fp_s = kernel::jcs_sha256_hex(&("ext-q-1", 500_000_i64, "Approved budget payment"))?;
+        let fp_s = aifina_core::jcs_sha256_hex(&("ext-q-1", 500_000_i64, "Approved budget payment"))?;
         conn.execute(
             "INSERT INTO bnk_statement_tx(
                 org_id,id,account_id,import_id,booking_date,amount_minor,currency_code,is_credit,
@@ -817,7 +817,7 @@ async fn dual_register_settlement_replay_and_pending_hold_rejection() -> Res {
              ) VALUES(?1,?2,?3,?4,?5,500000,'RUB',0,'ext-q-1',0,?6,0,'slot-q-1','POSTED_SETTLED','Vendor LLC',?7,'Approved budget payment')",
             params![ids.org.as_str(), tx_settled.as_str(), ids.acc.as_str(), ids.imp.as_str(), DAY, fp_s, INN],
         )?;
-        let fp_p = kernel::jcs_sha256_hex(&("ext-q-2", 500_000_i64, "Pending hold movement"))?;
+        let fp_p = aifina_core::jcs_sha256_hex(&("ext-q-2", 500_000_i64, "Pending hold movement"))?;
         conn.execute(
             "INSERT INTO bnk_statement_tx(
                 org_id,id,account_id,import_id,booking_date,amount_minor,currency_code,is_credit,

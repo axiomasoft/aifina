@@ -13,9 +13,9 @@ use crate::engines::{
         sql_repo::{SqlRuVatRepo, VatSqlDriver},
     },
 };
-use bridges::finbridge::PostingPlan;
-use kernel::{JournalEntryId, Money, TaxId, canonicalize_jcs_string};
-use ledger::domain::settlement::TaxPeriodLockState;
+use aifina_bridges::finbridge::PostingPlan;
+use aifina_core::{JournalEntryId, Money, TaxId, canonicalize_jcs_string};
+use aifina_ledger::domain::settlement::TaxPeriodLockState;
 
 pub(super) enum BookOperation<'a> {
     Shipment {
@@ -28,7 +28,7 @@ pub(super) enum BookOperation<'a> {
         unit: &'a TaxId,
         shipment: &'a TaxId,
         number: &'a str,
-        date: kernel::BusinessDate,
+        date: aifina_core::BusinessDate,
     },
     Change {
         advance: &'a Advance,
@@ -113,12 +113,12 @@ impl SettlementRegister<'_> {
                 let [r] = rows.as_slice() else {
                     return Err(invalid("missing committed shipment assessment"));
                 };
-                use tax::domain::{
+                use aifina_tax::domain::{
                     entry_kind::EntryKind,
                     quote::{Quote, Rule},
                 };
                 let (input, _, terms, quote): (
-                    tax::adapters::records::TaxContext,
+                    aifina_tax::adapters::records::TaxContext,
                     serde::de::IgnoredAny,
                     BTreeMap<TaxId, Rule>,
                     Quote,

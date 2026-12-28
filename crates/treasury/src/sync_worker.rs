@@ -1,7 +1,7 @@
 //! Durable bank work. Each store transition returns only after committing its writer transaction.
 use crate::RefreshLease;
-use kernel::{PaymentId, ProblemDetails, TenantCtx};
-use ports::{BoxFuture, RawBankStatementBatch, SbpDynamicQrTicket};
+use aifina_core::{PaymentId, ProblemDetails, TenantCtx};
+use aifina_ports::{BoxFuture, RawBankStatementBatch, SbpDynamicQrTicket};
 use serde::{Deserialize, Serialize};
 
 /// Credential references accepted from the credential vault. The suffix is a typed opaque ID.
@@ -11,7 +11,7 @@ pub struct SecretRef(String);
 impl TryFrom<String> for SecretRef {
     type Error = &'static str;
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        kernel::PrefixedUlid::parse_with_prefix("sec", &value)
+        aifina_core::PrefixedUlid::parse_with_prefix("sec", &value)
             .map_err(|_| "invalid vault reference")?;
         Ok(Self(value))
     }
@@ -39,7 +39,7 @@ pub struct Rotation {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RefreshStatus {
     /// Organization in the gateway journal.
-    pub org_id: kernel::OrgId,
+    pub org_id: aifina_core::OrgId,
     /// Registered provider namespace.
     pub provider: String,
     /// Original connection.
@@ -109,7 +109,7 @@ pub enum Operation {
     /// Unsigned, interactively authorized order.
     Draft {
         /// Bank port projection.
-        order: Box<ports::ValidatedPaymentOrder58n>,
+        order: Box<aifina_ports::ValidatedPaymentOrder58n>,
         /// Canonical form including budget fields.
         form_jcs: String,
     },
@@ -122,7 +122,7 @@ pub struct StatementPoll {
     /// Registered bank account number.
     pub account20: String,
     /// Requested inclusive interval.
-    pub period: kernel::DateRange,
+    pub period: aifina_core::DateRange,
 }
 
 /// QR command accepted by either host.
@@ -132,7 +132,7 @@ pub struct QrRequest {
     /// Internal bank account.
     pub account_id: PaymentId,
     /// Exact invoice amount.
-    pub amount: kernel::Money,
+    pub amount: aifina_core::Money,
     /// Remittance text.
     pub payment_purpose: String,
     /// Requested validity period.
@@ -224,7 +224,7 @@ pub enum Reply {
     /// Journal fenced all previous draft attempts without accepting one.
     UnusedDraft,
     /// Provider acknowledgement of an unsigned upload.
-    Draft(ports::BankDraftUploadReceipt),
+    Draft(aifina_ports::BankDraftUploadReceipt),
     /// Credential exchange completed.
     Rotated(Rotation),
     /// Read-only journal result, scoped to the recovery request.

@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use cel::objects::{Key as CelKey, Map as CelMap};
-use kernel::{CurrencyCode, Money, jcs_sha256_hex};
+use aifina_core::{CurrencyCode, Money, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
 
 use super::cel::{PostingIntExpr, PostingPredicate, RuleError};

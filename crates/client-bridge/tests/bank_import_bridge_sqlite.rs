@@ -16,21 +16,21 @@ mod journal_host;
 
 use bank_lease::{CONN, Check};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use client_bridge::{BANK_CONNECTOR, BANK_IMPORT_POLICY, api::*};
+use aifina_client_bridge::{BANK_CONNECTOR, BANK_IMPORT_POLICY, api::*};
 use journal_host::*;
-use kernel::{
+use aifina_core::{
     ActorId, CommandReceiptId, OrgId, PaymentId, ProblemDetails, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_bytes, canonicalize_jcs_string,
 };
-use ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
+use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
 use serde_json::{Value, json};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering::SeqCst},
 };
 use std::time::Instant;
-use store_sqlite::engines::bank::proxyma::Proxyma;
-use treasury::statement_import::{
+use aifina_store_sqlite::engines::bank::proxyma::Proxyma;
+use aifina_treasury::statement_import::{
     ACCEPT_COMMAND, CANCEL_COMMAND, ImportContractPolicy, LOOKUP_BY_INTENT_QUERY,
     READ_RECEIPT_QUERY, REQUEST_SYNC_COMMAND, STAGE_FILE_COMMAND,
 };
@@ -130,16 +130,16 @@ fn entry_json(ext_id: &str, trx_id: &str, purpose: &str, seq: u64) -> Value {
 
 async fn seed_account(
     dir: &str,
-    org: &kernel::OrgId,
+    org: &aifina_core::OrgId,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let tenant = format!("{}_{}", TenantId::PREFIX, &org.as_str()[4..]);
     let account_id = PaymentId::generate().to_string();
     let acc_clone = account_id.clone();
     encrypted_connection::with_encrypted_conn(dir.as_ref(), |db| {
         let run = || -> Check {
-            let tx = store_sqlite::rusqlite::Transaction::new_unchecked(
+            let tx = aifina_store_sqlite::rusqlite::Transaction::new_unchecked(
                 db,
-                store_sqlite::rusqlite::TransactionBehavior::Immediate,
+                aifina_store_sqlite::rusqlite::TransactionBehavior::Immediate,
             )?;
             tx.execute(catalog::ORGANIZATION, [org.as_str(), &tenant])?;
             tx.execute(
@@ -167,9 +167,9 @@ async fn seed_account(
 
 fn with_encrypted_conn_ro<R>(
     store_dir: &std::path::Path,
-    f: impl FnOnce(&store_sqlite::rusqlite::Connection) -> Result<R, String>,
+    f: impl FnOnce(&aifina_store_sqlite::rusqlite::Connection) -> Result<R, String>,
 ) -> Result<R, String> {
-    let ks = store_sqlite::three_slot_keystore::ThreeSlotKeystoreFile::read_from_file(
+    let ks = aifina_store_sqlite::three_slot_keystore::ThreeSlotKeystoreFile::read_from_file(
         &store_dir.join("standalone.aifina.keystore"),
     )
     .map_err(|e| e.to_string())?;
@@ -177,12 +177,12 @@ fn with_encrypted_conn_ro<R>(
         .unlock_with_master_password(PASSWORD.as_bytes())
         .map_err(|e| e.to_string())?;
     let dek = bundle.dek_zeroizing();
-    let (conn, _lock) = store_sqlite::standalone_db_opener::open_hardened_connection(
+    let (conn, _lock) = aifina_store_sqlite::standalone_db_opener::open_hardened_connection(
         &store_dir.join("standalone.aifina"),
         &dek,
         true,
-        store_sqlite::standalone_db_opener::SyncProfile::Normal,
-        store_sqlite::standalone_db_opener::DeviceProfile::Desktop,
+        aifina_store_sqlite::standalone_db_opener::SyncProfile::Normal,
+        aifina_store_sqlite::standalone_db_opener::DeviceProfile::Desktop,
     )
     .map_err(|e| e.to_string())?;
     f(&conn)
@@ -193,7 +193,7 @@ fn bump_connection_generation_concurrently(
     org_id: &str,
     conn_id: &str,
 ) -> Result<(), String> {
-    let ks = store_sqlite::three_slot_keystore::ThreeSlotKeystoreFile::read_from_file(
+    let ks = aifina_store_sqlite::three_slot_keystore::ThreeSlotKeystoreFile::read_from_file(
         &store_dir.join("standalone.aifina.keystore"),
     )
     .map_err(|e| e.to_string())?;
@@ -212,7 +212,7 @@ fn bump_connection_generation_concurrently(
     } else {
         store_dir.join("standalone.aifina")
     };
-    let conn = store_sqlite::rusqlite::Connection::open(target).map_err(|e| e.to_string())?;
+    let conn = aifina_store_sqlite::rusqlite::Connection::open(target).map_err(|e| e.to_string())?;
     conn.execute_batch(&format!(
         "PRAGMA cipher = 'chacha20'; PRAGMA legacy = 0; PRAGMA key = 'raw:hex:{key_hex}'; PRAGMA busy_timeout = 5000;"
     ))
@@ -225,7 +225,7 @@ fn bump_connection_generation_concurrently(
     Ok(())
 }
 
-fn count_rows(dir: &str, org: &kernel::OrgId) -> Result<(i64, i64, i64), String> {
+fn count_rows(dir: &str, org: &aifina_core::OrgId) -> Result<(i64, i64, i64), String> {
     with_encrypted_conn_ro(dir.as_ref(), |db| {
         let jobs: i64 = db
             .query_row(
@@ -252,7 +252,7 @@ fn count_rows(dir: &str, org: &kernel::OrgId) -> Result<(i64, i64, i64), String>
     })
 }
 
-fn count_extended(dir: &str, org: &kernel::OrgId) -> Result<(i64, i64, i64), String> {
+fn count_extended(dir: &str, org: &aifina_core::OrgId) -> Result<(i64, i64, i64), String> {
     with_encrypted_conn_ro(dir.as_ref(), |db| {
         let imports: i64 = db
             .query_row(
@@ -344,7 +344,7 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
     // Write permission checks: org mismatch on dispatch_command and read-only role on shared authorize().
     let mut wrong_org_env = envelope(
         &org,
-        testkit::document_scenario::Call::new(
+        aifina_testkit::document_scenario::Call::new(
             ACCEPT_COMMAND,
             "bridge-accept-wrong-org",
             json!({ "contractVersion": "2" }),
@@ -370,9 +370,9 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
         "visibleDirectionIds": "*",
         "readSensitive": false
     }))?;
-    let ro_err = store_sqlite::adapters::tax::authorize(
+    let ro_err = aifina_store_sqlite::adapters::tax::authorize(
         &ro_ctx,
-        treasury::adapters::bank::command_ability(ACCEPT_COMMAND),
+        aifina_treasury::adapters::bank::command_ability(ACCEPT_COMMAND),
         true,
     )
     .unwrap_err();
@@ -383,9 +383,9 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
     let mut owner_ctx = ro_ctx;
     owner_ctx.active_role_id = "standalone_owner".to_owned();
     assert!(
-        store_sqlite::adapters::tax::authorize(
+        aifina_store_sqlite::adapters::tax::authorize(
             &owner_ctx,
-            treasury::adapters::bank::command_ability(ACCEPT_COMMAND),
+            aifina_treasury::adapters::bank::command_ability(ACCEPT_COMMAND),
             true,
         )
         .is_ok()
@@ -405,7 +405,7 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
         &core,
         envelope(
             &org,
-            testkit::document_scenario::Call::new(
+            aifina_testkit::document_scenario::Call::new(
                 STAGE_FILE_COMMAND,
                 "bridge-stage-z109-v1",
                 json!({
@@ -460,7 +460,7 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
         &core,
         envelope(
             &org,
-            testkit::document_scenario::Call::new(
+            aifina_testkit::document_scenario::Call::new(
                 STAGE_FILE_COMMAND,
                 "bridge-stage-z109-broken",
                 json!({
@@ -491,7 +491,7 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
         &core,
         envelope(
             &org,
-            testkit::document_scenario::Call::new(
+            aifina_testkit::document_scenario::Call::new(
                 STAGE_FILE_COMMAND,
                 "bridge-stage-z109-v2",
                 json!({
@@ -522,7 +522,7 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
         &core,
         envelope(
             &org,
-            testkit::document_scenario::Call::new(
+            aifina_testkit::document_scenario::Call::new(
                 CANCEL_COMMAND,
                 "bridge-cancel-z109-v2",
                 json!({ "intentKey": "bridge-z109-v2", "contractVersion": "2" }),
@@ -545,7 +545,7 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
         &core,
         envelope(
             &org,
-            testkit::document_scenario::Call::new(
+            aifina_testkit::document_scenario::Call::new(
                 STAGE_FILE_COMMAND,
                 "bridge-stage-z109-reopen",
                 json!({
@@ -564,7 +564,7 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
     assert_eq!(count_extended(&dir, &org)?, (0, 0, 0));
 
     // Unsupported version rejected before write (426).
-    let bad_ver = testkit::document_scenario::Call::new(
+    let bad_ver = aifina_testkit::document_scenario::Call::new(
         REQUEST_SYNC_COMMAND,
         "bridge-sync-bad-version",
         json!({
@@ -584,7 +584,7 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
     assert!(err.detail.contains("fallbackToLegacy=false"));
 
     // Missing bank channel rejected before write (503) with offline file import hint.
-    let offline_sync = testkit::document_scenario::Call::new(
+    let offline_sync = aifina_testkit::document_scenario::Call::new(
         REQUEST_SYNC_COMMAND,
         "bridge-sync-no-channel",
         json!({
@@ -644,7 +644,7 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
 
     // Foreign-period worker reply is rejected with zero movements written.
     gateway.return_wrong_period.store(true, SeqCst);
-    let wrong_period_call = testkit::document_scenario::Call::new(
+    let wrong_period_call = aifina_testkit::document_scenario::Call::new(
         REQUEST_SYNC_COMMAND,
         "bridge-sync-wrong-period",
         json!({
@@ -685,7 +685,7 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
                 &core,
                 envelope(
                     &org,
-                    testkit::document_scenario::Call::new(
+                    aifina_testkit::document_scenario::Call::new(
                         REQUEST_SYNC_COMMAND,
                         stale_sync_intent,
                         json!({
@@ -729,7 +729,7 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
                 &core,
                 envelope(
                     &org,
-                    testkit::document_scenario::Call::new(
+                    aifina_testkit::document_scenario::Call::new(
                         REQUEST_SYNC_COMMAND,
                         sync_intent_key,
                         sync_payload.clone(),
@@ -774,7 +774,7 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
                 &core,
                 envelope(
                     &org,
-                    testkit::document_scenario::Call::new(
+                    aifina_testkit::document_scenario::Call::new(
                         REQUEST_SYNC_COMMAND,
                         sync_intent_key,
                         sync_payload,
@@ -795,7 +795,7 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
                 &core,
                 envelope(
                     &org,
-                    testkit::document_scenario::Call::new(
+                    aifina_testkit::document_scenario::Call::new(
                         REQUEST_SYNC_COMMAND,
                         sync_intent_key,
                         json!({
@@ -842,7 +842,7 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
         &core,
         envelope(
             &org,
-            testkit::document_scenario::Call::new(
+            aifina_testkit::document_scenario::Call::new(
                 ACCEPT_COMMAND,
                 "bridge-accept-stale-before",
                 stale_payload.clone(),
@@ -864,7 +864,7 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
         &core,
         envelope(
             &org,
-            testkit::document_scenario::Call::new(
+            aifina_testkit::document_scenario::Call::new(
                 ACCEPT_COMMAND,
                 accept_intent_key,
                 accept_payload.clone(),
@@ -881,7 +881,7 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
         &core,
         envelope(
             &org,
-            testkit::document_scenario::Call::new(
+            aifina_testkit::document_scenario::Call::new(
                 ACCEPT_COMMAND,
                 accept_intent_key,
                 accept_payload.clone(),
@@ -901,7 +901,7 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
         &core,
         envelope(
             &org,
-            testkit::document_scenario::Call::new(
+            aifina_testkit::document_scenario::Call::new(
                 ACCEPT_COMMAND,
                 accept_intent_key,
                 conflict_payload,
@@ -923,7 +923,7 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
         &core,
         envelope(
             &org,
-            testkit::document_scenario::Call::new(
+            aifina_testkit::document_scenario::Call::new(
                 ACCEPT_COMMAND,
                 "bridge-accept-stale-after",
                 stale_after,
@@ -967,7 +967,7 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
                 &core,
                 envelope(
                     &org,
-                    testkit::document_scenario::Call::new(
+                    aifina_testkit::document_scenario::Call::new(
                         ACCEPT_COMMAND,
                         "bridge-accept-after-rollback",
                         accept_payload,
@@ -988,7 +988,7 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
                 &core,
                 envelope(
                     &org,
-                    testkit::document_scenario::Call::new(
+                    aifina_testkit::document_scenario::Call::new(
                         CANCEL_COMMAND,
                         "bridge-cancel-after-rollback",
                         json!({ "intentKey": "bridge-z109-v1", "contractVersion": "2" }),

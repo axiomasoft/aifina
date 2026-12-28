@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{BusinessDate, CurrencyCode, Money, ProblemDetails, RationalRate, RoundingMode};
+use aifina_core::{BusinessDate, CurrencyCode, Money, ProblemDetails, RationalRate, RoundingMode};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::coa::AccountPolicyValidator;

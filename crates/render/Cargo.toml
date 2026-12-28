@@ -1,5 +1,5 @@
 [package]
-name = "render"
+name = "aifina-render"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,9 +13,9 @@ default = []
 legacy-typst-world = []
 
 [dependencies]
-kernel = { workspace = true }
-ports = { workspace = true }
-axioma-render = { workspace = true }
+aifina-core = { workspace = true }
+aifina-ports = { workspace = true }
+erp-sdk-render = { workspace = true }
 lopdf = { workspace = true }
 sha2 = { workspace = true }
 typst = { workspace = true }

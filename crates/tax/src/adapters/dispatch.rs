@@ -9,7 +9,7 @@ use crate::{
     },
     ports::{CountryTaxPackRunner, TaxStorePort},
 };
-use kernel::{ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string};
+use aifina_core::{ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string};
 use serde::{Deserialize, de::DeserializeOwned};
 /// Registered ability for each tax write operation.
 pub fn command_ability(k: &str) -> Option<&'static str> {
@@ -48,8 +48,8 @@ pub fn authorize(
     if standalone && ctx.active_role_id == "standalone_owner" {
         return Ok(());
     }
-    let persona = authz::PersonaId::parse(&ctx.active_role_id);
-    if let Some((persona, spec)) = persona.zip(ability.and_then(authz::lookup_ability))
+    let persona = aifina_authz::PersonaId::parse(&ctx.active_role_id);
+    if let Some((persona, spec)) = persona.zip(ability.and_then(aifina_authz::lookup_ability))
         && persona.spec().ability_mask.contains_bit(spec.bit_index)
     {
         return Ok(());
@@ -126,7 +126,7 @@ pub async fn command_with_return_gate(
                 evidence: crate::application::evidence::SignedEvidence,
             }
             let (req, evidence) = if key == "tax.regcontent.apply_bundle" {
-                kernel::scan_json_strict(payload.as_bytes()).map_err(missing)?;
+                aifina_core::scan_json_strict(payload.as_bytes()).map_err(missing)?;
                 match parse::<InstallRequest>(payload) {
                     Ok(req) => (req, None),
                     Err(_) => {
@@ -222,7 +222,7 @@ pub async fn query(
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
             struct HistoricalQuote {
                 filing_unit_id: TaxId,
-                source_doc_id: kernel::DocumentId,
+                source_doc_id: aifina_core::DocumentId,
                 knowledge_cutoff_at: Option<i64>,
             }
             let req: HistoricalQuote = parse(payload)?;
@@ -275,12 +275,12 @@ pub fn check_receipt_outcome(command: &str, outcome: Option<&str>) -> Result<(),
         }
         _ => return Ok(()),
     };
-    Err(kernel::problem_from_code(code, "refusal recorded in the tax audit log").with_status(422))
+    Err(aifina_core::problem_from_code(code, "refusal recorded in the tax audit log").with_status(422))
 }
 
 #[cfg(test)]
 mod tests {
-    use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantId};
+    use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantId};
 
     use super::*;
 

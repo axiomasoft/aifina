@@ -1,7 +1,7 @@
-//! `TenantTx` facade over [`axioma_store_pg::tenant_tx`], preserving AiFina's task-local
+//! `TenantTx` facade over [`erp_sdk_store_pg::tenant_tx`], preserving AiFina's task-local
 //! `DOCUMENT_PERIOD` lock-periods hook on write transactions.
 
-pub use axioma_store_pg::tenant_tx::{
+pub use erp_sdk_store_pg::tenant_tx::{
     APPLY_MODULE_EPOCHS_LOCAL_SQL, ERR_PLG_MODULE_EPOCH_STALE, MAX_OLTP_STATEMENT_TIMEOUT_MS,
     MIN_OLTP_STATEMENT_TIMEOUT_MS, MODULE_EPOCHS_GUC, TenantPrologueCtx, TenantTx,
     TenantTxPrologue, apply_module_epochs_guc, begin_read_tx, begin_read_tx_on_conn,
@@ -15,7 +15,7 @@ use sqlx::PgPool;
 use crate::pool_factory::PgStoreError;
 
 tokio::task_local! {
-    pub(crate) static DOCUMENT_PERIOD: Option<kernel::BusinessDate>;
+    pub(crate) static DOCUMENT_PERIOD: Option<aifina_core::BusinessDate>;
 }
 
 /// Opens a write transaction with 1-RTT 8-GUC prologue (`$9 = true`, shared `org:` lock) followed
@@ -37,7 +37,7 @@ pub async fn begin_write_tx_with_timeout<'a>(
         TenantTxPrologue::write(ctx.clone()).with_statement_timeout_ms(statement_timeout_ms);
     let mut tenant_tx = TenantTx::begin(pool, prologue).await?;
     if let Ok(Some(period)) = DOCUMENT_PERIOD.try_with(|day| *day) {
-        use docs::adapters::hitl::lock_periods;
+        use aifina_docs::adapters::hitl::lock_periods;
         let mut db = crate::adapters::tax::transaction::Transaction(tenant_tx.conn());
         lock_periods(&mut db, &ctx.org_id, period, true)
             .await

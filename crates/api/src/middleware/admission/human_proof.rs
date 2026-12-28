@@ -117,9 +117,9 @@ pub(super) async fn extract(
             && trusted_ev
                 .as_ref()
                 .and_then(|e| e.bound_operation.as_deref())
-                != Some(store_pg::adapters::ru_tks::approval::ABILITY)
+                != Some(aifina_store_pg::adapters::ru_tks::approval::ABILITY)
         {
-            return Err(store_pg::adapters::ru_tks::approval::forbidden());
+            return Err(aifina_store_pg::adapters::ru_tks::approval::forbidden());
         }
         if ability == Some("bank.draft.push_unsigned") {
             crate::routes::bank_payment_orders::bind_saved(
@@ -132,9 +132,9 @@ pub(super) async fn extract(
             .await?;
         }
         let binding = ability.map(|ability_key| {
-            authz::OperationProofBinding::from_payload(ability_key, &tenant_ctx.org_id, parsed_body)
+            aifina_authz::OperationProofBinding::from_payload(ability_key, &tenant_ctx.org_id, parsed_body)
         });
-        if let Err(prob) = authz::HumanActorProofVerifier::verify(
+        if let Err(prob) = aifina_authz::HumanActorProofVerifier::verify(
             Some(&proof),
             trusted_ev.as_ref(),
             &tenant_ctx.actor_id,

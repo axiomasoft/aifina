@@ -5,8 +5,8 @@ use crate::{
     },
     statement_tests::entry,
 };
-use kernel::{BusinessDate, CurrencyCode, JournalEntryId, Money, OrgId, PrefixedUlid};
-use ports::{
+use aifina_core::{BusinessDate, CurrencyCode, JournalEntryId, Money, OrgId, PrefixedUlid};
+use aifina_ports::{
     BankStatementEntryStatus::{self as Status, PendingHold, PostedSettled},
     RawBankStatementEntry,
     bank::SettledRail,

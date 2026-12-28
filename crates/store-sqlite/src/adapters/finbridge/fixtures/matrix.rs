@@ -1,11 +1,11 @@
 //! Signed accounting assertions shared by the PostgreSQL and native buses.
 use super::{Case, Database, Result, facts::*, service};
 use crate::adapters::finbridge::service::{INGEST, RECOGNIZE, REPLAY, Service};
-pub use bridges::finbridge::fixtures::OSNO_CASES;
-use bridges::finbridge::fixtures::{AccountingSetup, owner};
+pub use aifina_bridges::finbridge::fixtures::OSNO_CASES;
+use aifina_bridges::finbridge::fixtures::{AccountingSetup, owner};
 use ed25519_dalek::SigningKey;
-use kernel::{ActorKind, CommandReceiptId, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
-use ports::{CommandBus, CommandEnvelope, SemanticQuery};
+use aifina_core::{ActorKind, CommandReceiptId, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_ports::{CommandBus, CommandEnvelope, SemanticQuery};
 use serde_json::{Value, json};
 use std::sync::Arc;
 mod annual;
@@ -72,7 +72,7 @@ impl<D: Database, F: AccountingSetup> Matrix<'_, D, F> {
         &self,
         op: &str,
         payload: Value,
-    ) -> std::result::Result<ports::CommandReceipt, kernel::ProblemDetails> {
+    ) -> std::result::Result<aifina_ports::CommandReceipt, aifina_core::ProblemDetails> {
         let mut ctx = self.ctx.clone();
         ctx.correlation_id = CommandReceiptId::generate();
         self.svc.dispatch(self.bus, &ctx, op, payload).await

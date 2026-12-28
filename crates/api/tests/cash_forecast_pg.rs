@@ -20,8 +20,8 @@ mod transport;
 use forecast_cases::*;
 use forecast_sources::*;
 use journal_host::*;
-use kernel::{CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use ports::{CommandBus, CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
+use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_ports::{CommandBus, CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
 use role_tx::role_tx;
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, Row};
@@ -29,12 +29,12 @@ use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
-use store_pg::{
+use aifina_store_pg::{
     PgPool, PgPreCommitGuard, PgSemanticQuery, PgStoreError, PgTx2Hook,
     metadata_database as database, with_pg_pre_commit_guard, with_pg_tx_hook,
 };
-use store_sqlite::engines::bank::forecast::{GENERATE, VIEW};
-use testkit::{TestPg19, document_scenario::Call};
+use aifina_store_sqlite::engines::bank::forecast::{GENERATE, VIEW};
+use aifina_testkit::{TestPg19, document_scenario::Call};
 
 const DB: &str = "cash_forecast";
 static PG: OnceLock<Result<TestPg19, String>> = OnceLock::new();
@@ -333,7 +333,7 @@ async fn live_role_isolation_statutory_series_and_receipt_recovery() -> Check {
     drop((bus, q));
     pool.close().await;
     for _ in 0..2 {
-        store_pg::adapters::tax::migrate(&admin).await?;
+        aifina_store_pg::adapters::tax::migrate(&admin).await?;
         reopen(pg, &owner, &saved).await?;
     }
     transport::exercise(pg, &owner, &saved).await?;

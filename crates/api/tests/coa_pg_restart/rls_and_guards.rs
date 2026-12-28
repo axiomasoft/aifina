@@ -1,13 +1,13 @@
 //! PG 19 catalog Paired FORCE RLS verification, direct SQL constraint/trigger checks under
 //! `axioma_app`, and BLAKE3 digest byte-mismatch collision rollback test.
 
-use kernel::{AccountId, PartyId, PrefixedUlid, TenantCtx};
-use ledger::domain::coa::AccountVersion;
-use ledger::domain::dimensions::ExtraDimTypeCode;
-use ledger::ports::dimensions::DimensionSetRepository;
+use aifina_core::{AccountId, PartyId, PrefixedUlid, TenantCtx};
+use aifina_ledger::domain::coa::AccountVersion;
+use aifina_ledger::domain::dimensions::ExtraDimTypeCode;
+use aifina_ledger::ports::dimensions::DimensionSetRepository;
 use sqlx::AssertSqlSafe;
 use std::collections::BTreeMap;
-use store_pg::{
+use aifina_store_pg::{
     PgPool, TenantPrologueCtx, TenantTx, TenantTxPrologue, adapters::coa::PgCoaRepository,
 };
 
@@ -212,7 +212,7 @@ pub(super) async fn exercise(
         .await
         .map_err(|e| e.to_string())?;
     let jrn = PrefixedUlid::generate("jrn").map_err(|e| e.to_string())?;
-    let mut fixture = testkit::journal_fixture::JournalFixture::new(
+    let mut fixture = aifina_testkit::journal_fixture::JournalFixture::new(
         ctx_a.org_id.as_str(),
         ctx_a.actor_id.as_str(),
         jrn.as_str(),
@@ -257,7 +257,7 @@ pub(super) async fn exercise(
     let other_itm = PrefixedUlid::generate("itm").map_err(|e| e.to_string())?;
     let mut incoming_map = BTreeMap::new();
     incoming_map.insert(ExtraDimTypeCode::Item, target_itm.clone());
-    let canonical = ledger::domain::dimensions::canonicalize_extra_dimensions(&incoming_map)
+    let canonical = aifina_ledger::domain::dimensions::canonicalize_extra_dimensions(&incoming_map)
         .map_err(|e| e.detail)?
         .ok_or("non-empty")?;
     let tampered_id = PrefixedUlid::generate("dim").map_err(|e| e.to_string())?;

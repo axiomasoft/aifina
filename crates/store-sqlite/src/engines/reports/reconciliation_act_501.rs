@@ -1,9 +1,9 @@
 //! Sender's settlement act under order ЕД-7-26/405@, format 5.01.
 use crate::engines::upd_503_ukd_502::{invalid, offline_validator, validate};
-use kernel::{BusinessDate, DateRange, Money, ProblemDetails};
-use ports::XsdValidator;
+use aifina_core::{BusinessDate, DateRange, Money, ProblemDetails};
+use aifina_ports::XsdValidator;
 use quick_xml::escape::escape;
-use render::format_minor_kopecks as decimal;
+use aifina_render::format_minor_kopecks as decimal;
 use serde::Deserialize;
 use std::fmt::Write;
 
@@ -45,7 +45,7 @@ pub struct Title {
 pub struct Movement {
     entry_id: String,
     occurred_on: BusinessDate,
-    side: ledger::domain::coa::LegSide,
+    side: aifina_ledger::domain::coa::LegSide,
     amount: Money,
 }
 fn date(d: BusinessDate) -> String {
@@ -73,10 +73,10 @@ fn encode(
     let (mut opening, mut debit, mut credit) = (0_i128, 0_i128, 0_i128);
     let mut docs = String::new();
     for line in lines {
-        if line.amount.currency != kernel::CurrencyCode::RUB || line.occurred_on > period.end() {
+        if line.amount.currency != aifina_core::CurrencyCode::RUB || line.occurred_on > period.end() {
             return Err(invalid("invalid settlement scope"));
         }
-        let dr = line.side == ledger::domain::coa::LegSide::Debit;
+        let dr = line.side == aifina_ledger::domain::coa::LegSide::Debit;
         let n = i128::from(line.amount.minor);
         if line.occurred_on < period.start() {
             opening += if dr { n } else { -n };
@@ -139,8 +139,8 @@ mod tests {
         let m = Movement {
             entry_id: "1".into(),
             occurred_on: d,
-            side: ledger::domain::coa::LegSide::Debit,
-            amount: Money::new(125, kernel::CurrencyCode::RUB)?,
+            side: aifina_ledger::domain::coa::LegSide::Debit,
+            amount: Money::new(125, aifina_core::CurrencyCode::RUB)?,
         };
         let bytes = render(&t, DateRange::new(d, d)?, &[m])?;
         assert!(

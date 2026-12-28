@@ -1,14 +1,14 @@
 //! Transaction-bound human decisions shared by the two production stores.
 mod transaction;
-use authz::{
+use aifina_authz::{
     TrustedMfaEvidence,
     xpia::{ConfirmedDecision, FrozenPlanBounds, TwoSessionTaintAirlock},
 };
-use kernel::{
+use aifina_core::{
     Money, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
 };
-use ledger::domain::journal::PostingGroup;
-use ports::{CommandBus, CommandEnvelope, CommandReceipt, HitlDecision, HumanActorProof, Proposal};
+use aifina_ledger::domain::journal::PostingGroup;
+use aifina_ports::{CommandBus, CommandEnvelope, CommandReceipt, HitlDecision, HumanActorProof, Proposal};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -23,7 +23,7 @@ pub const TOOL: &str = "aifina_edo_post_primary_doc";
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Source {
     /// Owning organization.
-    pub org_id: kernel::OrgId,
+    pub org_id: aifina_core::OrgId,
     /// Signed placement and grant versions used by the source resolver.
     pub placement_epoch: i64,
     /// Grant required for this posting.
@@ -39,9 +39,9 @@ pub struct Source {
     /// Signed rule code.
     pub rate_code: String,
     /// Exact rate and explicit rounding used by the issuer.
-    pub rate: kernel::RationalRate,
+    pub rate: aifina_core::RationalRate,
     /// Rounding rule.
-    pub rounding: kernel::RoundingMode,
+    pub rounding: aifina_core::RoundingMode,
     /// Authorized journal projections keyed by expense account.
     pub postings: std::collections::BTreeMap<String, PostingGroup>,
 }

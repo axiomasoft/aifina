@@ -4,7 +4,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
     pub(super) async fn link_group(
         &mut self,
         reference: &str,
-        g: &ledger::domain::journal::sealed::SealedGroup,
+        g: &aifina_ledger::domain::journal::sealed::SealedGroup,
         cursor: i64,
         version: i64,
     ) -> Result<()> {
@@ -18,7 +18,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
     }
     pub(super) async fn lock_owner_fence(&mut self, source: &service::Service) -> Result<()> {
         let b = source.binding();
-        let key = kernel::jcs_sha256_hex(&(
+        let key = aifina_core::jcs_sha256_hex(&(
             "finbridge.owner_fence",
             &self.scope.org_id,
             b.tenant_ref,
@@ -33,7 +33,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
     pub(super) async fn lock_binding(&mut self, source: &service::Service) -> Result<()> {
         lock_close(&mut self.db, self.scope.org_id.as_str()).await?;
         let b = source.binding();
-        let key = kernel::jcs_sha256_hex(&(
+        let key = aifina_core::jcs_sha256_hex(&(
             "finbridge",
             &self.scope.org_id,
             b.tenant_ref,

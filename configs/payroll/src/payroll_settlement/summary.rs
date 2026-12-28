@@ -2,9 +2,9 @@
 
 use super::{CatalogAttrs, Result, attr};
 use crate::support::{forbidden, invalid};
-use authz::k_anonymity::{PayrollAccrualInput, evaluate_sticky_cohort, validate_min_k_anonymity};
-use kernel::{BusinessDate, CurrencyCode, Money, PrefixedUlid, TenantCtx};
-use ports::ports::payroll::FiscalYearPayrollRow;
+use aifina_authz::k_anonymity::{PayrollAccrualInput, evaluate_sticky_cohort, validate_min_k_anonymity};
+use aifina_core::{BusinessDate, CurrencyCode, Money, PrefixedUlid, TenantCtx};
+use aifina_ports::ports::payroll::FiscalYearPayrollRow;
 use serde::Serialize;
 use std::collections::BTreeMap;
 

@@ -1,11 +1,11 @@
-//! Typed logical plans for implementations of [`ports::cqrs::SemanticQuery`].
-//! Adapters return the last emitted row's key in [`ports::cqrs::QueryPage::next_cursor`]
+//! Typed logical plans for implementations of [`aifina_ports::cqrs::SemanticQuery`].
+//! Adapters return the last emitted row's key in [`aifina_ports::cqrs::QueryPage::next_cursor`]
 //! when a further row exists.
-use kernel::{
+use aifina_core::{
     BusinessDate, DateRange, MoneyError, PrefixedUlid, RationalRate, RoundingMode,
     apply_rational_rate, canonicalize_jcs_bytes,
 };
-use ports::cqrs::QueryRequest;
+use aifina_ports::cqrs::QueryRequest;
 
 /// A query needs an inclusive date interval unless the caller has cross-period access.
 pub const ERR_QUERY_PERIOD_SCOPE_REQUIRED: &str = "ERR_QUERY_PERIOD_SCOPE_REQUIRED";
@@ -196,7 +196,7 @@ pub enum PeriodInput {
 }
 
 /// Canonical bytes of a query envelope for transport or request identity.
-pub fn canonical_request(request: &QueryRequest) -> Result<Vec<u8>, kernel::JcsError> {
+pub fn canonical_request(request: &QueryRequest) -> Result<Vec<u8>, aifina_core::JcsError> {
     canonicalize_jcs_bytes(request)
 }
 

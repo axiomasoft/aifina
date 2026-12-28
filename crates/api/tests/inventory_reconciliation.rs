@@ -2,15 +2,15 @@
 #![cfg(test)]
 #[path = "support/pg_session.rs"]
 mod pg_session;
-use kernel::*;
-use ports::{CommandBus, CommandEnvelope};
+use aifina_core::*;
+use aifina_ports::{CommandBus, CommandEnvelope};
 use sqlx::AssertSqlSafe;
 use std::sync::OnceLock;
-use store_pg::{
+use aifina_store_pg::{
     PgPool, TenantPrologueCtx, TenantTx, TenantTxPrologue, apply_data_plane_p23_migrations,
     metadata_database as database,
 };
-use testkit::{TestPg19, document_scenario::Call};
+use aifina_testkit::{TestPg19, document_scenario::Call};
 #[path = "inventory_reconciliation/cases.rs"]
 mod cases;
 #[path = "inventory_reconciliation/fixtures.rs"]
@@ -68,11 +68,11 @@ async fn install(
     let db = PgPool::connect(&pg.dsn(name, "postgres", "metadata_admin")).await?;
     for ddl in [
         include_str!("../../../infra/pg19/init/00_cluster_roles_and_extensions.sql").into(),
-        store_pg::PG19_8GUC_AND_PAIRED_RLS_DDL_SQL.into(),
+        aifina_store_pg::PG19_8GUC_AND_PAIRED_RLS_DDL_SQL.into(),
         baseline(sha, true)?,
         "INSERT INTO ref_currency(id,code,numeric_code,minor_exponent,rounding_mode_amount,rounding_mode_price,created_at) VALUES ('cur_01J00000000000000000000643','RUB','643',2,'HALF_UP','HALF_UP',1)".into(),
-        store_pg::DATA_PLANE_IDEMPOTENCY_DDL_SQL.into(),
-        store_pg::ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL.into(),
+        aifina_store_pg::DATA_PLANE_IDEMPOTENCY_DDL_SQL.into(),
+        aifina_store_pg::ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL.into(),
         // Legacy views and trigger functions are owned by the initial installer.
         "GRANT SET ON PARAMETER session_replication_role TO aifina_migrator WITH GRANT OPTION;
         ALTER VIEW fin_posting_line OWNER TO aifina_owner;
@@ -264,8 +264,8 @@ async fn postgres_reconciliation() -> Check {
             bus,
             journal_host::placement_in(&pool, &[&c, &peer], name),
         )?;
-        let signed = testkit::license::signed_license_for_slots(
-            &testkit::license::test_signing_key(),
+        let signed = aifina_testkit::license::signed_license_for_slots(
+            &aifina_testkit::license::test_signing_key(),
             c.tenant_id.as_str(),
             1,
             "2029-12-31T23:59:59Z",

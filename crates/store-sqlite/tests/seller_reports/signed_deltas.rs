@@ -1,10 +1,10 @@
 use crate::engines::marketplaces::*;
-use kernel::{CurrencyCode, OrgId, WireMoney, canonicalize_jcs_string};
+use aifina_core::{CurrencyCode, OrgId, WireMoney, canonicalize_jcs_string};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tax::adapters::dispatch::PackHost;
-use tax_host::CountryPackHost;
-use testkit::vat_scenario::fixtures;
+use aifina_tax::adapters::dispatch::PackHost;
+use aifina_tax_host::CountryPackHost;
+use aifina_testkit::vat_scenario::fixtures;
 
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const NOW: i64 = 1_775_779_200_000;

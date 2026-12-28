@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, JournalEntryId, Money, PartyId, PrefixedUlid,
     ProblemDetails, RoundingMode,
 };

@@ -1,5 +1,5 @@
 //! Bounded ATCP data archive intake and manifest integrity checks.
-use kernel::{ProblemDetails, canonicalize_jcs_bytes, scan_json_strict};
+use aifina_core::{ProblemDetails, canonicalize_jcs_bytes, scan_json_strict};
 use quick_xml::{Reader, events::Event};
 use serde::Deserialize;
 use serde_json::Value;
@@ -8,7 +8,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::Cursor,
 };
-use xml_xsd::{XmlXsdError, ZipGuardPolicy, stream_zip_reader};
+use aifina_xml_xsd::{XmlXsdError, ZipGuardPolicy, stream_zip_reader};
 
 /// Digest-checked bytes awaiting external TUF authorization and detached signature verification.
 pub struct PackArchive {
@@ -231,14 +231,14 @@ pub fn decode_archive(encoded: &str, module: Option<&str>) -> Result<DecodedPack
 
 /// Validate against the signed pack's XSD in an isolated worker process.
 pub fn validate_schema(name: &str, schema: &str, xml: &[u8]) -> Result<(), ProblemDetails> {
-    let worker = parser_sandbox::resolve_parser_worker_binary().ok_or_else(|| {
+    let worker = aifina_parser_sandbox::resolve_parser_worker_binary().ok_or_else(|| {
         ProblemDetails::from_code(
             "aifina.parser.worker_unavailable",
             "XML validation worker unavailable",
         )
         .with_status(503)
     })?;
-    let report = parser_sandbox::SandboxedParserHost::new(worker, None)
+    let report = aifina_parser_sandbox::SandboxedParserHost::new(worker, None)
         .validate_xml_inline_xsd(xml, name, schema)?;
     if report.valid {
         Ok(())

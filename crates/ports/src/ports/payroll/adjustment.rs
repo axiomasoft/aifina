@@ -1,5 +1,5 @@
 use super::{HrEmploymentRecord, PayCalcRegisterRecord};
-use kernel::{BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid, RationalRate};
+use aifina_core::{BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid, RationalRate};
 use std::collections::BTreeMap;
 use std::ops::{Range, RangeInclusive};
 

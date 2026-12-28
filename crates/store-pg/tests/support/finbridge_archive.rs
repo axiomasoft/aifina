@@ -1,9 +1,9 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::SigningKey;
-use kernel::{canonicalize_jcs_bytes, canonicalize_jcs_string};
+use aifina_core::{canonicalize_jcs_bytes, canonicalize_jcs_string};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use store_sqlite::adapters::finbridge::{
+use aifina_store_sqlite::adapters::finbridge::{
     fixtures::{facts::signed_payload, retained::range},
     service::{Service, SignedCollection},
 };

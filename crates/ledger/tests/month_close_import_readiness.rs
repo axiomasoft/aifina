@@ -3,13 +3,13 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 
-use kernel::{CurrencyCode, ProblemDetails};
-use ledger::domain::month_close::readiness::imports::{
+use aifina_core::{CurrencyCode, ProblemDetails};
+use aifina_ledger::domain::month_close::readiness::imports::{
     DEFAULT_MAX_IMPORT_PAGES, IMPORT_RECON_ROUTE, ImportReconciliationPage,
     ImportReconciliationPort, ImportStreamRecord, ImportTransition, TotalPair,
     evaluate_import_readiness,
 };
-use ledger::domain::month_close::readiness::{
+use aifina_ledger::domain::month_close::readiness::{
     ProviderState, ReadinessAction, ReadinessPermissions, evaluate_readiness,
 };
 

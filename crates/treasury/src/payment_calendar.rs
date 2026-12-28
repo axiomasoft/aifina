@@ -1,7 +1,7 @@
 //! Account-level liquidity projection and consolidation of matched intercompany movements.
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::{BusinessDate, Money, OrgId, PrefixedUlid, ProblemDetails};
+use aifina_core::{BusinessDate, Money, OrgId, PrefixedUlid, ProblemDetails};
 
 use crate::bdds_guard::invalid;
 
@@ -35,7 +35,7 @@ impl AccountRestriction {
         linked: Option<&PrefixedUlid>,
     ) -> Result<(), ProblemDetails> {
         match self {
-            Self::Earmarked(id) if Some(id) != linked => Err(kernel::problem_from_code(
+            Self::Earmarked(id) if Some(id) != linked => Err(aifina_core::problem_from_code(
                 "aifina.treasury.earmarked_igk_violation",
                 "Expense must match the earmarked contract",
             )),
@@ -243,7 +243,7 @@ mod tests {
     use crate::financial_contracts::{
         ContractSide, FinancialContractKind, FinancialContractScheduleService,
     };
-    use kernel::{CurrencyCode, RoundingMode};
+    use aifina_core::{CurrencyCode, RoundingMode};
 
     #[test]
     fn treasury_request_smoke_calendar_and_contracts() -> Result<(), Box<dyn std::error::Error>> {
@@ -269,7 +269,7 @@ mod tests {
             day: day.checked_add_days(1)?,
             ..source.clone()
         };
-        let opening = |n| -> Result<AccountDay, kernel::MoneyError> {
+        let opening = |n| -> Result<AccountDay, aifina_core::MoneyError> {
             Ok(AccountDay {
                 opening: cash(n)?,
                 restriction: AccountRestriction::Operating,

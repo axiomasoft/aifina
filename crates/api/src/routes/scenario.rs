@@ -11,10 +11,10 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use ports::scenario::ReviewDigestQuery;
+use aifina_ports::scenario::ReviewDigestQuery;
 use serde_json::json;
 use std::sync::Arc;
-use store_sqlite::adapters::scenario;
+use aifina_store_sqlite::adapters::scenario;
 const START: &str = "/api/v1/bank/scenarios/start";
 const EXECUTE: &str = "/api/v1/bank/scenarios/execute";
 const RESUME: &str = "/api/v1/bank/scenarios/resume";

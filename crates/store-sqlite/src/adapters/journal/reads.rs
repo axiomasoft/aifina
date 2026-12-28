@@ -1,7 +1,7 @@
 //! Actor-visible facts on the caller's semantic read connection.
 use super::db;
-use kernel::{Money, ProblemDetails, TenantCtx};
-use ledger::{
+use aifina_core::{Money, ProblemDetails, TenantCtx};
+use aifina_ledger::{
     adapters::journal_queries::JournalQuery,
     application::profit_reconciliation_bridge_metric::ProfitReconciliation,
 };

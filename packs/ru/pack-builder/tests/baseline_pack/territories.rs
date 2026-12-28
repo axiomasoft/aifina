@@ -2,7 +2,7 @@
 use super::*;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use tax::application::activation::check_overlay;
+use aifina_tax::application::activation::check_overlay;
 
 const ACTIVE: [&str; 15] = [
     "02", "16", "23", "24", "47", "50", "52", "54", "59", "61", "63", "66", "74", "77", "78",
@@ -98,7 +98,7 @@ fn signed_territory_slots_coverage_and_golden_amounts() -> Result<()> {
         assert_eq!(rule.valid_from.to_string(), "2025-01-01");
         assert_eq!(rule.valid_to, None);
         assert_eq!((rule.rate_num, rule.rate_den), (17, 100));
-        assert_eq!(rule.rounding_mode, kernel::RoundingMode::WholeUnitHalfUp);
+        assert_eq!(rule.rounding_mode, aifina_core::RoundingMode::WholeUnitHalfUp);
         assert_eq!(rule.legal_source_ref, "176-FZ:NK_RF:art284:p1:rb");
         assert_eq!(
             rule.condition_cel,
@@ -117,7 +117,7 @@ fn signed_territory_slots_coverage_and_golden_amounts() -> Result<()> {
         let mut probe = overlay;
         probe.files.insert(
             "golden_tests/boundaries.json".into(),
-            kernel::canonicalize_jcs_bytes(&probes)?,
+            aifina_core::canonicalize_jcs_bytes(&probes)?,
         );
         probe.golden(&rules, &no_xml)?;
     }

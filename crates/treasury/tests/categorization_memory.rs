@@ -1,7 +1,7 @@
 //! Quantization and signed native projection boundaries.
 #![forbid(unsafe_code)]
 use serde_json::json;
-use treasury::categorization_memory::Embedding;
+use aifina_treasury::categorization_memory::Embedding;
 
 #[test]
 fn signed_little_endian_and_projection_bounds() -> Result<(), Box<dyn std::error::Error>> {
@@ -32,9 +32,9 @@ fn signed_little_endian_and_projection_bounds() -> Result<(), Box<dyn std::error
 #[test]
 fn scope_precedes_channel_ranks_even_for_the_nearest_match()
 -> Result<(), Box<dyn std::error::Error>> {
-    use kernel::{OrgId, PartyId, PrefixedUlid};
-    use ports::scenario::CategorizationMemory;
-    use treasury::categorization_memory::TenantCategorizationMemoryRrf as Rrf;
+    use aifina_core::{OrgId, PartyId, PrefixedUlid};
+    use aifina_ports::scenario::CategorizationMemory;
+    use aifina_treasury::categorization_memory::TenantCategorizationMemoryRrf as Rrf;
     let org = OrgId::generate();
     let account = PrefixedUlid::generate("pay")?;
     let party = PartyId::generate();

@@ -11,7 +11,7 @@ use axum::{
     response::Response,
     routing::get,
 };
-use ports::QueryRequest;
+use aifina_ports::QueryRequest;
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
@@ -31,8 +31,8 @@ struct SandboxListQuery {
     limit: Option<i64>,
 }
 
-fn studio_denied(detail: &str) -> kernel::ProblemDetails {
-    kernel::ProblemDetails::from_code("aifina.auth.permission_denied", detail)
+fn studio_denied(detail: &str) -> aifina_core::ProblemDetails {
+    aifina_core::ProblemDetails::from_code("aifina.auth.permission_denied", detail)
         .with_status(403)
         .with_retryable(false)
 }
@@ -56,7 +56,7 @@ async fn list_sandboxes(
         super::admin_access::permits_live(&s, ctx, "studio.package.publish_prod", now);
     let Some(store) = &s.reghub_capabilities else {
         return jcs_problem_response(
-            &kernel::ProblemDetails::from_code(
+            &aifina_core::ProblemDetails::from_code(
                 "aifina.studio.unavailable",
                 "Studio sandbox storage unavailable",
             )
@@ -111,7 +111,7 @@ async fn open_sandbox(
     }
     let Some(store) = &s.reghub_capabilities else {
         return jcs_problem_response(
-            &kernel::ProblemDetails::from_code(
+            &aifina_core::ProblemDetails::from_code(
                 "aifina.studio.unavailable",
                 "Studio sandbox storage unavailable",
             )
@@ -159,7 +159,7 @@ pub(crate) async fn schema(
         .await
     {
         Ok(p) if p.data.is_null() => jcs_problem_response(
-            &kernel::ProblemDetails::from_code(
+            &aifina_core::ProblemDetails::from_code(
                 "aifina.studio.unknown_module",
                 "no published revision",
             )
@@ -180,7 +180,7 @@ pub(crate) async fn schema(
                     .and_then(|raw| serde_json::from_str(raw).ok())
                 else {
                     return jcs_problem_response(
-                        &kernel::ProblemDetails::from_code(
+                        &aifina_core::ProblemDetails::from_code(
                             "aifina.metadata.storage_error",
                             "invalid stored module",
                         )
@@ -229,12 +229,12 @@ pub(crate) fn preview() {}
 /// Check effective scope before the idempotency barrier can replay a Studio receipt.
 pub(crate) fn admit(
     state: &ApiState,
-    ctx: &kernel::TenantCtx,
+    ctx: &aifina_core::TenantCtx,
     key: &str,
     payload: &serde_json::Value,
     now: i64,
-) -> Result<(), kernel::ProblemDetails> {
-    use studio::application::overlay_sandbox::{PREVIEW, PUBLISH, ROLLBACK, RevisionCommand};
+) -> Result<(), aifina_core::ProblemDetails> {
+    use aifina_studio::application::overlay_sandbox::{PREVIEW, PUBLISH, ROLLBACK, RevisionCommand};
     if !matches!(key, PREVIEW | PUBLISH | ROLLBACK) {
         return Ok(());
     }
@@ -252,12 +252,12 @@ pub(crate) fn admit(
         return Err(problem);
     }
     if !sandbox
-        && (ctx.actor_kind != kernel::ActorKind::Human
+        && (ctx.actor_kind != aifina_core::ActorKind::Human
             || state
                 .authz
                 .with_lock(|s| Ok(s.ai_delegated_sessions.contains(ctx.session_id.as_str())))?)
     {
-        return Err(kernel::ProblemDetails::from_code(
+        return Err(aifina_core::ProblemDetails::from_code(
             "aifina.authz.access_denied",
             "interactive publisher required",
         )

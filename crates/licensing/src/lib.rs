@@ -1,7 +1,7 @@
-//! 3-Plane `.axlic` (`AxiomaEntitlementEnvelope v1`) licensing facade over [`axioma_licensing`].
+//! 3-Plane `.axlic` (`AxiomaEntitlementEnvelope v1`) licensing facade over [`erp_sdk_licensing`].
 #![forbid(unsafe_code)]
 
-pub use axioma_licensing::{
+pub use erp_sdk_licensing::{
     AXLIC_PAYLOAD_SCHEMA_V1, AXLIC_PAYLOAD_SCHEMA_V1_1, AXLIC_SCHEMA_JSON,
     AxiomaEntitlementEnvelopeV1, AxlicIssueParams, AxlicIssuerService, AxlicSchemaValidator,
     AxlicVerifyOptions, CANONICAL_HW_TRAITS, ClockAnchorCheckInput, ClockGuardVerdict,
@@ -34,10 +34,10 @@ pub use axioma_licensing::{
 pub type AifinaOperationClassifier = PlatformOperationClassifier;
 
 /// Crate identifier.
-pub const CRATE_NAME: &str = "licensing";
+pub const CRATE_NAME: &str = "aifina-licensing";
 
-/// Compatibility alias to the unified `axioma_licensing` crate (`v1` & `v1.1`).
-pub use axioma_licensing as versioned;
+/// Compatibility alias to the unified `erp_sdk_licensing` crate (`v1` & `v1.1`).
+pub use erp_sdk_licensing as versioned;
 mod product;
 pub use product::verify_installed_axlic;
 

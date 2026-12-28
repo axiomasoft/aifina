@@ -3,7 +3,7 @@ use crate::{
     PgEntitlementStore, PgLicensingConfig, PlacementRouter, TenantPrologueCtx, TenantTx,
     TenantTxPrologue, licensing::state_apply::apply_verified_envelope_to_pod_pool,
 };
-use licensing::TrustedKeyRing;
+use aifina_licensing::TrustedKeyRing;
 use sqlx::{AssertSqlSafe, PgPool};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -126,7 +126,7 @@ impl<'a> DedicatedPlacement<'a> {
     ) -> Result<()> {
         let mut keys = TrustedKeyRing::empty();
         for (kid, encoded) in license_keys {
-            keys.insert(kid, licensing::decode_ed25519_verifying_key_b64(encoded)?);
+            keys.insert(kid, aifina_licensing::decode_ed25519_verifying_key_b64(encoded)?);
         }
         // Only the current snapshot bound to this placement may be delivered.
         let schema = self.schema;
@@ -144,7 +144,7 @@ impl<'a> DedicatedPlacement<'a> {
                 .bind(self.instance)
                 .fetch_one(self.cp)
                 .await?;
-        let verified = licensing::verify_installed_axlic(&raw, &keys, None)?;
+        let verified = aifina_licensing::verify_installed_axlic(&raw, &keys, None)?;
         let payload = &verified.envelope.payload;
         let local_instance_id = payload
             .plane_a_instance

@@ -5,19 +5,19 @@ mod jwt_harness;
 mod pg_database;
 #[path = "support/placement.rs"]
 mod placement;
-use api::{ApiConfig, ApiState, BearerSession};
-use authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_api::{ApiConfig, ApiState, BearerSession};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use axum::{Router, body::Body, http::Request};
 use http_body_util::BodyExt;
-use kernel::{TenantCtx, canonicalize_jcs_string};
-use ports::{CommandBus, CommandEnvelope};
+use aifina_core::{TenantCtx, canonicalize_jcs_string};
+use aifina_ports::{CommandBus, CommandEnvelope};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use store_pg::{
+use aifina_store_pg::{
     PerOrgTokenBucket, PgCommandBus, PgEntitlementStore, PgLicensingConfig, PgPool,
     PgSemanticQuery, licensing::seat_lease_repo::with_seat_grant, metadata_database,
 };
-use testkit::license;
+use aifina_testkit::license;
 use tower::ServiceExt;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -38,7 +38,7 @@ impl Host {
         let pool = PgPool::connect(&db.dsn("aifina_runtime", "aifina_rt_pw")).await?;
         let router = placement::placement_in(&pool, &[c], "seats");
         let limiter = Arc::new(PerOrgTokenBucket::new());
-        let mut keys = licensing::TrustedKeyRing::empty();
+        let mut keys = aifina_licensing::TrustedKeyRing::empty();
         keys.insert(KID, license::test_signing_key().verifying_key());
         let store = Arc::new(PgEntitlementStore::try_new(
             router.clone(),
@@ -84,7 +84,7 @@ impl Host {
                     org_id: c.org_id.clone(),
                     actor_id: c.actor_id.clone(),
                     actor_kind: c.actor_kind,
-                    session_id: kernel::SessionId::generate(),
+                    session_id: aifina_core::SessionId::generate(),
                     active_role_id: role.into(),
                     policy_epoch: 1,
                     staff_epoch: 1,
@@ -115,10 +115,10 @@ impl Host {
             p["planeAInstance"]["leaseMode"] = json!("annual_subscription");
             p["planeAInstance"]["expiresAt"] = json!("2026-03-01T00:00:00Z");
         }
-        let mut ring = licensing::versioned::TrustedKeyRing::empty();
+        let mut ring = aifina_licensing::versioned::TrustedKeyRing::empty();
         ring.insert(KID, key.verifying_key());
         let signed =
-            licensing::versioned::axlic_issuer::sign_payload_value_as_axlic(KID, &key, &p, &ring)?;
+            aifina_licensing::versioned::axlic_issuer::sign_payload_value_as_axlic(KID, &key, &p, &ring)?;
         self.bus
             .dispatch(
                 c,
@@ -152,7 +152,7 @@ impl Host {
             .header("Content-Type", "application/json")
             .header(
                 "Idempotency-Key",
-                kernel::CommandReceiptId::generate().as_str(),
+                aifina_core::CommandReceiptId::generate().as_str(),
             )
             .body(if body.is_null() {
                 Body::empty()
@@ -194,7 +194,7 @@ fn cmd(key: &str, payload: Value) -> CommandEnvelope {
     CommandEnvelope {
         command_key: key.into(),
         payload,
-        idempotency_key: kernel::CommandReceiptId::generate().to_string(),
+        idempotency_key: aifina_core::CommandReceiptId::generate().to_string(),
     }
 }
 
@@ -222,8 +222,8 @@ fn admission_and_paid_completion() -> Result {
 
 async fn exercise_host() -> Result {
     let (db, admin) = pg_database::TestDatabase::create("seats", false).await?;
-    let c = testkit::human_ctx("chief_accountant");
-    store_pg::apply_data_plane_p23_migrations(&admin).await?;
+    let c = aifina_testkit::human_ctx("chief_accountant");
+    aifina_store_pg::apply_data_plane_p23_migrations(&admin).await?;
     metadata_database::seed_pg_org_and_accounts(
         &admin,
         c.tenant_id.as_str(),
@@ -233,11 +233,11 @@ async fn exercise_host() -> Result {
         false,
     )
     .await?;
-    store_pg::apply_data_plane_p26_licensing_migrations(&admin).await?;
+    aifina_store_pg::apply_data_plane_p26_licensing_migrations(&admin).await?;
     metadata_database::seed_pg_org_and_accounts(
         &admin,
         c.tenant_id.as_str(),
-        kernel::OrgId::generate().as_str(),
+        aifina_core::OrgId::generate().as_str(),
         1,
         "ACTIVE",
         false,
@@ -359,10 +359,10 @@ async fn exercise_host() -> Result {
     assert_eq!(v["released"], true);
     assert_eq!(h.acquire("replacement").await?.0, 200);
     h.occupied().await?;
-    let other = testkit::human_ctx("chief_accountant");
-    let scope = store_pg::TenantPrologueCtx::from_verified_tenant_ctx(&other, 1, false)?;
+    let other = aifina_testkit::human_ctx("chief_accountant");
+    let scope = aifina_store_pg::TenantPrologueCtx::from_verified_tenant_ctx(&other, 1, false)?;
     let mut tx =
-        store_pg::TenantTx::begin(&h.pool, store_pg::TenantTxPrologue::write(scope)).await?;
+        aifina_store_pg::TenantTx::begin(&h.pool, aifina_store_pg::TenantTxPrologue::write(scope)).await?;
     let hidden:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM lic_seat_pools),(SELECT count(*) FROM lic_seat_leases),(SELECT count(*) FROM lic_seat_audit_log)").fetch_one(tx.conn()).await?;
     assert_eq!(hidden, (0, 0, 0));
     let denied = sqlx::query("INSERT INTO lic_seat_pools(tenant_id,instance_id,product_code,max_concurrent_seats,slot_salt)
@@ -406,7 +406,7 @@ async fn exercise_host() -> Result {
 
 #[test]
 fn seat_contract() -> Result {
-    let jcs = api::build_canonical_openapi_jcs();
+    let jcs = aifina_api::build_canonical_openapi_jcs();
     assert!(
         jcs == include_str!("../../../contracts/openapi/aifina-v1.openapi.json").trim_end(),
         "regenerate seat API contract"
@@ -425,7 +425,7 @@ fn seat_contract() -> Result {
 }
 
 async fn prepare_close(h: &Host, admin: &PgPool, c: &TenantCtx) -> Result {
-    use testkit::month_close_fixtures::{
+    use aifina_testkit::month_close_fixtures::{
         close_elections_json, december_stage_data, seed_month_close_tax_pack_sql,
     };
     sqlx::raw_sql(sqlx::AssertSqlSafe(seed_month_close_tax_pack_sql()))

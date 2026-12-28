@@ -1,6 +1,6 @@
 use super::*;
 use crate::adapters::bank::{command_ability, query_ability};
-use kernel::{ActorId, BusinessDate, CurrencyCode, OrgId, PaymentId, WireMoney};
+use aifina_core::{ActorId, BusinessDate, CurrencyCode, OrgId, PaymentId, WireMoney};
 
 fn ids() -> (OrgId, ActorId, PaymentId, PaymentId) {
     (

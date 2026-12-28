@@ -1,9 +1,9 @@
 //! SQLite 3.54+ STRICT forward migration (`0019`), WORM provenance persistence, and org-scoped
 //! historical readers for `MonthCloseDAG` and `D1`-bound late-document links (`J06c`).
 
-use kernel::{PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx};
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use schema_gen::month_close_history_tables;
+use aifina_schema_gen::month_close_history_tables;
 
 use super::db_err;
 use crate::standalone_db_opener::SqliteOpenError;
@@ -116,7 +116,7 @@ pub fn record_confirmed_attempt_receipt(
         .budget_actual_minor
         .checked_sub(input.budget_plan_minor)
         .ok_or_else(|| {
-            kernel::problem_from_code(
+            aifina_core::problem_from_code(
                 "aifina.ledger.overflow",
                 "budget variance exceeds signed 64-bit minor units",
             )
@@ -335,7 +335,7 @@ pub fn record_late_doc_posting_link(
         .map_err(db_err)?;
     if let Some((stored_id, stored_digest)) = existing {
         if stored_digest != input.body_digest {
-            return Err(kernel::problem_from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.idempotency.payload_mismatch",
                 "reused posting_intent_key carries a different payload",
             )

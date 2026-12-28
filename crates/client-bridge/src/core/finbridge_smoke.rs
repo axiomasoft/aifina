@@ -9,20 +9,20 @@ mod delivery_tests;
 mod exposure_checks;
 #[path = "finbridge_matrix_native.rs"]
 mod matrix_native;
-use testkit::finbridge::release;
+use aifina_testkit::finbridge::release;
 #[path = "finbridge_settlement_smoke.rs"]
 mod settlement_checks;
 use super::journal_host::initialize;
 use crate::adapters::NativeSemanticQuery;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::{ActorKind, CommandReceiptId, TenantId, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_core::{ActorKind, CommandReceiptId, TenantId, canonicalize_jcs_string, jcs_sha256_hex};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
-use store_sqlite::adapters::finbridge::service::{INGEST, REPLAY, Service};
+use aifina_store_sqlite::adapters::finbridge::service::{INGEST, REPLAY, Service};
 
-use store_sqlite::adapters::finbridge::fixtures::{facts::*, service};
-use testkit::finbridge::inputs::*;
+use aifina_store_sqlite::adapters::finbridge::fixtures::{facts::*, service};
+use aifina_testkit::finbridge::inputs::*;
 
 #[tokio::test]
 async fn authenticated_native_delivery_quarantine_replay_and_refusal()
@@ -221,7 +221,7 @@ async fn capture_cases(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use super::journal_host::envelope;
     use crate::api::dispatch_command;
-    use testkit::{document_scenario::Call, vat_scenario::fixtures::*};
+    use aifina_testkit::{document_scenario::Call, vat_scenario::fixtures::*};
     for &((wire, gross, tax, groups), period, usn, mixed) in cases {
         let (_dir, dir, seal, org, init) = initialize().await?;
         let engine = &init.core.engine;
@@ -235,10 +235,10 @@ async fn capture_cases(
         configure(engine.command_bus.as_ref(), &ctx).await?;
         let tx = engine.host.begin_immediate_write().await?;
         let db = tx.conn()?;
-        let doc = kernel::DocumentId::generate();
+        let doc = aifina_core::DocumentId::generate();
         db.execute("INSERT INTO doc_header(id,org_id,created_at,doc_type,number,doc_date,economic_date,status,currency,total_minor,total_tax_minor,origin,ext,posted_at,posted_by,draft_revision,party_id,contract_id,direction_id) VALUES(?1,?2,1,'vat_advance_22','FB-1',1,'2026-04-02','POSTED','RUB',?3,?4,'finbridge','{}',1,'operator',1,?5,?6,'dir_01J00000000000000000000002')",(doc.as_str(),org.as_str(),gross,tax,BUYER_PARTY,BUYER_CONTRACT))?;
         let preset = if usn {
-            let (seed, _) = testkit::usn_scenario::seed(&org)?;
+            let (seed, _) = aifina_testkit::usn_scenario::seed(&org)?;
             db.execute_batch(&seed)?;
             db.execute_batch(&capture_bank_sql(&org, gross))?;
             "ru_usn_vat_general"
@@ -254,7 +254,7 @@ async fn capture_cases(
             ("contract", "contract_saas_2026_0042", BUYER_CONTRACT),
             ("document", "9007199254741205", doc.as_str()),
         ] {
-            db.execute("INSERT INTO ext_identity_link(id,org_id,external_system,entity_kind,external_id,internal_id,created_at) VALUES(?1,?2,'SUBLEDGER',?3,?4,?5,1)",(kernel::PrefixedUlid::generate("ext")?.as_str(),org.as_str(),kind,external,internal))?;
+            db.execute("INSERT INTO ext_identity_link(id,org_id,external_system,entity_kind,external_id,internal_id,created_at) VALUES(?1,?2,'SUBLEDGER',?3,?4,?5,1)",(aifina_core::PrefixedUlid::generate("ext")?.as_str(),org.as_str(),kind,external,internal))?;
         }
         db.execute("INSERT INTO fin_period_lock(org_id,book_code,period_id,lock_status,lock_epoch,updated_by,updated_at) VALUES(?1,'RSBU','2026-04',?2,1,'books',1)",[org.as_str(),period])?;
         tx.commit()?;

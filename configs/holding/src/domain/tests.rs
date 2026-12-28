@@ -2,23 +2,23 @@
 
 use std::collections::BTreeMap;
 
-use assets::{
+use aifina_assets::{
     lease::{Installment, LeaseBalances, LeaseKey, LeasePeriod},
     model::{
         AssetClass, AssetId, AssetKey, AssetRevision, BookEstimate, DepreciationMethod, TaxSchedule,
     },
 };
-use docs::model::{
+use aifina_docs::model::{
     AdvanceInvoiceLink, Amounts, DocPrimaryHeader, DocPrimaryLine, PrimaryDocument, PrimaryKind,
 };
-use kernel::{
+use aifina_core::{
     AccountId, BusinessDate, CurrencyCode, DocumentId, Money, OrgId, PrefixedUlid, QtyMicro,
     QtyScaled11, RationalRate, RoundingMode, StockId, TaxId, canonicalize_jcs_string,
     domain::temporal::ValidInterval,
 };
-use ledger::domain::{coa::BookScope, journal::ReconBridgeCode};
-use org::tenancy_hierarchy::OrgKind;
-use stock::{Balance, Consumption, Custody, Lineage, Lot, Method, Origin, Pool, Position};
+use aifina_ledger::domain::{coa::BookScope, journal::ReconBridgeCode};
+use aifina_org::tenancy_hierarchy::OrgKind;
+use aifina_stock::{Balance, Consumption, Custody, Lineage, Lot, Method, Origin, Pool, Position};
 
 use super::{
     ERR_RSBU_WRITE_FORBIDDEN, ERR_UNRESOLVED_ICMR_DIFF, EliminationTarget, HoldingAccountMap,

@@ -1,6 +1,6 @@
 //! Closing schedules and financial statement controls.
 
-pub use ledger::ports::month_close::controls::StatementControls;
+pub use aifina_ledger::ports::month_close::controls::StatementControls;
 
 pub(super) fn checks(
     facts: &StatementControls,

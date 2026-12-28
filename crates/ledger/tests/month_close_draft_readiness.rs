@@ -2,12 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use kernel::ProblemDetails;
-use ledger::domain::month_close::readiness::drafts::{
+use aifina_core::ProblemDetails;
+use aifina_ledger::domain::month_close::readiness::drafts::{
     DEFAULT_MAX_DRAFT_PAGES, DRAFT_QUEUE_ROUTE, DraftQueueItem, DraftQueuePage, DraftQueuePort,
     DraftTransition, DraftVersionStatus, evaluate_draft_readiness,
 };
-use ledger::domain::month_close::readiness::{
+use aifina_ledger::domain::month_close::readiness::{
     ProviderState, ReadinessAction, ReadinessPermissions, evaluate_readiness,
 };
 

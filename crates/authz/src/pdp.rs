@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::{ActorKind, DecisionRefId, OrgId, ProblemDetails, TenantCtx, jcs_sha256_hex};
+use aifina_core::{ActorKind, DecisionRefId, OrgId, ProblemDetails, TenantCtx, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
 
 use crate::ability_catalog::{AbilityBitMask, WriteTier, lookup_ability};
@@ -12,7 +12,7 @@ pub use crate::boundary_abac::{
 };
 use crate::persona_registry::{PersonaId, PersonaRoleRegistry};
 
-pub use axioma_authz::pdp::{
+pub use erp_sdk_authz::pdp::{
     DecisionEffect, GenericPdp, GenericPdpDecision, GenericSubjectSnapshot, PdpObligations,
 };
 

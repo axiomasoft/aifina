@@ -11,9 +11,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use axum::body::Body;
 use axum::extract::{Extension, Path as AxumPath, State};
 use axum::http::{Response, StatusCode};
-use kernel::{PrefixedUlid, ProblemDetails};
-use ports::QueryRequest;
-use render::xlsx_writer::{XlsxCell, write_xlsx_constant_memory};
+use aifina_core::{PrefixedUlid, ProblemDetails};
+use aifina_ports::QueryRequest;
+use aifina_render::xlsx_writer::{XlsxCell, write_xlsx_constant_memory};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -48,7 +48,7 @@ fn export_registry() -> &'static Mutex<BTreeMap<String, ExportRecord>> {
 
 fn check_export_access(
     state: &ApiState,
-    ctx: &kernel::TenantCtx,
+    ctx: &aifina_core::TenantCtx,
     now: i64,
 ) -> Result<u64, ProblemDetails> {
     let snap = state

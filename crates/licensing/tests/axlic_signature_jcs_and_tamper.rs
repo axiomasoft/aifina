@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ed25519_dalek::SigningKey;
-use licensing::{
+use aifina_licensing::{
     AXLIC_SCHEMA_JSON, AxlicIssueParams, AxlicIssuerService, EnvelopeSeqOutcome, FundingMode,
     InstanceContour, LeaseMode, PlaneCQuotasV1, TarifflerSnapshotPayloadV1, TksSubmissionProvider,
     TrustedKeyRing, axlic_issuer::sign_payload_value_as_axlic, decode_ed25519_verifying_key_b64,
@@ -61,7 +61,7 @@ fn verifies_both_schema_examples_and_rejects_1byte_tamper_across_all_3_planes() 
 
     // 1. Verify partner_b2b2c (envelopeSeq: 8, tarifflerPolicyEpoch: 12)
     //    and onprem_enterprise (envelopeSeq: 5, tarifflerPolicyEpoch: 4)
-    let ex0_raw = kernel::canonicalize_jcs_string(&examples[0]).map_err(|e| e.to_string())?;
+    let ex0_raw = aifina_core::canonicalize_jcs_string(&examples[0]).map_err(|e| e.to_string())?;
     let v0 = parse_and_verify_axlic(&ex0_raw, &ring, None).map_err(|e| e.to_string())?;
     assert_eq!(v0.envelope.payload.envelope_seq, 8);
     assert_eq!(
@@ -69,7 +69,7 @@ fn verifies_both_schema_examples_and_rejects_1byte_tamper_across_all_3_planes() 
         12
     );
 
-    let ex1_raw = kernel::canonicalize_jcs_string(&examples[1]).map_err(|e| e.to_string())?;
+    let ex1_raw = aifina_core::canonicalize_jcs_string(&examples[1]).map_err(|e| e.to_string())?;
     let v1 = parse_and_verify_axlic(&ex1_raw, &ring, None).map_err(|e| e.to_string())?;
     assert_eq!(v1.envelope.payload.envelope_seq, 5);
     assert_eq!(
@@ -80,7 +80,7 @@ fn verifies_both_schema_examples_and_rejects_1byte_tamper_across_all_3_planes() 
     // 2. 1-byte tamper in Plane C (`planeCTariffler.tarifflerPolicyEpoch`) -> 403 fail-closed
     let mut mut_c = examples[0].clone();
     mut_c["payload"]["planeCTariffler"]["tarifflerPolicyEpoch"] = json!(13);
-    let raw_c = kernel::canonicalize_jcs_string(&mut_c).map_err(|e| e.to_string())?;
+    let raw_c = aifina_core::canonicalize_jcs_string(&mut_c).map_err(|e| e.to_string())?;
     let err_c = parse_and_verify_axlic(&raw_c, &ring, None)
         .err()
         .ok_or_else(|| "Plane C mutant must fail".to_owned())?;
@@ -90,7 +90,7 @@ fn verifies_both_schema_examples_and_rejects_1byte_tamper_across_all_3_planes() 
     // 3. 1-byte tamper in Plane B (`planeBRegcontent.tksSubmissionOrgsQuota`) -> 403 fail-closed
     let mut mut_b = examples[0].clone();
     mut_b["payload"]["planeBRegcontent"]["tksSubmissionOrgsQuota"] = json!(501);
-    let raw_b = kernel::canonicalize_jcs_string(&mut_b).map_err(|e| e.to_string())?;
+    let raw_b = aifina_core::canonicalize_jcs_string(&mut_b).map_err(|e| e.to_string())?;
     let err_b = parse_and_verify_axlic(&raw_b, &ring, None)
         .err()
         .ok_or_else(|| "Plane B mutant must fail".to_owned())?;
@@ -100,7 +100,7 @@ fn verifies_both_schema_examples_and_rejects_1byte_tamper_across_all_3_planes() 
     // 4. 1-byte tamper in Plane A (`planeAInstance.expiresAt`) -> 403 fail-closed
     let mut mut_a = examples[0].clone();
     mut_a["payload"]["planeAInstance"]["expiresAt"] = json!("2027-12-03T23:59:58Z");
-    let raw_a = kernel::canonicalize_jcs_string(&mut_a).map_err(|e| e.to_string())?;
+    let raw_a = aifina_core::canonicalize_jcs_string(&mut_a).map_err(|e| e.to_string())?;
     let err_a = parse_and_verify_axlic(&raw_a, &ring, None)
         .err()
         .ok_or_else(|| "Plane A mutant must fail".to_owned())?;
@@ -297,16 +297,16 @@ fn axlic_issuer_service_verifies_tariffler_snapshot_and_signs_jcs() -> Result<()
 #[test]
 fn tariffler_policy_epoch_monotonicity_and_local_hw_probe_roundtrip() -> Result<(), String> {
     // Major 1: policy epoch must be monotonically non-decreasing across advancing envelopeSeq.
-    licensing::evaluate_tariffler_policy_epoch(12, 12).map_err(|e| e.to_string())?;
-    licensing::evaluate_tariffler_policy_epoch(12, 13).map_err(|e| e.to_string())?;
-    let rb = licensing::evaluate_tariffler_policy_epoch(12, 11)
+    aifina_licensing::evaluate_tariffler_policy_epoch(12, 12).map_err(|e| e.to_string())?;
+    aifina_licensing::evaluate_tariffler_policy_epoch(12, 13).map_err(|e| e.to_string())?;
+    let rb = aifina_licensing::evaluate_tariffler_policy_epoch(12, 11)
         .err()
         .ok_or_else(|| "decreasing tarifflerPolicyEpoch must fail 409".to_owned())?;
     assert_eq!(rb.status, 409);
     assert_eq!(rb.code, "axioma.license.stale_policy_epoch");
 
     // Major 2: real host hardware probe must populate canonical traits and satisfy 3-of-5 quorum.
-    let probed = licensing::probe_local_hw_traits();
+    let probed = aifina_licensing::probe_local_hw_traits();
     assert!(
         probed.len() >= 3,
         "host hardware probe must read at least 3 canonical traits, got {:?}",
@@ -315,13 +315,13 @@ fn tariffler_policy_epoch_monotonicity_and_local_hw_probe_roundtrip() -> Result<
     if probed.len() == 5 {
         let salt = "00112233445566778899aabbccddeeff";
         let binding =
-            licensing::build_hw_binding_from_traits(salt, &probed).map_err(|e| e.to_string())?;
-        let verdict = licensing::verify_hw_quorum(&binding, "inst_probe_1", 1, &probed)
+            aifina_licensing::build_hw_binding_from_traits(salt, &probed).map_err(|e| e.to_string())?;
+        let verdict = aifina_licensing::verify_hw_quorum(&binding, "inst_probe_1", 1, &probed)
             .map_err(|e| e.to_string())?;
         assert!(
             matches!(
                 verdict,
-                licensing::HwQuorumVerdict::Valid {
+                aifina_licensing::HwQuorumVerdict::Valid {
                     matched_count: 5,
                     ..
                 }

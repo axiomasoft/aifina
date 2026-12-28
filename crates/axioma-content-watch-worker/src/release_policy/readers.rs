@@ -1,7 +1,7 @@
 //! Independent-reader canonical request and single-field hold tests.
 
-use axioma_content_watch::{Hold, NormChange, VerifierInput, verify_change};
-use kernel::{BusinessDate, canonicalize_jcs_bytes};
+use erp_sdk_content_watch::{Hold, NormChange, VerifierInput, verify_change};
+use aifina_core::{BusinessDate, canonicalize_jcs_bytes};
 use serde::Deserialize;
 
 use super::{HOST_OFFICIAL, TestResult, base_change, base_source, pair, verify_default};

@@ -8,22 +8,22 @@ mod bank_day;
 mod pg_databases;
 pub mod support;
 
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, DateRange, JournalEntryId,
     Money, PrefixedUlid, SessionId, TenantCtx,
 };
 use pg_databases::TestDatabases;
-use ports::{BankStatementEntryStatus, RawBankStatementEntry};
+use aifina_ports::{BankStatementEntryStatus, RawBankStatementEntry};
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgPool};
 use std::time::{Duration, Instant};
-use store_pg::{TenantPrologueCtx, adapters::tax, begin_write_tx};
+use aifina_store_pg::{TenantPrologueCtx, adapters::tax, begin_write_tx};
 use support::metadata_database::{apply_dp_ddl, seed_pg_org_and_accounts};
-use testkit::journal_fixture::{
+use aifina_testkit::journal_fixture::{
     CASH_VERSION, JournalFixture, RECEIVABLE_VERSION, cash_and_receivable_accounts,
 };
 use tokio::sync::oneshot;
-use treasury::{
+use aifina_treasury::{
     dedup::{StatementDedupEngine, StatementScope},
     statement_import::{
         ACCEPT_COMMAND, CoverageStatus, INTERACTIVE_IMPORT_VERSION, READ_RECEIPT_QUERY,

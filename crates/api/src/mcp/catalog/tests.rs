@@ -3,9 +3,9 @@ use crate::{
     ApiState,
     mcp::{McpJsonRpcRequest, dispatch_scoped_mcp},
 };
-use authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
+use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
 use http_body_util::BodyExt;
-use kernel::{ActorId, ActorKind, CommandReceiptId, SessionId, TenantCtx};
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, SessionId, TenantCtx};
 
 #[tokio::test]
 async fn mcp_catalog_and_annotations_invariants() {
@@ -50,7 +50,7 @@ async fn mcp_catalog_and_annotations_invariants() {
             .unwrap();
         assert_eq!(
             pin,
-            format!("sha256:{}", kernel::jcs_sha256_hex(&unsigned).unwrap())
+            format!("sha256:{}", aifina_core::jcs_sha256_hex(&unsigned).unwrap())
         );
     }
     assert_eq!(matched.len(), 134);
@@ -130,7 +130,7 @@ async fn mcp_catalog_and_annotations_invariants() {
     let snapshot = state.authz.compile_snapshot_for_ctx(&ctx, 1).unwrap();
     // Give all six facades their abilities, including the two out-of-scope tools.
     let mut full = snapshot.to_owned();
-    full.effective_mask = authz::AbilityBitMask::from_keys(&[
+    full.effective_mask = aifina_authz::AbilityBitMask::from_keys(&[
         "treasury.calendar.read",
         "doc.primary.read",
         "org.party.read",

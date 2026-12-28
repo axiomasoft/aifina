@@ -7,12 +7,12 @@ use super::{
 use crate::engines::sedo::{self, CaseState, Message, Phase};
 use aifina_config_payroll::payroll_adjustment::{AdjustmentTransaction, require_slot};
 use hex::FromHex;
-use kernel::{BusinessDate, PrefixedUlid, TenantCtx, canonicalize_jcs_string};
-use ports::ports::payroll::{
+use aifina_core::{BusinessDate, PrefixedUlid, TenantCtx, canonicalize_jcs_string};
+use aifina_ports::ports::payroll::{
     PayrollCommandHandler, PayrollRepo, PayrollRepoAnswer, PayrollRepoQuery,
 };
 use serde_json::{Value, json};
-use tax::{
+use aifina_tax::{
     adapters::dispatch::verify_org,
     ports::{DualDbSqlTx, TaxStorePort},
 };
@@ -203,7 +203,7 @@ pub async fn run(
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,1,NULLIF($10,'')) ON CONFLICT(org_id,external_eln_id) DO UPDATE SET status=excluded.status,
         certified=excluded.certified,awaiting_earnings=excluded.awaiting_earnings,deadline=excluded.deadline,revision=pay_sedo_eln_case.revision+1
         WHERE pay_sedo_eln_case.id=excluded.id AND pay_sedo_eln_case.employment_id=excluded.employment_id AND pay_sedo_eln_case.direction_id=excluded.direction_id",
-        bind![org,id.as_str(),emp.as_str(),dir.as_str(),person.as_str(),external,status,tax::ports::Param::Bool(state.certified),tax::ports::Param::Bool(state.awaiting_earnings),deadline.as_str()]).await?;
+        bind![org,id.as_str(),emp.as_str(),dir.as_str(),person.as_str(),external,status,aifina_tax::ports::Param::Bool(state.certified),aifina_tax::ports::Param::Bool(state.awaiting_earnings),deadline.as_str()]).await?;
     if n != 1 {
         return Err(conflict("conflicting case scope"));
     }
@@ -223,7 +223,7 @@ pub async fn run(
         "certificate.open" => {
             let from = BusinessDate::parse(field(p, "absentFrom")?).map_err(invalid)?;
             let to = BusinessDate::parse(field(p, "absentThrough")?).map_err(invalid)?;
-            kernel::DateRange::new(from, to).map_err(invalid)?;
+            aifina_core::DateRange::new(from, to).map_err(invalid)?;
             Some(("payroll.absence.booked", json!({"from":from,"through":to})))
         }
         "certificate.cancel" => Some(("payroll.absence.cancelled", json!({}))),

@@ -92,7 +92,7 @@ pub(super) async fn certificate(
     let bytes = read(r["jcs"].as_str().ok_or("missing JCS")?).await?;
     assert_eq!(digest(&bytes), r["jcs"]);
     let evidence: Value = serde_json::from_slice(&bytes)?;
-    assert_eq!(kernel::canonicalize_jcs_bytes(&r["evidence"])?, bytes);
+    assert_eq!(aifina_core::canonicalize_jcs_bytes(&r["evidence"])?, bytes);
     assert_eq!(evidence["openingDate"], "2025-12-31");
     assert_eq!(evidence["runId"], RUN);
     assert_eq!(

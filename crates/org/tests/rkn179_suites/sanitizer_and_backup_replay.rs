@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use ed25519_dalek::SigningKey;
 use jiff::ToSpan;
-use kernel::{CommandReceiptId, OrgId, TenantCtx};
-use org::pii_vault::retention::utc_date_from_epoch_secs;
-use org::pii_vault::{
+use aifina_core::{CommandReceiptId, OrgId, TenantCtx};
+use aifina_org::pii_vault::retention::utc_date_from_epoch_secs;
+use aifina_org::pii_vault::{
     ArchiveReadRequest, BlindIndexFieldKind, CipherSlot, CreateSubjectInput, DestructionReasonCode,
     InMemoryExternalRetentionKeyring, OperationalReadRequest, PII_LEAK_VIOLATION_CODE,
     PiiLedgerSanitizerMiddleware, PiiVaultService, PiiVaultStore, RetentionBasis,
@@ -15,18 +15,18 @@ use org::pii_vault::{
     compute_blind_index_hmac, export_pii_vault_bundle, import_pii_vault_bundle_and_reapply,
     reapply_post_cutoff_destruction_acts,
 };
-use org::{SQLITE_STRICT_HIERARCHY_DDL, SQLITE_STRICT_PII_VAULT_DDL};
-use ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
-use render::TypstDocumentRenderAdapter;
+use aifina_org::{SQLITE_STRICT_HIERARCHY_DDL, SQLITE_STRICT_PII_VAULT_DDL};
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
+use aifina_render::TypstDocumentRenderAdapter;
 use serde_json::json;
-use store_sqlite::encrypted_vacuum_backup::{
+use aifina_store_sqlite::encrypted_vacuum_backup::{
     BackupBundleInputs, BackupError, BackupWormReplayContext, create_backup_archive,
     restore_and_verify_backup, restore_and_verify_backup_with_worm_replay,
 };
-use store_sqlite::os_secret_store::InMemoryOsSecretStore;
-use store_sqlite::pii_vault_sqlite::SqlitePiiVaultStore;
-use store_sqlite::standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection};
-use store_sqlite::three_slot_keystore::{FileExternalRetentionKeyring, ThreeSlotKeystoreFile};
+use aifina_store_sqlite::os_secret_store::InMemoryOsSecretStore;
+use aifina_store_sqlite::pii_vault_sqlite::SqlitePiiVaultStore;
+use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection};
+use aifina_store_sqlite::three_slot_keystore::{FileExternalRetentionKeyring, ThreeSlotKeystoreFile};
 use zeroize::Zeroizing;
 
 use crate::pii_vault_hold_helpers::{
@@ -158,7 +158,7 @@ async fn backup_restore_and_bundle_import_reapply_partial_and_full_acts_fail_clo
                     external_receipts_ledger_jcs: br#"{}"#,
                 },
             )
-            .map_err(|e| org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
+            .map_err(|e| aifina_org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
             Ok(())
         })
         .map_err(|e| e.to_string())?;

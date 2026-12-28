@@ -4,14 +4,14 @@
 
 pub use crate::engines::regimes::{AusnOutboxRelayStore, LoadedRegimesPack, RuRegimesDriver};
 
-use kernel::{
+use aifina_core::{
     BusinessDate, JournalEntryId, Money, OrgId, PartyId, PrefixedUlid, ProblemDetails,
     RoundingMode, TaxId,
 };
-use ledger::domain::settlement::TaxPeriodLockState;
+use aifina_ledger::domain::settlement::TaxPeriodLockState;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use tax::domain::quote::Rule;
+use aifina_tax::domain::quote::Rule;
 
 /// Signed Art. 170 scale & threshold parameters from `.atcp`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

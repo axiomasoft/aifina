@@ -4,18 +4,18 @@
 use pg_session::client as seat_client;
 #[path = "support/pg_session.rs"]
 mod pg_session;
-use kernel::TenantCtx;
+use aifina_core::TenantCtx;
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::{Arc, OnceLock};
-use store_pg::{
+use aifina_store_pg::{
     PerOrgTokenBucket, PgFileCustody, PgPool, TenantPrologueCtx,
     edo_repo::PgEdoStore,
     metadata_database as database,
     tenant_tx::{begin_read_tx, begin_write_tx},
     with_pg_custody_context,
 };
-use testkit::{TestPg19, edo_delivery_scenario::*};
+use aifina_testkit::{TestPg19, edo_delivery_scenario::*};
 
 #[path = "support/journal_host.rs"]
 mod journal_host;

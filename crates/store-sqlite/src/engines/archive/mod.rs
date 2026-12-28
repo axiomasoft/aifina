@@ -1,19 +1,19 @@
 //! Archive commands enlisted in the authenticated receipt transaction.
 use crate::engines::upd_503_ukd_502::invalid;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use docs::archive::{
+use aifina_docs::archive::{
     retention_policy::{RetentionRule, extend_hold},
     worm_custody_service::{CustodyMutation, guard_mutation, manifest_blake3},
 };
-use kernel::{
+use aifina_core::{
     BusinessDate, DocumentId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_value,
 };
-use ports::QueryPage;
+use aifina_ports::QueryPage;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use tax::{
+use aifina_tax::{
     adapters::dispatch::verify_org,
     ports::{Param, TaxStorePort},
 };
@@ -118,7 +118,7 @@ impl File {
         }
     }
     fn from_base64(name: String, encoded: &str) -> Result<Self, ProblemDetails> {
-        render::art93_scan_normalizer::validate_filename(&name)?;
+        aifina_render::art93_scan_normalizer::validate_filename(&name)?;
         let bytes = STANDARD.decode(encoded).map_err(invalid)?;
         if bytes.is_empty() {
             return Err(invalid("empty archived file"));
@@ -194,7 +194,7 @@ async fn seal(
             .as_str()
             .ok_or_else(|| invalid("missing stored original XML"))?,
     )?;
-    let digest = crypto_gost::streebog_256(&file.bytes);
+    let digest = aifina_crypto_gost::streebog_256(&file.bytes);
     let cms = if pg {
         "encode(s.cms_der,'hex')"
     } else {
@@ -203,7 +203,7 @@ async fn seal(
     let sig_rows=db.rows(&format!("SELECT s.id,{cms} AS cms FROM doc_ukep_signature s JOIN doc_edo_envelope e ON e.org_id=s.org_id AND e.id=s.envelope_id WHERE s.org_id=$1 AND e.document_id=$2 AND s.payload_streebog256=$3 AND s.cades_level IN ('CADES_X_LONG_TYPE1','CADES_E_A') ORDER BY s.id DESC LIMIT 1"),vec![org.into(),doc.into(),Param::Bytes(digest.to_vec())]).await?;
     let sig_name = format!("{name}.sig");
     let sig = if let Some(row) = sig_rows.first() {
-        render::art93_scan_normalizer::validate_filename(&sig_name)?;
+        aifina_render::art93_scan_normalizer::validate_filename(&sig_name)?;
         File::from_bytes(sig_name, hex::decode(text(row, "cms")?).map_err(invalid)?)
     } else {
         File::from_base64(

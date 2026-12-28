@@ -1,12 +1,12 @@
 //! B38 financial-action-result v1 recovery and compatibility enforcement for the native bridge.
 #![forbid(unsafe_code)]
 
-use kernel::{ActorKind, CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use ports::CommandEnvelope;
+use aifina_core::{ActorKind, CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_ports::CommandEnvelope;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use store_sqlite::{
+use aifina_store_sqlite::{
     rusqlite::{Connection, OptionalExtension, params},
     standalone_db_opener::SqliteLifecycleHost,
 };
@@ -465,7 +465,7 @@ pub(crate) async fn read_action_result(
     let expected_digest = filter.intent_digest.clone();
     let expected_session = filter.expected_session_id.clone();
     let prior_attempt_key = filter.prior_attempt_key.clone();
-    let read_err = |e: store_sqlite::standalone_db_opener::SqliteOpenError| {
+    let read_err = |e: aifina_store_sqlite::standalone_db_opener::SqliteOpenError| {
         ProblemDetails::from_code("aifina.infra.sqlite_read_failed", e.to_string()).with_status(500)
     };
 
@@ -613,7 +613,7 @@ pub(crate) async fn read_action_result(
         env.insert("idempotencyReplayed".into(), json!(true));
         env.insert("effects".into(), json!(1));
 
-        if command_type == treasury::adapters::bank::DRAFT {
+        if command_type == aifina_treasury::adapters::bank::DRAFT {
             let (job_id, result, order_state, payment_state, cancel_allowed, retry_allowed) =
                 bank_draft_status(conn, ctx.org_id.as_str(), &attempt_key, &aggregate_id);
             env.insert("result".into(), json!(result));
@@ -622,8 +622,8 @@ pub(crate) async fn read_action_result(
             env.insert("jobId".into(), json!(job_id));
             env.insert("cancelAllowed".into(), json!(cancel_allowed));
             env.insert("retryAllowed".into(), json!(retry_allowed));
-        } else if command_type == treasury::adapters::sql::treasury_requests::APPROVE
-            || command_type == treasury::adapters::sql::treasury_requests::ESCALATION_REREVIEW
+        } else if command_type == aifina_treasury::adapters::sql::treasury_requests::APPROVE
+            || command_type == aifina_treasury::adapters::sql::treasury_requests::ESCALATION_REREVIEW
         {
             let status = parsed_result
                 .as_ref()
@@ -663,12 +663,12 @@ pub(crate) async fn read_action_result(
             }
         } else if matches!(
             command_type.as_str(),
-            treasury::adapters::sql::treasury_requests::ESCALATION_REJECT
-                | treasury::adapters::sql::treasury_requests::ESCALATION_CANCEL_REPLACE
-                | treasury::adapters::sql::treasury_requests::REPLACE
+            aifina_treasury::adapters::sql::treasury_requests::ESCALATION_REJECT
+                | aifina_treasury::adapters::sql::treasury_requests::ESCALATION_CANCEL_REPLACE
+                | aifina_treasury::adapters::sql::treasury_requests::REPLACE
         ) {
             let result =
-                if command_type == treasury::adapters::sql::treasury_requests::ESCALATION_REJECT {
+                if command_type == aifina_treasury::adapters::sql::treasury_requests::ESCALATION_REJECT {
                     "rejected_no_effect"
                 } else {
                     "cancelled_replaced"
@@ -703,7 +703,7 @@ pub(crate) async fn read_action_result(
                     }
                 }
             }
-        } else if command_type == store_sqlite::adapters::ru_tks::submission_orchestrator::SUBMIT {
+        } else if command_type == aifina_store_sqlite::adapters::ru_tks::submission_orchestrator::SUBMIT {
             // Enqueue acceptance never implies operator receipt or final filing confirmation.
             env.insert("result".into(), json!("queued"));
             env.insert("deliveryConfirmed".into(), json!(false));

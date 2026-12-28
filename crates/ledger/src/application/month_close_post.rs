@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::{BusinessDate, JournalEntryId, Money, PrefixedUlid, ProblemDetails, QtyMicro};
+use aifina_core::{BusinessDate, JournalEntryId, Money, PrefixedUlid, ProblemDetails, QtyMicro};
 
 use crate::application::fx_revaluation::FxRevaluationService;
 use crate::application::posting_pipeline::PostingPipeline;
@@ -28,7 +28,7 @@ use crate::ports::month_close::{
 pub(crate) fn noop_receipt(
     prev: &MonthCloseRunRecord,
     fp: String,
-    cur: kernel::CurrencyCode,
+    cur: aifina_core::CurrencyCode,
 ) -> Result<MonthCloseReceipt, ProblemDetails> {
     let pre = serde_json::from_str(&prev.precheck_36_report_jcs).map_err(|e| {
         month_close_err("aifina.ledger.invalid_precheck_report", e.to_string(), 500)

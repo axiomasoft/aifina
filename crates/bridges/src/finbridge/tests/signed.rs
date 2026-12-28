@@ -1,6 +1,6 @@
 use super::*;
 use ed25519_dalek::Signer;
-use kernel::OrgId;
+use aifina_core::OrgId;
 use std::{collections::BTreeMap, sync::LazyLock};
 // Frozen using billium-rust@a94f00545979, FactProjector::project and
 // ProjectedFact::signature with the accounting_facts.rs "billing" fixture key.

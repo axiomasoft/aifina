@@ -5,7 +5,7 @@ use axum::{
     body::Body,
     http::{HeaderMap, Response, StatusCode},
 };
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use serde_json::{Value, json};
 
 pub(crate) const CURRENT: &str = "2026-07-28";

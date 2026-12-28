@@ -2,11 +2,11 @@
 //! and owner reconciliation helpers for legacy checkpoints without `intentDigest`.
 use super::{Edit, Pending, key_conflict};
 use crate::invalid;
-use kernel::{
+use aifina_core::{
     CommandReceiptId, DocumentId, OrgId, ProblemDetails, ProblemViolation, canonicalize_jcs_string,
     jcs_sha256_hex,
 };
-use ports::{CommandEnvelope, CommandReceipt};
+use aifina_ports::{CommandEnvelope, CommandReceipt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;

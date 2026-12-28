@@ -4,8 +4,8 @@ use super::{
     *,
 };
 use futures_util::FutureExt;
-use kernel::{CommandReceiptId, canonicalize_jcs_string};
-use ports::{CommandBus, SemanticQuery};
+use aifina_core::{CommandReceiptId, canonicalize_jcs_string};
+use aifina_ports::{CommandBus, SemanticQuery};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;

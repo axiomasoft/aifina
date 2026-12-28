@@ -1,5 +1,5 @@
 //! Literal contracts for each released tenant table, independent of generator metadata.
-use schema_gen::{DualDbDdlCompiler, baseline_table_specs, ru_tks_tables};
+use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs, ru_tks_tables};
 
 #[path = "support/tks_release.rs"]
 mod tks_release;

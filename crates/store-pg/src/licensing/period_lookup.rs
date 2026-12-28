@@ -5,8 +5,8 @@
 //! (`fin_journal_entry`, `doc_document`, `fin_period_close`, `lic_close_run_admission`,
 //! `tax_obligation`, `tax_calculation`, `fin_period_lock`).
 
-use kernel::ProblemDetails;
-use licensing::parse_period_ym;
+use aifina_core::ProblemDetails;
+use aifina_licensing::parse_period_ym;
 use serde_json::Value;
 
 use crate::tenant_tx::{TenantTx, map_sqlx_error};

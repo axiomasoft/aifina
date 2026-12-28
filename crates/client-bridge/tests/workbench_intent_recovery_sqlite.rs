@@ -7,9 +7,9 @@
 #[path = "support/journal_host.rs"]
 mod journal_host;
 include!("support/primary_sqlite.rs");
-use docs::workbench::{Edit, IntentScope, PendingPosts};
-use kernel::CommandReceiptId;
-use ports::{CommandReceipt, QueryRequest, SemanticQuery};
+use aifina_docs::workbench::{Edit, IntentScope, PendingPosts};
+use aifina_core::CommandReceiptId;
+use aifina_ports::{CommandReceipt, QueryRequest, SemanticQuery};
 
 const K_DOC: &str = "doc_00000000000000000000000051";
 const K_LINE_1: &str = "lin_00000000000000000000000051";
@@ -251,7 +251,7 @@ async fn assert_posted_once(h: &Native) -> Res {
     Ok(())
 }
 
-fn foreign_receipt(org: &kernel::OrgId) -> CommandReceipt {
+fn foreign_receipt(org: &aifina_core::OrgId) -> CommandReceipt {
     CommandReceipt {
         cmd_receipt_id: CommandReceiptId::generate(),
         status_code: 200,
@@ -279,7 +279,7 @@ fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result
     Ok(())
 }
 
-async fn open_copy(dir: &std::path::Path, org: &kernel::OrgId, seal: &str) -> Res<Native> {
+async fn open_copy(dir: &std::path::Path, org: &aifina_core::OrgId, seal: &str) -> Res<Native> {
     let dir_str = dir.to_string_lossy().into_owned();
     let core = open_local_core(
         dir_str.clone(),
@@ -739,7 +739,7 @@ async fn k9_separate_databases_before_commit_after_commit_and_rollback_copies() 
 
 #[tokio::test]
 async fn reader_59a8f6a1_enforces_direction_and_sensitive_journal_filters() -> Res {
-    use testkit::journal_fixture::{
+    use aifina_testkit::journal_fixture::{
         CASH_VERSION, JournalFixture, RECEIVABLE_VERSION, cash_and_receivable_accounts,
     };
     let (_root, h, _scope) = start_isolated("59a8f6a1-journal-access").await?;
@@ -756,7 +756,7 @@ async fn reader_59a8f6a1_enforces_direction_and_sensitive_journal_filters() -> R
         .as_str()
         .ok_or("post key")?
         .to_owned();
-    let post_cmd = ports::CommandEnvelope {
+    let post_cmd = aifina_ports::CommandEnvelope {
         command_key: "docs.post_primary".into(),
         idempotency_key: post_key.clone(),
         payload: json!({"docId": K_DOC, "expectedDraftRevision": 1, "resources": two_line_resources()}),

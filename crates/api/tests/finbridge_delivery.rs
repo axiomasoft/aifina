@@ -1,24 +1,24 @@
 //! Signed delivery through the hosted PG command and query adapters.
 #![cfg(test)]
 #![forbid(unsafe_code)]
-use api::{
+use aifina_api::{
     ApiConfig, ApiState,
     workers::finbridge::{FinBridgeTransport, Subscription},
 };
 use ed25519_dalek::SigningKey;
-use kernel::{
+use aifina_core::{
     ActorKind, ProblemDetails, TenantCtx, canonicalize_jcs_bytes, canonicalize_jcs_string,
     jcs_sha256_hex,
 };
-use ports::{BoxFuture, EgressHttpMethod as Method, EgressPort, EgressRequest, EgressResponse};
+use aifina_ports::{BoxFuture, EgressHttpMethod as Method, EgressPort, EgressRequest, EgressResponse};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
     time::Duration,
 };
-use store_pg::{PgCommandBus, PgPool, PgSemanticQuery, metadata_database};
-use store_sqlite::adapters::finbridge::{
+use aifina_store_pg::{PgCommandBus, PgPool, PgSemanticQuery, metadata_database};
+use aifina_store_sqlite::adapters::finbridge::{
     fixtures::{
         Case,
         facts::{delivery, signed_payload},
@@ -34,7 +34,7 @@ use tokio_util::sync::CancellationToken;
 mod finbridge_host;
 use finbridge_host::{FixtureDb, Host};
 use metadata_database as database;
-use store_sqlite::adapters::finbridge::fixtures::Database;
+use aifina_store_sqlite::adapters::finbridge::fixtures::Database;
 const DB: &str = "settle";
 #[path = "finbridge_delivery/collections.rs"]
 mod collections;
@@ -140,8 +140,8 @@ impl Worker {
             CancellationToken::new(),
         );
         state.authz.grant_role(
-            authz::UserRoleAssignment {
-                id: kernel::PrefixedUlid::generate("asn")?.to_string(),
+            aifina_authz::UserRoleAssignment {
+                id: aifina_core::PrefixedUlid::generate("asn")?.to_string(),
                 org_id: ctx.org_id.clone(),
                 user_id: ctx.actor_id.to_string(),
                 role_id: "builtin.chief_accountant".into(),
@@ -150,7 +150,7 @@ impl Worker {
                 granted_by: "owner".into(),
                 grant_reason: "subscription".into(),
             },
-            authz::SodGovernanceMode::SoloFasttrack,
+            aifina_authz::SodGovernanceMode::SoloFasttrack,
         )?;
         let svc = service(&ctx, &signer());
         state

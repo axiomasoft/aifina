@@ -5,11 +5,11 @@ use aifina_pack_ru_wasm::bank::{
     bic_key_515 as guest, order_58n_builder::PaymentHeader as GuestHeader,
     order_58n_loader::PaymentRules as Guest,
 };
-use kernel::{BusinessDate, CurrencyCode, Money, PaymentId};
+use aifina_core::{BusinessDate, CurrencyCode, Money, PaymentId};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed};
 use serde_json::{Value, json};
-use store_sqlite::engines::bank::{
+use aifina_store_sqlite::engines::bank::{
     bic_key_515 as store, order_58n_builder::PaymentHeader, order_58n_loader::PaymentRules,
 };
 type Check = Result<(), Box<dyn std::error::Error>>;
@@ -174,7 +174,7 @@ fn withholding() -> Check {
     }
     Ok(())
 }
-fn invalid(err: kernel::ProblemDetails) {
+fn invalid(err: aifina_core::ProblemDetails) {
     assert_eq!(
         (err.status, err.code.as_str()),
         (422, "aifina.bank.payment_58n_invalid")

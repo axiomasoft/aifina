@@ -1,21 +1,21 @@
 //! Signed target linkage, ZIP inventory, and offline trust boundaries.
-use kernel::canonicalize_jcs_bytes;
-use parser_sandbox::atcp_archive::{DecodedPack, read_pack};
+use aifina_core::canonicalize_jcs_bytes;
+use aifina_parser_sandbox::atcp_archive::{DecodedPack, read_pack};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Write};
-use tax::{
+use aifina_tax::{
     adapters::dispatch::InstallRequest, application::trust::TrustState, domain::pack::Archive,
 };
-use testkit::tax_bundle::release;
+use aifina_testkit::tax_bundle::release;
 use zip::{ZipWriter, write::SimpleFileOptions};
 /// The tax engine's archive view of a decoded transport pack.
-fn decode_archive(encoded: &str, module: Option<&str>) -> Result<Archive, kernel::ProblemDetails> {
+fn decode_archive(encoded: &str, module: Option<&str>) -> Result<Archive, aifina_core::ProblemDetails> {
     let DecodedPack {
         bytes,
         archive,
         module,
-    } = parser_sandbox::atcp_archive::decode_archive(encoded, module)?;
+    } = aifina_parser_sandbox::atcp_archive::decode_archive(encoded, module)?;
     Ok(Archive {
         bytes,
         manifest: archive.manifest,
@@ -50,7 +50,7 @@ fn pack(files: &[(&str, &[u8])], canonical: bool) -> Result<Vec<u8>, Box<dyn std
 }
 #[test]
 fn archive_allowlist_schema_and_inventory() -> Result<(), Box<dyn std::error::Error>> {
-    let assert_p9 = |res: Result<_, kernel::ProblemDetails>,
+    let assert_p9 = |res: Result<_, aifina_core::ProblemDetails>,
                      label: &str|
      -> Result<(), Box<dyn std::error::Error>> {
         let err = res
@@ -177,7 +177,7 @@ fn role_threshold_target_binding_and_restart_watermark() -> Result<(), Box<dyn s
         let mut b = serde_json::to_value(&req.metadata)?;
         let mut env: serde_json::Value = serde_json::from_str(b[name].as_str().ok_or("missing")?)?;
         env["signed"]["version"] = json!(9);
-        b[name] = json!(kernel::canonicalize_jcs_string(&env)?);
+        b[name] = json!(aifina_core::canonicalize_jcs_string(&env)?);
         let m = serde_json::from_value(b)?;
         assert!(
             v(&st, &m, at * 1000, &a.bytes, &a.signature).is_err(),
@@ -186,14 +186,14 @@ fn role_threshold_target_binding_and_restart_watermark() -> Result<(), Box<dyn s
     }
     let mut root: serde_json::Value = serde_json::from_str(&rel.root)?;
     root["signatures"][1] = root["signatures"][0].clone();
-    assert!(TrustState::from_anchor(&kernel::canonicalize_jcs_string(&root)?).is_err());
+    assert!(TrustState::from_anchor(&aifina_core::canonicalize_jcs_string(&root)?).is_err());
     Ok(())
 }
 
 #[test]
 fn export_boundary_and_root_rotation_thresholds() -> Result<(), Box<dyn std::error::Error>> {
     use ed25519_dalek::SigningKey;
-    use testkit::tax_bundle::envelope;
+    use aifina_testkit::tax_bundle::envelope;
     let at = 1_800_000_000;
     let rel = release(at, 1, 101)?;
     let mut req: InstallRequest = serde_json::from_value(rel.request)?;

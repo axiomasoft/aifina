@@ -17,11 +17,11 @@ use crate::{
     dedup::StatementRow,
     payment_request::{PaymentRequestDraft, PaymentRequestService, PaymentRequestState},
 };
-use authz::{
+use aifina_authz::{
     AdaptiveSodEngine, SodAuditRecord, SodAuditSink, SodExecutionContext, SodGovernanceMode,
 };
-use kernel::{ActorId, Money, PartyId, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx};
-use ports::{DualDbSqlTx, ValidatedPaymentOrder58n};
+use aifina_core::{ActorId, Money, PartyId, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ports::{DualDbSqlTx, ValidatedPaymentOrder58n};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -206,7 +206,7 @@ fn preflight(
         .ok_or_else(|| invalid("Payee registry unavailable"))?;
     match db.preflight_payee(&dir, ctx, &draft.payee_id, &order, now) {
         Ok(()) => Ok(false),
-        Err(e) if kernel::is_problem_code(&e.code, "aifina.bank.bec_account_quarantined") => {
+        Err(e) if aifina_core::is_problem_code(&e.code, "aifina.bank.bec_account_quarantined") => {
             Ok(true)
         }
         Err(e) => Err(e),

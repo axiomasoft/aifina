@@ -1,19 +1,19 @@
 use super::{LocalCoreEngine, problem_from_core};
 use crate::api::ProblemDetailsDto;
-use authz::{
+use aifina_authz::{
     BasisAccessDecision, BasisAccessRequest, BasisAccessStep, BasisDenialReason,
     BoundaryFreePayloadValidator, PersonaId, PersonaRoleRegistry, SubjectSnapshot,
     UserRoleAssignment, evaluate_basis_access,
 };
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, DocumentId, OrgId, PrefixedUlid, ProblemDetails,
     TenantCtx, canonicalize_jcs_string,
 };
-use ports::{QueryRequest, SemanticQuery};
+use aifina_ports::{QueryRequest, SemanticQuery};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::sync::{Arc, RwLock};
-use store_sqlite::standalone_db_opener::SqliteLifecycleHost;
+use aifina_store_sqlite::standalone_db_opener::SqliteLifecycleHost;
 
 const BASIS_SCREEN_KEY: &str = "studio.basis_document";
 const SUMMARY_READ_ABILITIES: &[&str] = &[
@@ -342,7 +342,7 @@ async fn record_basis_read_audit(
         conn.execute(
             "INSERT INTO authz_read_audit(id,org_id,created_at,version,user_id,actor_kind,resource_type,resource_id,sensitivity,occurred_at,channel,row_count)
              VALUES(?1,?2,?3,1,?4,?5,'primary_document',?6,'basis_document',?3,'local_bridge',1)",
-            store_sqlite::rusqlite::params![
+            aifina_store_sqlite::rusqlite::params![
                 audit_id.as_str(),
                 ctx.org_id.as_str(),
                 now_ms,
@@ -417,7 +417,7 @@ async fn resolve_basis_transition(
 
     let org_id = ctx.org_id.clone();
     let doc_id = parsed.doc_id.clone();
-    let read_err = |e: store_sqlite::standalone_db_opener::SqliteOpenError| {
+    let read_err = |e: aifina_store_sqlite::standalone_db_opener::SqliteOpenError| {
         ProblemDetails::from_code("aifina.infra.sqlite_read_failed", e.to_string())
     };
     let header = host
@@ -426,7 +426,7 @@ async fn resolve_basis_transition(
                 .prepare("SELECT org_id, direction_id FROM doc_header WHERE org_id = ?1 AND id = ?2 LIMIT 1")
                 .map_err(|e| ProblemDetails::from_code("aifina.infra.sqlite_read_failed", e.to_string()))?;
             let mut rows = stmt
-                .query(store_sqlite::rusqlite::params![org_id.as_str(), doc_id.as_str()])
+                .query(aifina_store_sqlite::rusqlite::params![org_id.as_str(), doc_id.as_str()])
                 .map_err(|e| ProblemDetails::from_code("aifina.infra.sqlite_read_failed", e.to_string()))?;
             match rows
                 .next()
@@ -490,7 +490,7 @@ async fn resolve_basis_transition(
         .execute(
             &effective_ctx,
             QueryRequest {
-                view_key: docs::commands::GET.into(),
+                view_key: aifina_docs::commands::GET.into(),
                 filters: json!({ "id": parsed.doc_id.as_str() }),
                 cursor: None,
                 limit: 1,
@@ -551,7 +551,7 @@ impl LocalCoreEngine {
             .map_err(crate::grid_session::invalid);
         }
         if key == "studio.shell" {
-            use studio::adapters::persona::destination;
+            use aifina_studio::adapters::persona::destination;
             return canonicalize_jcs_string(&serde_json::json!({"active":destination("owner"),
                 "destinations":[destination("owner"),destination("chief_accountant")]}))
             .map(Some)
@@ -602,15 +602,15 @@ impl LocalCoreEngine {
             let today = jiff::Timestamp::now()
                 .to_zoned(jiff::tz::TimeZone::UTC)
                 .date();
-            let day = kernel::BusinessDate::parse(&today.to_string())
+            let day = aifina_core::BusinessDate::parse(&today.to_string())
                 .map_err(crate::grid_session::invalid)?;
             let persona_mask = match key {
                 "studio.owner_cockpit" | "analytics.cfo_whatif" => {
-                    authz::PersonaId::Owner.spec().ability_mask
+                    aifina_authz::PersonaId::Owner.spec().ability_mask
                 }
-                _ => authz::PersonaId::ChiefAccountant.spec().ability_mask,
+                _ => aifina_authz::PersonaId::ChiefAccountant.spec().ability_mask,
             };
-            let result = studio::adapters::persona::resolve(
+            let result = aifina_studio::adapters::persona::resolve(
                 &crate::adapters::NativeSemanticQuery(self.host.clone()),
                 &ctx,
                 key,
@@ -618,7 +618,7 @@ impl LocalCoreEngine {
                 day,
                 |ability| {
                     ctx.active_role_id == "standalone_owner"
-                        && authz::lookup_ability(ability)
+                        && aifina_authz::lookup_ability(ability)
                             .is_some_and(|spec| persona_mask.contains_bit(spec.bit_index))
                 },
             )
@@ -678,17 +678,17 @@ mod tests {
             db.execute(
                 "INSERT OR IGNORE INTO ref_direction(org_id,id,created_at,name,name_sort_key,is_active,hierarchy_path)
                  VALUES(?1,?2,1,?2,?2,1,'/')",
-                store_sqlite::rusqlite::params![org.as_str(), dir_id],
+                aifina_store_sqlite::rusqlite::params![org.as_str(), dir_id],
             )?;
             db.execute(
                 "INSERT INTO doc_header(id,org_id,created_at,doc_type,number,doc_date,economic_date,status,currency,total_minor,total_tax_minor,origin,ext,posted_at,posted_by,draft_revision,direction_id)
                  VALUES(?1,?2,1,'upd_503',?3,1,'2026-12-21','POSTED','RUB',?4,0,'manual','{}',1,'operator',1,?5)",
-                store_sqlite::rusqlite::params![doc_id, org.as_str(), number, gross, dir_id],
+                aifina_store_sqlite::rusqlite::params![doc_id, org.as_str(), number, gross, dir_id],
             )?;
             db.execute(
                 "INSERT INTO doc_primary_header(org_id,id,primary_kind,economic_date,doc_signed_on,currency_code,minor_exponent,net_minor,vat_minor,gross_minor)
                  VALUES(?1,?2,'UPD_503','2026-12-21','2026-12-21','RUB',2,?3,0,?3)",
-                store_sqlite::rusqlite::params![org.as_str(), doc_id, gross],
+                aifina_store_sqlite::rusqlite::params![org.as_str(), doc_id, gross],
             )?;
         }
         tx.commit()?;
@@ -711,7 +711,7 @@ mod tests {
         let tx = host.begin_immediate_write().await?;
         let count: i64 = tx.conn()?.query_row(
             "SELECT COUNT(*) FROM authz_read_audit WHERE org_id = ?1 AND resource_id = ?2 AND channel = 'local_bridge'",
-            store_sqlite::rusqlite::params![org_s, doc_s],
+            aifina_store_sqlite::rusqlite::params![org_s, doc_s],
             |r| r.get(0),
         )?;
         tx.commit()?;
@@ -798,7 +798,7 @@ mod tests {
             .execute(
                 &ctx,
                 QueryRequest {
-                    view_key: docs::commands::GET.into(),
+                    view_key: aifina_docs::commands::GET.into(),
                     filters: json!({ "id": doc_open }),
                     cursor: None,
                     limit: 1,

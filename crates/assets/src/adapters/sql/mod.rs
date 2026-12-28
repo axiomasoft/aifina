@@ -15,15 +15,15 @@ use helpers::{
     INSERT_OUTBOX, Result, conflict, domain, full_scope, id, invalid, locked, statutory_book, text,
     value_batches,
 };
-use kernel::{
+use aifina_core::{
     BusinessDate, Money, PrefixedUlid, TenantCtx, canonicalize_jcs_value,
     domain::temporal::ValidInterval,
 };
-use ports::{DualDbSqlTx, QueryPage, SqlParam};
+use aifina_ports::{DualDbSqlTx, QueryPage, SqlParam};
 use revision::{Estimate, find, insert};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use treasury::{
+use aifina_treasury::{
     acquiring::posting_service::Posting, adapters::sql::acquiring_journal::AcquiringJournal,
 };
 

@@ -1,5 +1,5 @@
 [package]
-name = "api"
+name = "aifina-api"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,33 +9,33 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-app-mcp.workspace = true
-axioma-api.workspace = true
-assets.workspace = true
-bridges.workspace = true
-migration = { workspace = true, features = ["opening"] }
-studio.workspace = true
-docs.workspace = true
-treasury.workspace = true
-axioma-banking.workspace = true
-axioma-edo.workspace = true
-axioma-submission.workspace = true
+aifina-app-mcp.workspace = true
+erp-sdk-api.workspace = true
+aifina-assets.workspace = true
+aifina-bridges.workspace = true
+aifina-migration = { workspace = true, features = ["opening"] }
+aifina-studio.workspace = true
+aifina-docs.workspace = true
+aifina-treasury.workspace = true
+erp-sdk-banking.workspace = true
+erp-sdk-edo.workspace = true
+erp-sdk-submission.workspace = true
 aifina-config-payroll = { workspace = true }
 aifina-config-enterprise.workspace = true
-analytics.workspace = true
-ledger.workspace = true
-kernel = { workspace = true }
-licensing = { workspace = true }
-partners = { workspace = true }
-ports = { workspace = true, features = ["openapi"] }
-authz = { workspace = true }
-org = { workspace = true }
-reghub.workspace = true
-render = { workspace = true }
-store-pg = { workspace = true }
-store-sqlite = { workspace = true }
-tax-host = { workspace = true }
-parser-sandbox = { workspace = true }
+aifina-analytics.workspace = true
+aifina-ledger.workspace = true
+aifina-core = { workspace = true }
+aifina-licensing = { workspace = true }
+aifina-partners = { workspace = true }
+aifina-ports = { workspace = true, features = ["openapi"] }
+aifina-authz = { workspace = true }
+aifina-org = { workspace = true }
+aifina-reghub.workspace = true
+aifina-render = { workspace = true }
+aifina-store-pg = { workspace = true }
+aifina-store-sqlite = { workspace = true }
+aifina-tax-host = { workspace = true }
+aifina-parser-sandbox = { workspace = true }
 reqwest.workspace = true
 axum = { workspace = true }
 tower = { workspace = true }
@@ -71,21 +71,21 @@ zip.workspace = true
 [dev-dependencies]
 calamine.workspace = true
 aifina-config-trade.workspace = true
-wasm-host.workspace = true
+aifina-wasm-host.workspace = true
 aifina-pack-ru-transport-bank.workspace = true
 blake3.workspace = true
 jsonschema.workspace = true
 proptest.workspace = true
-xml-xsd.workspace = true
+aifina-xml-xsd.workspace = true
 rcgen.workspace = true
 tokio-rustls.workspace = true
 aifina-pack-ru-pack-builder.workspace = true
 aifina-pack-ru-transport-gov.workspace = true
-testkit = { workspace = true, features = ["ru-harness", "migration-archive", "wasm-guest", "finbridge"] }
-store-pg = { workspace = true, features = ["test-support"] }
-ci = { workspace = true }
-schema-gen = { workspace = true }
-store-sqlite = { workspace = true, features = ["posting-test-fixtures", "sibling-test-fixtures", "finbridge-test-fixtures"] }
+aifina-testkit = { workspace = true, features = ["ru-harness", "migration-archive", "wasm-guest", "finbridge"] }
+aifina-store-pg = { workspace = true, features = ["test-support"] }
+aifina-ci = { workspace = true }
+aifina-schema-gen = { workspace = true }
+aifina-store-sqlite = { workspace = true, features = ["posting-test-fixtures", "sibling-test-fixtures", "finbridge-test-fixtures"] }
 rusqlite = { workspace = true }
 tokio-tungstenite = { workspace = true }
 hyper = { workspace = true }

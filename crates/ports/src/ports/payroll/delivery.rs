@@ -1,7 +1,7 @@
 //! Durable EFS-1 claim and gateway acknowledgement used across the IO boundary.
 
 use crate::BoxFuture;
-use kernel::{PrefixedUlid, ProblemDetails};
+use aifina_core::{PrefixedUlid, ProblemDetails};
 use serde::{Deserialize, Serialize};
 
 /// Host-attested EFS-1 egress delivery confirmation returned by the configured egress gateway.

@@ -8,13 +8,13 @@ use crate::engines::bank::{
     },
     storage,
 };
-use kernel::{BusinessDate, CurrencyCode, DateRange, Money, OrgId};
-use ports::{BankStatementEntryStatus as Status, RawBankStatementBatch, RawBankStatementEntry};
+use aifina_core::{BusinessDate, CurrencyCode, DateRange, Money, OrgId};
+use aifina_ports::{BankStatementEntryStatus as Status, RawBankStatementBatch, RawBankStatementEntry};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::time::Instant;
-use treasury::statement_import::{CoverageStatus, INTERACTIVE_IMPORT_VERSION};
+use aifina_treasury::statement_import::{CoverageStatus, INTERACTIVE_IMPORT_VERSION};
 
 type Err = Box<dyn std::error::Error>;
 type TestResult = Result<(), Err>;

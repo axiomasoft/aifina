@@ -56,7 +56,7 @@ impl<'ast> Visit<'ast> for RustAstVisitor<'_> {
             self.push(
                 line,
                 "L10",
-                "`serde_jcs` is banned; use `kernel::canonicalize_jcs_*`",
+                "`serde_jcs` is banned; use `aifina_core::canonicalize_jcs_*`",
             );
         }
 

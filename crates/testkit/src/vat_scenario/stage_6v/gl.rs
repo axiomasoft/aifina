@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use kernel::PartyId;
+use aifina_core::PartyId;
 use serde_json::{Value, json};
 
 use crate::document_scenario::Call;
@@ -160,7 +160,7 @@ impl GlBootstrap {
         nu: i64,
     ) -> Result<Call, String> {
         let quarter =
-            ledger::domain::month_close::quarter_for_period(date).map_err(|e| e.detail)?;
+            aifina_ledger::domain::month_close::quarter_for_period(date).map_err(|e| e.detail)?;
         let [dr, cr, mgmt_dr, mgmt_cr] = accounts;
         let body = primary_memo_payload(
             &self.versions,

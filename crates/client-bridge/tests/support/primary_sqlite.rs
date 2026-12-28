@@ -1,13 +1,13 @@
 // Primary document writer, restart lifecycle and populated predecessor shared by both contracts.
-use client_bridge::api::*;
-use kernel::{DocumentId, OrgId, TenantId, jcs_sha256_hex};
-use docs::{ports::PrimaryDocumentRepository, transaction::CqrsRepository};
-use store_sqlite::{
+use aifina_client_bridge::api::*;
+use aifina_core::{DocumentId, OrgId, TenantId, jcs_sha256_hex};
+use aifina_docs::{ports::PrimaryDocumentRepository, transaction::CqrsRepository};
+use aifina_store_sqlite::{
     adapters::apply_data_plane_migrations,
     rusqlite::{self, Connection},
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
 };
-use testkit::{
+use aifina_testkit::{
     document_scenario::Call,
     primary_posting_scenario::{evidence::*, *},
 };
@@ -225,9 +225,9 @@ async fn upgrade(fresh: Vec<String>) -> Res {
     // Recreate the populated predecessor with CDC enabled. Dropping the empty
     // cash table also removes its triggers, leaving the other tables protected.
     let c = tx.conn()?;
-    c.execute_batch(store_sqlite::SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL)?;
+    c.execute_batch(aifina_store_sqlite::SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL)?;
     let lineage = format!("lin_{org}");
-    store_sqlite::migration_cdc::seed_sqlite_org_authority_and_epoch(
+    aifina_store_sqlite::migration_cdc::seed_sqlite_org_authority_and_epoch(
         c,
         org.as_str(),
         1,

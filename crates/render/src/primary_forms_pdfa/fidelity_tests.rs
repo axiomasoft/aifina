@@ -37,7 +37,7 @@ fn jcs(title: &str, adv: bool) -> Vec<u8> {
     ).expect("json");
     v["form_title"] = serde_json::json!(title);
     v["show_advances"] = serde_json::json!(adv);
-    kernel::canonicalize_jcs_bytes(&v).expect("jcs")
+    aifina_core::canonicalize_jcs_bytes(&v).expect("jcs")
 }
 fn plain<'a>(id: &'a str, title: &str, adv: bool) -> PrintInput<'a> {
     PrintInput {

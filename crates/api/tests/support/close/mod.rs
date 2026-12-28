@@ -2,11 +2,11 @@
 mod prospective;
 pub(crate) mod releases;
 mod scenarios;
-use kernel::{OrgId, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_core::{OrgId, canonicalize_jcs_string, jcs_sha256_hex};
 use releases::{archive, expected, inputs, install};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use testkit::{
+use aifina_testkit::{
     document_scenario::Call,
     month_close_fixtures::{close_elections_json, primary_memo_payload, rub_json},
     settlement_scenario::fx::{fx_policy_call, seed_fx_reference_sql},
@@ -91,7 +91,7 @@ pub(crate) fn seed(org: &OrgId, pg: bool, packs: &[Release; 2]) -> Res<String> {
     );
     for r in packs {
         let meta = canonicalize_jcs_string(&json!({"trustedRootJcs":r.root}))?.replace('\'', "''");
-        let id = kernel::PrefixedUlid::generate("pkg")?;
+        let id = aifina_core::PrefixedUlid::generate("pkg")?;
         sql.push_str(&format!("INSERT INTO regc_package(id,created_at,version,channel,scope,content_schema_version,signature_meta,manifest_hash,pack_kind)
             SELECT '{id}',1000,'{}','stable','global',2,'{meta}','{}','federal_base'
             WHERE NOT EXISTS(SELECT 1 FROM regc_package WHERE manifest_hash='{}');",r.version,r.digest,r.digest));

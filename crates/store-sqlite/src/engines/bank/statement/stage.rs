@@ -2,12 +2,12 @@
 use super::{Account, DailyPairs, accounts, rows};
 use crate::engines::bank::storage::{encode, encode_value, invalid, optional_row};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use kernel::{
+use aifina_core::{
     ActorId, BusinessDate, CurrencyCode, DateRange, PaymentId, ProblemDetails, TenantCtx,
     WireMoney, jcs_sha256_hex,
 };
-use parser_sandbox::{SandboxedParserHost, resolve_parser_worker_binary};
-use ports::{
+use aifina_parser_sandbox::{SandboxedParserHost, resolve_parser_worker_binary};
+use aifina_ports::{
     RawBankStatementBatch, RawBankStatementEntry,
     tabular::{
         BankFileCatalog, BankFileFormat, BankStatementParserPort, ParsedStatementLineError,
@@ -20,8 +20,8 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
 };
-use tax::ports::TaxStorePort;
-use treasury::{
+use aifina_tax::ports::TaxStorePort;
+use aifina_treasury::{
     dedup::{StatementRow, StatementScope, econ_fp_sha256},
     statement_import::{
         AccountAttemptResult, AttemptLineSummary, AttemptSourceKind, AttemptState, ClientChannel,
@@ -124,7 +124,7 @@ pub(crate) async fn parse_without_merge(
     worker_override: Option<PathBuf>,
 ) -> Result<StagedBankFile, ProblemDetails> {
     DateRange::new(period.start(), period.end()).map_err(invalid)?;
-    let max_b64 = parser_sandbox::ipc::MAX_IPC_FRAME_BYTES.div_ceil(3) * 4;
+    let max_b64 = aifina_parser_sandbox::ipc::MAX_IPC_FRAME_BYTES.div_ceil(3) * 4;
     if file_base64.len() > max_b64 {
         return Err(ProblemDetails::from_code(
             "aifina.bank.statement_too_large",

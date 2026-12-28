@@ -1,6 +1,6 @@
 //! Settlement credits, matching fiscal evidence and both books.
 use super::Test;
-use kernel::{AccountId, DocumentId, OrgId, PaymentId, PrefixedUlid};
+use aifina_core::{AccountId, DocumentId, OrgId, PaymentId, PrefixedUlid};
 use serde_json::{Value, json};
 pub(super) const RUBLE: &str = "INSERT INTO ref_currency(id,code,numeric_code,minor_exponent,rounding_mode_amount,rounding_mode_price,created_at) VALUES('cur_01J00000000000000000000643','RUB','643',2,'HALF_UP','HALF_UP',1) ON CONFLICT(code) DO NOTHING";
 pub(super) const ACCOUNT: &str = "pay_01J00000000000000000000011";

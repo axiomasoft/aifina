@@ -7,7 +7,7 @@ use crate::{
     forecast::tax_piggy_bank::{OutflowKind, ScheduledOutflow},
     payment_request::PaymentRequestState,
 };
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid, ProblemDetails, TenantCtx, WireMoney,
 };
 use serde::Serialize;
@@ -1220,14 +1220,14 @@ mod tests {
         // 7. Restricted role (missing read_sensitive or partial scope) fails closed (403).
         let restricted = TenantCtx {
             org_id: org,
-            actor_id: kernel::ActorId::from_parts(1, 0, 2),
-            actor_kind: kernel::ActorKind::Human,
-            tenant_id: kernel::TenantId::from_parts(1, 0, 3),
-            session_id: kernel::SessionId::from_parts(1, 0, 4),
+            actor_id: aifina_core::ActorId::from_parts(1, 0, 2),
+            actor_kind: aifina_core::ActorKind::Human,
+            tenant_id: aifina_core::TenantId::from_parts(1, 0, 3),
+            session_id: aifina_core::SessionId::from_parts(1, 0, 4),
             active_role_id: "limited".to_owned(),
             policy_epoch: 1,
             staff_epoch: 1,
-            correlation_id: kernel::CommandReceiptId::generate(),
+            correlation_id: aifina_core::CommandReceiptId::generate(),
             visible_direction_ids: "dir_a".to_owned(),
             read_sensitive: false,
             operational_unit_id: None,

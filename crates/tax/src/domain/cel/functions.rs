@@ -1,7 +1,7 @@
 //! Host bindings read only the preloaded period data.
 use crate::domain::calculator::calculate;
 use cel::{Context, DeclarationError, ExecutionError, Value};
-use kernel::{BusinessDate, CurrencyCode, MAX_GL_MINOR, Money, RationalRate, RoundingMode};
+use aifina_core::{BusinessDate, CurrencyCode, MAX_GL_MINOR, Money, RationalRate, RoundingMode};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,

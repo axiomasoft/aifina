@@ -7,15 +7,15 @@
 
 use std::collections::BTreeSet;
 
-use authz::{
+use aifina_authz::{
     AdaptiveSodEngine, ApprovalDecision, BackgroundJobStatus, BackgroundRunAsStep,
     BankAccountLatchState, BreakGlassInput, DUAL_CONTROL_ESCALATION_SECS, DelegationRecord,
     InMemorySodAuditSink, Pdp, PersonaId, PersonaRoleRegistry, SodExecutionContext,
     SodGovernanceMode, SubjectSnapshot, TrustedMfaEvidence, UserRoleAssignment,
     revalidate_background_step,
 };
-use kernel::{ActorId, ActorKind, OrgId, SessionId};
-use ports::HumanActorProof;
+use aifina_core::{ActorId, ActorKind, OrgId, SessionId};
+use aifina_ports::HumanActorProof;
 
 fn org1() -> OrgId {
     OrgId::parse("org_01J00000000000000000000001").unwrap_or_else(|_| unreachable!())

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use kernel::MAX_SAFE_MONEY_MINOR;
+use aifina_core::MAX_SAFE_MONEY_MINOR;
 
 use super::{GridSign, TaxGridError, TaxGridLineSpec, TaxGridTerm};
 

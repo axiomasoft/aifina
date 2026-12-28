@@ -45,7 +45,7 @@ pub use schemas::{
 };
 
 /// Crate identifier.
-pub const CRATE_NAME: &str = "schema-gen";
+pub const CRATE_NAME: &str = "aifina-schema-gen";
 
 pub mod agent_tables;
 mod ai_chat_tables;

@@ -2,7 +2,7 @@
 
 mod adjustment;
 pub(crate) mod delivery;
-pub(crate) use store_sqlite::adapters::payroll::{
+pub(crate) use aifina_store_sqlite::adapters::payroll::{
     accrual, benefit_case as case, benefits, settlement,
 };
 pub mod delivery_claim;
@@ -10,11 +10,11 @@ mod mutations;
 pub mod reads;
 
 use aifina_config_payroll::payroll_adjustment;
-use kernel::{
+use aifina_core::{
     BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
 };
-use ports::BoxFuture;
-use ports::ports::payroll::{
+use aifina_ports::BoxFuture;
+use aifina_ports::ports::payroll::{
     DynAsyncPayrollRepo, HrEfs1OutboxRecord, HrEmploymentRecord, HrPersonRecord,
     PayrollCommandHandler, PayrollRepoAnswer, PayrollRepoMutation, PayrollRepoQuery,
     PayrollRepoReceipt, VerifiedNpdReceiptRecord, org_time_zone_or_default,
@@ -32,7 +32,7 @@ pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
         .with_status(409)
         .with_hint("Reduce the FTE fraction or choose an interval with available capacity.");
         problem.problem_type = "urn:aifina:problem:hr:staffing_fte_exceeded".into();
-        problem.category = kernel::ProblemKind::ConflictFailure.as_category().into();
+        problem.category = aifina_core::ProblemKind::ConflictFailure.as_category().into();
         return problem;
     }
     let (code, status) = if detail.contains("excl_hr_position_occupancy_active_slice") {
@@ -92,7 +92,7 @@ pub async fn dispatch_with_keyring(
     payload: &Value,
     idempotency: &str,
     now_ms: i64,
-    keyring: Option<&dyn ports::ExternalRetentionKeyringPort>,
+    keyring: Option<&dyn aifina_ports::ExternalRetentionKeyringPort>,
 ) -> Result<Option<String>, ProblemDetails> {
     if command_ability(key).is_none() {
         return Ok(None);
@@ -117,7 +117,7 @@ pub async fn dispatch_with_keyring(
         hire_pii,
     };
     if key == accrual::POST {
-        tax::adapters::dispatch::authorize(ctx, command_ability(key), false)?;
+        aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), false)?;
         let work: BoxFuture<'_, _> = Box::pin(accrual::order(&mut repo, ctx, payload, now_ms));
         return work.await.map(Some);
     }
@@ -154,7 +154,7 @@ pub(super) struct PgPayrollRepo<'a> {
     pub(super) req_hash: String,
     pub(super) idempotency: &'a str,
     pub(super) group_seq: u32,
-    pub(super) keyring: Option<&'a dyn ports::ExternalRetentionKeyringPort>,
+    pub(super) keyring: Option<&'a dyn aifina_ports::ExternalRetentionKeyringPort>,
     pub(super) hire_pii: Option<settlement::HirePiiInput>,
 }
 

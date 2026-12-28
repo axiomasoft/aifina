@@ -2,10 +2,10 @@ use super::*;
 #[path = "finbridge_discrepancy_smoke.rs"]
 mod discrepancy;
 use crate::core::LocalCoreEngine;
-use kernel::{DocumentId, PrefixedUlid, TenantCtx};
-use ports::CommandEnvelope;
-use store_sqlite::standalone_db_opener::LocalImmediateTx;
-use testkit::vat_scenario::fixtures::{BUYER_CONTRACT, BUYER_PARTY};
+use aifina_core::{DocumentId, PrefixedUlid, TenantCtx};
+use aifina_ports::CommandEnvelope;
+use aifina_store_sqlite::standalone_db_opener::LocalImmediateTx;
+use aifina_testkit::vat_scenario::fixtures::{BUYER_CONTRACT, BUYER_PARTY};
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 struct Scenario<'a> {
@@ -23,7 +23,7 @@ impl Scenario<'_> {
             edit(f);
         })
     }
-    async fn dispatch(&self, fact: Value) -> std::result::Result<Value, kernel::ProblemDetails> {
+    async fn dispatch(&self, fact: Value) -> std::result::Result<Value, aifina_core::ProblemDetails> {
         Ok(self
             .service
             .dispatch(self.engine.command_bus.as_ref(), self.ctx, INGEST, fact)
@@ -58,7 +58,7 @@ impl Scenario<'_> {
         let tx = self.engine.host.begin_immediate_write().await?;
         let mut query = tx
             .conn()?
-            .prepare(store_sqlite::adapters::finbridge::fixtures::sql::EXPOSURE_PAIRS)?;
+            .prepare(aifina_store_sqlite::adapters::finbridge::fixtures::sql::EXPOSURE_PAIRS)?;
         let mut actual = query
             .query_map([reference], |r| r.try_into())?
             .collect::<std::result::Result<Vec<(String, String, String, i64)>, _>>()?;
@@ -228,7 +228,7 @@ pub(super) async fn exercise(
     let payable:(i64,i64)=tx.conn()?.query_row("SELECT i.orig_amount_minor,i.open_amount_minor FROM fin_open_item i JOIN fin_journal_entry j ON j.org_id=i.org_id AND j.id=i.source_entry_id JOIN finbridge_inbox_fact f ON f.org_id=j.org_id AND f.posting_group_id=j.posting_group_id WHERE f.source_fact_ref=?1 AND i.item_kind='AP_BILL' AND i.status='OPEN'",[&reference],|r|r.try_into())?;
     assert_eq!(payable, (used, used));
     let corrections: i64 = tx.conn()?.query_row(
-        store_sqlite::adapters::finbridge::fixtures::sql::RECLASSIFIED_SALE,
+        aifina_store_sqlite::adapters::finbridge::fixtures::sql::RECLASSIFIED_SALE,
         (&reference, &payment, -used, -vat),
         |r| r.get(0),
     )?;

@@ -9,12 +9,12 @@ use axum::{
     http::StatusCode,
     response::Response,
 };
-use kernel::ProblemDetails;
-use migration::ingest::{
+use aifina_core::ProblemDetails;
+use aifina_migration::ingest::{
     DonorTopology,
     staging::{self, Intake, Source},
 };
-use ports::CustodyBlobRef;
+use aifina_ports::CustodyBlobRef;
 use serde::Deserialize;
 use std::sync::Arc;
 
@@ -36,7 +36,7 @@ async fn retain(
 ) -> Result<CustodyBlobRef, ProblemDetails> {
     let org = &c.tenant_ctx.org_id;
     let length = state.cas_store.blob_len(org.as_str(), id)?;
-    if !(1..=parser_sandbox::MAX_IPC_FRAME_BYTES as u64).contains(&length) {
+    if !(1..=aifina_parser_sandbox::MAX_IPC_FRAME_BYTES as u64).contains(&length) {
         return Err(ProblemDetails::from_code(
             "aifina.parser.payload_too_large",
             "invalid migration source length",
@@ -46,7 +46,7 @@ async fn retain(
     let bytes = state
         .cas_store
         .read_blob_slice(org.as_str(), id, 0, length - 1)?;
-    let receipt = store_pg::with_pg_custody_context(
+    let receipt = aifina_store_pg::with_pg_custody_context(
         c.tenant_ctx.clone(),
         c.held_shared_pod_permit,
         state

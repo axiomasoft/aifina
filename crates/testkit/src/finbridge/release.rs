@@ -35,7 +35,7 @@ pub fn configure(release: &mut Release, mode: &str, revision: u32) -> TestResult
             rule["rounding_mode"] = json!(mode);
         }
     }
-    let rules = kernel::canonicalize_jcs_bytes(&rules)?;
+    let rules = aifina_core::canonicalize_jcs_bytes(&rules)?;
     let mut manifest: Value = serde_json::from_slice(&files["manifest.jcs.json"])?;
     release.version = format!("2026.9.1-test.{revision}");
     manifest["version"] = json!(release.version);
@@ -48,7 +48,7 @@ pub fn configure(release: &mut Release, mode: &str, revision: u32) -> TestResult
     item["sha256"] = json!(sha(&rules));
     item["size_bytes"] = json!(rules.len());
     files.insert(path.into(), rules);
-    let bytes = kernel::canonicalize_jcs_bytes(&manifest)?;
+    let bytes = aifina_core::canonicalize_jcs_bytes(&manifest)?;
     files.insert(
         "manifest.jcs.sig".into(),
         SigningKey::from_bytes(&[25; 32])

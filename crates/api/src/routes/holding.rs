@@ -15,11 +15,11 @@ use axum::{
     response::Response,
     routing::post,
 };
-use kernel::{ProblemDetails, WireMoney};
-use ledger::adapters::holding::{ERR_RSBU_WRITE_FORBIDDEN, ERR_UNRESOLVED_ICMR_DIFF};
-use ledger::domain::coa::BookScope;
-use licensing::op_registry::{OperationLicenseClass, classify_http_operation};
-use org::tenancy_hierarchy::OrgKind;
+use aifina_core::{ProblemDetails, WireMoney};
+use aifina_ledger::adapters::holding::{ERR_RSBU_WRITE_FORBIDDEN, ERR_UNRESOLVED_ICMR_DIFF};
+use aifina_ledger::domain::coa::BookScope;
+use aifina_licensing::op_registry::{OperationLicenseClass, classify_http_operation};
+use aifina_org::tenancy_hierarchy::OrgKind;
 use serde::Deserialize;
 use serde_json::json;
 

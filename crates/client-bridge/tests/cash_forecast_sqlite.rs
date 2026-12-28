@@ -10,17 +10,17 @@ mod forecast_sources;
 mod journal_host;
 #[path = "cash_forecast_sqlite/statutory.rs"]
 mod statutory;
-use client_bridge::api::*;
+use aifina_client_bridge::api::*;
 use encrypted_connection::with_encrypted_conn;
 use journal_host::{envelope, initialize};
-use kernel::{BusinessDate, OrgId, PaymentId, WireMoney, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_core::{BusinessDate, OrgId, PaymentId, WireMoney, canonicalize_jcs_string, jcs_sha256_hex};
 use serde_json::{Value, json};
 use std::path::Path;
-use store_sqlite::{
+use aifina_store_sqlite::{
     engines::bank::forecast::{GENERATE, VIEW},
     rusqlite::{self, Connection, Transaction, TransactionBehavior, ffi},
 };
-use testkit::{document_scenario::Call, journal_fixture::cash_and_receivable_accounts};
+use aifina_testkit::{document_scenario::Call, journal_fixture::cash_and_receivable_accounts};
 
 type ResultTest<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const PASSWORD: &str = "StoreTesting#2026!";
@@ -322,7 +322,7 @@ fn persisted(db: &Connection, org: &str, receipts: &[CommandReceiptDto]) -> Resu
 
 #[test]
 fn encrypted_parent_without_snapshot_upgrades_in_place() -> ResultTest {
-    use store_sqlite::standalone_db_opener::{
+    use aifina_store_sqlite::standalone_db_opener::{
         DeviceProfile, SyncProfile, open_hardened_connection,
     };
     let root = tempfile::tempdir()?;
@@ -352,7 +352,7 @@ fn encrypted_parent_without_snapshot_upgrades_in_place() -> ResultTest {
         db.execute_batch(before)?;
         db.execute_batch(after)?;
         seed(&db, org.as_str())?;
-        store_sqlite::encrypted_vacuum_backup::create_encrypted_vacuum_snapshot(&db, &path, &key)?;
+        aifina_store_sqlite::encrypted_vacuum_backup::create_encrypted_vacuum_snapshot(&db, &path, &key)?;
     }
     for stage in 0..2 {
         let (mut db, _lock) = open()?;
@@ -365,7 +365,7 @@ fn encrypted_parent_without_snapshot_upgrades_in_place() -> ResultTest {
             stage
         );
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        store_sqlite::adapters::apply_data_plane_migrations(&tx)?;
+        aifina_store_sqlite::adapters::apply_data_plane_migrations(&tx)?;
         tx.commit()?;
         catalog(&db)?;
         constraints(&db, org.as_str())?;

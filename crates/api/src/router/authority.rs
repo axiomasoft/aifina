@@ -1,13 +1,13 @@
 use super::{ApiState, AuthorityDrDepsTuple};
 use ed25519_dalek::VerifyingKey;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
 };
-use org::pii_vault::PiiVaultError;
+use aifina_org::pii_vault::PiiVaultError;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use store_pg::{
+use aifina_store_pg::{
     AuthorityDrContext, ExternalAuthorityAnchor, ExternalEffectGatewayPort, PgPiiVaultStore,
     ResumableCasStore, RuntimeAuthorityGuard, RuntimeAuthorityTokenV1,
 };

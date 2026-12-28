@@ -2,8 +2,8 @@
 //! synchronous Kill-Switch `< 50 ms` driven by `plg_module_epoch`).
 #![forbid(unsafe_code)]
 use arc_swap::ArcSwap;
-use axioma_studio::domain::{catalog_guard::CatalogGuard, invalid};
-use kernel::{ExtensionId, ProblemDetails};
+use erp_sdk_studio::domain::{catalog_guard::CatalogGuard, invalid};
+use aifina_core::{ExtensionId, ProblemDetails};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock, atomic::AtomicU8, atomic::Ordering};
@@ -13,7 +13,7 @@ pub const FORBIDDEN_THIRD_PARTY_SLOT: &str = "nav.sidebar.after";
 pub const FALLBACK_EXTRA_ATTRIBUTES_SLOT: &str = "doc.common.extra_attributes";
 /// Keys forbidden inside untrusted UI plugin schemas (`ADR-PL-04 §1.4`).
 pub const FORBIDDEN_BOUNDARY_KEYS: [&str; 2] = ["org_id", "tenant_id"];
-/// Numeric value matching `axioma_wasm_host::PluginRuntimeState::HardRevoked`.
+/// Numeric value matching `erp_sdk_wasm_host::PluginRuntimeState::HardRevoked`.
 pub const KILL_SWITCH_HARD_REVOKED: u8 = 2;
 const KNOWN: &str = "doc.common.extra_attributes,doc.sales_invoice.header.right,doc.sales_invoice.tabs,doc.sales_invoice.toolbar,doc.waybill.header.right,doc.waybill.tabs,nav.extensions.hub,nav.sidebar.after";
 type Res<T> = Result<T, ProblemDetails>;

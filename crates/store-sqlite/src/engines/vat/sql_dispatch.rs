@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use kernel::{CurrencyCode, DocumentId, JournalEntryId, Money, PartyId, ProblemDetails, TaxId};
+use aifina_core::{CurrencyCode, DocumentId, JournalEntryId, Money, PartyId, ProblemDetails, TaxId};
 
 use crate::engines::ports::{
     RuVatAdvanceLedgerKind, RuVatAdvanceLedgerRow, RuVatDeductionCap, RuVatInvoice, RuVatPackConfig,
@@ -20,7 +20,7 @@ impl<D: VatSqlDriver> RuVatDispatchPort for SqlRuVatRepo<D> {
         &mut self,
         invoice: &RuVatInvoice,
         source: &CommittedTaxSource,
-        batches: &[kernel::PaymentId],
+        batches: &[aifina_core::PaymentId],
     ) -> Result<(), ProblemDetails> {
         let invalid = || {
             err_pd(
@@ -68,7 +68,7 @@ impl<D: VatSqlDriver> RuVatDispatchPort for SqlRuVatRepo<D> {
         doc: &DocumentId,
         seller: &PartyId,
         number: &str,
-        accepted: kernel::BusinessDate,
+        accepted: aifina_core::BusinessDate,
     ) -> Result<(), ProblemDetails> {
         // Only incoming signature validation promotes an artifact to MCHD_VERIFIED.
         // Receiving the operator message alone already marks the deal EDO.

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 use serde::{Deserialize, Serialize};
 
 use crate::adapters::dispatch::PackHost;
@@ -125,7 +125,7 @@ pub fn critical_control_refusal(
         .map(|f| f.ks_id.as_str())
         .collect();
     codes.extend(cel_failed.iter().map(String::as_str));
-    kernel::problem_from_code(
+    aifina_core::problem_from_code(
         "aifina.tax.ks_critical_refusal",
         format!(
             "critical KS refusal: {}",

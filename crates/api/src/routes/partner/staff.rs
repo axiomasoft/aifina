@@ -9,12 +9,12 @@ use axum::response::Response;
 use axum::routing::post;
 use axum::{Router, body::Body};
 use bytes::Bytes;
-use kernel::{ActorKind, ProblemDetails};
-use partners::PartnerError;
-use partners::assertion::{MAX_ASSERTION_TTL_SECS, PartnerContextAssertion};
-use partners::conveyor::{ConveyorAction, ConveyorRole};
-use partners::staff_epoch_revoker::{PartnerEpochRepository, StaffEpochRevoker};
-use ports::CommandEnvelope;
+use aifina_core::{ActorKind, ProblemDetails};
+use aifina_partners::PartnerError;
+use aifina_partners::assertion::{MAX_ASSERTION_TTL_SECS, PartnerContextAssertion};
+use aifina_partners::conveyor::{ConveyorAction, ConveyorRole};
+use aifina_partners::staff_epoch_revoker::{PartnerEpochRepository, StaffEpochRevoker};
+use aifina_ports::CommandEnvelope;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -153,7 +153,7 @@ async fn handle_revoke_staff_instant(
         Err(e) => return jcs_problem_response(&e.to_problem_details()),
     };
 
-    if let Ok(actor_id) = kernel::ActorId::parse(&rec.staff_identity_id) {
+    if let Ok(actor_id) = aifina_core::ActorId::parse(&rec.staff_identity_id) {
         let ep_u64 = u64::try_from(rec.new_staff_epoch.max(1)).unwrap_or(1);
         state.bump_staff_epoch(&actor_id);
         state.ws_hub.bump_staff_epoch(&actor_id, ep_u64);
@@ -336,7 +336,7 @@ async fn handle_partner_tax_batch_sign(
             .is_empty()
     }) {
         return jcs_problem_response(
-            &kernel::problem_from_code(
+            &aifina_core::problem_from_code(
                 "aifina.auth.mchd_required",
                 "tax declaration signing requires active MChD 003 mchd_guid",
             )

@@ -2,10 +2,10 @@ use super::migration::ADVANCE;
 use crate::migration_cdc::{seed_sqlite_org_authority_and_epoch, verify_sqlite_foreign_keys};
 use crate::standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection};
 use rusqlite::{Connection, TransactionBehavior, ffi, params, types::Value};
-use testkit::{tax_history, vat_scenario::fixtures};
+use aifina_testkit::{tax_history, vat_scenario::fixtures};
 use zeroize::Zeroizing;
 
-use testkit::vat_advance::*;
+use aifina_testkit::vat_advance::*;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const FRESH: &str =
@@ -46,7 +46,7 @@ fn upgraded_catalog(fresh: &Connection, old_snapshot: bool) -> TestResult<Vec<Ve
                 _ => None,
             })
             .ok_or("missing VAT table in published catalog")?;
-        *sql = schema_gen::release_identifiers::strict(sql, count);
+        *sql = aifina_schema_gen::release_identifiers::strict(sql, count);
     }
     Ok(expected)
 }

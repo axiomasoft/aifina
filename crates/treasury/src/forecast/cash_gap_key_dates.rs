@@ -1,7 +1,7 @@
 //! Separated first-deficit and minimum key dates and strict daily series verification.
 use super::super::query::{CashGapForecast, CashGapForecastQuery, ForecastDay};
 use crate::bdds_guard::invalid;
-use kernel::{BusinessDate, CurrencyCode, Money, ProblemDetails, WireMoney};
+use aifina_core::{BusinessDate, CurrencyCode, Money, ProblemDetails, WireMoney};
 use serde::Serialize;
 
 /// One signed scenario amount anchored to a specific business date.

@@ -5,7 +5,7 @@ mod dev_mcp;
 mod docs_resource;
 mod project;
 mod tools;
-use kernel::{ProblemDetails, canonicalize_jcs_string};
+use aifina_core::{ProblemDetails, canonicalize_jcs_string};
 use serde_json::Value;
 type Result<T> = std::result::Result<T, ProblemDetails>;
 fn invalid(e: impl ToString) -> ProblemDetails {
@@ -21,6 +21,6 @@ pub async fn run(argv: Vec<String>) -> Result<()> {
     Ok(())
 }
 fn parse(raw: &str) -> Result<Value> {
-    kernel::scan_json_strict(raw.as_bytes()).map_err(invalid)?;
+    aifina_core::scan_json_strict(raw.as_bytes()).map_err(invalid)?;
     serde_json::from_str(raw).map_err(invalid)
 }

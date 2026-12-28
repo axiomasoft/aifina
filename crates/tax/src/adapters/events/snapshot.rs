@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use kernel::{Money, ProblemDetails, RoundingMode, TaxId};
+use aifina_core::{Money, ProblemDetails, RoundingMode, TaxId};
 use serde::{Deserialize, Serialize, de::IgnoredAny};
 
 use crate::{adapters::storage::failure, domain::quote::Basis};
@@ -61,7 +61,7 @@ pub fn read_committed_quote(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel::CurrencyCode;
+    use aifina_core::CurrencyCode;
     use serde_json::json;
 
     #[test]

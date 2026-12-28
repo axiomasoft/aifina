@@ -1,6 +1,6 @@
 //! Pure domain calculators for Stages 1A..1D and 3..4 (re-exporting Stages 5..7).
 
-use kernel::{
+use aifina_core::{
     CurrencyCode, Money, MoneyAllocation, ProblemDetails, RoundingMode, apply_rational_rate,
 };
 

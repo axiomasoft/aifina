@@ -1,8 +1,8 @@
 use super::PgCommandBus;
 use crate::{PgStoreError, adapters::legal_evidence::seal};
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use ports::CommandEnvelope;
-use store_sqlite::engines::art54_1_ru_registries::dossier::Completed;
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_ports::CommandEnvelope;
+use aifina_store_sqlite::engines::art54_1_ru_registries::dossier::Completed;
 
 impl PgCommandBus {
     pub(super) async fn diligence(

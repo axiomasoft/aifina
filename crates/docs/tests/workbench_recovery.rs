@@ -1,8 +1,8 @@
 //! Receipt delivery order is independent of the optimistic navigation order.
 #![forbid(unsafe_code)]
-use docs::workbench::{Edit, PendingPosts};
-use kernel::{CommandReceiptId, DocumentId, OrgId, ProblemDetails, ProblemViolation};
-use ports::CommandReceipt;
+use aifina_docs::workbench::{Edit, PendingPosts};
+use aifina_core::{CommandReceiptId, DocumentId, OrgId, ProblemDetails, ProblemViolation};
+use aifina_ports::CommandReceipt;
 use serde_json::json;
 
 const ORG: &str = "org_00000000000000000000000001";
@@ -125,7 +125,7 @@ fn retry_and_reverse_delivery_preserve_only_the_rejected_edit()
 
 #[test]
 fn native_replay_cannot_project_an_unrelated_receipt() -> Result<(), Box<dyn std::error::Error>> {
-    use docs::workbench::verify_post_replay;
+    use aifina_docs::workbench::verify_post_replay;
     let org = OrgId::parse(ORG)?;
     let payload =
         r#"{"docId":"doc_00000000000000000000000001","expectedDraftRevision":1,"resources":{}}"#;
@@ -294,8 +294,8 @@ fn frozen_intent_blocks_tampering_and_old_key_reuse_for_new_sum()
         "expectedDraftRevision": 1,
         "resources": second_entry["edit"]["draft"]["resources"]
     });
-    let body_b = kernel::canonicalize_jcs_string(&payload_b)?;
-    let digest_b = kernel::jcs_sha256_hex(&("docs.post_primary", ORG, &old_key, &body_b))?;
+    let body_b = aifina_core::canonicalize_jcs_string(&payload_b)?;
+    let digest_b = aifina_core::jcs_sha256_hex(&("docs.post_primary", ORG, &old_key, &body_b))?;
     second_entry["binding"]["aggregateId"] = json!(B);
     second_entry["binding"]["requestDigest"] = json!(digest_b);
     second_entry["edit"]["draft"]["id"] = json!(B);
@@ -495,7 +495,7 @@ fn rejected_key_stays_retired_across_checkpoint_and_resume()
 #[test]
 fn scoped_create_intent_freezes_body_and_isolates_profile_db_actor()
 -> Result<(), Box<dyn std::error::Error>> {
-    use docs::workbench::{IntentScope, create_field_error};
+    use aifina_docs::workbench::{IntentScope, create_field_error};
     let org = OrgId::parse(ORG)?;
     let a = DocumentId::parse(A)?;
     let scope = IntentScope::new(
@@ -727,8 +727,8 @@ fn scoped_create_intent_freezes_body_and_isolates_profile_db_actor()
 #[test]
 fn legacy_c6da9e8d_v2_checkpoints_block_auto_replay_and_reconcile_for_owner()
 -> Result<(), Box<dyn std::error::Error>> {
-    use docs::workbench::IntentScope;
-    use kernel::{canonicalize_jcs_string, jcs_sha256_hex};
+    use aifina_docs::workbench::IntentScope;
+    use aifina_core::{canonicalize_jcs_string, jcs_sha256_hex};
     let org = OrgId::parse(ORG)?;
     let a = DocumentId::parse(A)?;
     let scope = IntentScope::new(

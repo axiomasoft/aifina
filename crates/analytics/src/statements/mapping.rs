@@ -1,5 +1,5 @@
 //! Pack-driven report mapping configuration parsed from `.atcp` `report_mappings.json`.
-use kernel::{CurrencyCode, ProblemDetails};
+use aifina_core::{CurrencyCode, ProblemDetails};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 

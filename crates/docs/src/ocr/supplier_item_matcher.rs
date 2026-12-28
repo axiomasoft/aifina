@@ -1,5 +1,5 @@
 //! Resolve supplier item aliases within the tenant, supplier and OKEI unit group.
-use kernel::{OrgId, PartyId, PrefixedUlid};
+use aifina_core::{OrgId, PartyId, PrefixedUlid};
 
 /// Catalog scope shared by the OCR observation and its candidate mappings.
 #[derive(PartialEq, Eq)]

@@ -1,17 +1,17 @@
 //! The HTTP handler, periodic worker and archive importer use the encrypted native buses.
 use super::*;
-use api::{
+use aifina_api::{
     ApiConfig, ApiState,
     workers::finbridge::{FinBridgeTransport, Subscription},
 };
-use kernel::{ProblemDetails, TenantCtx};
-use ports::{
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::{
     BoxFuture, CommandEnvelope, EgressHttpMethod, EgressPort, EgressRequest, EgressResponse,
 };
 use std::collections::VecDeque;
 use std::sync::Mutex;
-use store_sqlite::adapters::finbridge::fixtures::Database;
-use store_sqlite::adapters::finbridge::service::{CONFIRM, SignedCollection, WAKEUP};
+use aifina_store_sqlite::adapters::finbridge::fixtures::Database;
+use aifina_store_sqlite::adapters::finbridge::service::{CONFIRM, SignedCollection, WAKEUP};
 use tokio_util::sync::CancellationToken;
 
 #[path = "finbridge_wakeup_tests.rs"]
@@ -184,7 +184,7 @@ async fn periodic_pull_retries_only_the_signed_committed_prefix_after_reopen() -
     let svc = service(&ctx, &key);
     let gateway = Arc::new(Gateway::default());
     let mut unmapped = ctx.clone();
-    unmapped.org_id = kernel::OrgId::generate();
+    unmapped.org_id = aifina_core::OrgId::generate();
     let (unmapped_state, unmapped_worker) =
         host(engine, &service(&unmapped, &key), &unmapped, &gateway)?;
     assert!(unmapped_worker.tick(&unmapped_state).await.is_err());
@@ -348,14 +348,14 @@ mod offline;
 mod retained;
 
 use scenario::{member, range};
-use store_sqlite::adapters::finbridge::fixtures::retained as scenario;
+use aifina_store_sqlite::adapters::finbridge::fixtures::retained as scenario;
 #[path = "finbridge_legacy_tests.rs"]
 pub(super) mod legacy;
 
 #[tokio::test]
 async fn admitted_daily_checkpoint_and_native_pending_survive_worker_shutdown() -> TestResult {
-    use kernel::CurrencyCode;
-    use store_sqlite::adapters::finbridge::service::SignedCheckpoint;
+    use aifina_core::CurrencyCode;
+    use aifina_store_sqlite::adapters::finbridge::service::SignedCheckpoint;
     let (_temp, _, _, _, init) = initialize().await?;
     let engine = &init.core.engine;
     let ctx = seed(engine).await?;
@@ -417,7 +417,7 @@ async fn admitted_daily_checkpoint_and_native_pending_survive_worker_shutdown() 
     gateway.expect(&svc, 2, None, None, &signer);
     let state = Arc::new(state);
     let stop = CancellationToken::new();
-    let runner = api::workers::finbridge::start_finbridge(state.clone(), stop.clone()).await;
+    let runner = aifina_api::workers::finbridge::start_finbridge(state.clone(), stop.clone()).await;
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while !gateway.0.lock().unwrap().is_empty() {
             tokio::task::yield_now().await;

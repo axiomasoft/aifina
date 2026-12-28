@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::VerifyingKey;
-use kernel::{ProblemDetails, canonicalize_jcs_string};
-use schema_gen::promote_ddl::ZeroDowntimeSqlLint;
+use aifina_core::{ProblemDetails, canonicalize_jcs_string};
+use aifina_schema_gen::promote_ddl::ZeroDowntimeSqlLint;
 use serde_json::{Value, json};
-use studio::application::bundle_service::AxiomaIrBundle;
-use studio::promote::PluginPhysicalPackageEmitter;
+use aifina_studio::application::bundle_service::AxiomaIrBundle;
+use aifina_studio::promote::PluginPhysicalPackageEmitter;
 
 use super::{err422, parse_flags, problem, read_bounded, sha256_hex};
 
@@ -79,7 +79,7 @@ pub(crate) fn run(args: &[&str]) -> Result<Value, ProblemDetails> {
     }
 
     let raw = read_bounded(&ir_path, "IR bundle")?;
-    kernel::scan_json_strict(raw.as_bytes())
+    aifina_core::scan_json_strict(raw.as_bytes())
         .map_err(|e| err422("aifina.promote.invalid_ir_json", e.to_string()))?;
     let bundle = AxiomaIrBundle::parse(raw.as_bytes())?;
     let pkg = PluginPhysicalPackageEmitter.emit(&bundle, &keys, epoch)?;
@@ -151,7 +151,7 @@ pub(crate) fn run(args: &[&str]) -> Result<Value, ProblemDetails> {
 mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
-    use kernel::canonicalize_jcs_bytes;
+    use aifina_core::canonicalize_jcs_bytes;
 
     fn signed_ir(key: &SigningKey) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         let mut base = crate::tools::schema("axioma-ir-v2")?["examples"][0].clone();

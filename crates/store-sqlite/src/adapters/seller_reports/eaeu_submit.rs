@@ -15,10 +15,10 @@ use crate::engines::{
     tks::approval::{ABILITY, forbidden},
 };
 use aifina_config_marketplaces::compliance::Direction;
-use authz::{HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence};
-use kernel::{ActorKind, CurrencyCode, RationalRate, apply_rational_rate};
-use parser_sandbox::resolve_parser_worker_binary;
-use ports::HumanActorProof;
+use aifina_authz::{HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence};
+use aifina_core::{ActorKind, CurrencyCode, RationalRate, apply_rational_rate};
+use aifina_parser_sandbox::resolve_parser_worker_binary;
+use aifina_ports::HumanActorProof;
 mod validation;
 
 fn epoch_secs(ms: i64) -> i64 {

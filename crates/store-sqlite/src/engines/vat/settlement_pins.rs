@@ -1,6 +1,6 @@
 //! Open-item provenance for advance VAT and single-use settlement deductions.
 
-use kernel::{
+use aifina_core::{
     CurrencyCode, DocumentId, JournalEntryId, Money, PartyId, PrefixedUlid, ProblemDetails, TaxId,
 };
 
@@ -39,7 +39,7 @@ pub enum AdvanceEvidence<'a> {
     #[non_exhaustive]
     Capture(
         &'a super::rounded_advance::RoundedAdvanceCapture<'a>,
-        &'a kernel::TenantCtx,
+        &'a aifina_core::TenantCtx,
         i64,
     ),
 }
@@ -99,7 +99,7 @@ impl<D: VatSqlDriver> VatSettlementPort for SqlRuVatRepo<D> {
         party: &PartyId,
         contract: &PrefixedUlid,
     ) -> Result<(), ProblemDetails> {
-        let key = ledger::domain::settlement::ContractLockKey {
+        let key = aifina_ledger::domain::settlement::ContractLockKey {
             org_id: self.0.org_id().clone(),
             party_id: party.clone(),
             contract_id: contract.clone(),

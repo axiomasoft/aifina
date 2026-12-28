@@ -10,9 +10,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use analytics::consolidation_snapshot::{EmptyKind, IncompleteReason};
-use kernel::{CurrencyCode, Money, ProblemDetails, WireMoney, jcs_sha256_hex};
-use ports::{QueryRequest, SemanticQuery};
+use aifina_analytics::consolidation_snapshot::{EmptyKind, IncompleteReason};
+use aifina_core::{CurrencyCode, Money, ProblemDetails, WireMoney, jcs_sha256_hex};
+use aifina_ports::{QueryRequest, SemanticQuery};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 

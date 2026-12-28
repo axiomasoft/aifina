@@ -14,15 +14,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64_STANDARD;
 use ed25519_dalek::VerifyingKey;
-use kernel::{ActorId, ProblemDetails};
-use partners::assertion::{PartnerAssertionSigner, PartnerAssertionVerifier};
-use partners::conveyor::ConveyorRole;
-use partners::staff_epoch_revoker::{
+use aifina_core::{ActorId, ProblemDetails};
+use aifina_partners::assertion::{PartnerAssertionSigner, PartnerAssertionVerifier};
+use aifina_partners::conveyor::ConveyorRole;
+use aifina_partners::staff_epoch_revoker::{
     PartnerEpochRepository as _, PartnerStaffEpochCache, StaffRevocationRecord,
 };
 use serde_json::Value;
-use store_pg::PgPartnerEpochRepository;
-use store_pg::{PgListener, PgPool};
+use aifina_store_pg::PgPartnerEpochRepository;
+use aifina_store_pg::{PgListener, PgPool};
 use tokio_util::sync::CancellationToken;
 
 use crate::pii_vault_runtime::load_or_init_external_signing_key;

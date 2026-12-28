@@ -216,7 +216,7 @@ pub(super) fn logistics(
         let n = rate["rate_num"].as_i64().ok_or_else(missing)?;
         let den = rate["rate_den"].as_i64().ok_or_else(missing)?;
         let mode = serde_json::from_value(rate["rounding_mode"].clone()).map_err(invalid)?;
-        let vat = kernel::div_rounded(i128::from(gross) * i128::from(n), i128::from(den), mode)
+        let vat = aifina_core::div_rounded(i128::from(gross) * i128::from(n), i128::from(den), mode)
             .map_err(invalid)?;
         require((0..=i128::from(gross)).contains(&vat), "invalid input VAT")?;
         let tax = if req.input_vat_deductible {

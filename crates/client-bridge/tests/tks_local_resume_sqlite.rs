@@ -7,20 +7,20 @@
 #[path = "support/journal_host.rs"]
 mod journal_host;
 
-use client_bridge::api::{
+use aifina_client_bridge::api::{
     KeystoreUnlockCredential, KeystoreUnlockKind, open_local_core, query_metadata,
     shutdown_graceful,
 };
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::{OrgId, PrefixedUlid, ProblemDetails, TenantId, canonicalize_jcs_bytes};
-use ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
+use aifina_core::{OrgId, PrefixedUlid, ProblemDetails, TenantId, canonicalize_jcs_bytes};
+use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     path::Path,
     sync::atomic::{AtomicUsize, Ordering::SeqCst},
 };
-use store_sqlite::{
+use aifina_store_sqlite::{
     engines::tks::delivery::{OperatorEndpoint, Operators},
     local_vault_cas_adapter::LocalVaultCasAdapter,
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},

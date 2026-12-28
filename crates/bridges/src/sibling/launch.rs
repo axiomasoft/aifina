@@ -1,14 +1,14 @@
 //! Signed sibling launch contracts delegating cryptographic and window verification
-//! to `axioma_integrations::sibling`.
+//! to `erp_sdk_integrations::sibling`.
 
 use std::collections::HashMap;
 
-use axioma_integrations::sibling::{
+use erp_sdk_integrations::sibling::{
     self as generic, ClaimWindowCheck, Identity, check_policy_epoch, classify_launch_identity,
     denied, invalid, validate_claim_window_and_actor, verify_jws_envelope,
 };
 use ed25519_dalek::VerifyingKey;
-use kernel::{ActorKind, ProblemDetails};
+use aifina_core::{ActorKind, ProblemDetails};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -229,7 +229,7 @@ impl Default for SiblingPolicy {
 }
 
 impl SiblingPolicy {
-    /// Projects this bridge policy onto the generic `axioma_integrations::sibling::SiblingPolicy`.
+    /// Projects this bridge policy onto the generic `erp_sdk_integrations::sibling::SiblingPolicy`.
     #[must_use]
     pub fn to_generic(&self) -> generic::SiblingPolicy {
         generic::SiblingPolicy {

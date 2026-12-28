@@ -4,8 +4,8 @@
 use crate::domain::catalog_guard::CatalogGuard;
 use crate::personas::AxfBinding;
 use crate::personas::owner_cockpit_schema::OwnerActionCenter;
-use kernel::{PaymentId, ProblemDetails, TenantCtx, jcs_sha256_hex};
-use ports::{CommandBus, CommandEnvelope, CommandReceipt, HumanActorProof, UiSchemaDocument};
+use aifina_core::{PaymentId, ProblemDetails, TenantCtx, jcs_sha256_hex};
+use aifina_ports::{CommandBus, CommandEnvelope, CommandReceipt, HumanActorProof, UiSchemaDocument};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};

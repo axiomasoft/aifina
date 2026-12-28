@@ -1,5 +1,5 @@
 //! Shared transport transcript. Run in a child so model configuration is process-local.
-use kernel::canonicalize_jcs_bytes;
+use aifina_core::canonicalize_jcs_bytes;
 use serde_json::{Value, json};
 use std::{process::Command, time::Duration};
 use tokio::{

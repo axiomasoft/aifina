@@ -10,15 +10,15 @@ use crate::{
     middleware::PipelineRequestContext,
     wire::{sibling_host, sibling_test_token},
 };
-use authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::Request;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, canonicalize_jcs_string,
     jcs_sha256_hex,
 };
-use ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryPage, SemanticQuery};
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryPage, SemanticQuery};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
@@ -43,7 +43,7 @@ impl CommandBus for NoopCommandBus {
         _ctx: &'a TenantCtx,
         _cmd: CommandEnvelope,
     ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
-        Box::pin(async { Err(bridges::sibling::unavailable("unused in read test")) })
+        Box::pin(async { Err(aifina_bridges::sibling::unavailable("unused in read test")) })
     }
 }
 
@@ -76,11 +76,11 @@ impl SemanticQuery for StubAttemptQuery {
         let res = self
             .hook
             .lock()
-            .map_err(|_| bridges::sibling::unavailable("stub lock poisoned"))
+            .map_err(|_| aifina_bridges::sibling::unavailable("stub lock poisoned"))
             .and_then(|g| {
                 let f = g
                     .as_ref()
-                    .ok_or_else(|| bridges::sibling::unavailable("missing hook"))?;
+                    .ok_or_else(|| aifina_bridges::sibling::unavailable("missing hook"))?;
                 f(ctx, &query)
             });
         Box::pin(async move { res })
@@ -118,7 +118,7 @@ fn make_pctx(
     role: &str,
     epoch: u64,
 ) -> TestResult<PipelineRequestContext> {
-    let mut ctx = testkit::human_ctx(role);
+    let mut ctx = aifina_testkit::human_ctx(role);
     ctx.tenant_id = TENANT.parse()?;
     ctx.org_id = OrgId::parse(org_id)?;
     ctx.actor_id = ActorId::parse(actor_id)?;
@@ -352,7 +352,7 @@ async fn z290_separates_404_outage_pending_partial_and_proven_absent() -> TestRe
     // 2. 503 outage -> unknown, retryAllowed=false.
     let st_503 = make_state(
         Arc::new(StubAttemptQuery::new(|_, _| {
-            Err(bridges::sibling::unavailable("pg down"))
+            Err(aifina_bridges::sibling::unavailable("pg down"))
         })),
         7,
     )?;
@@ -562,23 +562,23 @@ async fn z289_http_sqlite_attempt_endpoint_reads_v2_pending_legacy_and_missing()
     let tx = host.begin_immediate_write().await?;
     tx.conn()?.execute(
         "INSERT INTO cmd_receipt(org_id,id,created_at,updated_at,command_type,idempotency_key,payload_sha256,status,status_code,result_json) VALUES(?1,?2,?3,?3,'sibling.deal.create_invoice',?4,'h','COMPLETED',201,?5)",
-        store_sqlite::rusqlite::params![ORG_A, q4.to_string(), NOW, k4, v2_json],
+        aifina_store_sqlite::rusqlite::params![ORG_A, q4.to_string(), NOW, k4, v2_json],
     )?;
     tx.conn()?.execute(
         "INSERT INTO cmd_receipt(org_id,id,created_at,updated_at,command_type,idempotency_key,payload_sha256,status,status_code,result_json) VALUES(?1,?2,?3,?3,'sibling.deal.create_invoice',?4,'h','IN_PROGRESS',NULL,NULL)",
-        store_sqlite::rusqlite::params![ORG_A, CommandReceiptId::generate().to_string(), NOW, k_pending_unbound],
+        aifina_store_sqlite::rusqlite::params![ORG_A, CommandReceiptId::generate().to_string(), NOW, k_pending_unbound],
     )?;
     tx.conn()?.execute(
         "INSERT INTO cmd_receipt(org_id,id,created_at,updated_at,command_type,idempotency_key,payload_sha256,status,status_code,result_json) VALUES(?1,?2,?3,?3,'sibling.deal.create_invoice',?4,'h','IN_PROGRESS',NULL,?5)",
-        store_sqlite::rusqlite::params![ORG_A, CommandReceiptId::generate().to_string(), NOW, k_pending_bound, pending_bound_json],
+        aifina_store_sqlite::rusqlite::params![ORG_A, CommandReceiptId::generate().to_string(), NOW, k_pending_bound, pending_bound_json],
     )?;
     tx.conn()?.execute(
         "INSERT INTO cmd_receipt(org_id,id,created_at,updated_at,command_type,idempotency_key,payload_sha256,status,status_code,result_json) VALUES(?1,?2,?3,?3,'sibling.deal.create_invoice',?4,'h','AMBIGUOUS',500,?5)",
-        store_sqlite::rusqlite::params![ORG_A, CommandReceiptId::generate().to_string(), NOW, k_failed_bound, pending_bound_json],
+        aifina_store_sqlite::rusqlite::params![ORG_A, CommandReceiptId::generate().to_string(), NOW, k_failed_bound, pending_bound_json],
     )?;
     tx.conn()?.execute(
         "INSERT INTO cmd_receipt(org_id,id,created_at,updated_at,command_type,idempotency_key,payload_sha256,status,status_code,result_json) VALUES(?1,?2,?3,?3,'sibling.deal.create_invoice',?4,'h','COMPLETED',201,?5)",
-        store_sqlite::rusqlite::params![ORG_A, CommandReceiptId::generate().to_string(), NOW, k_legacy, r#"{"data":{"invoiceId":"doc_00000000000000000000000003"}}"#],
+        aifina_store_sqlite::rusqlite::params![ORG_A, CommandReceiptId::generate().to_string(), NOW, k_legacy, r#"{"data":{"invoiceId":"doc_00000000000000000000000003"}}"#],
     )?;
     tx.commit()?;
 

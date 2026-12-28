@@ -1,4 +1,4 @@
-//! Real SQLite 3.54+ `STRICT` implementation of [`org::pii_vault::PiiVaultStore`].
+//! Real SQLite 3.54+ `STRICT` implementation of [`aifina_org::pii_vault::PiiVaultStore`].
 //!
 //! Uses `BEGIN IMMEDIATE` transactions to serialize all per-subject hold registrations,
 //! hold releases, manual shredding, and scheduler expiry decisions on SQLite.
@@ -14,16 +14,16 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ed25519_dalek::VerifyingKey;
-use kernel::PrefixedUlid;
-use org::pii_vault::store_port::{FencedDestructionState, LoadedSubjectState};
-use org::pii_vault::{
+use aifina_core::PrefixedUlid;
+use aifina_org::pii_vault::store_port::{FencedDestructionState, LoadedSubjectState};
+use aifina_org::pii_vault::{
     BlindIndexFieldKind, BlindIndexRecord, DestructionActRecord, DestructionAuditAttribution,
     DestructionSlot, HoldBasis, PiiVaultError, PiiVaultReadAuditEntry, PiiVaultStore, ReplayReport,
     RetentionHoldRecord, SignedWormActHistory, SubjectRecord, VaultCipherRecord, VaultKeyRecord,
     VaultStatus, check_full_shred_eligibility, check_sod10_litigation_release_vs_shred,
     compute_release_retain_until, extend_retention_deadline,
 };
-use ports::{BoxFuture, ExternalRetentionKeyringPort};
+use aifina_ports::{BoxFuture, ExternalRetentionKeyringPort};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use self::mutations::{apply_destruction_in_sqlite_tx, insert_bundle_in_tx};

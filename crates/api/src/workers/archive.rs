@@ -1,9 +1,9 @@
 //! Daily consumption of due evidence for operator-provisioned archive service identities.
-use kernel::{ActorKind, CommandReceiptId, ProblemDetails, TenantCtx};
-use ports::{CommandBus, CommandEnvelope};
+use aifina_core::{ActorKind, CommandReceiptId, ProblemDetails, TenantCtx};
+use aifina_ports::{CommandBus, CommandEnvelope};
 use std::time::Duration;
-use store_pg::PgCommandBus;
-use store_sqlite::engines::archive::restamp::DRAIN;
+use aifina_store_pg::PgCommandBus;
+use aifina_store_sqlite::engines::archive::restamp::DRAIN;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) fn start(bus: PgCommandBus, stop: CancellationToken) -> Result<(), ProblemDetails> {

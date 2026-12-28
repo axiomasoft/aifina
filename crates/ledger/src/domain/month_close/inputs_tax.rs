@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{BusinessDate, CurrencyCode, PrefixedUlid, RationalRate};
+use aifina_core::{BusinessDate, CurrencyCode, PrefixedUlid, RationalRate};
 use serde::{Deserialize, Serialize};
 
 use super::inputs::CostPoolDiffBucket;

@@ -5,16 +5,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::{
+use aifina_core::{
     AccountId, BusinessDate, CurrencyCode, MAX_GL_MINOR, Money, PartyId, PrefixedUlid,
     ProblemDetails, RationalRate, RoundingMode, domain::temporal::ValidInterval, scan_json_strict,
 };
-use ledger::domain::coa::{
+use aifina_ledger::domain::coa::{
     AccountClass, AccountKind, AccountPolicyValidator, AccountVersion, BookScope, CoaProfile,
     ContractAccountBalance, FxRevalMode, LegInput, LegSide, MGMT_BASELINE_PROFILE_JCS,
     ReportingRole, ValidatedEntrySummary,
 };
-use ledger::domain::dimensions::{HotDimensionSlots, SubkontoSchema};
+use aifina_ledger::domain::dimensions::{HotDimensionSlots, SubkontoSchema};
 
 fn ulid(prefix: &str) -> Result<PrefixedUlid, String> {
     PrefixedUlid::generate(prefix).map_err(|e| e.to_string())
@@ -189,7 +189,7 @@ fn expanded_settlement_balances_wire_money_and_explicit_rounding() -> Result<(),
         "aifina.ledger.negative_balance_forbidden"
     );
 
-    let wire = kernel::canonicalize_jcs_string(&money(1_250_050)?).map_err(|e| e.to_string())?;
+    let wire = aifina_core::canonicalize_jcs_string(&money(1_250_050)?).map_err(|e| e.to_string())?;
     assert_eq!(wire, r#"{"currency":"USD","minor":"1250050"}"#);
     assert!(serde_json::from_str::<Money>(r#"{"currency":"USD","minor":1250050}"#).is_err());
     assert!(scan_json_strict(br#"{"currency":"USD","minor":125.5}"#).is_err());
@@ -313,7 +313,7 @@ fn entry_validator_enforces_uniform_base_currency_and_wire_money_summary() -> Re
     let summary =
         AccountPolicyValidator::validate_entry_legs(BookScope::Mgmt, &uniform_legs, &accounts, &[])
             .map_err(|e| e.detail)?;
-    let jcs = kernel::canonicalize_jcs_string(&summary).map_err(|e| e.to_string())?;
+    let jcs = aifina_core::canonicalize_jcs_string(&summary).map_err(|e| e.to_string())?;
     assert_eq!(
         jcs,
         r#"{"balanceTurnover":{"currency":"USD","minor":"12500"},"legCount":2,"offBalanceTurnover":{"currency":"USD","minor":"0"}}"#

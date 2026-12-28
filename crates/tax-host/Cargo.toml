@@ -1,5 +1,5 @@
 [package]
-name = "tax-host"
+name = "aifina-tax-host"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,11 +11,11 @@ publish.workspace = true
 # Binds the tax pack ports to the generic WASM component host and the parser sandbox,
 # so the platform crates wasm-host and parser-sandbox stay free of tax types.
 [dependencies]
-kernel = { workspace = true }
-tax = { workspace = true }
-wasm-host = { workspace = true }
-parser-sandbox = { workspace = true }
-xml-xsd = { workspace = true }
+aifina-core = { workspace = true }
+aifina-tax = { workspace = true }
+aifina-wasm-host = { workspace = true }
+aifina-parser-sandbox = { workspace = true }
+aifina-xml-xsd = { workspace = true }
 base64 = { workspace = true }
 ed25519-dalek = { workspace = true }
 getrandom = { workspace = true }
@@ -27,7 +27,7 @@ sha2 = { workspace = true }
 wasmtime = { workspace = true }
 
 [dev-dependencies]
-testkit = { workspace = true, features = ["wasm-guest"] }
+aifina-testkit = { workspace = true, features = ["wasm-guest"] }
 wasm-encoder = { workspace = true }
 wit-component = { workspace = true }
 wit-parser = { workspace = true }

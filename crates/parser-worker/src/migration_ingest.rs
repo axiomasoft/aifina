@@ -1,12 +1,12 @@
 //! Host-side intake. The transport carries only references to org-owned immutable originals.
 use crate::{NORMALIZE_MIGRATION, NormalizeMigration};
-use kernel::{OrgId, ProblemDetails, TenantCtx};
-use migration::ingest::staging::{Document, Intake, Prepared, Projection, Source};
-use parser_sandbox::{
+use aifina_core::{OrgId, ProblemDetails, TenantCtx};
+use aifina_migration::ingest::staging::{Document, Intake, Prepared, Projection, Source};
+use aifina_parser_sandbox::{
     MAX_IPC_FRAME_BYTES, SandboxedParserHost, WorkerRequest, extract_worker_payload,
     resolve_parser_worker_binary,
 };
-use ports::{CustodyBlobRef, FileCustodyPort, SandboxQuota};
+use aifina_ports::{CustodyBlobRef, FileCustodyPort, SandboxQuota};
 use sha2::{Digest, Sha256};
 
 fn invalid(detail: impl ToString) -> ProblemDetails {

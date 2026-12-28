@@ -12,8 +12,8 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
-use kernel::{ProblemDetails, canonicalize_jcs_string};
-use ports::{CommandEnvelope, QueryRequest};
+use aifina_core::{ProblemDetails, canonicalize_jcs_string};
+use aifina_ports::{CommandEnvelope, QueryRequest};
 
 use crate::authz_cqrs::with_human_proof_ctx;
 use crate::middleware::PipelineRequestContext;
@@ -81,7 +81,7 @@ pub(crate) async fn execute_query(
 }
 pub(super) fn query_response(
     pctx: &PipelineRequestContext,
-    result: Result<ports::QueryPage, kernel::ProblemDetails>,
+    result: Result<aifina_ports::QueryPage, aifina_core::ProblemDetails>,
 ) -> Response<Body> {
     match result {
         Ok(page) => {

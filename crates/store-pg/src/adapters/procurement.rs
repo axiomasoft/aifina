@@ -3,20 +3,20 @@ use super::{
     ru_vat::PgVatDriver, settlement::PgSettlementRepository, tax::transaction::Transaction,
 };
 use crate::{PlacementRouter, TenantPrologueCtx, begin_write_tx, with_pg_custody_context};
-use bridges::sibling::deal::invalid;
-use bridges::sibling::{denied, unavailable};
-use kernel::{CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use ledger::ports::settlement::SettlementRepository;
-use ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, DualDbSqlTx};
-use store_sqlite::engines::{
+use aifina_bridges::sibling::deal::invalid;
+use aifina_bridges::sibling::{denied, unavailable};
+use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_ledger::ports::settlement::SettlementRepository;
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, DualDbSqlTx};
+use aifina_store_sqlite::engines::{
     procurement::ProcurementTransaction,
     vat::{dispatch_dto::RuVatDispatchPort, sql_repo::SqlRuVatRepo},
 };
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::procurement::{Admission, COMMAND, local_repository, prepare},
     standalone_db_opener::SqliteLifecycleHost,
 };
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 impl ProcurementTransaction for PgSettlementRepository<'_> {
     fn data(&mut self) -> impl TaxStorePort {
         Transaction(self.conn)
@@ -117,7 +117,7 @@ async fn write(
     drop(db);
     let mut digest = [0; 32];
     hex::decode_to_slice(a.digest(), &mut digest).map_err(invalid)?;
-    let result = store_sqlite::engines::procurement::apply(
+    let result = aifina_store_sqlite::engines::procurement::apply(
         repo,
         &coordinates,
         event,

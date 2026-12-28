@@ -5,8 +5,8 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{PrefixedUlid, ProblemDetails};
-use ledger::domain::dimensions::{
+use aifina_core::{PrefixedUlid, ProblemDetails};
+use aifina_ledger::domain::dimensions::{
     DimensionRegistry, ExtraDimTypeCode, MAX_EXTRA_DIMENSIONS, canonicalize_extra_dimensions,
     verify_conflict_bytes_match, verify_dimension_set_bijection,
 };

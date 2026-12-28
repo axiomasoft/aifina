@@ -1,5 +1,5 @@
 use super::{snapshot::*, *};
-use kernel::{CurrencyCode, OrgId};
+use aifina_core::{CurrencyCode, OrgId};
 
 fn quarantine(result: Result<ProjectionDecision, ProjectionError>, code: &str) {
     assert!(
@@ -146,6 +146,6 @@ fn invalid_nested_vat_hints_and_inadmissible_amounts_cannot_produce_a_plan() {
     tx.state.currency = CurrencyCode::USD;
     assert!(matches!(project(&f, &tx), Err(ProjectionError::State(_))));
     tx.state.currency = CurrencyCode::RUB;
-    tx.state.target_period.state = ledger::domain::settlement::PeriodLockState::HardClosed;
+    tx.state.target_period.state = aifina_ledger::domain::settlement::PeriodLockState::HardClosed;
     assert!(matches!(project(&f, &tx), Err(ProjectionError::State(_))));
 }

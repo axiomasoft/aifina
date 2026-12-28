@@ -1,10 +1,10 @@
 //! Mirror sealed transactional custody into the encrypted native vault.
 use crate::local_vault_cas_adapter::LocalVaultCasAdapter;
 use futures_util::FutureExt;
-use kernel::{OrgId, ProblemDetails};
-use ports::{CustodyHoldMode, FileCustodyPort};
+use aifina_core::{OrgId, ProblemDetails};
+use aifina_ports::{CustodyHoldMode, FileCustodyPort};
 use rusqlite::Connection;
-use tax::adapters::storage::failure;
+use aifina_tax::adapters::storage::failure;
 
 /// Called by the admitted native writer before the seal transaction commits.
 pub fn retain_files(

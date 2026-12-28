@@ -1,10 +1,10 @@
 //! Seeded `SOD-01..SOD-10` rule catalog, re-exporting [`SodGovernanceMode`], [`SodScope`],
-//! and [`SodRuleSpec`] from [`axioma_authz::spi`].
+//! and [`SodRuleSpec`] from [`erp_sdk_authz::spi`].
 
-use kernel::{OrgId, ProblemDetails};
+use aifina_core::{OrgId, ProblemDetails};
 use serde::{Deserialize, Serialize};
 
-pub use axioma_authz::spi::{SodGovernanceMode, SodRuleSpec, SodScope};
+pub use erp_sdk_authz::spi::{SodGovernanceMode, SodRuleSpec, SodScope};
 
 /// Complete seeded catalog of all 10 normative `SOD-01..SOD-10` rules (`Access 02 §1.2`).
 pub const SOD_RULES: &[SodRuleSpec] = &[

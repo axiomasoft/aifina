@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use kernel::ProblemDetails;
+use aifina_core::ProblemDetails;
 
 pub use crate::payroll_aggregation::{
     MIN_K_ANONYMITY, PayrollAccrualInput, PayrollPostingBucket, StickyPayrollRouter,
@@ -77,7 +77,7 @@ pub fn evaluate_sticky_cohort<P: Ord + PartialEq>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel::OrgId;
+    use aifina_core::OrgId;
 
     #[test]
     fn sticky_cohort_rejects_identifiable_pool_and_preserves_unrolled_buckets() {

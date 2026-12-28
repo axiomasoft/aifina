@@ -8,8 +8,8 @@
 use std::collections::BTreeMap;
 
 use ed25519_dalek::VerifyingKey;
-use kernel::{TenantCtx, canonicalize_jcs_string};
-use ports::BoxFuture;
+use aifina_core::{TenantCtx, canonicalize_jcs_string};
+use aifina_ports::BoxFuture;
 use sqlx::{PgPool, Row};
 
 use crate::authority::runtime_authority_guard::ExternalAuthorityAnchor;

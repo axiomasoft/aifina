@@ -5,7 +5,7 @@ pub mod shift;
 #[cfg(test)]
 mod smoke;
 
-use axioma_integrations::facts::FactTopic;
+use erp_sdk_integrations::facts::FactTopic;
 
 /// Canonical fact topic emitted for operational shift closures.
 pub const CANONICAL_SHIFT_TOPIC: FactTopic = FactTopic::OperationalShiftClosed;
@@ -13,7 +13,7 @@ pub const CANONICAL_SHIFT_TOPIC: FactTopic = FactTopic::OperationalShiftClosed;
 pub const CANONICAL_CONSUMPTION_TOPIC: FactTopic = FactTopic::InventoryConsumptionCommitted;
 
 use crate::sibling::deal::invalid;
-use kernel::{ProblemDetails, scan_json_strict};
+use aifina_core::{ProblemDetails, scan_json_strict};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 

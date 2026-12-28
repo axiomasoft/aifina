@@ -12,17 +12,17 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use ed25519_dalek::{Signature, Signer};
-use kernel::{ActorKind, OrgId, canonicalize_jcs_bytes};
+use aifina_core::{ActorKind, OrgId, canonicalize_jcs_bytes};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use store_sqlite::adapters::catering::fixtures::*;
-use store_sqlite::{
+use aifina_store_sqlite::adapters::catering::fixtures::*;
+use aifina_store_sqlite::{
     adapters::{coa, journal, settlement},
     licensing::{self, SqliteEntitlementStore, SqliteLicensingConfig},
     local_vault_cas_adapter::LocalVaultCasAdapter,
     standalone_db_opener::SqliteLifecycleHost,
 };
-use testkit::license::{signed_license, test_signing_key};
+use aifina_testkit::license::{signed_license, test_signing_key};
 use tower::ServiceExt;
 const NOW: i64 = 1800000000;
 struct Fixture {
@@ -41,7 +41,7 @@ impl Fixture {
         )?);
         let sk = test_signing_key();
         let vk = sk.verifying_key();
-        let mut ring = licensing::TrustedKeyRing::empty();
+        let mut ring = aifina_licensing::TrustedKeyRing::empty();
         ring.insert("axioma-lic-ed25519-2026-q4", vk);
         let license = SqliteEntitlementStore::try_new(SqliteLicensingConfig {
             verifying_keys: ring,
@@ -62,7 +62,7 @@ impl Fixture {
         coa::apply_coa_dimensions_migration(db)?;
         journal::apply_journal_migration(db)?;
         settlement::apply_settlement_migration(db)?;
-        licensing::apply_sqlite_licensing_migrations(db)?;
+        aifina_licensing::apply_sqlite_licensing_migrations(db)?;
         let base =
             aifina_pack_ru_pack_builder::release_candidate::prepare_release("2026.10.0", vec![])?;
         let (manifest, _) = base.parse()?;
@@ -70,7 +70,7 @@ impl Fixture {
             &manifest,
             "RU-30",
             2025,
-            kernel::Money::new(6000000, kernel::CurrencyCode::RUB)?,
+            aifina_core::Money::new(6000000, aifina_core::CurrencyCode::RUB)?,
             "published",
         )?;
         seed_with_archives(db, &base, &overlay, wage)?;
@@ -83,7 +83,7 @@ impl Fixture {
             let (mut ctx, _) = s.sibling.catering.bindings.context(
                 &s,
                 "pos",
-                kernel::CommandReceiptId::generate(),
+                aifina_core::CommandReceiptId::generate(),
                 NOW,
             )?;
             ctx.actor_kind = ActorKind::Human;
@@ -191,7 +191,7 @@ async fn catering_delta_respects_entitlement() -> Result<(), Error> {
             "../../../store-sqlite/src/adapters/catering/fixtures/crossing.sql"
         ))?;
         tx.commit()?;
-        v["shiftUlid"] = json!(kernel::ExtensionId::generate());
+        v["shiftUlid"] = json!(aifina_core::ExtensionId::generate());
         let b = f.source(v).await?;
         let (status, r) = f.request("shifts", &b, &b, 2, "pos").await?;
         assert_eq!(status, 200, "{r}");

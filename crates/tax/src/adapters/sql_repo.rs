@@ -1,7 +1,7 @@
 //! Generic Dual-DB SQL repository helpers over [`DualDbSqlTx`].
 
-use kernel::{OrgId, ProblemDetails, TaxId};
-use ports::sql::{DualDbSqlTx, SqlParam, SqlRow};
+use aifina_core::{OrgId, ProblemDetails, TaxId};
+use aifina_ports::sql::{DualDbSqlTx, SqlParam, SqlRow};
 
 use crate::adapters::events::{CommittedQuoteAmounts, CommittedRuleTerms, read_committed_quote};
 use crate::domain::pack::PackData;

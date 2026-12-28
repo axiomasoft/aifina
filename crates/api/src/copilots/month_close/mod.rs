@@ -1,7 +1,7 @@
 //! Deterministic month-close checks and trial-balance previews.
 
-pub use analytics::month_close::osv_before_after_simulator;
-pub use analytics::month_close::{
+pub use aifina_analytics::month_close::osv_before_after_simulator;
+pub use aifina_analytics::month_close::{
     mc_predicates_01_to_15_gl_ar_ap, mc_predicates_27_to_36_fsbu_pbu18_flux,
     month_close_copilot_service,
 };
@@ -22,13 +22,13 @@ mod tests {
         osv_before_after_simulator::{TrialBalance, simulate},
     };
     use ed25519_dalek::SigningKey;
-    use kernel::{BusinessDate, CurrencyCode, WireMoney};
-    use ledger::domain::month_close::inputs::PrecheckFacts;
+    use aifina_core::{BusinessDate, CurrencyCode, WireMoney};
+    use aifina_ledger::domain::month_close::inputs::PrecheckFacts;
     use std::{collections::BTreeMap, error::Error};
 
     #[test]
     fn copilot_mc_36_predicates_smoke() -> Result<(), Box<dyn Error>> {
-        let key = testkit::license::test_signing_key();
+        let key = aifina_testkit::license::test_signing_key();
         let bytes = signed_pack(&key, RULES, RULES)?;
         assert_eq!(
             MonthCloseRules::from_signed_pack(

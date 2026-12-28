@@ -32,7 +32,7 @@ impl EgressPort for LostAckEgress {
     }
     fn lookup_delivery_receipt<'a>(
         &'a self,
-        _: &'a kernel::OrgId,
+        _: &'a aifina_core::OrgId,
         key: &'a str,
     ) -> BoxFuture<'a, Result<Option<EgressResponse>, ProblemDetails>> {
         Box::pin(async move {

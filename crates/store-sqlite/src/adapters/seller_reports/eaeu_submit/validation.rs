@@ -1,8 +1,8 @@
 //! One installed policy per filing. Every package runs in a fresh worker.
 use super::EaeuCompliancePolicy;
-use kernel::ProblemDetails;
-use parser_sandbox::SandboxedParserHost;
-use ports::{XsdValidationReport, XsdValidator};
+use aifina_core::ProblemDetails;
+use aifina_parser_sandbox::SandboxedParserHost;
+use aifina_ports::{XsdValidationReport, XsdValidator};
 use std::path::PathBuf;
 
 pub(super) struct FilingValidator<'a> {
@@ -46,7 +46,7 @@ impl XsdValidator for FilingValidator<'_> {
                     "aifina.parser.xsd_invalid",
                 ]
                 .iter()
-                .any(|code| kernel::is_problem_code(&e.code, code))
+                .any(|code| aifina_core::is_problem_code(&e.code, code))
                 {
                     e.with_status(422)
                 } else {

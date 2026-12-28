@@ -1,9 +1,9 @@
 //! SQLite accounting data for catering route and writer tests.
-use kernel::{OrgId, TaxId, canonicalize_jcs_bytes, canonicalize_jcs_string};
-use ports::FileCustodyPort;
+use aifina_core::{OrgId, TaxId, canonicalize_jcs_bytes, canonicalize_jcs_string};
+use aifina_ports::FileCustodyPort;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use tax::domain::pack::Archive;
+use aifina_tax::domain::pack::Archive;
 /// Error returned by the catering fixture.
 pub type Error = Box<dyn std::error::Error>;
 /// Organization used by the shift-close scenario.
@@ -52,7 +52,7 @@ pub fn seed(db: &Connection, wage: &str) -> Result<(), Error> {
     use aifina_pack_ru_pack_builder::release_candidate::{
         prepare_catering_region, prepare_release,
     };
-    use kernel::{CurrencyCode, Money};
+    use aifina_core::{CurrencyCode, Money};
     let base = prepare_release("2026.10.0", vec![])?;
     let (manifest, _) = base.parse()?;
     let overlay = prepare_catering_region(

@@ -29,21 +29,21 @@ mod filing_factor;
 #[path = "../../store-sqlite/tests/support/payment_shapes.rs"]
 mod shapes;
 use bank_day::{Check, ENP, order};
-use client_bridge::{BANK_CONNECTOR, api::*};
+use aifina_client_bridge::{BANK_CONNECTOR, api::*};
 use delivery::*;
 use journal_host::*;
-use kernel::{OrgId, TenantId, canonicalize_jcs_bytes, canonicalize_jcs_string};
+use aifina_core::{OrgId, TenantId, canonicalize_jcs_bytes, canonicalize_jcs_string};
 use serde_json::{Value, json};
 use std::{
     path::Path,
     sync::{Arc, atomic::Ordering::SeqCst},
 };
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::tax,
     engines::bank::{payment_orders::VIEW, statement::TRANSACTIONS, storage::DRAFT},
     rusqlite::{Connection, TransactionBehavior, ffi},
 };
-use testkit::document_scenario::Call;
+use aifina_testkit::document_scenario::Call;
 type TestResult<T = ()> = Check<T>;
 const PASSWORD: &str = "StoreTesting#2026!";
 
@@ -113,7 +113,7 @@ fn reject(db: &Connection, sql: &str, code: &str) -> Check {
 }
 #[test]
 fn encrypted_populated_install() -> Check {
-    use store_sqlite::{
+    use aifina_store_sqlite::{
         adapters::apply_data_plane_migrations,
         standalone_db_opener::{DeviceProfile, SyncProfile, open_hardened_connection},
     };
@@ -153,7 +153,7 @@ fn encrypted_populated_install() -> Check {
                 tx.execute(shapes::INSERT, [])?;
             }
             tx.commit()?;
-            store_sqlite::encrypted_vacuum_backup::create_encrypted_vacuum_snapshot(
+            aifina_store_sqlite::encrypted_vacuum_backup::create_encrypted_vacuum_snapshot(
                 &db, &path, &key,
             )?;
         }
@@ -178,7 +178,7 @@ fn encrypted_populated_install() -> Check {
     Ok(())
 }
 fn peers(db: &Connection, tenant: &str) -> Check {
-    use kernel::{ActorId, ActorKind, CommandReceiptId, SessionId, TenantCtx};
+    use aifina_core::{ActorId, ActorKind, CommandReceiptId, SessionId, TenantCtx};
     for tenant_id in [TenantId::parse(tenant)?, TenantId::generate()] {
         let c = TenantCtx {
             tenant_id,

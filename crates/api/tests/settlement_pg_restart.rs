@@ -6,16 +6,16 @@ mod journal_host;
 use pg_session::client as seat_client;
 #[path = "support/pg_session.rs"]
 mod pg_session;
-use kernel::TenantCtx;
-use ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
+use aifina_core::TenantCtx;
+use aifina_ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
 use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock};
-use store_pg::{PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, PlacementRouter};
-use testkit::{TestPg19, document_scenario::Call, settlement_scenario::exercise_before_restart};
+use aifina_store_pg::{PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, PlacementRouter};
+use aifina_testkit::{TestPg19, document_scenario::Call, settlement_scenario::exercise_before_restart};
 
 #[path = "support/placement.rs"]
 mod placement;
-use store_pg::metadata_database as database;
+use aifina_store_pg::metadata_database as database;
 #[path = "settlement_pg_restart/direct_rls_and_upgrade.rs"]
 mod direct_rls_and_upgrade;
 #[path = "settlement_pg_restart/fx.rs"]
@@ -30,7 +30,7 @@ mod http_host;
 const DB: &str = "settlement_restart";
 
 fn ctx() -> TenantCtx {
-    testkit::human_ctx("chief_accountant")
+    aifina_testkit::human_ctx("chief_accountant")
 }
 
 pub(crate) fn placement(pool: &PgPool, contexts: &[&TenantCtx]) -> Arc<PlacementRouter> {
@@ -206,7 +206,7 @@ async fn settlement_history() -> Result<(), String> {
     )
     .await?;
     fx::verify_p34_fx_upgrade(&admin, &c).await?;
-    let fx_state = testkit::settlement_scenario::fx::exercise_fx_before_restart(
+    let fx_state = aifina_testkit::settlement_scenario::fx::exercise_fx_before_restart(
         async |call| command(&bus, &c, call).await,
         async |key: &str, v| query(&reads, &c, key, v).await,
         &scenario.dir,

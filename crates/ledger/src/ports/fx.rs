@@ -1,6 +1,6 @@
 //! Repository port and typed command/receipt DTOs for multi-mode FX revaluation.
 
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, JournalEntryId, Money, OrgId, PartyId, PrefixedUlid,
     ProblemDetails, RoundingMode,
 };

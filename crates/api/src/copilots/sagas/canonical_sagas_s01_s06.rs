@@ -1,6 +1,6 @@
 //! Built-in accounting plans, expressed in the live MCP tool catalog's wire names.
 use StepSemantics::{Compensable, Pivot, Retriable};
-use ports::scenario::{ScenarioSpec, ScenarioStep, StepSemantics};
+use aifina_ports::scenario::{ScenarioSpec, ScenarioStep, StepSemantics};
 
 fn step(id: &str, tool: &str, semantics: StepSemantics, inverse: Option<&str>) -> ScenarioStep {
     ScenarioStep {

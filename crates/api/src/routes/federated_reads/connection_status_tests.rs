@@ -10,8 +10,8 @@ use crate::{
         CountingCommandBus, ORG_A, ORG_B, StubQuery, TOK_FULL, TestResult, get_json, make_state,
     },
 };
-use kernel::ProblemDetails;
-use ports::{QueryPage, SemanticQuery};
+use aifina_core::ProblemDetails;
+use aifina_ports::{QueryPage, SemanticQuery};
 use serde_json::json;
 use std::sync::{
     Arc,

@@ -1,16 +1,16 @@
 //! Exercise the durable invocation boundary against the v1 behavior corpus.
 //! The external provider gets only inputs. Match committed evidence against fixture literals.
-use kernel::{
+use aifina_core::{
     ActorId, CommandReceiptId, PrefixedUlid, SessionId, TenantCtx, canonicalize_jcs_string,
     jcs_sha256_hex,
 };
-use ports::{
+use aifina_ports::{
     CommandBus, SemanticQuery,
     assistant_metering::{MeteringIntent, ProviderDecision},
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path};
-use store_sqlite::adapters::{
+use aifina_store_sqlite::adapters::{
     agent_events::{Evidence, project},
     assistant_metering::{Change, VaultUpdate},
 };
@@ -85,7 +85,7 @@ pub(super) async fn exercise(
     receipt_status: u16,
 ) -> Test {
     let root = tempfile::tempdir()?;
-    let vault = store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter::new(
+    let vault = aifina_store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter::new(
         root.path(),
         zeroize::Zeroizing::new([12; 32]),
     )?;

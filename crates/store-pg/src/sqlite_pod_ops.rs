@@ -4,8 +4,8 @@
 
 use std::path::PathBuf;
 
-use kernel::CommandReceiptId;
-use ports::OutboxEvent;
+use aifina_core::CommandReceiptId;
+use aifina_ports::OutboxEvent;
 use rusqlite::{OptionalExtension, params};
 use zeroize::Zeroizing;
 
@@ -264,9 +264,9 @@ pub(crate) async fn complete_sqlite_atomic_write_tx2(
     status_code: i32,
     result_jcs: String,
     event: OutboxEvent,
-    ctx: kernel::TenantCtx,
+    ctx: aifina_core::TenantCtx,
 ) -> Result<String, PgStoreError> {
-    use store_sqlite::adapters::hitl;
+    use aifina_store_sqlite::adapters::hitl;
     let action = (event.topic == hitl::COMMAND)
         .then(hitl::Action::current)
         .transpose()

@@ -10,12 +10,12 @@ use crate::engines::bank::statement::{
     selection_accept::{AcceptSelectionReviewRequest, accept_selection_review_with_guard},
     selection_review::{CreateSelectionReviewRequest, RowProposalInput, create_selection_review},
 };
-use docs::storage::posting_batch::BatchRowOutcome;
-use kernel::{
+use aifina_docs::storage::posting_batch::BatchRowOutcome;
+use aifina_core::{
     AccountId, ActorId, BusinessDate, CommandReceiptId, CurrencyCode, DateRange, DocumentId, Money,
     OrgId, PaymentId, PrefixedUlid, ProblemDetails, SessionId, TenantCtx,
 };
-use ports::{BankStatementEntryStatus, RawBankStatementBatch, RawBankStatementEntry};
+use aifina_ports::{BankStatementEntryStatus, RawBankStatementBatch, RawBankStatementEntry};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -385,11 +385,11 @@ fn query_batch_status(
 #[tokio::test]
 async fn z146_role_gate_mid_batch_disconnect_closed_period_and_explicit_fix() -> TestResult {
     assert_eq!(
-        treasury::adapters::bank::command_ability(POSTING_BATCH_COMMAND),
+        aifina_treasury::adapters::bank::command_ability(POSTING_BATCH_COMMAND),
         Some("doc.primary.post")
     );
     assert_eq!(
-        treasury::adapters::bank::query_ability(READ_POSTING_BATCH_QUERY),
+        aifina_treasury::adapters::bank::query_ability(READ_POSTING_BATCH_QUERY),
         Some("bank.statement.read")
     );
 

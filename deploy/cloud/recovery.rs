@@ -1,13 +1,13 @@
 //! Restore the control plane to before a renewal. The payment gateway and live pod survive.
 use super::*;
-use api::{ApiState, BffSessionStore, DistributedAuthEpochCache, build_router, sign_ed25519_jws};
-use licensing::{CreditReserveRequest, CreditSettleRequest, Tx1LeaseBinding};
-use ports::{BoxFuture, CommandBus, CommandEnvelope, HumanActorProof};
+use aifina_api::{ApiState, BffSessionStore, DistributedAuthEpochCache, build_router, sign_ed25519_jws};
+use aifina_licensing::{CreditReserveRequest, CreditSettleRequest, Tx1LeaseBinding};
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, HumanActorProof};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
-use store_pg::{
+use aifina_store_pg::{
     ClaimDisasterRecoveryWriterCommand, CpRuntimeAuthorityIssuer, EffectDispatchGateway,
     ExternalEffectGatewayPort, ExternalEffectSendRequest, ExternalGatewayOutcome, PgCommandBus,
     PgEntitlementStore, PgLicensingConfig, PgStoreError, PlacementRouter,
@@ -15,7 +15,7 @@ use store_pg::{
     cp_bump_auth_epoch, generate_lineage_uuid_v4,
     licensing::{seat_lease_repo::with_seat_grant, state_cp::sync_account_org_quotas_cp_and_pod},
 };
-use store_pg::{TenantPrologueCtx, begin_write_tx, licensing::credits::CreditEvent};
+use aifina_store_pg::{TenantPrologueCtx, begin_write_tx, licensing::credits::CreditEvent};
 
 struct Gateway(std::path::PathBuf, AtomicUsize);
 impl ExternalEffectGatewayPort for Gateway {
@@ -77,9 +77,9 @@ async fn session(cp: &PgPool, ctx: &TenantCtx, policy: u64, expected: u16, code:
     let mut api = ApiState::new(Default::default(), Default::default());
     api.set_clock_override_epoch_secs(Some(NOW));
     api.authz
-        .set_governance_mode(&ctx.org_id, api::SodGovernanceMode::SoloFasttrack);
+        .set_governance_mode(&ctx.org_id, aifina_api::SodGovernanceMode::SoloFasttrack);
     api.authz.grant_role(
-        authz::UserRoleAssignment {
+        aifina_authz::UserRoleAssignment {
             id: "asn_owner_recovery".into(),
             org_id: ctx.org_id.clone(),
             user_id: ctx.actor_id.to_string(),
@@ -89,7 +89,7 @@ async fn session(cp: &PgPool, ctx: &TenantCtx, policy: u64, expected: u16, code:
             granted_by: "usr_root".into(),
             grant_reason: "recovery_fixture".into(),
         },
-        api::SodGovernanceMode::SoloFasttrack,
+        aifina_api::SodGovernanceMode::SoloFasttrack,
     )?;
     api.bff_sessions = Arc::new(BffSessionStore::with_cp_pool(Some(cp.clone())));
     api.auth_epochs = Arc::new(DistributedAuthEpochCache::with_cp_pool(Some(cp.clone())));
@@ -151,8 +151,8 @@ async fn dispatch_ai(
 ) -> Res<CreditSettleRequest> {
     let scope = TenantPrologueCtx::from_verified_tenant_ctx(ctx, 1, false)?;
     let mut tx = begin_write_tx(dp, &scope).await?;
-    let id = axioma_core::CommandReceiptId::generate().to_string();
-    let lease = axioma_core::CommandReceiptId::generate().to_string();
+    let id = erp_sdk_core::CommandReceiptId::generate().to_string();
+    let lease = erp_sdk_core::CommandReceiptId::generate().to_string();
     sqlx::query("INSERT INTO cmd_receipt(org_id,id,command_type,idempotency_key,payload_sha256,status,
         lease_token,lease_until_epoch_secs,created_at,updated_at)
         VALUES($1,$2,'agent.provider_round',$2,repeat('a',64),'IN_PROGRESS',$3,extract(epoch from now())::bigint+300,1,1)")
@@ -251,7 +251,7 @@ pub(super) async fn exercise(
     let path = provider.path().join("usage.jcs");
     std::fs::write(
         &path,
-        axioma_core::canonicalize_jcs_bytes(&json!({
+        erp_sdk_core::canonicalize_jcs_bytes(&json!({
             "operation": usage.operation_key, "account": tenant,
             "usage": {"currency":"RUB", "minor":usage.actual_minor.to_string()}
         }))?,
@@ -413,7 +413,7 @@ pub(super) async fn exercise(
     let bus = PgCommandBus::new(routes, Default::default()).with_entitlement_store(store.into());
     let seat = bus.dispatch(ctx, CommandEnvelope {
         command_key: "lic.seat.acquire".into(),
-        idempotency_key: axioma_core::CommandReceiptId::generate().to_string(),
+        idempotency_key: erp_sdk_core::CommandReceiptId::generate().to_string(),
         payload: json!({"productCode":licensing::PRODUCT_CODE,"executionContextId":"recovery","clientKind":"web_browser"}),
     }).await?;
     let promoted = with_seat_grant(Some(serde_json::from_value(seat.data)?), async {

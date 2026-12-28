@@ -1,16 +1,16 @@
 //! Real acquiring commands, paired policies, installed constraints and portable columns.
 #![forbid(unsafe_code)]
 use base64::{Engine, engine::general_purpose::STANDARD};
-use kernel::*;
-use ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
+use aifina_core::*;
+use aifina_ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::OnceLock;
-use store_pg::{
+use aifina_store_pg::{
     PgPool, TenantPrologueCtx, TenantTx, TenantTxPrologue, migration::table_io::MIGRATION_TABLE_DAG,
 };
-use store_sqlite::engines::bank::acquiring::{RECONCILE, VIEW};
-use testkit::{TestPg19, document_scenario::Call, vat_scenario::fixtures};
+use aifina_store_sqlite::engines::bank::acquiring::{RECONCILE, VIEW};
+use aifina_testkit::{TestPg19, document_scenario::Call, vat_scenario::fixtures};
 pub mod support;
 use support::metadata_database as database;
 #[path = "../../api/tests/support/journal_host.rs"]

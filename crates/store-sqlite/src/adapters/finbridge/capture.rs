@@ -3,9 +3,9 @@ use crate::engines::{
     usn::{self, SelectedCash},
     vat::rounded_advance::{RegisteredAdvance, RoundedAdvanceCapture},
 };
-use bridges::finbridge::{AppliedReceipt, PostingPlan, ValidatedFact};
-use kernel::{JournalEntryId, TaxId, canonicalize_jcs_string};
-use ledger::domain::coa::BookScope;
+use aifina_bridges::finbridge::{AppliedReceipt, PostingPlan, ValidatedFact};
+use aifina_core::{JournalEntryId, TaxId, canonicalize_jcs_string};
+use aifina_ledger::domain::coa::BookScope;
 use serde_json::json;
 
 pub(super) fn statutory_entry(group: &SealedGroup) -> Result<&JournalEntryId> {
@@ -109,14 +109,14 @@ impl<D: JournalTx> FinBridgeStore<D> {
                 income: income.amount,
                 // The cash API checks the filing period's complete quote hash; the
                 // receipt retains the distinct ledger projection of this rule version.
-                policy: ledger::domain::periods::statutory_policy::PinnedTaxRate {
+                policy: aifina_ledger::domain::periods::statutory_policy::PinnedTaxRate {
                     rule_snapshot_hash: row["rule_snapshot_hash"].clone(),
                     ..rule.clone()
                 },
             };
             let raw = usn::commit_selected_cash(
                 &mut self.db,
-                &tax_host::CountryPackHost,
+                &aifina_tax_host::CountryPackHost,
                 ctx,
                 &selected,
                 &format!("{source_key}:tax"),
@@ -180,7 +180,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
         receipt: &AppliedReceipt,
     ) -> Result<RegisteredAdvance> {
         use crate::engines::vat::codec::rate_code_from_rule;
-        use tax::{
+        use aifina_tax::{
             adapters::records::TaxContext,
             domain::{
                 entry_kind::EntryKind,
@@ -191,8 +191,8 @@ impl<D: JournalTx> FinBridgeStore<D> {
         let f = fact.details();
         let gross = f.ledger_money().map_err(invalid)?;
         let pin = &receipt.vat_rule.pinned;
-        let vat = kernel::Money::new(
-            kernel::apply_rational_rate(gross.minor, pin.rate, pin.rounding).map_err(invalid)?,
+        let vat = aifina_core::Money::new(
+            aifina_core::apply_rational_rate(gross.minor, pin.rate, pin.rounding).map_err(invalid)?,
             gross.currency,
         )
         .map_err(invalid)?;

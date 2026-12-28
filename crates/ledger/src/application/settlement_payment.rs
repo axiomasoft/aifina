@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use kernel::{JournalEntryId, Money, PrefixedUlid, ProblemDetails};
+use aifina_core::{JournalEntryId, Money, PrefixedUlid, ProblemDetails};
 
 use crate::application::posting_pipeline::PostingPipeline;
 use crate::application::settlement_allocation_engine::SettlementAllocationEngine;

@@ -2,7 +2,7 @@
 use super::{
     BENCH_PATH, Result, TASK_ID, agent_bench, digest, execute, invalid, parse_json, publish,
 };
-use ci::{
+use aifina_ci::{
     ALL_CANONICAL_RULES, CanaryManifest, CiError, corpus_and_writeset::verify_corpus_lock,
     jcs_gate::verify_440_rfc8785_vectors,
 };
@@ -191,7 +191,7 @@ pub(crate) fn qualify(root: &Path, sha: &str, output: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel::canonicalize_jcs_bytes;
+    use aifina_core::canonicalize_jcs_bytes;
 
     #[test]
     fn canary_requires_current_count_and_every_canonical_rule() -> Result<()> {

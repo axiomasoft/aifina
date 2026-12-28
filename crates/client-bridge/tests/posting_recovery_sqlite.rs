@@ -6,16 +6,16 @@
 )]
 #[path = "support/journal_host.rs"]
 mod journal_host;
-use client_bridge::api::*;
+use aifina_client_bridge::api::*;
 use flutter_rust_bridge::RustOpaqueNom;
-use kernel::{CommandReceiptId, OrgId, TenantCtx, TenantId, jcs_sha256_hex};
+use aifina_core::{CommandReceiptId, OrgId, TenantCtx, TenantId, jcs_sha256_hex};
 use serde_json::json;
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{apply_data_plane_migrations, metadata::posting_hooks::trace_savepoint},
     rusqlite::{self, Connection},
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
 };
-use testkit::{
+use aifina_testkit::{
     document_scenario::Call,
     license::{signed_license, test_signing_key},
     posting_recovery_scenario::*,
@@ -103,9 +103,9 @@ async fn check(
 ) -> Res<(String, String)> {
     let (business,ids,acks,effects,anchors)=host.with_tenant_reader(
         c,
-        |e|kernel::ProblemDetails::from_code("aifina.infra.sqlite_read_failed",e.to_string()),
+        |e|aifina_core::ProblemDetails::from_code("aifina.infra.sqlite_read_failed",e.to_string()),
         |db,actor|{
-            let rows=|sql|read(db,actor,sql).map_err(|e|kernel::ProblemDetails::from_code("aifina.infra.sqlite_read_failed",e.to_string()));
+            let rows=|sql|read(db,actor,sql).map_err(|e|aifina_core::ProblemDetails::from_code("aifina.infra.sqlite_read_failed",e.to_string()));
             let receipts = "SELECT cmd_receipt_id FROM local_cmd_receipt WHERE org_id=$1 AND command_type='doc.primary.post'";
             let outbox = "SELECT id FROM sync_outbox WHERE org_id=$1 AND item_type='doc.primary.post'";
             let numbers = "SELECT CAST(last_number AS TEXT) FROM sys_doc_sequence WHERE json_extract(series_key,'$[0]')=$1";

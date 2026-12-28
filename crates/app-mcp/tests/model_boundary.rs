@@ -1,9 +1,9 @@
 //! Numeric provenance, scoped payroll access and bounded model context.
-use app_mcp::{
+use aifina_app_mcp::{
     catalog::SCHEMA,
     policy::{SafePageBuilder, Taint, ZeroRawNumberValidator, filters, guard},
 };
-use kernel::WireMoney;
+use aifina_core::WireMoney;
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -76,7 +76,7 @@ fn model_boundaries() -> Result<(), Box<dyn std::error::Error>> {
 
 #[test]
 fn catalog_schema_and_forbidden_keys() -> Result<(), Box<dyn std::error::Error>> {
-    use app_mcp::catalog::{ACTIVE, COMMIT, accepts, discovery, has_schema};
+    use aifina_app_mcp::catalog::{ACTIVE, COMMIT, accepts, discovery, has_schema};
     use std::collections::BTreeSet;
 
     assert_eq!(ACTIVE.len(), 8);
@@ -121,8 +121,8 @@ fn catalog_schema_and_forbidden_keys() -> Result<(), Box<dyn std::error::Error>>
     assert!(!accepts("app.discover_capabilities", &json!({"x":"1"})));
 
     // All nine locked AI-forbidden keys are denied regardless of role.
-    assert_eq!(authz::AI_FORBIDDEN_KEYS.len(), 9);
-    for key in authz::AI_FORBIDDEN_KEYS {
+    assert_eq!(aifina_authz::AI_FORBIDDEN_KEYS.len(), 9);
+    for key in aifina_authz::AI_FORBIDDEN_KEYS {
         for role in ["owner", "admin", "chief_accountant", "hr_payroll"] {
             let err = guard(key, role).unwrap_err();
             assert_eq!(
@@ -137,10 +137,10 @@ fn catalog_schema_and_forbidden_keys() -> Result<(), Box<dyn std::error::Error>>
 
 #[test]
 fn approval_binding_rejects_tampered_draft_and_expiry() -> Result<(), Box<dyn std::error::Error>> {
-    use app_mcp::approval::Binding;
-    use authz::TrustedMfaEvidence;
-    use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
-    use ports::HumanActorProof;
+    use aifina_app_mcp::approval::Binding;
+    use aifina_authz::TrustedMfaEvidence;
+    use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
+    use aifina_ports::HumanActorProof;
     use rmcp::model::RequestStateCodec;
 
     let actor_id = ActorId::generate();

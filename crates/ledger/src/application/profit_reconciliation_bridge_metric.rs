@@ -1,6 +1,6 @@
 //! Certified pre-tax profit reconciliation over visible book contributions.
 use crate::domain::journal::{ReconBridgeCode, invalid};
-use kernel::{CurrencyCode, Money, ProblemDetails};
+use aifina_core::{CurrencyCode, Money, ProblemDetails};
 use serde::Serialize;
 use std::collections::BTreeMap;
 

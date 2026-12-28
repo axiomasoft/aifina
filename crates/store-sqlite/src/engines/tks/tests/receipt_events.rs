@@ -5,7 +5,7 @@ use super::{
     apply_confirmed_receipt_event,
 };
 use crate::adapters::{apply_data_plane_migrations, tax::transaction::Transaction};
-use kernel::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
 use rusqlite::Connection;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -38,7 +38,7 @@ fn setup_sqlite() -> TestResult<Connection> {
     let conn = Connection::open_in_memory()?;
     conn.execute_batch("PRAGMA foreign_keys = ON; BEGIN IMMEDIATE;")?;
     apply_data_plane_migrations(&conn)?;
-    let ddl_0020 = schema_gen::ru_tks_receipt_history_tables::upgrade_sql(false)?;
+    let ddl_0020 = aifina_schema_gen::ru_tks_receipt_history_tables::upgrade_sql(false)?;
     conn.execute_batch(&ddl_0020)?;
     conn.execute_batch("COMMIT;")?;
     conn.execute(

@@ -4,7 +4,7 @@
 
 use std::process::ExitCode;
 
-use chaos::{ChaosError, ChaosRunMode, ChaosScenarioId, run_suite};
+use aifina_chaos::{ChaosError, ChaosRunMode, ChaosScenarioId, run_suite};
 
 fn parse_args(args: &[String]) -> Result<(Vec<ChaosScenarioId>, ChaosRunMode), ChaosError> {
     let mut scenarios: Option<Vec<ChaosScenarioId>> = None;

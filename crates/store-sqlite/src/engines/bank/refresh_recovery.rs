@@ -3,9 +3,9 @@ use super::{
     payment_orders, statement,
     storage::{invalid, optional_row},
 };
-use kernel::{PaymentId, ProblemDetails, TenantCtx};
-use tax::ports::{Param, TaxStorePort};
-use treasury::{
+use aifina_core::{PaymentId, ProblemDetails, TenantCtx};
+use aifina_tax::ports::{Param, TaxStorePort};
+use aifina_treasury::{
     OAuthRefreshFencingCoordinator as Coordinator, RefreshDecision, RefreshLease, sync_worker::*,
 };
 

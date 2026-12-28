@@ -1,5 +1,5 @@
 [package]
-name = "studio"
+name = "aifina-studio"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,10 +9,10 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-kernel.workspace = true
-authz.workspace = true
-ports.workspace = true
-axioma-studio.workspace = true
+aifina-core.workspace = true
+aifina-authz.workspace = true
+aifina-ports.workspace = true
+erp-sdk-studio.workspace = true
 blake3.workspace = true
 zstd.workspace = true
 serde.workspace = true
@@ -23,12 +23,12 @@ ed25519-dalek.workspace = true
 oneyaml = "=1.2.0"
 
 [dev-dependencies]
-testkit = { workspace = true, features = ["wasm-guest"] }
-wasm-host.workspace = true
+aifina-testkit = { workspace = true, features = ["wasm-guest"] }
+aifina-wasm-host.workspace = true
 tokio.workspace = true
 wit-parser.workspace = true
 # The persona test feeds the cockpit from a real treasury forecast.
-treasury.workspace = true
+aifina-treasury.workspace = true
 
 [lints]
 workspace = true

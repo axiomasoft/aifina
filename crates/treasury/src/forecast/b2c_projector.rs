@@ -1,7 +1,7 @@
 //! Historical card takings become available on their settlement value date.
 use super::query::{CashGapForecastQuery, Quantiles, TraceEntry, WorkCalendar, unsigned};
 use crate::bdds_guard::invalid;
-use kernel::{BusinessDate, Money, PrefixedUlid, ProblemDetails};
+use aifina_core::{BusinessDate, Money, PrefixedUlid, ProblemDetails};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Unsettled actual acquirer batch (ledger 57.03).

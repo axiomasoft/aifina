@@ -5,21 +5,21 @@ mod launch;
 #[path = "support/sibling_host.rs"]
 mod sibling_host;
 
-use api::{ApiState, DelegatedReadGrant, build_canonical_openapi_jcs, build_router};
-use authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
+use aifina_api::{ApiState, DelegatedReadGrant, build_canonical_openapi_jcs, build_router};
+use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
 use axum::{
     Router,
     body::{Body, to_bytes},
     http::{Method, Request},
 };
-use bridges::sibling::{DELEGATED_READ_PROFILE_V1, Placement, body_sha256_hex, deal};
+use aifina_bridges::sibling::{DELEGATED_READ_PROFILE_V1, Placement, body_sha256_hex, deal};
 use ed25519_dalek::SigningKey;
-use kernel::{ActorId, OrgId, PrefixedUlid, TenantCtx};
+use aifina_core::{ActorId, OrgId, PrefixedUlid, TenantCtx};
 use launch::{claims, sign};
 use rusqlite::params;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, sync::Arc};
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::tax as sqlite_tax,
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
 };
@@ -153,9 +153,9 @@ async fn configure_replica(
         serde_json::from_str(include_str!("fixtures/sibling/placements.json"))?;
     let actor = ActorId::parse(USER)?;
     for (role, persona) in [("role_owner", "owner"), ("role_org_admin", "org_admin")] {
-        placements[0].principals.push(bridges::sibling::Principal {
+        placements[0].principals.push(aifina_bridges::sibling::Principal {
             actor_id: actor.clone(),
-            actor_kind: kernel::ActorKind::Human,
+            actor_kind: aifina_core::ActorKind::Human,
             role: role.into(),
             persona: persona.into(),
             staff_epoch: 1,
@@ -698,15 +698,15 @@ async fn c17a_f1_list_pagination_versions_anti_oracle_and_legacy_parity() -> Res
     // Standalone Aifina parity check against primary_print::query for INV_B.
     let tx = host_a.begin_immediate_write().await?;
     let standalone_ctx = TenantCtx {
-        tenant_id: kernel::TenantId::parse(TENANT)?,
+        tenant_id: aifina_core::TenantId::parse(TENANT)?,
         org_id: OrgId::parse(ORG)?,
         actor_id: ActorId::parse(USER)?,
-        actor_kind: kernel::ActorKind::Human,
-        session_id: kernel::SessionId::generate(),
+        actor_kind: aifina_core::ActorKind::Human,
+        session_id: aifina_core::SessionId::generate(),
         active_role_id: "chief_accountant".into(),
         policy_epoch: 7,
         staff_epoch: 1,
-        correlation_id: kernel::CommandReceiptId::generate(),
+        correlation_id: aifina_core::CommandReceiptId::generate(),
         visible_direction_ids: DIR_VISIBLE.into(),
         read_sensitive: false,
         operational_unit_id: None,
@@ -715,7 +715,7 @@ async fn c17a_f1_list_pagination_versions_anti_oracle_and_legacy_parity() -> Res
     let standalone = sqlite_tax::query(
         tx.conn()?,
         &standalone_ctx,
-        docs::storage::PRINT,
+        aifina_docs::storage::PRINT,
         &json!({"id": INV_B}),
         NOW * 1000,
     )?;

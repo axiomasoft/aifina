@@ -1,7 +1,7 @@
 //! Fiscal receipts grouped into open shifts, isolated by receiving bank account.
 use super::*;
-use kernel::{DocumentId, PrefixedUlid, WireMoney};
-use treasury::{
+use aifina_core::{DocumentId, PrefixedUlid, WireMoney};
+use aifina_treasury::{
     acquiring::{
         reconciliation_engine::{FiscalReceipt, MatchReferences},
         subset_sum_solver::ShiftCandidate,
@@ -19,14 +19,14 @@ pub(super) struct Receipt {
     expected_net: WireMoney,
     #[serde(default)]
     network_id: String,
-    evidence_v2: Option<ports::tabular::SlipEvidence>,
+    evidence_v2: Option<aifina_ports::tabular::SlipEvidence>,
 }
 
 pub(super) async fn save(
     db: &mut impl TaxStorePort,
     scope: &StatementScope,
     receipts: &[Receipt],
-    currency: kernel::CurrencyCode,
+    currency: aifina_core::CurrencyCode,
 ) -> Result<(), ProblemDetails> {
     for r in receipts {
         let gross = r.gross.minor_in(currency).map_err(invalid)?;
@@ -71,7 +71,7 @@ pub(super) async fn open(
     scope: &StatementScope,
     batch: &PaymentId,
     day: BusinessDate,
-    currency: kernel::CurrencyCode,
+    currency: aifina_core::CurrencyCode,
 ) -> Result<(Vec<FiscalReceipt>, Vec<ShiftCandidate>, ReceiptEvidence), ProblemDetails> {
     let rows=db.rows("SELECT id,shift_id,closed_on,CAST(gross_minor AS TEXT) AS gross,CAST(expected_minor AS TEXT) AS net,network_id,evidence_jcs FROM bnk_acquiring_receipt
         WHERE org_id=$1 AND account_id=$2 AND currency_code=$3 AND closed_on BETWEEN $4 AND $5 AND (batch_id IS NULL OR batch_id=$6) ORDER BY closed_on,id",
@@ -84,7 +84,7 @@ pub(super) async fn open(
         let id: PrefixedUlid = r["shift_id"].parse().map_err(invalid)?;
         let mut net: i64 = r["net"].parse().map_err(invalid)?;
         if let Some(raw) = r.get("evidence_jcs") {
-            let item: ports::tabular::SlipEvidence = serde_json::from_str(raw).map_err(invalid)?;
+            let item: aifina_ports::tabular::SlipEvidence = serde_json::from_str(raw).map_err(invalid)?;
             if matches!(
                 item.operation,
                 SlipOperation::Refund | SlipOperation::Chargeback

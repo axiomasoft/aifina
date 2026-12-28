@@ -1,6 +1,6 @@
 use super::*;
-use kernel::JournalEntryId;
-use testkit::journal_fixture::{
+use aifina_core::JournalEntryId;
+use aifina_testkit::journal_fixture::{
     CASH_VERSION, JournalFixture, RECEIVABLE_VERSION, cash_and_receivable_accounts,
 };
 const STEP: &str = "/api/v1/seams/sibling/sagas/step";
@@ -10,7 +10,7 @@ fn plan(run: &str) -> Value {
     json!({"run_id":run,"scenario_id":"settle","steps":["draft","review"],"step_id":"draft","payload":{"dealUuid":DEAL}})
 }
 fn key(run: &str, phase: &str) -> Result<String> {
-    let digest = kernel::jcs_sha256_hex(
+    let digest = aifina_core::jcs_sha256_hex(
         &json!({"phase":phase,"run_id":run,"scenario_id":"settle","spec_rev":"v1","step_id":"draft"}),
     )?;
     Ok(format!("agt_step_{digest}"))
@@ -93,7 +93,7 @@ async fn post_entry(f: &Cluster, key: &str, amount: i64) -> Result<JournalEntryI
                 .command_bus
                 .dispatch(
                     &c,
-                    ports::CommandEnvelope {
+                    aifina_ports::CommandEnvelope {
                         command_key: cmd.into(),
                         idempotency_key: key.into(),
                         payload,
@@ -113,7 +113,7 @@ async fn post(f: &Cluster, draft: &str) -> Result {
     )
     .await?;
     let entry = post_entry(f, "post-draft", 10_000).await?;
-    let draft = kernel::DocumentId::parse(draft)?;
+    let draft = aifina_core::DocumentId::parse(draft)?;
     f.fixture(&format!("UPDATE doc_draft_entry SET status='POSTED',journal_entry_id='{entry}' WHERE org_id='{ORG}' AND id='{draft}'")).await?;
     Ok(())
 }
@@ -198,9 +198,9 @@ pub(super) async fn verify(f: &Cluster) -> Result {
 }
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use bridges::sibling::advance_lock::{AdvanceLock, PostedAdvance, Shipment, TOPIC};
-use kernel::{BusinessDate, CurrencyCode, Money, PrefixedUlid, RationalRate, RoundingMode};
-use ledger::domain::{
+use aifina_bridges::sibling::advance_lock::{AdvanceLock, PostedAdvance, Shipment, TOPIC};
+use aifina_core::{BusinessDate, CurrencyCode, Money, PrefixedUlid, RationalRate, RoundingMode};
+use aifina_ledger::domain::{
     fx::{ContractFxRule, ExchangeQuote, FxClauseMode, FxRateResolver},
     periods::statutory_policy::PinnedTaxRate,
 };
@@ -221,7 +221,7 @@ fn quote(day: &str, rate_nano: i64) -> Result<ExchangeQuote> {
 }
 fn terms() -> Result<ContractFxRule> {
     Ok(ContractFxRule {
-        contract_id: PrefixedUlid::parse(testkit::vat_scenario::fixtures::BUYER_CONTRACT)?,
+        contract_id: PrefixedUlid::parse(aifina_testkit::vat_scenario::fixtures::BUYER_CONTRACT)?,
         valid_from: BusinessDate::parse("2026-04-05")?,
         valid_to: None,
         id: None,
@@ -243,7 +243,7 @@ fn payment(
     Ok(PostedAdvance {
         external_system: "EXT_DEALS".into(),
         entry_id,
-        invoice_id: kernel::DocumentId::parse(invoices::ID)?,
+        invoice_id: aifina_core::DocumentId::parse(invoices::ID)?,
         contract_id: terms()?.contract_id,
         deal: DEAL.into(),
         payment_date: BusinessDate::parse("2026-04-05")?,

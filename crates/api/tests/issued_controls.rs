@@ -2,16 +2,16 @@
 #![forbid(unsafe_code)]
 #[path = "support/month_close_controls.rs"]
 mod fixtures;
-use api::copilots::month_close::{
+use aifina_api::copilots::month_close::{
     mc_predicates_01_to_15_gl_ar_ap::Reconciliation,
     mc_predicates_16_to_26_tax_pack_bridge::MonthCloseRules,
     month_close_copilot_service::MonthCloseSnapshot,
 };
 use fixtures::{PATH, RULES, clean_snapshot, signed_pack};
-use kernel::{BusinessDate, canonicalize_jcs_bytes};
+use aifina_core::{BusinessDate, canonicalize_jcs_bytes};
 use sha2::{Digest, Sha256};
 use std::{error::Error, fs, path::Path};
-use tax_host::atcp_archive::read_pack;
+use aifina_tax_host::atcp_archive::read_pack;
 #[path = "issued_controls/predicates.rs"]
 mod predicates;
 
@@ -20,7 +20,7 @@ type TestResult = Result<(), Box<dyn Error>>;
 
 #[test]
 fn signed_candidate_predicates_and_required_facts() -> TestResult {
-    let key = testkit::license::test_signing_key();
+    let key = aifina_testkit::license::test_signing_key();
     let bytes = signed_pack(&key, RULES, RULES)?;
     let rules = MonthCloseRules::from_signed_pack(&bytes, &key.verifying_key())?;
     assert_eq!(
@@ -71,7 +71,7 @@ fn signed_candidate_predicates_and_required_facts() -> TestResult {
 
 #[test]
 fn incomplete_signed_rules_and_mismatched_inventory_are_refused() -> TestResult {
-    let key = testkit::license::test_signing_key();
+    let key = aifina_testkit::license::test_signing_key();
     let mut document: serde_json::Value = serde_json::from_slice(RULES)?;
     document["rules"]
         .as_object_mut()

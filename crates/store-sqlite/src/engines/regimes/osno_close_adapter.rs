@@ -2,11 +2,11 @@
 
 #![forbid(unsafe_code)]
 
-use kernel::{CurrencyCode, Money, MoneyAllocation, ProblemDetails, TaxId};
-use ledger::domain::month_close::inputs::PnlAndTaxLedgerFacts;
-use ledger::domain::month_close::stages_tax::CurrentProfitTaxPlan;
-use ledger::domain::month_close::{CloseStage, PlannedCloseEntry};
-use ledger::domain::periods::statutory_policy::PinnedMonthClosePolicy;
+use aifina_core::{CurrencyCode, Money, MoneyAllocation, ProblemDetails, TaxId};
+use aifina_ledger::domain::month_close::inputs::PnlAndTaxLedgerFacts;
+use aifina_ledger::domain::month_close::stages_tax::CurrentProfitTaxPlan;
+use aifina_ledger::domain::month_close::{CloseStage, PlannedCloseEntry};
+use aifina_ledger::domain::periods::statutory_policy::PinnedMonthClosePolicy;
 use serde_json::{Value, json};
 
 use super::{

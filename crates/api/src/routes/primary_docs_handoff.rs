@@ -15,8 +15,8 @@ use axum::{
     http::StatusCode,
     response::Response,
 };
-use docs::handoff;
-use kernel::ProblemDetails;
+use aifina_docs::handoff;
+use aifina_core::ProblemDetails;
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;

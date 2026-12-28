@@ -2,16 +2,16 @@
 //! crash before/after commit, restored-copy closure, and rollback to a new generation (J27, J29).
 #![forbid(unsafe_code)]
 
-use bridges::finbridge::fixtures::{
+use aifina_bridges::finbridge::fixtures::{
     AccountingSetup, Case, Database, Result as FixtureResult,
     facts::{signed_fact, signed_payload, source},
 };
 use ed25519_dalek::SigningKey;
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, DocumentId, OrgId,
     PrefixedUlid, ProblemDetails, SessionId, TenantCtx, TenantId, canonicalize_jcs_string,
 };
-use ports::{
+use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery,
 };
 use rusqlite::params;
@@ -21,7 +21,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::{
         apply_data_plane_migrations,
         finbridge::{
@@ -37,7 +37,7 @@ use store_sqlite::{
     licensing::{SqliteEntitlementStore, SqliteLicensingConfig, apply_sqlite_licensing_migrations},
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
 };
-use testkit::{
+use aifina_testkit::{
     finbridge::SettlementSetup,
     license,
     vat_scenario::fixtures::{BUYER_CONTRACT, BUYER_PARTY},
@@ -384,7 +384,7 @@ async fn bootstrap_and_seed(
             params![owner.org_id.as_str(), owner.tenant_id.as_str()],
         )?;
         let lic_key = license::test_signing_key();
-        let mut keys = licensing::TrustedKeyRing::empty();
+        let mut keys = aifina_licensing::TrustedKeyRing::empty();
         keys.insert("axioma-lic-ed25519-2026-q4", lic_key.verifying_key());
         let lic_store = SqliteEntitlementStore::try_new(SqliteLicensingConfig {
             verifying_keys: keys,

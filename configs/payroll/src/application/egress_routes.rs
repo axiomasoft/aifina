@@ -1,7 +1,7 @@
 //! Allowlisted downstream resources and delivery envelope shared by payroll hosts.
 
-use kernel::{ActorId, PrefixedUlid};
-use ports::{EgressHttpMethod, EgressRequest};
+use aifina_core::{ActorId, PrefixedUlid};
+use aifina_ports::{EgressHttpMethod, EgressRequest};
 use serde::{Deserialize, Serialize};
 
 /// Receipt verification resource prefix.

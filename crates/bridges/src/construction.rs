@@ -1,7 +1,7 @@
 //! Strict signed wire envelopes for construction stage acts and tolling material reports.
 
 use crate::sibling::{deal::invalid, uuid_v7};
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, ProblemDetails, QtyMicro, WireMoney, scan_json_strict,
 };
 use serde::{Deserialize, Serialize};

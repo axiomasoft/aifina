@@ -1,9 +1,9 @@
 //! Deterministic shipment, catalog and predecessor data.
 use super::{Test, signed};
-use kernel::{OrgId, canonicalize_jcs_string};
+use aifina_core::{OrgId, canonicalize_jcs_string};
 use serde_json::{Value, json};
 use std::fmt::Write;
-use testkit::document_scenario::Call;
+use aifina_testkit::document_scenario::Call;
 
 pub(super) const Q: &str = "mkt_eaeu_customs_stat_queue";
 pub(super) const S: &str = "mkt_eaeu_import_statement_165nk";
@@ -110,7 +110,7 @@ pub(super) fn proof(report: &Value, i: usize, by_queue: bool) -> Test<Value> {
 pub(super) fn seller_license(account: &str) -> Test<Value> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use ed25519_dalek::Signer;
-    use testkit::license::{signed_license_for_account, test_signing_key};
+    use aifina_testkit::license::{signed_license_for_account, test_signing_key};
     let key = test_signing_key();
     let mut doc: Value = serde_json::from_str(&signed_license_for_account(
         &key,
@@ -123,7 +123,7 @@ pub(super) fn seller_license(account: &str) -> Test<Value> {
         .as_array_mut()
         .ok_or("slots")?
         .push(json!("conf:marketplace_sellers"));
-    let sig = key.sign(&kernel::canonicalize_jcs_bytes(payload)?);
+    let sig = key.sign(&aifina_core::canonicalize_jcs_bytes(payload)?);
     doc["envelope"]["signatureEd25519"] = json!(STANDARD.encode(sig.to_bytes()));
     Ok(doc)
 }

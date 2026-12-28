@@ -1,4 +1,4 @@
-use kernel::PrefixedUlid;
+use aifina_core::PrefixedUlid;
 use std::net::{SocketAddr, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};

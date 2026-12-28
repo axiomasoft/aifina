@@ -1,9 +1,9 @@
 //! PG 19 DB guards (incomplete RUNNING run, offsetting PBU 18 categories, WORM),
 //! redacted HR PII verification, org/license setup, mock EgressPort, and rollback snapshot helpers.
 
-use kernel::TenantCtx;
-use store_pg::{PgPool, TenantPrologueCtx, TenantTx, TenantTxPrologue};
-use testkit::month_close_scenario::RAW_HIRE_PII_TOKENS;
+use aifina_core::TenantCtx;
+use aifina_store_pg::{PgPool, TenantPrologueCtx, TenantTx, TenantTxPrologue};
+use aifina_testkit::month_close_scenario::RAW_HIRE_PII_TOKENS;
 
 /// Deterministic key-ordered snapshot of durable PG 19 rows (including `fin_journal_line`)
 /// for exact rollback verification across late replacement failures.

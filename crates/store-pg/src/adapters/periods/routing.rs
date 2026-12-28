@@ -1,12 +1,12 @@
 //! PostgreSQL 19 implementation of `PinnedPolicyRepository`, `PeriodRoutingRepository` and `JournalRepository`.
 use super::{amendments, db_err, sql_error};
 use crate::adapters::{coa::PgCoaRepository, journal::Repository as PgJournalRepo};
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, JournalEntryId, Money, PrefixedUlid, ProblemDetails,
     TenantCtx, canonicalize_jcs_string, domain::temporal::TemporalSlice,
 };
-use ledger::adapters::periods::storage::{TaxRateRow, decode_policy, decode_tax_rate};
-use ledger::{
+use aifina_ledger::adapters::periods::storage::{TaxRateRow, decode_policy, decode_tax_rate};
+use aifina_ledger::{
     domain::{
         coa::{AccountVersion, BookScope},
         journal::sealed::SealedGroup,
@@ -83,7 +83,7 @@ impl JournalRepository for PgPeriodRoutingRepo<'_> {
     async fn account_versions(
         &mut self,
         ids: &std::collections::BTreeSet<PrefixedUlid>,
-    ) -> Result<ledger::ports::journal::AccountVersions, ProblemDetails> {
+    ) -> Result<aifina_ledger::ports::journal::AccountVersions, ProblemDetails> {
         self.journal_repo().account_versions(ids).await
     }
 

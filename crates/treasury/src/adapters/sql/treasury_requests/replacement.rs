@@ -6,9 +6,9 @@ use crate::{
     payment_replacement::{PaymentReplacementCoordinator, ReplacementProposal},
     payment_request::PaymentRequestState,
 };
-use authz::SodAuditRecord;
-use kernel::{ActorKind, Money, PartyId, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx};
-use ports::DualDbSqlTx;
+use aifina_authz::SodAuditRecord;
+use aifina_core::{ActorKind, Money, PartyId, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ports::DualDbSqlTx;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -96,7 +96,7 @@ async fn release_dual_counter_on_cancel(
     db: &mut impl TreasurySqlHost,
     org: &str,
     limit_id: &str,
-    currency: kernel::CurrencyCode,
+    currency: aifina_core::CurrencyCode,
     delta_minor: i64,
     now: i64,
 ) -> Result<(), ProblemDetails> {

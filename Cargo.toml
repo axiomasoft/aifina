@@ -9,7 +9,7 @@
 resolver = "3"
 members = [
     # --- Layer 0: Core Foundation (`unsafe_code = "forbid"`, 0 I/O, 0 runtime deps) ---
-    "crates/kernel",
+    "crates/core",
     "crates/ports",
     "crates/authz",
 
@@ -94,7 +94,7 @@ publish = false
 # Single `links = "sqlite3"` Owner Patch (`sqlite3mc 2.8.0` over SQLite `3.54.1`)
 # -----------------------------------------------------------------------------
 [patch.crates-io]
-libsqlite3-sys = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046" }
+libsqlite3-sys = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9" }
 
 # -----------------------------------------------------------------------------
 # Workspace-Wide Safety & Zero-Panic / Zero-Float Lints
@@ -127,92 +127,92 @@ undocumented_unsafe_blocks = "deny"
 # -----------------------------------------------------------------------------
 [workspace.dependencies]
 # 0. External Axioma Platform ERP SDK v2 Tier 0, Tier 1 & Tooling crates
-axioma-core           = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-ports          = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-authz          = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-schema-gen     = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-store-pg       = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-store-sqlite   = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-mode-migration = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-wasm-host      = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-xml-xsd        = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-parser-sandbox = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-render         = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-olap           = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-launcher       = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-ci             = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-ctx            = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
+erp-sdk-core           = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-ports          = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-authz          = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-schema-gen     = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-store-pg       = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-store-sqlite   = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-mode-migration = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-wasm-host      = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-xml-xsd        = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-parser-sandbox = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-render         = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-olap           = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-launcher       = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-ci             = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-ctx            = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
 
 # 0a. External Axioma Platform ERP SDK v2 Tier 2 crates
-axioma-org            = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-parties        = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-stock          = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-studio         = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-licensing      = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-partners       = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-marketplace    = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-analytics      = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-edo            = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-banking        = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-integrations   = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-archive        = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-ocr            = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-content-watch  = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-submission     = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-api            = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-client-bridge  = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-oem-runtime    = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-testkit        = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-vopr           = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-chaos          = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-cli            = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
-axioma-release-gate   = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
+erp-sdk-org            = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-parties        = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-stock          = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-studio         = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-licensing      = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-partners       = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-marketplace    = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-analytics      = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-edo            = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-banking        = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-integrations   = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-archive        = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-ocr            = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-content-watch  = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-submission     = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-api            = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-client-bridge  = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-oem-runtime    = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-testkit        = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-vopr           = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-chaos          = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-cli            = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
+erp-sdk-release-gate   = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "e7e286a0fe008f6efff1d883f8ea376602101de9", default-features = false }
 
 # 0a-sdk. Autonomous AiFina SDK contract crate (pinned G36a+G36c commit, zero DB/PG)
-aifina-sdk-contracts  = { git = "file:///home/vostrikov/projects/packages/aifina-sdk", rev = "b8637fda26e7c3c74be927edff9d8d76bd3b86ce", default-features = false }
+aifina-sdk-contracts  = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "34c4e09da08cc40cd4df223d30268950a87b2932", default-features = false }
 
 # 0b. Internal workspace crates
-kernel           = { path = "crates/kernel", default-features = false }
-ports          = { path = "crates/ports", default-features = false }
-authz          = { path = "crates/authz", default-features = false }
-schema-gen     = { path = "crates/schema-gen", default-features = false }
-store-pg       = { path = "crates/store-pg", default-features = false }
-store-sqlite   = { path = "crates/store-sqlite", default-features = false }
-launcher       = { path = "crates/launcher", default-features = false }
-org            = { path = "crates/org", default-features = false }
-client-bridge  = { path = "crates/client-bridge", default-features = false }
-app-mcp        = { path = "crates/app-mcp" }
-cloud-mcp      = { path = "crates/cloud-mcp" }
-api            = { path = "crates/api", default-features = false }
-wasm-host      = { path = "crates/wasm-host", default-features = false }
-parser-sandbox = { path = "crates/parser-sandbox", default-features = false }
-parser-worker  = { path = "crates/parser-worker", default-features = false }
-tax-host       = { path = "crates/tax-host", default-features = false }
-render         = { path = "crates/render", default-features = false }
-xml-xsd        = { path = "crates/xml-xsd", default-features = false }
-crypto-gost    = { path = "crates/crypto-gost", default-features = false }
-olap           = { path = "crates/olap", default-features = false }
-ci             = { path = "crates/ci", default-features = false }
-vopr           = { path = "crates/vopr", default-features = false }
-release-gate   = { path = "crates/release-gate", default-features = false }
-chaos          = { path = "crates/chaos", default-features = false }
-ctx            = { path = "crates/ctx", default-features = false }
-licensing      = { path = "crates/licensing", default-features = false }
-partners       = { path = "crates/partners", default-features = false }
-bridges        = { path = "crates/bridges", default-features = false }
-migration      = { path = "crates/migration", default-features = false }
-reghub         = { path = "crates/reghub", default-features = false }
+aifina-core           = { path = "crates/core", default-features = false }
+aifina-ports          = { path = "crates/ports", default-features = false }
+aifina-authz          = { path = "crates/authz", default-features = false }
+aifina-schema-gen     = { path = "crates/schema-gen", default-features = false }
+aifina-store-pg       = { path = "crates/store-pg", default-features = false }
+aifina-store-sqlite   = { path = "crates/store-sqlite", default-features = false }
+aifina-launcher       = { path = "crates/launcher", default-features = false }
+aifina-org            = { path = "crates/org", default-features = false }
+aifina-client-bridge  = { path = "crates/client-bridge", default-features = false }
+aifina-app-mcp        = { path = "crates/app-mcp" }
+aifina-cloud-mcp      = { path = "crates/cloud-mcp" }
+aifina-api            = { path = "crates/api", default-features = false }
+aifina-wasm-host      = { path = "crates/wasm-host", default-features = false }
+aifina-parser-sandbox = { path = "crates/parser-sandbox", default-features = false }
+aifina-parser-worker  = { path = "crates/parser-worker", default-features = false }
+aifina-tax-host       = { path = "crates/tax-host", default-features = false }
+aifina-render         = { path = "crates/render", default-features = false }
+aifina-xml-xsd        = { path = "crates/xml-xsd", default-features = false }
+aifina-crypto-gost    = { path = "crates/crypto-gost", default-features = false }
+aifina-olap           = { path = "crates/olap", default-features = false }
+aifina-ci             = { path = "crates/ci", default-features = false }
+aifina-vopr           = { path = "crates/vopr", default-features = false }
+aifina-release-gate   = { path = "crates/release-gate", default-features = false }
+aifina-chaos          = { path = "crates/chaos", default-features = false }
+aifina-ctx            = { path = "crates/ctx", default-features = false }
+aifina-licensing      = { path = "crates/licensing", default-features = false }
+aifina-partners       = { path = "crates/partners", default-features = false }
+aifina-bridges        = { path = "crates/bridges", default-features = false }
+aifina-migration      = { path = "crates/migration", default-features = false }
+aifina-reghub         = { path = "crates/reghub", default-features = false }
 
-parties        = { path = "crates/parties", default-features = false }
-stock          = { path = "crates/stock", default-features = false }
-assets         = { path = "crates/assets", default-features = false }
-ledger         = { path = "crates/ledger", default-features = false }
-analytics      = { path = "crates/analytics", default-features = false }
-docs           = { path = "crates/docs", default-features = false }
-treasury       = { path = "crates/treasury", default-features = false }
-tax            = { path = "crates/tax", default-features = false }
-studio         = { path = "crates/studio", default-features = false }
-testkit        = { path = "crates/testkit", default-features = false }
+aifina-parties        = { path = "crates/parties", default-features = false }
+aifina-stock          = { path = "crates/stock", default-features = false }
+aifina-assets         = { path = "crates/assets", default-features = false }
+aifina-ledger         = { path = "crates/ledger", default-features = false }
+aifina-analytics      = { path = "crates/analytics", default-features = false }
+aifina-docs           = { path = "crates/docs", default-features = false }
+aifina-treasury       = { path = "crates/treasury", default-features = false }
+aifina-tax            = { path = "crates/tax", default-features = false }
+aifina-studio         = { path = "crates/studio", default-features = false }
+aifina-testkit        = { path = "crates/testkit", default-features = false }
 aifina-config-construction = { path = "configs/construction", default-features = false }
 aifina-config-enterprise = { path = "configs/enterprise" }
 aifina-config-holding = { path = "configs/holding", default-features = false }

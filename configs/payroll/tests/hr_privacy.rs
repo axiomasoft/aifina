@@ -7,12 +7,12 @@ use aifina_config_payroll::domain::{
     M1PayrollLiteCalculator, encrypt_dual_slot_pii, tenant_blind_index,
 };
 use aifina_config_payroll::ports::FiscalYearPayrollRow;
-use authz::{
+use aifina_authz::{
     AuditReadTx, PersonaId, PersonaRoleRegistry, ReadAuditEntry, SensitivityLevel, SubjectSnapshot,
     UserRoleAssignment, execute_fail_closed_audited_read,
 };
-use kernel::{ActorKind, OrgId, ProblemDetails};
-use org::pii_vault::BlindIndexFieldKind;
+use aifina_core::{ActorKind, OrgId, ProblemDetails};
+use aifina_org::pii_vault::BlindIndexFieldKind;
 use std::collections::BTreeSet;
 
 struct MockTx(bool);

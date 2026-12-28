@@ -1,7 +1,7 @@
 //! Shared archive preparation and submission controls on the two receipt hosts.
 use crate::{archive_retention_scenario::*, document_scenario::Call};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use kernel::{OrgId, TaxId, canonicalize_jcs_bytes};
+use aifina_core::{OrgId, TaxId, canonicalize_jcs_bytes};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read};
@@ -60,7 +60,7 @@ const FILE: &str =
 const VAULT: &str = "vlt_01J00000000000000000000093";
 const ENV: &str = "doc_01J00000000000000000000093";
 const MANDATE: &str = "mch_01J00000000000000000000093";
-use kernel::BusinessDate;
+use aifina_core::BusinessDate;
 
 /// Relative dates let the hosted clock exercise the same working-day schedule.
 pub fn calendar(delivered: BusinessDate) -> Res<String> {
@@ -275,7 +275,7 @@ pub fn submit(id: &TaxId, tag: &str) -> Call {
 }
 
 /// Reproduce a committed signer inspection for this package, without sending to a live operator.
-pub fn signer(c: &kernel::TenantCtx, digest: &str, at: i64, pg: bool) -> Res<String> {
+pub fn signer(c: &aifina_core::TenantCtx, digest: &str, at: i64, pg: bool) -> Res<String> {
     let org = &c.org_id;
     let actor = &c.actor_id;
     let digest = blob(pg, &hex::encode(hex::decode(digest)?));
@@ -312,7 +312,7 @@ pub fn accepted(rows: Vec<(String, String, String, i64, String)>, notice: &str, 
 
 /// Synthetic XLT1 DER from the crypto inspector's profiles() fixture with
 /// PAYLOAD set to the CRLF archive original. It is not a trusted signature.
-pub fn timestamp(c: &kernel::TenantCtx, pg: bool) -> String {
+pub fn timestamp(c: &aifina_core::TenantCtx, pg: bool) -> String {
     let org = &c.org_id;
     let actor = &c.actor_id;
     let cms = blob(

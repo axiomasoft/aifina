@@ -1,6 +1,6 @@
 use super::*;
-use kernel::{JournalEntryId, OrgId, PrefixedUlid, TenantId};
-use store_pg::adapters::finbridge::storage;
+use aifina_core::{JournalEntryId, OrgId, PrefixedUlid, TenantId};
+use aifina_store_pg::adapters::finbridge::storage;
 
 #[tokio::test]
 async fn reopened_capture_is_scoped_to_its_tenant_and_org() -> TestResult {
@@ -122,7 +122,7 @@ async fn reopened_capture_is_scoped_to_its_tenant_and_org() -> TestResult {
         ..actor.clone()
     };
     let prologue = TenantPrologueCtx::from_verified_tenant_ctx(&unbound, 1, false)?;
-    let mut tx = store_pg::begin_read_tx(&c.host.runtime, &prologue).await?;
+    let mut tx = aifina_store_pg::begin_read_tx(&c.host.runtime, &prologue).await?;
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM finbridge_fact_posting_group")
         .fetch_one(tx.conn())
         .await?;

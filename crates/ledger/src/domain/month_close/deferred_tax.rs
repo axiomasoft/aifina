@@ -1,7 +1,7 @@
 //! Stage 9 (`Pbu18BalanceService`): 3-channel balance-sheet deferred tax (Order No. 121n),
 //! `balance_nature` sign law, aggregate-first Hamilton allocation, and non-tautological §20 check.
 
-use kernel::{
+use aifina_core::{
     CurrencyCode, Money, MoneyAllocation, PrefixedUlid, ProblemDetails, RationalRate,
     apply_rational_rate,
 };

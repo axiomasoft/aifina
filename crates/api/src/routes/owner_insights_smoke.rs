@@ -1,10 +1,10 @@
 //! Real HTTP + SQLite verification for Z187 tax deadline and Z188 direction-scoped logistics variance.
 use super::*;
-use kernel::{
+use aifina_core::{
     AccountId, BusinessDate, CurrencyCode, JournalEntryId, Money, PrefixedUlid, QtyMicro,
     canonicalize_jcs_string, jcs_sha256_hex,
 };
-use ledger::{
+use aifina_ledger::{
     application::rollup_projection_builder::analytic_slice,
     domain::{
         coa::{LegInput, LegSide},
@@ -15,7 +15,7 @@ use ledger::{
         },
     },
 };
-use store_sqlite::rusqlite::Connection;
+use aifina_store_sqlite::rusqlite::Connection;
 
 fn ensure_dir(db: &Connection, org: &str, dir_id: &str) -> Result<(), Error> {
     db.execute(
@@ -198,7 +198,7 @@ fn post_mgmt_line(
     db.execute(
         "INSERT INTO fin_posting_group(id,org_id,created_at,entry_id,sequence,effective_date,payload,recon_bridge_code,is_sensitive_entry)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,0)",
-        store_sqlite::rusqlite::params![
+        aifina_store_sqlite::rusqlite::params![
             group_id.as_str(),
             org,
             ts,
@@ -212,7 +212,7 @@ fn post_mgmt_line(
     db.execute(
         "INSERT INTO fin_journal_entry(id,org_id,created_at,seal_entry_id,document_id,book_code,occurred_on,posting_period,posted_at,description,entry_kind,is_red_storno,posted_by,functional_currency,posting_group_id,recon_bridge_code,economic_date,doc_signed_on,sequence,group_count,request_hash,exact_emissions,idempotency_key,is_sensitive_entry)
          VALUES(?1,?2,?3,?1,NULL,?4,?5,?6,?3,?7,'regular',FALSE,'operator','RUB',?8,?9,?5,?5,?10,1,?11,?12,?8,0)",
-        store_sqlite::rusqlite::params![
+        aifina_store_sqlite::rusqlite::params![
             entry_id.as_str(),
             org,
             ts,
@@ -234,7 +234,7 @@ fn post_mgmt_line(
         db.execute(
             "INSERT INTO fin_journal_line(id,org_id,created_at,entry_id,book_code,line_no,side,account_version_id,amount_minor,currency,base_amount_minor,qty_micro,nu_amount_minor,recon_bridge_code,is_red_storno,is_sensitive_entry,analytic_slice_blake3,article_id,direction_id)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'RUB',?9,0,0,?10,FALSE,0,?11,?12,?13)",
-            store_sqlite::rusqlite::params![
+            aifina_store_sqlite::rusqlite::params![
                 line_ids[idx].as_str(),
                 org,
                 ts,
@@ -254,7 +254,7 @@ fn post_mgmt_line(
     db.execute(
         "INSERT INTO fin_journal_corr_pair(id,org_id,entry_id,book_code,debit_line_no,credit_line_no,debit_account_ver_id,credit_account_ver_id,base_amount_minor,nu_amount_minor,is_sensitive_entry)
          VALUES(?1,?2,?3,?4,1,2,?5,?6,?7,0,0)",
-        store_sqlite::rusqlite::params![
+        aifina_store_sqlite::rusqlite::params![
             pair_id.as_str(),
             org,
             entry_id.as_str(),
@@ -266,7 +266,7 @@ fn post_mgmt_line(
     )?;
     db.execute(
         "INSERT INTO fin_entry_seal(org_id,entry_id,sealed_at,sealed_by) VALUES(?1,?2,?3,'operator')",
-        store_sqlite::rusqlite::params![org, entry_id.as_str(), ts],
+        aifina_store_sqlite::rusqlite::params![org, entry_id.as_str(), ts],
     )?;
     Ok(())
 }

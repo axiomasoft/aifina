@@ -1,9 +1,9 @@
 //! Optional local model adapter. Inference finishes before the writer transaction begins.
 use crate::adapters::sql::statement_rows::invalid;
 use crate::categorizer::tainted_ai::TaintedAiCategorizer;
-use kernel::canonicalize_jcs_bytes;
-use kernel::{PaymentId, ProblemDetails, TenantCtx};
-use ports::{QueryRequest, SemanticQuery};
+use aifina_core::canonicalize_jcs_bytes;
+use aifina_core::{PaymentId, ProblemDetails, TenantCtx};
+use aifina_ports::{QueryRequest, SemanticQuery};
 use std::{future::Future, net::SocketAddr, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

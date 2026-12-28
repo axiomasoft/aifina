@@ -1,5 +1,5 @@
 //! Supplementary period control schedules supplied with authorized month-close inputs.
-use kernel::{CurrencyCode, MoneyError, WireMoney};
+use aifina_core::{CurrencyCode, MoneyError, WireMoney};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 /// Totals from two independent sources in the same functional currency and period.

@@ -1,10 +1,10 @@
 //! Read a deployment-managed snapshot for the exact organization, payee and payment date.
 use crate::engines::bank::ru_preflight_checks::{Destination, RegistryEvidence};
-use kernel::{BusinessDate, OrgId, PartyId, ProblemDetails, TenantCtx};
-use ports::ValidatedPaymentOrder58n;
+use aifina_core::{BusinessDate, OrgId, PartyId, ProblemDetails, TenantCtx};
+use aifina_ports::ValidatedPaymentOrder58n;
 use serde::Deserialize;
 use std::path::Path;
-use treasury::payments::commands::preflight_draft;
+use aifina_treasury::payments::commands::preflight_draft;
 
 #[derive(Deserialize)]
 struct BankAccount {
@@ -52,7 +52,7 @@ pub(crate) fn check(
     now: i64,
 ) -> Result<(), ProblemDetails> {
     let denied = || {
-        kernel::problem_from_code(
+        aifina_core::problem_from_code(
             "aifina.bank.payment_58n_invalid",
             "missing, expired or adverse payee preflight evidence",
         )

@@ -13,7 +13,7 @@ pub use ias21::{
 };
 pub use valuation::{MultimodeFxValuation, PositionNature, RevalPlan};
 
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, PrefixedUlid, ProblemDetails, RoundingMode, div_rounded,
 };
 use serde::{Deserialize, Serialize};

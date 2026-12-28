@@ -1,6 +1,6 @@
 //! Retrospective 4-leg reclassification and advance VAT red-storno GL builders.
 
-use kernel::{BusinessDate, Money, ProblemDetails, QtyMicro};
+use aifina_core::{BusinessDate, Money, ProblemDetails, QtyMicro};
 
 use crate::application::settlement_gl::{
     GlContext, hot_slots, make_line, make_pair, resolve_code, zero_money,
@@ -70,7 +70,7 @@ pub(crate) async fn plan_reclass_sources<'a, R: SettlementRepository>(
     side: SettlementSide,
     reclass_amount: Money,
     reclass_base: Money,
-    rounding: kernel::RoundingMode,
+    rounding: aifina_core::RoundingMode,
 ) -> Result<Vec<ReclassSourceSlice<'a>>, ProblemDetails> {
     let (cash_side, adv_side) = match side {
         SettlementSide::Ar => (LegSide::Debit, LegSide::Credit),

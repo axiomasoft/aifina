@@ -1,13 +1,13 @@
 //! Transactional SQL wiring checks for `treasury.payment_request.replace` (B44: Z136/Z137).
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, Money, OrgId, PartyId,
     PaymentId, PrefixedUlid, ProblemDetails, SessionId, TenantCtx, TenantId,
 };
-use ports::{DualDbSqlTx, SqlCell, SqlParam, SqlRow, ValidatedPaymentOrder58n};
+use aifina_ports::{DualDbSqlTx, SqlCell, SqlParam, SqlRow, ValidatedPaymentOrder58n};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
-use treasury::{
+use aifina_treasury::{
     adapters::sql::treasury_requests::{
         APPROVE, AUTHORIZATION, ApprovalContext, REPLACE, REPLACEMENT_ENABLED, TreasurySqlHost,
         command, command_ability, lineage_for_source,
@@ -446,8 +446,8 @@ async fn run_cmd(
 ) -> Result<String, ProblemDetails> {
     let auth = ApprovalContext {
         principal: ctx.actor_id.clone(),
-        mode: authz::SodGovernanceMode::ControlledMatrix,
-        engine: authz::AdaptiveSodEngine::default(),
+        mode: aifina_authz::SodGovernanceMode::ControlledMatrix,
+        engine: aifina_authz::AdaptiveSodEngine::default(),
         prior_step: None,
         payroll_preparers: BTreeMap::new(),
         mfa_verified: true,

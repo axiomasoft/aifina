@@ -2,16 +2,16 @@
 use super::categorize;
 use crate::adapters::tax::{self, transaction::Transaction as SqlTx};
 use crate::engines::bank::statement::{Account, CATEGORIZE, TRANSACTIONS, merge, rows};
-use kernel::{
+use aifina_core::{
     AccountId, ActorId, BusinessDate, CommandReceiptId, CurrencyCode, DateRange, DocumentId, Money,
     OrgId, PaymentId, PrefixedUlid, SessionId, TenantCtx,
 };
-use ports::{BankStatementEntryStatus, RawBankStatementBatch, RawBankStatementEntry};
+use aifina_ports::{BankStatementEntryStatus, RawBankStatementBatch, RawBankStatementEntry};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::time::Instant;
-use treasury::adapters::bank::command_ability;
+use aifina_treasury::adapters::bank::command_ability;
 
 type Err = Box<dyn std::error::Error>;
 type TestResult = Result<(), Err>;
@@ -56,8 +56,8 @@ async fn setup(db_path: &Path) -> Result<(TenantCtx, TenantCtx, TenantCtx, Strin
     let gl = AccountId::generate();
     let tenant = "ten_01J00000000000000000000001";
     let tx = conn.transaction()?;
-    for spec in schema_gen::baseline_table_specs() {
-        tx.execute_batch(&schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
+    for spec in aifina_schema_gen::baseline_table_specs() {
+        tx.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(
             &spec,
         )?)?;
     }

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap, hash_map::Entry};
 
-use kernel::{ActorKind, OrgId, ProblemDetails};
+use aifina_core::{ActorKind, OrgId, ProblemDetails};
 
 use crate::pdp::SubjectSnapshot;
 use crate::persona_registry::{PersonaId, PersonaRoleRegistry};

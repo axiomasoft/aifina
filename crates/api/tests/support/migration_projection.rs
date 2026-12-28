@@ -1,11 +1,11 @@
 //! Shared literal expectations for HTTP and native intake. No parser or staging calls.
-use kernel::{PrefixedUlid, canonicalize_jcs_bytes, canonicalize_jcs_string, jcs_sha256_hex};
-use org::pii_vault::{AadContextParts, PiiEnvelopeCrypto};
-use ports::{ExternalRetentionKeyringPort, SubjectKeySlotRef};
+use aifina_core::{PrefixedUlid, canonicalize_jcs_bytes, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_org::pii_vault::{AadContextParts, PiiEnvelopeCrypto};
+use aifina_ports::{ExternalRetentionKeyringPort, SubjectKeySlotRef};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read};
-use testkit::extractor_archive::{afmig, archive, workbook};
+use aifina_testkit::extractor_archive::{afmig, archive, workbook};
 use zip::ZipArchive;
 
 pub(super) type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;

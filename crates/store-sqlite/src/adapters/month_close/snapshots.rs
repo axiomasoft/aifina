@@ -1,8 +1,8 @@
 //! SQLite 3.54+ STRICT WORM snapshot persistence and lifecycle helpers for month close.
 
-use kernel::{JournalEntryId, PrefixedUlid, ProblemDetails};
-use ledger::domain::month_close::deferred_tax::{DeferredTaxBalanceSnap, DeferredTaxItemSnap};
-use ledger::domain::month_close::stages_tax::Vat170ProportionSnapshot;
+use aifina_core::{JournalEntryId, PrefixedUlid, ProblemDetails};
+use aifina_ledger::domain::month_close::deferred_tax::{DeferredTaxBalanceSnap, DeferredTaxItemSnap};
+use aifina_ledger::domain::month_close::stages_tax::Vat170ProportionSnapshot;
 use rusqlite::{Connection, params};
 
 use super::db_err;

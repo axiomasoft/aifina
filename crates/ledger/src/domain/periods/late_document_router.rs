@@ -4,7 +4,7 @@ use super::{
     late_date_decision::{LateDateResolution, LateDocumentDateDecisionReceipt},
 };
 use crate::domain::{journal::ReconBridgeCode, settlement::PeriodLockState};
-use kernel::{BusinessDate, Money, ProblemDetails};
+use aifina_core::{BusinessDate, Money, ProblemDetails};
 
 /// Account mapping key resolved against the organization's pinned profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

@@ -1,7 +1,7 @@
 //! Read original book emissions and implement durable once-only full storno lookups on SQLite.
 use super::{Repository, db};
-use kernel::{ActorKind, BusinessDate, JournalEntryId, OrgId, ProblemDetails, TenantCtx};
-use ledger::{
+use aifina_core::{ActorKind, BusinessDate, JournalEntryId, OrgId, ProblemDetails, TenantCtx};
+use aifina_ledger::{
     application::red_storno_service::{
         FullStornoReceipt, FullStornoRepository, StockCompensationCheck, StornoAdmissionContext,
         sum_entry_sides,

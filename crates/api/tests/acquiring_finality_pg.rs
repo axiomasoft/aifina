@@ -19,17 +19,17 @@ mod scenario;
 #[path = "../../store-pg/tests/acquiring_storage/seed.rs"]
 mod seed;
 use journal_host::*;
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
 use licensed_bus::*;
-use ports::{CommandBus, CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
+use aifina_ports::{CommandBus, CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
 use role_tx::role_tx;
 use scenario::*;
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::OnceLock;
-use store_pg::{PgPool, metadata_database as database};
-use store_sqlite::engines::bank::acquiring::{RECONCILE, VIEW};
-use testkit::{TestPg19, document_scenario::Call, vat_scenario::fixtures};
+use aifina_store_pg::{PgPool, metadata_database as database};
+use aifina_store_sqlite::engines::bank::acquiring::{RECONCILE, VIEW};
+use aifina_testkit::{TestPg19, document_scenario::Call, vat_scenario::fixtures};
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const DB: &str = "acquiring_finality";
 static PG: OnceLock<Result<TestPg19, String>> = OnceLock::new();
@@ -198,7 +198,7 @@ async fn allocation_rollback_race_and_lost_response() -> Test {
     drop((bus, q));
     pool.close().await;
     for _ in 0..2 {
-        store_pg::adapters::tax::migrate(&admin).await?;
+        aifina_store_pg::adapters::tax::migrate(&admin).await?;
         let (pool, base, q) = open(pg, &contexts).await?;
         let bus = pg_session::SessionBus::new(base, placement(&pool, &contexts))?;
         for (tag, receipt) in [

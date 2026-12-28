@@ -5,13 +5,13 @@ use crate::{
 };
 use aifina_config_marketplaces::report::{Report, fingerprint, retain_source};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use kernel::*;
-use ports::{
+use aifina_core::*;
+use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery,
 };
 use rusqlite::{Connection, TransactionBehavior, params};
 use std::sync::Mutex;
-use testkit::journal_fixture::{
+use aifina_testkit::journal_fixture::{
     CASH_VERSION, JournalFixture, RECEIVABLE_VERSION, cash_and_receivable_accounts,
 };
 
@@ -97,7 +97,7 @@ impl Fixture {
         let contract = PrefixedUlid::generate("ctr")?;
         let doc = DocumentId::generate();
         let party = PartyId::generate();
-        let key = testkit::license::test_signing_key();
+        let key = aifina_testkit::license::test_signing_key();
         db.execute("INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings)
             VALUES(?1,?2,1,'Company','US','RUB','LEGAL_ENTITY',1,'ACTIVE','{}')",(org,ctx.tenant_id.as_str()))?;
         db.execute("INSERT INTO party_party(org_id,id,created_at,kind,name,name_sort_key,ext,is_active,is_folder,hierarchy_path)

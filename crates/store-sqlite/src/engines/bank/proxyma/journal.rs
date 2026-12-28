@@ -1,6 +1,6 @@
 //! Side-effect recovery uses only authenticated journal evidence, never a new submission.
 use super::*;
-use kernel::PaymentId;
+use aifina_core::PaymentId;
 use serde::Deserialize;
 
 #[derive(Deserialize)]

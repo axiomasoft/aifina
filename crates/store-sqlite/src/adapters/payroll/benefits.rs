@@ -3,8 +3,8 @@ use super::{
     adjustment::{Result, amount, bind, invalid},
     *,
 };
-use kernel::{Money, WireMoney};
-use ledger::{
+use aifina_core::{Money, WireMoney};
+use aifina_ledger::{
     domain::{
         month_close::{
             inputs::{BalanceNature, DeferredTaxObjectInput, Pbu18Origin, VacationReserveInput},
@@ -14,7 +14,7 @@ use ledger::{
     },
     ports::month_close::LoadedCloseBundle,
 };
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 
 /// Merge confirmed reserve valuations into Stage 1C and Stage 9.
 pub async fn load_reserves(
@@ -24,7 +24,7 @@ pub async fn load_reserves(
     bundle: &mut LoadedCloseBundle,
     policy: &PinnedMonthClosePolicy,
 ) -> Result<()> {
-    tax::adapters::dispatch::verify_org(db, ctx).await?;
+    aifina_tax::adapters::dispatch::verify_org(db, ctx).await?;
     let org = ctx.org_id.as_str();
     if !ctx.read_sensitive || ctx.visible_direction_ids != "*" {
         let settings = db

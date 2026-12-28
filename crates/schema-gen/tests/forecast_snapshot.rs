@@ -1,5 +1,5 @@
 //! Forecast storage contract across the baseline and both deployed bank migrations.
-use schema_gen::{DualDbDdlCompiler, LogicalType::*, MutabilityPolicy, baseline_table_specs};
+use aifina_schema_gen::{DualDbDdlCompiler, LogicalType::*, MutabilityPolicy, baseline_table_specs};
 
 const SNAP: &str = "trs_cash_forecast_snap";
 

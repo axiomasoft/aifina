@@ -2,11 +2,11 @@
 
 #![forbid(unsafe_code)]
 
-use kernel::{
+use aifina_core::{
     Money, OrgId, PartyId, PrefixedUlid, ProblemDetails, TaxId, canonicalize_jcs_string,
     scan_json_strict,
 };
-use ledger::domain::settlement::TaxPeriodLockState;
+use aifina_ledger::domain::settlement::TaxPeriodLockState;
 use serde_json::{Value, json};
 
 use super::settlement_pins::{AdvanceEvidence, AdvancePosition};
@@ -23,13 +23,13 @@ use crate::engines::vat::vat_books_1137_service::vat_period_for_date;
 /// Registered RBAC capability required by each RU VAT operational write command.
 #[must_use]
 pub fn command_ability(key: &str) -> Option<&'static str> {
-    tax::adapters::vat_dispatch::vat_command_ability(key)
+    aifina_tax::adapters::vat_dispatch::vat_command_ability(key)
 }
 
 /// Registered RBAC capability required by each RU VAT semantic query view.
 #[must_use]
 pub fn query_ability(key: &str) -> Option<&'static str> {
-    tax::adapters::vat_dispatch::vat_query_ability(key)
+    aifina_tax::adapters::vat_dispatch::vat_query_ability(key)
 }
 
 pub(super) fn rej(code: &str, msg: impl ToString) -> ProblemDetails {

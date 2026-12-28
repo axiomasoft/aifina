@@ -9,17 +9,17 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use ed25519_dalek::SigningKey;
-use kernel::{CustomRecordId, scan_json_strict};
-use release_gate::adapters::os_and_git::{
+use aifina_core::{CustomRecordId, scan_json_strict};
+use aifina_release_gate::adapters::os_and_git::{
     FsArtifactHasher, FsSupervisorReceiptsReader, GitCliLineageAdapter, publish_jcs_atomic,
 };
-use release_gate::application::{
+use aifina_release_gate::application::{
     ancestor_and_double_review_verifier as drv, e2e_ga_3contour_runner as e2e,
     oci_reproducible_builder as oci, sbom_and_license_auditor as sbom,
     slsa_provenance_attester as slsa,
 };
-use release_gate::domain::ReleaseStage;
-use release_gate::{EXIT_INVALID_CLI_OR_DAG, ReleaseGateError};
+use aifina_release_gate::domain::ReleaseStage;
+use aifina_release_gate::{EXIT_INVALID_CLI_OR_DAG, ReleaseGateError};
 use serde::de::DeserializeOwned;
 use serde_json::json;
 
@@ -193,7 +193,7 @@ pub(crate) fn run_cli(args: &[String]) -> i32 {
 
 #[cfg(test)]
 pub(crate) fn verify_cli_subcommands_and_zero_mutation() -> Result<(), ReleaseGateError> {
-    use release_gate::{EXIT_ANCESTOR_BROKEN, EXIT_AUTHOR_HISTORY_COLLISION, EXIT_GATE_FAILED};
+    use aifina_release_gate::{EXIT_ANCESTOR_BROKEN, EXIT_AUTHOR_HISTORY_COLLISION, EXIT_GATE_FAILED};
     let run = |s: &str| run_cli(&s.split_whitespace().map(str::to_owned).collect::<Vec<_>>());
     let pe = |e: std::io::Error| ReleaseGateError::PortFailed(e.to_string());
     let tmp = tempfile::tempdir().map_err(pe)?;
@@ -247,7 +247,7 @@ pub(crate) fn verify_cli_subcommands_and_zero_mutation() -> Result<(), ReleaseGa
 #[cfg(test)]
 mod bin_tests {
     #[test]
-    fn cli_entry_smoke() -> Result<(), release_gate::ReleaseGateError> {
+    fn cli_entry_smoke() -> Result<(), aifina_release_gate::ReleaseGateError> {
         super::verify_cli_subcommands_and_zero_mutation()
     }
 }

@@ -1,7 +1,7 @@
 //! Bitmasks and shell layout specs for the 8 canonical business personas and 2 access-admin
 //! roles (`Access 01 §4`).
 
-use kernel::OrgId;
+use aifina_core::OrgId;
 use serde::{Deserialize, Serialize};
 
 use crate::ability_catalog::{ABILITY_CATALOG, AbilityBitMask, WriteTier};
@@ -710,7 +710,7 @@ pub fn evaluate_basis_access(
 mod basis_access_tests {
     use std::collections::BTreeSet;
 
-    use kernel::ActorKind;
+    use aifina_core::ActorKind;
 
     use super::*;
     use crate::persona_registry::{PersonaRoleRegistry, RoleAbilityGrant, UserRoleAssignment};

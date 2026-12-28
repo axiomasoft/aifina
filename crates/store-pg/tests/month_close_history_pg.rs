@@ -13,14 +13,14 @@ pub mod support;
 
 use std::time::Instant;
 
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, PrefixedUlid, SessionId, TenantCtx, TenantId,
 };
-use ledger::domain::month_close::consent::reject_incompatible_write_version;
+use aifina_ledger::domain::month_close::consent::reject_incompatible_write_version;
 use pg_databases::TestDatabases;
-use schema_gen::month_close_history_tables;
+use aifina_schema_gen::month_close_history_tables;
 use sqlx::{AssertSqlSafe, PgPool, postgres::PgPoolOptions};
-use store_pg::{
+use aifina_store_pg::{
     TenantPrologueCtx,
     adapters::month_close::{
         apply_month_close_history_migration, apply_month_close_migration,

@@ -7,7 +7,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
-/// GL invariant ceiling matching `kernel::MAX_GL_MINOR`.
+/// GL invariant ceiling matching `aifina_core::MAX_GL_MINOR`.
 pub const MAX_GL_MINOR: i64 = 999_999_999_999_999;
 
 /// Structured RFC 9457-aligned pack error returned across WIT and native boundaries.

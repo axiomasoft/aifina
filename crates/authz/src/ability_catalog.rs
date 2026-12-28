@@ -1,7 +1,7 @@
 //! Canonical `authz_ability` catalog (`Access 01 §1–3`), re-exporting core types from
-//! [`axioma_authz::ability`] alongside AiFina's 88-ability catalog and 9-key `ai_forbidden` lock.
+//! [`erp_sdk_authz::ability`] alongside AiFina's 88-ability catalog and 9-key `ai_forbidden` lock.
 
-pub use axioma_authz::ability::{AbilitySpec, SensitivityLevel, WriteTier};
+pub use erp_sdk_authz::ability::{AbilitySpec, SensitivityLevel, WriteTier};
 
 /// Canonical 9 privilege keys with `ai_forbidden = true` (`Access 01 §3`).
 ///

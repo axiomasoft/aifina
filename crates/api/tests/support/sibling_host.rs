@@ -1,10 +1,10 @@
 //! Persistent sibling host used by the HTTP and admission tests.
 use super::ApiState;
-use authz::{SodGovernanceMode, UserRoleAssignment};
-use bridges::sibling::Placement;
-use schema_gen::{DualDbDdlCompiler, baseline_table_specs, sibling_replay::replay_schema};
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_bridges::sibling::Placement;
+use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs, sibling_replay::replay_schema};
 use std::sync::Arc;
-use store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
+use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
 use zeroize::Zeroizing;
 pub(crate) async fn configure(
     state: &mut ApiState,
@@ -22,7 +22,7 @@ pub(crate) async fn configure(
     for spec in baseline_table_specs() {
         db.execute_batch(&DualDbDdlCompiler::compile_sqlite_strict(&spec)?)?;
     }
-    store_sqlite::adapters::tax::migrate(db)?;
+    aifina_store_sqlite::adapters::tax::migrate(db)?;
     db.execute_batch(&replay_schema(false)?)?;
     db.execute_batch(
         &include_str!("../fixtures/sibling/identities.sql").replace("'SIBLING'", "'EXT_DEALS'"),

@@ -1,7 +1,7 @@
 use super::{LocalCoreEngine, problem_from_core};
 use crate::api::{BinaryDocumentMeta, ProblemDetailsDto};
-use kernel::{ProblemDetails, canonicalize_jcs_string};
-use ports::{CustodyBlobRef, FileCustodyPort};
+use aifina_core::{ProblemDetails, canonicalize_jcs_string};
+use aifina_ports::{CustodyBlobRef, FileCustodyPort};
 use sha2::{Digest, Sha256};
 
 impl LocalCoreEngine {
@@ -42,7 +42,7 @@ impl LocalCoreEngine {
         document_id: &str,
         standard: &str,
     ) -> Result<(BinaryDocumentMeta, Vec<u8>), ProblemDetailsDto> {
-        if template_id == docs::commands::GET {
+        if template_id == aifina_docs::commands::GET {
             let filters =
                 canonicalize_jcs_string(&serde_json::json!({"id":document_id})).map_err(|e| {
                     problem_from_core(ProblemDetails::from_code(
@@ -51,10 +51,10 @@ impl LocalCoreEngine {
                     ))
                 })?;
             let raw = self
-                .read_metadata(docs::storage::PRINT.into(), &filters)
+                .read_metadata(aifina_docs::storage::PRINT.into(), &filters)
                 .await?;
             let artifact =
-                store_sqlite::engines::primary_print::render_saved(&raw, render::StampMode::None)
+                aifina_store_sqlite::engines::primary_print::render_saved(&raw, aifina_render::StampMode::None)
                     .await
                     .map_err(problem_from_core)?;
             let meta = BinaryDocumentMeta {

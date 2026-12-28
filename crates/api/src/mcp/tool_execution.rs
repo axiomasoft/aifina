@@ -5,12 +5,12 @@ use super::{
     pagination::{JcsBudget, PageError},
 };
 use crate::copilots::assistant_provider::denied;
-use kernel::{
+use aifina_core::{
     BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
 };
-use ports::{CustodyBlobRef, QueryRequest};
+use aifina_ports::{CustodyBlobRef, QueryRequest};
 use serde_json::{Value, json};
-use store_sqlite::adapters::agent_events::{Evidence, project};
+use aifina_store_sqlite::adapters::agent_events::{Evidence, project};
 
 pub(super) const CHECKS: &str = "aifina_skd_close_run_month_checks_36";
 pub(super) const WHATIF: &str = "aifina_skd_close_simulate_what_if";
@@ -79,7 +79,7 @@ fn scope(ctx: &TenantCtx) -> Result<String, ProblemDetails> {
         ctx.staff_epoch,
         &ctx.visible_direction_ids,
         ctx.read_sensitive,
-        store_pg::current_pg_sandbox_mode(),
+        aifina_store_pg::current_pg_sandbox_mode(),
     ))
     .map_err(invalid)
 }
@@ -132,7 +132,7 @@ pub(super) async fn report(
     let mut restored = params["arguments"].clone();
     vault.restore(&mut restored);
     let args = &restored;
-    authz::BoundaryFreePayloadValidator::validate_json(args, "")?;
+    aifina_authz::BoundaryFreePayloadValidator::validate_json(args, "")?;
     if let Some(def) = super::catalog::ToolCatalog::canonical()?.get(tool) {
         def.validate_arguments(args)?;
     }
@@ -183,9 +183,9 @@ pub(super) async fn report(
         cursor: None,
         limit: 5000,
     };
-    use ports::assistant_metering::{MeteringIntent, ProviderDecision};
-    use store_sqlite::adapters::assistant_metering::{Change, Transition};
-    use store_sqlite::licensing::SqliteEntitlementStore as Store;
+    use aifina_ports::assistant_metering::{MeteringIntent, ProviderDecision};
+    use aifina_store_sqlite::adapters::assistant_metering::{Change, Transition};
+    use aifina_store_sqlite::licensing::SqliteEntitlementStore as Store;
     let stable =
         |prefix| PrefixedUlid::parse(&Store::deterministic_ulid(prefix, &request)).map_err(invalid);
     let event_id = stable("evt")?;
@@ -256,7 +256,7 @@ pub(super) async fn report(
             .ok_or_else(|| invalid("missing report rows"))?
             .clone();
         let bytes = tokio::task::spawn_blocking(move || {
-            render::skd_pivot_xlsx::render_report("OSV", &pin, &rows, false)
+            aifina_render::skd_pivot_xlsx::render_report("OSV", &pin, &rows, false)
         })
         .await
         .map_err(invalid)?
@@ -366,8 +366,8 @@ pub(super) async fn categorize(
         .command_bus
         .dispatch(
             ctx,
-            ports::CommandEnvelope {
-                command_key: store_sqlite::adapters::scenario::START.into(),
+            aifina_ports::CommandEnvelope {
+                command_key: aifina_store_sqlite::adapters::scenario::START.into(),
                 idempotency_key: request,
                 payload: source.clone(),
             },
@@ -384,7 +384,7 @@ pub(super) async fn categorize(
 pub(in crate::mcp) fn is_forbidden_mcp_tool(tool_name: &str) -> bool {
     let logical = tool_name.replace("__", ".");
     let tool_name = logical.as_str();
-    authz::is_ai_forbidden_key(tool_name.strip_prefix("aifina.").unwrap_or(tool_name))
+    aifina_authz::is_ai_forbidden_key(tool_name.strip_prefix("aifina.").unwrap_or(tool_name))
         || matches!(
             tool_name,
             "aifina.bank.push_payment_order_draft"

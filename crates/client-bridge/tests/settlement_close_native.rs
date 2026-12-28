@@ -1,11 +1,11 @@
 //! Exercise the encrypted local core, reopening the same vault without provisioning.
 #![forbid(unsafe_code)]
-use client_bridge::api::*;
-use store_sqlite::adapters::finbridge::fixtures::{
+use aifina_client_bridge::api::*;
+use aifina_store_sqlite::adapters::finbridge::fixtures::{
     Database, Result,
     matrix::{self, Exercise},
 };
-use testkit::finbridge::SettlementSetup;
+use aifina_testkit::finbridge::SettlementSetup;
 
 #[expect(
     unused_macros,

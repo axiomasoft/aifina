@@ -25,7 +25,7 @@ pub mod stages_tax;
 /// Strict L0 decimal-string `serde` helpers for signed `i64` minor units on wire boundaries.
 pub mod wire_i64;
 
-use kernel::{BusinessDate, CurrencyCode, PrefixedUlid, ProblemDetails, WireMoney, jcs_sha256_hex};
+use aifina_core::{BusinessDate, CurrencyCode, PrefixedUlid, ProblemDetails, WireMoney, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 

@@ -3,11 +3,11 @@ use crate::{
     Config, Result,
     protocol::{Action, Order},
 };
-use axioma_core::canonicalize_jcs_bytes;
+use erp_sdk_core::canonicalize_jcs_bytes;
 use reqwest::{Client, StatusCode};
 use serde_json::json;
 use std::time::Duration;
-use store_pg::{PgPool, control_plane::dedicated::DedicatedPlacement};
+use aifina_store_pg::{PgPool, control_plane::dedicated::DedicatedPlacement};
 use tokio::process::Command;
 
 pub(crate) struct Host {

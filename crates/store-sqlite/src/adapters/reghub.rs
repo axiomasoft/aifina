@@ -1,13 +1,13 @@
 //! SQLite 3.54+ `STRICT` adapter implementing [`RegHubStoragePort`] (`chk_mf2_first_party_only`,
 //! monotonic `plg_module_epoch` fencing, and `work_step_log` Barrier-4 parking & reconciliation).
 
-use kernel::{OrgId, PrefixedUlid};
-use reghub::{
+use aifina_core::{OrgId, PrefixedUlid};
+use aifina_reghub::{
     KillReason, ModuleEpochRecord, ModuleEpochState, PackageReleaseRecord, RegHubStoragePort,
     RegHubStoreError, WorkStepParkSummary, WorkStepRecord, WorkStepState,
 };
 use rusqlite::{Connection, OptionalExtension, params};
-use schema_gen::{DualDbDdlCompiler, reghub_tables};
+use aifina_schema_gen::{DualDbDdlCompiler, reghub_tables};
 
 /// Installs all `RegHub` tables on `conn` directly from `aifina-schema-gen` (`STRICT`).
 pub fn install_reghub_tables(conn: &Connection) -> Result<(), RegHubStoreError> {
@@ -200,8 +200,8 @@ impl RegHubStoragePort for SqliteRegHubStore<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reghub::{PackageTier, ReleaseStatus, SandboxKind, UiIsolationMode};
-    use schema_gen::baseline_table_specs;
+    use aifina_reghub::{PackageTier, ReleaseStatus, SandboxKind, UiIsolationMode};
+    use aifina_schema_gen::baseline_table_specs;
 
     #[test]
     fn sqlite_reghub_epoch_fence_and_parked_in_doubt() -> Result<(), Box<dyn std::error::Error>> {

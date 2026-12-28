@@ -36,17 +36,17 @@ use close::{
 };
 use http_body_util::BodyExt;
 use journal_host::*;
-use kernel::{TenantCtx, jcs_sha256_hex};
+use aifina_core::{TenantCtx, jcs_sha256_hex};
 use licensed_bus::licensed_bus;
 use licensed_host::{ensure_schema_and_orgs, open_with_payroll};
-use ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
+use aifina_ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
 use serde_json::Value;
 use std::sync::{Arc, OnceLock};
-use store_pg::{
+use aifina_store_pg::{
     PgPool, PgSemanticQuery, TenantPrologueCtx, TenantTx, TenantTxPrologue,
     metadata_database as database,
 };
-use testkit::{TestPg19, document_scenario::Call};
+use aifina_testkit::{TestPg19, document_scenario::Call};
 use tower::ServiceExt;
 
 const DB: &str = "close_projection";
@@ -58,8 +58,8 @@ fn shared_pg() -> Res<&'static TestPg19> {
         .map_err(Clone::clone)?)
 }
 fn payroll_handler(
-    eg: Arc<testkit::payroll_egress::ReceiptJournal>,
-) -> Arc<dyn ports::ports::payroll::PayrollCommandHandler> {
+    eg: Arc<aifina_testkit::payroll_egress::ReceiptJournal>,
+) -> Arc<dyn aifina_ports::ports::payroll::PayrollCommandHandler> {
     use aifina_config_payroll::{adapters::PayrollHandler, application::hr::HrVaultKeys};
     Arc::new(PayrollHandler::new(HrVaultKeys::derive_from_host_secret(&[0x6B; 32])).with_egress(eg))
 }
@@ -110,7 +110,7 @@ impl<'a> Pg<'a> {
         let mut uri =
             reqwest::Url::parse(&format!("http://localhost/api/v1/metadata/views/{key}"))?;
         uri.query_pairs_mut()
-            .append_pair("filters", &kernel::canonicalize_jcs_string(&v)?);
+            .append_pair("filters", &aifina_core::canonicalize_jcs_string(&v)?);
         let req = Request::get(
             uri.as_str()
                 .strip_prefix("http://localhost")

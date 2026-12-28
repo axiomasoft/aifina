@@ -5,16 +5,16 @@ mod seat;
 #[path = "support/seat_client.rs"]
 mod seat_client;
 use axum::{Router, body::Bytes};
-use kernel::{CommandReceiptId, TenantCtx, canonicalize_jcs_bytes};
-use ports::{CustodyBlobRef, FileCustodyPort};
+use aifina_core::{CommandReceiptId, TenantCtx, canonicalize_jcs_bytes};
+use aifina_ports::{CustodyBlobRef, FileCustodyPort};
 use serde_json::{Value, json};
 use std::{
     sync::{Arc, OnceLock},
     time::Duration,
 };
-use store_pg::{PgPool, ResumableCasStore, metadata_database as database, with_pg_custody_context};
-use store_sqlite::three_slot_keystore::FileExternalRetentionKeyring;
-use testkit::TestPg19;
+use aifina_store_pg::{PgPool, ResumableCasStore, metadata_database as database, with_pg_custody_context};
+use aifina_store_sqlite::three_slot_keystore::FileExternalRetentionKeyring;
+use aifina_testkit::TestPg19;
 
 #[path = "support/authenticated_http.rs"]
 mod http;

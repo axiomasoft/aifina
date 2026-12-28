@@ -1,9 +1,9 @@
 //! Real HTTP + SQLite verification for `L50a` (`Z216`), `L34a` (`Z200`), and `L49a` (`Z215`).
 
 use super::*;
-use authz::{PersonaId, UserRoleAssignment};
-use kernel::PrefixedUlid;
-use store_sqlite::rusqlite::params;
+use aifina_authz::{PersonaId, UserRoleAssignment};
+use aifina_core::PrefixedUlid;
+use aifina_store_sqlite::rusqlite::params;
 
 fn grant_role(f: &BankFixture, actor: &str, persona: PersonaId, now: i64) -> Result<(), Error> {
     f.state.authz.with_lock(|s| {
@@ -26,7 +26,7 @@ fn grant_role(f: &BankFixture, actor: &str, persona: PersonaId, now: i64) -> Res
 }
 
 fn seed_cst(
-    db: &store_sqlite::rusqlite::Connection,
+    db: &aifina_store_sqlite::rusqlite::Connection,
     org: &str,
     id: &str,
     entity_key: &str,
@@ -41,7 +41,7 @@ fn seed_cst(
 }
 
 fn seed_doc(
-    db: &store_sqlite::rusqlite::Connection,
+    db: &aifina_store_sqlite::rusqlite::Connection,
     org: &str,
     doc_id: &str,
     dir_id: &str,
@@ -61,7 +61,7 @@ fn seed_doc(
 }
 
 fn seed_stock_z216(
-    db: &store_sqlite::rusqlite::Connection,
+    db: &aifina_store_sqlite::rusqlite::Connection,
     org: &str,
     dir_a: &str,
     dir_b: &str,
@@ -175,7 +175,7 @@ async fn warehouse_stock_z216_and_assets_explain_z200_http() -> Result<(), Error
     // 1. L50a: warehouse_marketplace scoped strictly to direction A.
     let mut wh_session = treasury::persona_session(&f, PersonaId::WarehouseMarketplace)?;
     let wh_actor = wh_session.actor_id.to_string();
-    let basis_ctx = kernel::TenantCtx {
+    let basis_ctx = aifina_core::TenantCtx {
         tenant_id: wh_session.tenant_id.clone(),
         org_id: wh_session.org_id.clone(),
         actor_id: wh_session.actor_id.clone(),
@@ -184,7 +184,7 @@ async fn warehouse_stock_z216_and_assets_explain_z200_http() -> Result<(), Error
         active_role_id: "warehouse_marketplace".to_owned(),
         policy_epoch: wh_session.policy_epoch,
         staff_epoch: wh_session.staff_epoch,
-        correlation_id: kernel::CommandReceiptId::generate(),
+        correlation_id: aifina_core::CommandReceiptId::generate(),
         visible_direction_ids: dir_a.to_owned(),
         read_sensitive: false,
         operational_unit_id: None,
@@ -244,7 +244,7 @@ async fn warehouse_stock_z216_and_assets_explain_z200_http() -> Result<(), Error
     let denied_basis = f
         .host
         .with_reader(move |db| {
-            Ok(store_sqlite::adapters::tax::query(
+            Ok(aifina_store_sqlite::adapters::tax::query(
                 db,
                 &basis_ctx,
                 "inventory.lot.moves",
@@ -354,7 +354,7 @@ async fn warehouse_stock_z216_and_assets_explain_z200_http() -> Result<(), Error
         Ok(())
     })?;
     let mut no_stock_session = treasury::persona_session(&f, PersonaId::ChiefAccountant)?;
-    no_stock_session.actor_id = kernel::ActorId::parse(no_stock_actor.as_str())?;
+    no_stock_session.actor_id = aifina_core::ActorId::parse(no_stock_actor.as_str())?;
     no_stock_session.visible_direction_ids = "*".to_owned();
     f.state
         .register_bearer_session("operator", no_stock_session);
@@ -402,7 +402,7 @@ async fn warehouse_stock_z216_and_assets_explain_z200_http() -> Result<(), Error
         Ok(())
     })?;
     let mut no_basis_session = treasury::persona_session(&f, PersonaId::ChiefAccountant)?;
-    no_basis_session.actor_id = kernel::ActorId::parse(no_basis_actor.as_str())?;
+    no_basis_session.actor_id = aifina_core::ActorId::parse(no_basis_actor.as_str())?;
     no_basis_session.visible_direction_ids = "*".to_owned();
     f.state
         .register_bearer_session("operator", no_basis_session);

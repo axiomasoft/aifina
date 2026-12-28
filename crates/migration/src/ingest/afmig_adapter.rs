@@ -3,10 +3,10 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Cursor, Read};
 use std::sync::LazyLock;
 
-use kernel::{PrefixedUlid, scan_json_strict};
+use aifina_core::{PrefixedUlid, scan_json_strict};
 use serde::Deserialize;
 use serde_json::Value;
-use xml_xsd::{
+use aifina_xml_xsd::{
     AfmigManifestFile, AfmigUnpackPolicy, XmlXsdError, stream_zip_entries, unpack_afmig_bytes,
 };
 
@@ -95,7 +95,7 @@ fn control_row(value: &Value) -> Result<(OsvBalanceRow, bool), XmlXsdError> {
     let subconto = if dims.iter().all(String::is_empty) {
         String::new()
     } else {
-        kernel::canonicalize_jcs_string(&dims).map_err(|_| invalid("invalid subconto"))?
+        aifina_core::canonicalize_jcs_string(&dims).map_err(|_| invalid("invalid subconto"))?
     };
     let debit = minor(&r.debit_bu_minor_str)?;
     let credit = minor(&r.credit_bu_minor_str)?;
@@ -218,7 +218,7 @@ impl MigrationSourceAdapter for AfmigAdapter<'_> {
                                 .and_then(Value::as_str)
                                 .map(minor)
                                 .transpose()?
-                                .map(|n| kernel::Money::new(n, kernel::CurrencyCode::RUB))
+                                .map(|n| aifina_core::Money::new(n, aifina_core::CurrencyCode::RUB))
                                 .transpose()
                                 .map_err(|_| invalid("invalid paid lot gross"))?
                                 .map(|amount| StagedAmounts::Document { amount })

@@ -1,7 +1,7 @@
 use super::*;
 use super::{asset_quarter::Expense, book::Line};
 use crate::engines::vat::codec::mk_money;
-use kernel::{BusinessDate, JournalEntryId, PrefixedUlid, QtyMicro, QtyScaled11};
+use aifina_core::{BusinessDate, JournalEntryId, PrefixedUlid, QtyMicro, QtyScaled11};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

@@ -1,7 +1,7 @@
 //! Shared payload builders and guard checks for `settlement_scenario`.
 
 use crate::document_scenario::Call;
-use kernel::{DocumentId, PartyId, PrefixedUlid};
+use aifina_core::{DocumentId, PartyId, PrefixedUlid};
 use serde_json::{Value, json};
 
 pub(super) const STATUTORY: &str =

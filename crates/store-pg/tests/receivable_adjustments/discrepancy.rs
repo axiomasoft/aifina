@@ -1,5 +1,5 @@
 use super::*;
-use store_pg::{TenantPrologueCtx, begin_write_tx};
+use aifina_store_pg::{TenantPrologueCtx, begin_write_tx};
 
 const PROVIDER: &str = "exp_01JEF966K6L7M8N9P0Q1R2S3TB";
 const ACCOUNT: &str = "bnk_01J00000000000000000000002";

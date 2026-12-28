@@ -1,7 +1,7 @@
 //! Authenticated short-lived approval bound to a verified human and the resolved draft.
-use authz::{HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence};
-use kernel::{ActorKind, ProblemDetails, TenantCtx, canonicalize_jcs_bytes, jcs_sha256_hex};
-use ports::HumanActorProof;
+use aifina_authz::{HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence};
+use aifina_core::{ActorKind, ProblemDetails, TenantCtx, canonicalize_jcs_bytes, jcs_sha256_hex};
+use aifina_ports::HumanActorProof;
 use rmcp::model::RequestStateCodec;
 use serde::{Deserialize, Serialize};
 

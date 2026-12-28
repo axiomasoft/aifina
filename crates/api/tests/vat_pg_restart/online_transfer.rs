@@ -1,9 +1,9 @@
 use super::{HISTORY_DB, TestRes, fixtures};
-use kernel::TenantCtx;
-use store_pg::{
+use aifina_core::TenantCtx;
+use aifina_store_pg::{
     MigrationEndpoint, PgPool, enable_cdc_capture_drained, export_consistent_snapshot_with_boundary,
 };
-use testkit::TestPg19;
+use aifina_testkit::TestPg19;
 
 pub(super) async fn capture(
     pg: &TestPg19,

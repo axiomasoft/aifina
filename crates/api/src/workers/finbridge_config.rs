@@ -1,14 +1,14 @@
 //! Host-agnostic specification and builder for registered FinBridge subscriptions.
 use super::{FinBridgeTransport, Subscription, denied, invalid};
-use bridges::finbridge::{
+use aifina_bridges::finbridge::{
     CheckpointRoute, FinBridgeProducerProfile, TrustedSource, billium::BilliumRouteProfile,
 };
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use kernel::{ActorId, BusinessDate, CurrencyCode, OrgId, ProblemDetails, TenantCtx, TenantId};
-use ports::EgressPort;
+use aifina_core::{ActorId, BusinessDate, CurrencyCode, OrgId, ProblemDetails, TenantCtx, TenantId};
+use aifina_ports::EgressPort;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use store_sqlite::adapters::finbridge::service::{Admission, Service, SubscriptionSource};
+use aifina_store_sqlite::adapters::finbridge::service::{Admission, Service, SubscriptionSource};
 
 /// Explicit producer wire contract schema fields (defaults to the standard generic contract).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
@@ -210,12 +210,12 @@ pub fn build_subscription(
         tenant_id: spec.tenant_id,
         org_id: spec.org_id,
         actor_id: spec.actor_id,
-        actor_kind: kernel::ActorKind::Service,
-        session_id: kernel::SessionId::from_parts(1_700_000_000_000, 0, 1),
+        actor_kind: aifina_core::ActorKind::Service,
+        session_id: aifina_core::SessionId::from_parts(1_700_000_000_000, 0, 1),
         active_role_id: spec.role,
         policy_epoch: 1,
         staff_epoch: 1,
-        correlation_id: kernel::CommandReceiptId::generate(),
+        correlation_id: aifina_core::CommandReceiptId::generate(),
         visible_direction_ids: "*".to_owned(),
         read_sensitive: true,
         operational_unit_id: None,

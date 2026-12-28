@@ -3,9 +3,9 @@ use super::{
     http::{http_post_as, open_http_host},
     *,
 };
-use kernel::TaxId;
+use aifina_core::TaxId;
 use serde_json::Value;
-use testkit::{
+use aifina_testkit::{
     regcloud::{TABLES, changes, insert},
     regcloud_import::{Series, evidence_sql},
 };
@@ -36,7 +36,7 @@ async fn authenticated_publication_after_restart() -> TestRes {
         .execute(&admin)
         .await?;
     let mut owner = ctx();
-    owner.org_id = kernel::OrgId::from_parts(1, 0, 77);
+    owner.org_id = aifina_core::OrgId::from_parts(1, 0, 77);
     let mut sibling = ctx();
     sibling.tenant_id = owner.tenant_id.clone();
     let foreign = ctx();

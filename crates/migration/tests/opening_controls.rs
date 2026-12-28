@@ -1,9 +1,9 @@
 //! Independent trial balances for the donor normalization and opening gates.
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid, QtyMicro, RoundingMode::HalfUp,
 };
-use ledger::domain::coa::{AccountClass, LegSide::Debit};
-use migration::{
+use aifina_ledger::domain::coa::{AccountClass, LegSide::Debit};
+use aifina_migration::{
     OlapError, OpenItemRow, OsvBalanceRow,
     mapper::ai_coa_mapper::{AiCoaMapper, EconomicClass},
     normalize::party_inn_kpp_dedup::{ArchiveVat, DonorBalance, NormalizeError, OpeningBalance},
@@ -413,7 +413,7 @@ fn invalid_balances_cannot_enter_the_plan() -> Result<(), Error> {
 #[test]
 fn inventory_to_cash_requires_the_exact_confirmation() -> Result<(), Error> {
     use EconomicClass::CurrentAsset;
-    use migration::mapper::ai_coa_mapper::{
+    use aifina_migration::mapper::ai_coa_mapper::{
         AccountMapping, ConfirmationPackage, MappingError, MappingStatus,
     };
     let org = OrgId::generate();
@@ -425,7 +425,7 @@ fn inventory_to_cash_requires_the_exact_confirmation() -> Result<(), Error> {
     assert_eq!(draft.status(), MappingStatus::ProposedDraft);
     assert_eq!(draft.posting_code(), None);
     let offset = mapper.map(&org, &run, "52", CurrentAsset, None)?;
-    let build = |decision: &migration::mapper::ai_coa_mapper::MappingDecision| {
+    let build = |decision: &aifina_migration::mapper::ai_coa_mapper::MappingDecision| {
         OpeningPlan::build(
             &org,
             &run,
@@ -452,7 +452,7 @@ fn inventory_to_cash_requires_the_exact_confirmation() -> Result<(), Error> {
     assert_eq!(r.blockers, ["ERR_MIG_ECON_CLASS_MISMATCH"]);
     assert_eq!(r.gates.gate1.account_000_unm_rows, 1);
     let package = |target: &str| ConfirmationPackage {
-        reviewer: kernel::ActorId::generate(),
+        reviewer: aifina_core::ActorId::generate(),
         approved: AccountMapping {
             org: org.clone(),
             run: run.clone(),

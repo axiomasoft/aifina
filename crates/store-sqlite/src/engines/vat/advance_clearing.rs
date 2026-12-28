@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel::{JournalEntryId, Money, OrgId, PrefixedUlid, ProblemDetails, TaxId};
+use aifina_core::{JournalEntryId, Money, OrgId, PrefixedUlid, ProblemDetails, TaxId};
 use serde_json::{Value, json};
 
 use super::advance_book_planner::{
@@ -27,7 +27,7 @@ enum Allocation {
 struct ClearedAdvance {
     invoice: TaxId,
     link: AdvanceSfLink,
-    payment_doc: kernel::DocumentId,
+    payment_doc: aifina_core::DocumentId,
     remaining: Money,
     vat: Money,
     base_vat: Money,
@@ -35,7 +35,7 @@ struct ClearedAdvance {
     rate: String,
 }
 
-fn amount_err(e: kernel::MoneyError) -> ProblemDetails {
+fn amount_err(e: aifina_core::MoneyError) -> ProblemDetails {
     rej("aifina.tax.invalid_amount", e)
 }
 
@@ -392,12 +392,12 @@ pub(super) async fn handle_advance_clear<R: RuVatDispatchPort>(
             );
         }
         plan.shipment_invoice.line_5_payment_docs_jcs =
-            kernel::canonicalize_jcs_string(&docs).map_err(super::codec::map_db_error)?;
+            aifina_core::canonicalize_jcs_string(&docs).map_err(super::codec::map_db_error)?;
         let number = match obligation {
             Some((_, number)) => number,
             None => repo.document_number(&src.source_doc_id).await?,
         };
-        plan.shipment_invoice.line_5a_shipping_docs_jcs = kernel::canonicalize_jcs_string(&[
+        plan.shipment_invoice.line_5a_shipping_docs_jcs = aifina_core::canonicalize_jcs_string(&[
             json!({"documentId":src.source_doc_id,"number":number,"date":src.economic_date}),
         ])
         .map_err(super::codec::map_db_error)?;

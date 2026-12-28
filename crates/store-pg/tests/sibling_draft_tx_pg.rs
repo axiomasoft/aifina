@@ -21,13 +21,13 @@
 
 pub mod support;
 
-use bridges::sibling::deal;
-use kernel::{
+use aifina_bridges::sibling::deal;
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, PrefixedUlid, ProblemDetails, SessionId,
     TenantCtx, TenantId, jcs_sha256_hex,
 };
-use ports::licensing::seat_lease::SeatLeaseGrant;
-use ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
+use aifina_ports::licensing::seat_lease::SeatLeaseGrant;
+use aifina_ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -35,13 +35,13 @@ use sqlx::{PgPool, Row};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use store_pg::adapters::sibling_draft_tx::{
+use aifina_store_pg::adapters::sibling_draft_tx::{
     DraftLeaderMode, PreCommitAdmissionSnapshot, SiblingAdmissionVerifier,
     with_sibling_admission_verifier,
 };
-use store_pg::control_plane::PodTierKind;
-use store_pg::licensing::seat_lease_repo::with_seat_grant;
-use store_pg::{
+use aifina_store_pg::control_plane::PodTierKind;
+use aifina_store_pg::licensing::seat_lease_repo::with_seat_grant;
+use aifina_store_pg::{
     PerOrgTokenBucket, PgCommandBus, PgSemanticQuery, PgStoreError, PlacementFreezeState,
     PlacementRouter, PodRoute, with_pg_tx_hook,
 };
@@ -1167,7 +1167,7 @@ async fn pg19_sibling_draft_command_bus_z288_z290_z291_readers_and_rollback_guar
     eprintln!("[C48b] 3a: C48B-03 existing deal readers (LIST, LIST_V1, GRID_WINDOW_VIEW)");
     // 3a. C48B-03: Existing deal readers (deals::LIST, deals::LIST_V1, deals::GRID_WINDOW_VIEW)
     //     read a (300000), b (250000), and new v2 draft d (34050) without error!
-    let list_page = store_sqlite::adapters::sibling::with_system(
+    let list_page = aifina_store_sqlite::adapters::sibling::with_system(
         "EXT_DEALS".to_owned(),
         query.execute(
             &ctx_z291,
@@ -1199,7 +1199,7 @@ async fn pg19_sibling_draft_command_bus_z288_z290_z291_readers_and_rollback_guar
     assert_eq!(find_minor(list_invoices, DOC_B_EXISTING), 250_000);
     assert_eq!(find_minor(list_invoices, &doc_d_id), 34_050);
 
-    let list_v1_page = store_sqlite::adapters::sibling::with_system(
+    let list_v1_page = aifina_store_sqlite::adapters::sibling::with_system(
         "EXT_DEALS".to_owned(),
         query.execute(
             &ctx_z291,
@@ -1228,7 +1228,7 @@ async fn pg19_sibling_draft_command_bus_z288_z290_z291_readers_and_rollback_guar
     assert_eq!(find_minor(list_v1_invoices, DOC_B_EXISTING), 250_000);
     assert_eq!(find_minor(list_v1_invoices, &doc_d_id), 34_050);
 
-    let grid_page = store_sqlite::adapters::sibling::with_system(
+    let grid_page = aifina_store_sqlite::adapters::sibling::with_system(
         "EXT_DEALS".to_owned(),
         query.execute(
             &ctx_z291,
@@ -1401,7 +1401,7 @@ async fn pg19_sibling_draft_command_bus_z288_z290_z291_readers_and_rollback_guar
     );
 
     // Confirm a, b, d, and Y/P4 are all intact and readable after rollback guard rejection.
-    let final_list = store_sqlite::adapters::sibling::with_system(
+    let final_list = aifina_store_sqlite::adapters::sibling::with_system(
         "EXT_DEALS".to_owned(),
         query.execute(
             &ctx_z291,

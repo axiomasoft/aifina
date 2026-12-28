@@ -5,7 +5,7 @@ mod advance_vat;
 pub use crate::domain::settlement::BatchVatClearingRecipient;
 pub use advance_vat::AdvanceVatCoordinatorPort;
 
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, JournalEntryId, OrgId, PartyId, PrefixedUlid, ProblemDetails,
 };
 
@@ -42,7 +42,7 @@ pub trait SettlementRepository: JournalRepository + CoaRepository + DimensionSet
     fn org_id(&self) -> OrgId;
 
     /// Returns the verified `TenantCtx` of the active tenant transaction.
-    fn tenant_ctx(&self) -> &kernel::TenantCtx;
+    fn tenant_ctx(&self) -> &aifina_core::TenantCtx;
 
     /// Acquires transaction-scoped contract advisory locks strictly in the supplied C-order.
     ///

@@ -1,6 +1,6 @@
 //! Normalize Tochka settlement network references.
 
-use ports::{BankStatementEntryStatus, RawBankStatementEntry, bank::SettledRail};
+use aifina_ports::{BankStatementEntryStatus, RawBankStatementEntry, bank::SettledRail};
 
 use crate::engines::bank::{BankDataError, StatementLine};
 

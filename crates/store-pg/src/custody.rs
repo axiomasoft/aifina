@@ -4,10 +4,10 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use kernel::{
+use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
 };
-use ports::{
+use aifina_ports::{
     BoxFuture, CustodyBlobRef, CustodyHoldMode, CustodyHoldReceipt, CustodyIntegrityVerdict,
     CustodyPutReceipt, FileCustodyPort,
 };
@@ -86,7 +86,7 @@ impl PgFileCustody {
     }
 }
 
-impl ports::custody::ArchiveCustodyPort for PgFileCustody {}
+impl aifina_ports::custody::ArchiveCustodyPort for PgFileCustody {}
 
 impl FileCustodyPort for PgFileCustody {
     fn put_immutable_blob<'a>(
@@ -389,7 +389,7 @@ impl FileCustodyPort for PgFileCustody {
                 .map_err(|e| e.to_problem_details())?;
 
             if locked {
-                return Err(kernel::problem_from_code(
+                return Err(aifina_core::problem_from_code(
                     "aifina.archive.legal_hold_locked",
                     format!("blob `{bref}` is protected by 402-FZ WORM/Legal Hold"),
                 )

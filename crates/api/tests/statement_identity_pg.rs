@@ -33,17 +33,17 @@ use bank_database::*;
 use bank_day::*;
 use contract::*;
 use journal_host::*;
-use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
 use licensed_bus::*;
-use ports::{CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
+use aifina_ports::{CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
 use role_tx::role_tx;
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::{Arc, OnceLock};
 use storage::*;
-use store_pg::{PerOrgTokenBucket, PgPool, metadata_database as database, treasury::PgBankStore};
-use store_sqlite::engines::bank::{proxyma::deliver, statement::TRANSACTIONS};
-use testkit::{TestPg19, document_scenario::Call};
+use aifina_store_pg::{PerOrgTokenBucket, PgPool, metadata_database as database, treasury::PgBankStore};
+use aifina_store_sqlite::engines::bank::{proxyma::deliver, statement::TRANSACTIONS};
+use aifina_testkit::{TestPg19, document_scenario::Call};
 
 const DB: &str = "statement_identity";
 static PG: OnceLock<Result<TestPg19, String>> = OnceLock::new();
@@ -223,7 +223,7 @@ async fn routed_statement_replay() -> Check {
         let mut saved = None;
         for pass in 0..3 {
             if pass != 0 {
-                store_pg::adapters::tax::migrate(&admin).await?;
+                aifina_store_pg::adapters::tax::migrate(&admin).await?;
                 catalog(&admin).await?;
             }
             let (pool, base, q) = if mode == 0 {

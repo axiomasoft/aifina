@@ -7,7 +7,7 @@ use dispatch_drain::drain_or_reconcile_dispatching;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
-use kernel::PrefixedUlid;
+use aifina_core::PrefixedUlid;
 use sqlx::PgPool;
 use zeroize::Zeroizing;
 

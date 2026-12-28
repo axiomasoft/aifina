@@ -1,10 +1,10 @@
 //! Cabinet-scoped line identities and canonical stage commands.
 use super::invalid;
-use kernel::{
+use aifina_core::{
     BusinessDate, Money, OrgId, PrefixedUlid, ProblemDetails, QtyMicro, WireMoney,
     canonicalize_jcs_bytes,
 };
-use ports::{CommandEnvelope, custody::CustodyPutReceipt};
+use aifina_ports::{CommandEnvelope, custody::CustodyPutReceipt};
 use serde::{Deserialize, Serialize};
 
 /// Compute the immutable source identity in its specified field order.
@@ -164,7 +164,7 @@ impl ReportLine {
         Ok(())
     }
     /// Verify `net_for_pay` and every present optional monetary fact match `currency`.
-    pub fn check_currency(&self, ccy: kernel::CurrencyCode) -> Result<(), ProblemDetails> {
+    pub fn check_currency(&self, ccy: aifina_core::CurrencyCode) -> Result<(), ProblemDetails> {
         let items = [
             Some(self.net_for_pay),
             self.buyer_paid,
@@ -249,20 +249,20 @@ pub struct Report {
     /// Selected external report identifier.
     pub id: String,
     /// Inclusive source interval (one day for accruals).
-    pub dates: kernel::DateRange,
+    pub dates: aifina_core::DateRange,
     /// Control totals in the report currency.
     pub controls: Controls,
 }
 
 /// Obtain content-addressed evidence and confirm five calendar years of retention before decoding.
 pub async fn retain_source(
-    custody: &dyn ports::FileCustodyPort,
+    custody: &dyn aifina_ports::FileCustodyPort,
     org: &OrgId,
     bytes: &[u8],
     mime: &str,
     now: jiff::Timestamp,
 ) -> Result<CustodyPutReceipt, ProblemDetails> {
-    use ports::CustodyHoldMode;
+    use aifina_ports::CustodyHoldMode;
     use sha2::{Digest, Sha256};
     let digest = hex::encode(Sha256::digest(bytes));
     let stored = custody
@@ -298,8 +298,8 @@ impl Report {
     /// Dispatch sequentially and acknowledge the page only with its last successful receipt.
     pub async fn stage(
         &self,
-        bus: &dyn ports::CommandBus,
-        ctx: &kernel::TenantCtx,
+        bus: &dyn aifina_ports::CommandBus,
+        ctx: &aifina_core::TenantCtx,
         cabinet: &PrefixedUlid,
         custody: &CustodyPutReceipt,
         cursors: (&str, Option<&str>),
@@ -330,7 +330,7 @@ impl Report {
             }
             let command = CommandEnvelope {
                 command_key: "sellers.report.stage".into(),
-                idempotency_key: kernel::jcs_sha256_hex(&(source, index)).map_err(invalid)?,
+                idempotency_key: aifina_core::jcs_sha256_hex(&(source, index)).map_err(invalid)?,
                 payload: serde_json::from_slice(
                     &canonicalize_jcs_bytes(&payload).map_err(invalid)?,
                 )

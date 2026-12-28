@@ -65,10 +65,10 @@ use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderValue, Method, Response, StatusCode};
 use axum::middleware::Next;
 use http_body_util::BodyExt;
-use kernel::{ActorKind, CommandReceiptId, ProblemDetails, TenantCtx};
-use ports::{EntitlementMode, HumanActorProof};
+use aifina_core::{ActorKind, CommandReceiptId, ProblemDetails, TenantCtx};
+use aifina_ports::{EntitlementMode, HumanActorProof};
 use serde_json::Value;
-use store_pg::{IdempotentClaimOutcome, PgStoreError, with_pg_custody_context};
+use aifina_store_pg::{IdempotentClaimOutcome, PgStoreError, with_pg_custody_context};
 
 use crate::idempotency::{
     DEFAULT_LEASE_TTL_SECONDS, IN_PROGRESS_RETRY_AFTER_SECONDS, ReplayProbeResult,
@@ -123,7 +123,7 @@ pub struct PipelineRequestContext {
     /// `PartnerSessionBinding`, propagated via task-local to `CommandBus`/`SemanticQuery`/`TX2`).
     pub partner_context: Option<crate::partner_runtime::ActivePartnerContext>,
     /// Verified distributed `(policy_epoch, staff_epoch)` pairs for OIDC / BFF sessions.
-    pub distributed_epochs: Option<(store_pg::EpochPair, store_pg::EpochPair)>,
+    pub distributed_epochs: Option<(aifina_store_pg::EpochPair, aifina_store_pg::EpochPair)>,
 }
 
 impl PipelineRequestContext {
@@ -201,7 +201,7 @@ pub(crate) fn current_epoch_secs(state: &ApiState) -> i64 {
 /// Returns whether either the canonical `X-Axioma-Sibling-Token` or transitional
 /// `X-Sibling-Token` header is present on the request.
 pub(crate) fn has_sibling_token_header(headers: &axum::http::HeaderMap) -> bool {
-    headers.contains_key(bridges::sibling::SIBLING_TOKEN_HEADER)
+    headers.contains_key(aifina_bridges::sibling::SIBLING_TOKEN_HEADER)
         || headers.contains_key("X-Sibling-Token")
 }
 
@@ -229,7 +229,7 @@ pub(crate) fn is_public_route(path: &str) -> bool {
 
 pub(crate) fn is_f1_read_only_post_route(method: &Method, path: &str) -> bool {
     *method == Method::POST
-        && bridges::sibling::delegated_read_operation(method.as_str(), path).is_some()
+        && aifina_bridges::sibling::delegated_read_operation(method.as_str(), path).is_some()
 }
 
 fn is_mutating_idempotent_route(method: &Method, path: &str) -> bool {
@@ -285,7 +285,7 @@ fn route_ability_for_human_proof(path: &str) -> Option<&'static str> {
             || path.ends_with("/re-review")
             || path.ends_with("/replace"))
     {
-        Some(treasury::adapters::sql::treasury_requests::APPROVE)
+        Some(aifina_treasury::adapters::sql::treasury_requests::APPROVE)
     } else if path == "/api/v1/partner/tax/batch-sign" {
         Some("tax.declaration.sign_submit")
     } else if path.ends_with("/batch-sign") || path.ends_with("/sign-send") {
@@ -303,7 +303,7 @@ fn route_ability_for_human_proof(path: &str) -> Option<&'static str> {
     } else if path.starts_with("/api/v1/edo/envelopes/")
         && (path.ends_with("/prepare-sign") || path.ends_with("/submit-signature"))
     {
-        Some(store_sqlite::engines::ukep::SUBMIT)
+        Some(aifina_store_sqlite::engines::ukep::SUBMIT)
     } else if path.ends_with("/submit") || path.ends_with("/submit-signature") {
         Some("tax.declaration.sign_submit")
     } else if path.ends_with("/sign-ukep") {

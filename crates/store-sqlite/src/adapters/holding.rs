@@ -1,12 +1,12 @@
 //! Transactional SQLite `STRICT` adapter for holding perimeter, mirror drafts, ICMR,
 //! sealed `MGMT_ELIM` snapshots, and `CONSOL = SUM(MGMT_i) + MGMT_ELIM` reads.
 
-use kernel::{
+use aifina_core::{
     CurrencyCode, OrgId, PrefixedUlid, ProblemDetails, canonicalize_jcs_string, jcs_sha256_hex,
 };
-pub use ledger::adapters::holding::*;
-use ledger::domain::coa::LegSide;
-use org::tenancy_hierarchy::OrgKind;
+pub use aifina_ledger::adapters::holding::*;
+use aifina_ledger::domain::coa::LegSide;
+use aifina_org::tenancy_hierarchy::OrgKind;
 use rusqlite::{Connection, OptionalExtension, params};
 
 fn require_tx(c: &Connection) -> Result<(), ProblemDetails> {

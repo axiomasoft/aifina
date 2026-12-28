@@ -20,7 +20,7 @@ use crate::{
     },
     ports::periods::{LateDocumentDecisionRepository, PeriodRoutingRepository},
 };
-use kernel::{ActorKind, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_core::{ActorKind, ProblemDetails, TenantCtx, canonicalize_jcs_string};
 
 /// Resolve the run, book, fiscal month and entry ID of each emission requiring close-run admission.
 pub fn close_run_entries(

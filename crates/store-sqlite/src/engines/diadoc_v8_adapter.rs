@@ -3,8 +3,8 @@ use crate::engines::{
     edo_commands::{Envelope, invalid, jcs},
     edo_sync_worker::{EdoSyncWorker, array, field, success, upstream},
 };
-use kernel::{DocumentId, PrefixedUlid, ProblemDetails, canonicalize_jcs_bytes};
-use ports::edo::*;
+use aifina_core::{DocumentId, PrefixedUlid, ProblemDetails, canonicalize_jcs_bytes};
+use aifina_ports::edo::*;
 use serde_json::{Value, json};
 
 pub(crate) async fn pull(

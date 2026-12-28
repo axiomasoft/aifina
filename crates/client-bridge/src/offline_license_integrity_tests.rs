@@ -81,7 +81,7 @@ fn sign_envelope(
             }
         }
     });
-    let p_bytes = kernel::canonicalize_jcs_bytes(&payload).map_err(|e| e.to_string())?;
+    let p_bytes = aifina_core::canonicalize_jcs_bytes(&payload).map_err(|e| e.to_string())?;
     let sig_b64 = base64::engine::general_purpose::STANDARD.encode(sk.sign(&p_bytes).to_bytes());
     let env = json!({
         "envelope": {
@@ -91,7 +91,7 @@ fn sign_envelope(
             "signatureEd25519": sig_b64
         }
     });
-    kernel::canonicalize_jcs_string(&env).map_err(|e| e.to_string())
+    aifina_core::canonicalize_jcs_string(&env).map_err(|e| e.to_string())
 }
 
 fn human_proof() -> HumanActorProofDto {
@@ -114,7 +114,7 @@ async fn send_override(
     dispatch_command(
         core,
         CommandEnvelopeDto {
-            cmd_id: kernel::CommandReceiptId::generate().to_string(),
+            cmd_id: aifina_core::CommandReceiptId::generate().to_string(),
             idempotency_key: idem.to_owned(),
             org_id: org_id.to_owned(),
             command_type: "lic.envelope.override".to_owned(),
@@ -209,7 +209,7 @@ async fn frb_sqlite_conflict_quarantine_clock_rollback_policy_epoch_and_hw_probe
     let post_q_write = dispatch_command(
         &reopened1,
         CommandEnvelopeDto {
-            cmd_id: kernel::CommandReceiptId::generate().to_string(),
+            cmd_id: aifina_core::CommandReceiptId::generate().to_string(),
             idempotency_key: "idem_r2_q_post_write_01".to_owned(),
             org_id: org_id.to_owned(),
             command_type: "org.direction.create".to_owned(),
@@ -245,11 +245,11 @@ async fn frb_sqlite_conflict_quarantine_clock_rollback_policy_epoch_and_hw_probe
     .map_err(|e| e.to_string())?;
 
     // Major 2: Hardware-bound `standalone_solo` envelope matching real host probed traits!
-    let probed = licensing::probe_local_hw_traits();
-    let now_s = store_sqlite::licensing::SqliteEntitlementStore::now_epoch_secs();
+    let probed = aifina_licensing::probe_local_hw_traits();
+    let now_s = aifina_store_sqlite::licensing::SqliteEntitlementStore::now_epoch_secs();
     let hw_param = if probed.len() == 5 {
         let b =
-            licensing::build_hw_binding_from_traits("00112233445566778899aabbccddeeff", &probed)
+            aifina_licensing::build_hw_binding_from_traits("00112233445566778899aabbccddeeff", &probed)
                 .map_err(|e| e.to_string())?;
         Some((
             "inst_01J9Z8K4M2N6P8Q0R2S4T6V8W0",
@@ -267,7 +267,7 @@ async fn frb_sqlite_conflict_quarantine_clock_rollback_policy_epoch_and_hw_probe
     let wr_ok = dispatch_command(
         &init2.core,
         CommandEnvelopeDto {
-            cmd_id: kernel::CommandReceiptId::generate().to_string(),
+            cmd_id: aifina_core::CommandReceiptId::generate().to_string(),
             idempotency_key: "idem_r2_hw_write_000001".to_owned(),
             org_id: org_id.to_owned(),
             command_type: "org.direction.create".to_owned(),
@@ -283,7 +283,7 @@ async fn frb_sqlite_conflict_quarantine_clock_rollback_policy_epoch_and_hw_probe
     // Blocker 3 (activation clock rollback): Submit seq=2 with future clock anchor > now + 300s!
     let hw_param2 = if probed.len() == 5 {
         let b =
-            licensing::build_hw_binding_from_traits("00112233445566778899aabbccddeeff", &probed)
+            aifina_licensing::build_hw_binding_from_traits("00112233445566778899aabbccddeeff", &probed)
                 .map_err(|e| e.to_string())?;
         Some((
             "inst_01J9Z8K4M2N6P8Q0R2S4T6V8W0",
@@ -316,7 +316,7 @@ async fn frb_sqlite_conflict_quarantine_clock_rollback_policy_epoch_and_hw_probe
     let post_rb_write = dispatch_command(
         &reopened2,
         CommandEnvelopeDto {
-            cmd_id: kernel::CommandReceiptId::generate().to_string(),
+            cmd_id: aifina_core::CommandReceiptId::generate().to_string(),
             idempotency_key: "idem_r2_hw_post_rb_0001".to_owned(),
             org_id: org_id.to_owned(),
             command_type: "org.direction.create".to_owned(),

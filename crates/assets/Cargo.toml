@@ -1,5 +1,5 @@
 [package]
-name = "assets"
+name = "aifina-assets"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,10 +11,10 @@ publish.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-kernel.workspace = true
-ports.workspace = true
-ledger.workspace = true
-treasury.workspace = true
+aifina-core.workspace = true
+aifina-ports.workspace = true
+aifina-ledger.workspace = true
+aifina-treasury.workspace = true
 
 [lints]
 workspace = true

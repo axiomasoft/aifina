@@ -1,8 +1,8 @@
 use super::*;
-use kernel::{ProblemDetails, TaxId, TenantCtx};
-use ports::{CommandBus, CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
-use store_pg::{PgPool, PgSemanticQuery};
-use testkit::{month_close_fixtures::seed_weekday_production_calendar_sql, vat_scenario::fixtures};
+use aifina_core::{ProblemDetails, TaxId, TenantCtx};
+use aifina_ports::{CommandBus, CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
+use aifina_store_pg::{PgPool, PgSemanticQuery};
+use aifina_testkit::{month_close_fixtures::seed_weekday_production_calendar_sql, vat_scenario::fixtures};
 use tokio::{
     sync::{OnceCell, mpsc, oneshot},
     time::{Duration, timeout},
@@ -119,7 +119,7 @@ async fn race(
     let month = first.payload["period_month"].as_str().map(str::to_owned);
     let mut observer = reader(pool, c).await?;
     let (ready, mut held) = mpsc::channel(1);
-    let hook: store_pg::PgTx2Hook = Arc::new(move |tx| {
+    let hook: aifina_store_pg::PgTx2Hook = Arc::new(move |tx| {
         let ready = ready.clone();
         Box::pin(async move {
             let pid = sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()")

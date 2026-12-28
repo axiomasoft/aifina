@@ -7,8 +7,8 @@ use crate::{
         cash_and_receivable_accounts,
     },
 };
-use kernel::{CommandReceiptId, JournalEntryId, PrefixedUlid, TenantCtx, canonicalize_jcs_bytes};
-use ports::{QueryRequest, SemanticQuery};
+use aifina_core::{CommandReceiptId, JournalEntryId, PrefixedUlid, TenantCtx, canonicalize_jcs_bytes};
+use aifina_ports::{QueryRequest, SemanticQuery};
 use serde_json::json;
 
 /// A projection's row multiplicity for a single four-line posting.
@@ -22,7 +22,7 @@ pub const TABLES: [(&str, i64); 5] = [
 
 /// Pre-analytics tables, including the three unstriped WORM projections.
 pub fn predecessor(pg: bool) -> Check<String> {
-    use schema_gen::{DualDbDdlCompiler, rls_manifest::pre_ru_vat_table_specs};
+    use aifina_schema_gen::{DualDbDdlCompiler, rls_manifest::pre_ru_vat_table_specs};
     let mut ddl = String::new();
     for spec in pre_ru_vat_table_specs() {
         if spec.name.starts_with("rpt_rollup_") {
@@ -104,7 +104,7 @@ pub fn history(table: &str, rows: &[Legacy]) -> Check {
             _ => assert_eq!(slice, AR),
         }
         let v: serde_json::Value = serde_json::from_str(raw)?;
-        assert_eq!(kernel::jcs_sha256_hex(&v["posting"])?, *hash);
+        assert_eq!(aifina_core::jcs_sha256_hex(&v["posting"])?, *hash);
         assert_eq!(v["identities"][0]["id"], OLD_ENTRY);
     }
     Ok(())

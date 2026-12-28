@@ -6,16 +6,16 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use kernel::{ProblemDetails, TaxId, canonicalize_jcs_bytes, scan_json_strict};
-use ledger::domain::account_determination::{AccountDeterminationMatrix, AccountDeterminationRule};
+use aifina_core::{ProblemDetails, TaxId, canonicalize_jcs_bytes, scan_json_strict};
+use aifina_ledger::domain::account_determination::{AccountDeterminationMatrix, AccountDeterminationRule};
 use serde_json::{Value, json};
-use tax::domain::{
+use aifina_tax::domain::{
     cel::Predicate,
     pack::{Archive, Manifest},
     posting_rules::{PostingRuleEngine, PostingRuleSpec},
 };
 use walkdir::WalkDir;
-use xml_xsd::libxml2_ffi::validate_xml_against_xsd_libxml2;
+use aifina_xml_xsd::libxml2_ffi::validate_xml_against_xsd_libxml2;
 
 use super::pack_build_l3::{
     check_typst_fixtures, check_wit_semver_compat, check_xsd_schemas, emit_cas_manifest,

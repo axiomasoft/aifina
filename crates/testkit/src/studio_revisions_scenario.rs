@@ -2,7 +2,7 @@
 mod bundle;
 use crate::document_scenario::Call;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use kernel::{CommandReceiptId, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_core::{CommandReceiptId, canonicalize_jcs_string, jcs_sha256_hex};
 /// Setup, transport or evidence error.
 pub type Res<T = ()> = bundle::Res<T>;
 use bundle::*;

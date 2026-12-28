@@ -1,9 +1,9 @@
 //! Current journal fixtures for tests which exercise storage constraints directly.
-use kernel::{
+use aifina_core::{
     BusinessDate, CurrencyCode, JournalEntryId, Money, PrefixedUlid, QtyMicro,
     canonicalize_jcs_string, jcs_sha256_hex,
 };
-use ledger::{
+use aifina_ledger::{
     application::rollup_projection_builder::analytic_slice,
     domain::{
         coa::{LegInput, LegSide},
@@ -24,7 +24,7 @@ pub struct JournalFixture<'a> {
     debit: &'a str,
     credit: &'a str,
     /// Primary document linked to the sealed posting, when present.
-    pub document: Option<kernel::DocumentId>,
+    pub document: Option<aifina_core::DocumentId>,
     /// ISO currency of both legs and the posting group.
     pub currency: &'a str,
     /// Positive transaction and base amount in minor units per leg.

@@ -31,18 +31,18 @@ use aifina_config_marketplaces::{
     require,
 };
 use futures_util::FutureExt;
-use kernel::{
+use aifina_core::{
     BusinessDate, DateRange, DocumentId, JournalEntryId, PrefixedUlid, ProblemDetails, TenantCtx,
     WireMoney, canonicalize_jcs_string, jcs_sha256_hex,
 };
-use ledger::{
+use aifina_ledger::{
     application::red_storno_service::{RedStornoService, ReverseCommand},
     domain::journal::PostingGroup,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use tax::{
+use aifina_tax::{
     adapters::{dispatch::verify_org, storage::failure},
     ports::{Param, TaxStorePort},
 };
@@ -255,7 +255,7 @@ async fn stage(
             && receipt == jcs_sha256_hex(&(source_key, b.batch_index)).map_err(invalid)?,
         "incorrect batch receipt key",
     )?;
-    let blob = ports::CustodyBlobRef(b.custody_ref.clone());
+    let blob = aifina_ports::CustodyBlobRef(b.custody_ref.clone());
     require(
         crate::local_vault_cas_adapter::parse_vault_sha256_uri(&blob)? == b.custody_sha256,
         "invalid custody digest",
@@ -289,7 +289,7 @@ async fn stage(
         ],
     )
     .await?;
-    let key = licensing::decode_ed25519_verifying_key_b64(&r["source_verifying_key"])?;
+    let key = aifina_licensing::decode_ed25519_verifying_key_b64(&r["source_verifying_key"])?;
     let sig = hex::decode(sig.as_str().unwrap_or_default()).map_err(invalid)?;
     key.verify_strict(
         &rows::signed_bytes(ctx, receipt, &unsigned)?,
@@ -396,7 +396,7 @@ pub(super) async fn query(
     ctx: &TenantCtx,
     filters: &Value,
     now: i64,
-) -> Result<ports::QueryPage> {
+) -> Result<aifina_ports::QueryPage> {
     verify_org(db, ctx).await?;
     let sel: Selection = serde_json::from_value(filters.clone()).map_err(invalid)?;
     let h = one(db, HEADER, sel.args(ctx)).await?;
@@ -417,7 +417,7 @@ pub(super) async fn query(
         eaeu::report_projection(db, ctx.org_id.as_str(), &h["id"]).await?;
     data["eaeuQueue"] = eaeu_queue;
     data["vatZeroTracker"] = vat_zero_tracker;
-    Ok(ports::QueryPage {
+    Ok(aifina_ports::QueryPage {
         data,
         next_cursor: None,
     })

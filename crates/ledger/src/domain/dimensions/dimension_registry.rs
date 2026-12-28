@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use kernel::{PartyId, PrefixedUlid, ProblemDetails};
+use aifina_core::{PartyId, PrefixedUlid, ProblemDetails};
 use serde::{Deserialize, Serialize};
 
 /// Maximum number of extra analytical dimensions stored in a single `fin_dimension_set` tuple.
@@ -221,7 +221,7 @@ pub struct SubkontoSchema {
 impl SubkontoSchema {
     /// Parses a canonical JCS `subkonto_schema` JSON string (accepts `"{}"` as empty default).
     pub fn parse_json(raw: &str) -> Result<Self, ProblemDetails> {
-        kernel::scan_json_strict(raw.as_bytes()).map_err(|e| {
+        aifina_core::scan_json_strict(raw.as_bytes()).map_err(|e| {
             ProblemDetails::from_code(
                 "aifina.ledger.invalid_subkonto_schema",
                 format!("invalid subkonto_schema JSON: {e}"),
@@ -239,7 +239,7 @@ impl SubkontoSchema {
 
     /// Serializes to canonical RFC 8785 JCS text.
     pub fn to_jcs_string(&self) -> Result<String, ProblemDetails> {
-        kernel::canonicalize_jcs_string(self).map_err(|e| {
+        aifina_core::canonicalize_jcs_string(self).map_err(|e| {
             ProblemDetails::from_code(
                 "aifina.ledger.invalid_subkonto_schema",
                 format!("failed to canonicalize subkonto_schema: {e}"),

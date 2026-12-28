@@ -1,21 +1,21 @@
 //! Identical delivery schedules, verified authority and replay expectations on both stores.
 use super::bank_day::*;
-use authz::TrustedMfaEvidence;
+use aifina_authz::TrustedMfaEvidence;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::{
+use aifina_core::{
     CurrencyCode, Money, OrgId, TenantCtx, canonicalize_jcs_bytes, canonicalize_jcs_string,
     jcs_sha256_hex,
 };
-use ports::{HumanActorProof, scenario::StandingAuthorization};
+use aifina_ports::{HumanActorProof, scenario::StandingAuthorization};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::scenario,
     engines::bank::statement::{CATEGORIZE, TRANSACTIONS},
 };
-use testkit::document_scenario::Call;
-use treasury::autopilot::VerifiedAuthorization;
+use aifina_testkit::document_scenario::Call;
+use aifina_treasury::autopilot::VerifiedAuthorization;
 
 const GRANT: &str = "grt_01J00000000000000000000051";
 const PARTY: &str = "pty_01J00000000000000000000851";
@@ -100,7 +100,7 @@ fn contradict(tag: &str, amount: &str, direction: &str) -> Call {
         <BookgDt><Dt>{DAY}</Dt></BookgDt><AcctSvcrRef>card</AcctSvcrRef></Ntry></Stmt></BkToCstmrStmt></Document>"#
     );
     Call::new(
-        store_sqlite::engines::bank::statement::IMPORT,
+        aifina_store_sqlite::engines::bank::statement::IMPORT,
         tag,
         json!({"connectionId":CONN,"period":{"start":DAY,"end":DAY},"format":"CAMT","fileBase64":STANDARD.encode(xml)}),
     )

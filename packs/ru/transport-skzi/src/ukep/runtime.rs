@@ -3,9 +3,9 @@
 
 use std::sync::Arc;
 
-use crypto_gost::streebog_256;
-use kernel::{ActorId, OrgId, PrefixedUlid, ProblemDetails};
-use ports::{
+use aifina_crypto_gost::streebog_256;
+use aifina_core::{ActorId, OrgId, PrefixedUlid, ProblemDetails};
+use aifina_ports::{
     BoxFuture, CadesLevel, CmsSignature, CryptoProvider, DetachedSignatureArtifact,
     DocumentSigningPort, HumanActorProof, SignRequest, SignatureRestampPort,
     SignatureRestampRequest, SignatureUpgradePort, SignatureUpgradeRequest, SignatureUpgradeResult,

@@ -1,5 +1,5 @@
 [package]
-name = "server"
+name = "aifina-server"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,8 +18,8 @@ pack-ru = [
 ]
 
 [dependencies]
-authz.workspace = true
-licensing.workspace = true
+aifina-authz.workspace = true
+aifina-licensing.workspace = true
 base64.workspace = true
 ed25519-dalek.workspace = true
 getrandom.workspace = true
@@ -33,15 +33,15 @@ tempfile.workspace = true
 rcgen.workspace = true
 tokio-rustls.workspace = true
 x509-parser = "0.18"
-axioma-api = { workspace = true }
-api = { workspace = true }
-kernel = { workspace = true }
-ports = { workspace = true }
-store-pg = { workspace = true }
-wasm-host = { workspace = true }
-axioma-banking = { workspace = true }
-axioma-edo = { workspace = true }
-axioma-submission = { workspace = true }
+erp-sdk-api = { workspace = true }
+aifina-api = { workspace = true }
+aifina-core = { workspace = true }
+aifina-ports = { workspace = true }
+aifina-store-pg = { workspace = true }
+aifina-wasm-host = { workspace = true }
+erp-sdk-banking = { workspace = true }
+erp-sdk-edo = { workspace = true }
+erp-sdk-submission = { workspace = true }
 aifina-pack-ru-transport-bank = { workspace = true, optional = true }
 aifina-pack-ru-transport-edo = { workspace = true, optional = true }
 aifina-pack-ru-transport-gov = { workspace = true, optional = true }
@@ -55,7 +55,7 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
-store-sqlite = { workspace = true, features = ["finbridge-test-fixtures"] }
+aifina-store-sqlite = { workspace = true, features = ["finbridge-test-fixtures"] }
 http-body-util = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }

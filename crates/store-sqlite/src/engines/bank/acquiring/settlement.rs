@@ -1,12 +1,12 @@
 //! Verify provider adjustments and translate matched slips to ledger correspondences.
 use super::*;
-use kernel::{CurrencyCode, WireMoney};
-use ports::tabular::ParsedAcquiringRegistry;
-use tax::{
+use aifina_core::{CurrencyCode, WireMoney};
+use aifina_ports::tabular::ParsedAcquiringRegistry;
+use aifina_tax::{
     adapters::records::quote_document,
     ports::{Param, contracts::TaxContext},
 };
-use treasury::acquiring::posting_service::Posting;
+use aifina_treasury::acquiring::posting_service::Posting;
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]

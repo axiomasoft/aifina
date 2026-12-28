@@ -5,9 +5,9 @@ mod direct;
 mod history;
 #[path = "journal_sqlite_restart/scope.rs"]
 mod scope;
-use client_bridge::api::*;
-use kernel::{OrgId, canonicalize_jcs_string};
-use testkit::{document_scenario::Call, journal_scenario::exercise};
+use aifina_client_bridge::api::*;
+use aifina_core::{OrgId, canonicalize_jcs_string};
+use aifina_testkit::{document_scenario::Call, journal_scenario::exercise};
 #[macro_use]
 #[path = "support/journal_host.rs"]
 mod journal_host;

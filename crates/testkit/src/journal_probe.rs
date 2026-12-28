@@ -1,5 +1,5 @@
 //! SQL boundary fixtures shared by the PG and encrypted SQLite integration targets.
-use kernel::{JournalEntryId, PrefixedUlid, canonicalize_jcs_string};
+use aifina_core::{JournalEntryId, PrefixedUlid, canonicalize_jcs_string};
 use serde_json::{Value, json};
 
 /// Cases that must fail even when the caller bypasses the Rust posting pipeline.
@@ -120,8 +120,8 @@ pub fn omitted_tax_line(
     original: &Value,
     version: &str,
 ) -> Result<[String; 2], Box<dyn std::error::Error>> {
-    use kernel::{Money, QtyMicro};
-    use ledger::{
+    use aifina_core::{Money, QtyMicro};
+    use aifina_ledger::{
         application::rollup_projection_builder::analytic_slice,
         domain::{
             coa::BookScope,

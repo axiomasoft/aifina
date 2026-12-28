@@ -6,8 +6,8 @@ use crate::{
     month_close_fixtures::{rub_json, valid_inn12, valid_snils},
     month_close_scenario::MonthCloseScenario,
 };
-use kernel::{OrgId, ProblemDetails, canonicalize_jcs_bytes};
-use ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
+use aifina_core::{OrgId, ProblemDetails, canonicalize_jcs_bytes};
+use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,

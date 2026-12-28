@@ -1,14 +1,14 @@
 //! Verify signed local hardware shares against the activated organization before inference.
 use super::hitl::{denied, invalid};
-use kernel::ProblemDetails;
-use licensing::{
+use aifina_core::ProblemDetails;
+use aifina_licensing::{
     ClockAnchorCheckInput, HwTraitKind, TrustedKeyRing,
     assistant_admission::{
         AssistantEvidence, AssistantOperation, AssistantProvider, AssistantRoute, admit_assistant,
     },
 };
 use std::collections::BTreeMap;
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 
 /// Organization-bound license state loaded from the tenant database.
 pub struct LocalLicense(BTreeMap<String, String>);
@@ -30,7 +30,7 @@ impl LocalLicense {
     ) -> Result<(), ProblemDetails> {
         #[derive(serde::Deserialize)]
         struct Bundle {
-            shares: Vec<licensing::ShamirShare>,
+            shares: Vec<aifina_licensing::ShamirShare>,
             signature: String,
             pack_sha256: String,
             nonce: String,
@@ -67,7 +67,7 @@ impl LocalLicense {
             breaker_open: false,
         };
         let op = AssistantOperation {
-            class: licensing::OperationLicenseClass::ReadOrExport,
+            class: aifina_licensing::OperationLicenseClass::ReadOrExport,
             period: None,
             open_close_run: false,
             package_published_at_secs: None,
@@ -91,7 +91,7 @@ impl LocalLicense {
             return Err(denied());
         }
         #[cfg(target_os = "linux")]
-        return crypto_gost::mlock_rag_dek::RagDek::derive(&secret, &digest)
+        return aifina_crypto_gost::mlock_rag_dek::RagDek::derive(&secret, &digest)
             .and_then(|k| k.with_shard(&nonce, &digest, &shard, |_| ()))
             .map_err(|_| denied());
         #[cfg(not(target_os = "linux"))]

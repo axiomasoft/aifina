@@ -64,7 +64,7 @@ async fn report_then_payout() -> Test {
     })?;
     let bank_e = f.writer.with(|db| {
         let eid = JournalEntryId::generate();
-        let mut fx = testkit::journal_fixture::JournalFixture::new(
+        let mut fx = aifina_testkit::journal_fixture::JournalFixture::new(
             f.ctx.org_id.as_str(),
             f.ctx.actor_id.as_str(),
             eid.as_str(),

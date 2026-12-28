@@ -1,15 +1,15 @@
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use kernel::{
+use aifina_core::{
     ActorKind, DocumentId, OrgId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_bytes,
 };
-use ports::{
+use aifina_ports::{
     BoxFuture, CustodyBlobRef, EgressPort, EgressRequest, EgressResponse, FileCustodyPort,
     edo::{CounterpartyRoutingInfo, EdoBoxId, EdoEnvelopeRef, EdoProviderPort},
 };
 use serde_json::json;
 use std::sync::Mutex;
-use store_sqlite::{
+use aifina_store_sqlite::{
     engines::{
         edo_sync_worker::{EdoSyncWorker, MailboxConfig},
         universal_message_cutoff_policy::plan_envelopes,
@@ -49,15 +49,15 @@ impl EgressPort for Operator {
 async fn roaming_receipt_patches_obey_mailbox_business_day()
 -> Result<(), Box<dyn std::error::Error>> {
     let ctx = TenantCtx {
-        tenant_id: kernel::TenantId::from_parts(0, 0, 1),
+        tenant_id: aifina_core::TenantId::from_parts(0, 0, 1),
         org_id: OrgId::from_parts(0, 0, 1),
-        actor_id: kernel::ActorId::from_parts(0, 0, 1),
+        actor_id: aifina_core::ActorId::from_parts(0, 0, 1),
         actor_kind: ActorKind::Human,
-        session_id: kernel::SessionId::from_parts(0, 0, 1),
+        session_id: aifina_core::SessionId::from_parts(0, 0, 1),
         active_role_id: "role_chief_accountant".into(),
         policy_epoch: 1,
         staff_epoch: 1,
-        correlation_id: kernel::CommandReceiptId::from_parts(0, 0, 1),
+        correlation_id: aifina_core::CommandReceiptId::from_parts(0, 0, 1),
         visible_direction_ids: "*".into(),
         read_sensitive: false,
         operational_unit_id: None,

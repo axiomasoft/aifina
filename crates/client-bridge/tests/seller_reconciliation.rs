@@ -16,22 +16,22 @@ mod journal_host;
 #[path = "support/native_bootstrap.rs"]
 mod native_bootstrap;
 
-use client_bridge::api::*;
+use aifina_client_bridge::api::*;
 use controls::*;
 use journal_host::*;
-use kernel::{OrgId, TenantId, canonicalize_jcs_string, jcs_sha256_hex};
-use kernel::{ProblemDetails, TenantCtx};
-use ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
+use aifina_core::{OrgId, TenantId, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
 use serde_json::Value;
 use std::path::Path;
-use store_sqlite::{
+use aifina_store_sqlite::{
     adapters::apply_data_plane_migrations,
     rusqlite::{self, Connection, params},
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SqliteOpenError, SyncProfile},
     three_slot_keystore::ThreeSlotKeystoreFile,
 };
-use testkit::document_scenario::Call;
-use testkit::seller_scenario::*;
+use aifina_testkit::document_scenario::Call;
+use aifina_testkit::seller_scenario::*;
 const PASSWORD: &str = "StoreTesting#2026!";
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -53,9 +53,9 @@ fn schema(db: &Connection) -> Test<Vec<String>> {
         1
     );
     assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
-    let specs = schema_gen::seller_report_tables::tables();
+    let specs = aifina_schema_gen::seller_report_tables::tables();
     for spec in specs.iter().take(5) {
-        let ddl = schema_gen::DualDbDdlCompiler::compile_sqlite_strict(spec)?.replace(' ', "");
+        let ddl = aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(spec)?.replace(' ', "");
         for (child, cols, parent, keys) in edges().filter(|e| e.0 == spec.name) {
             assert!(ddl.contains(&format!("FOREIGNKEY({cols})REFERENCES{parent}({keys})")));
             let sql = format!(
@@ -240,7 +240,7 @@ async fn exercise(usn: bool, fail: bool) -> Test<Vec<String>> {
     })?;
     let vault = root.path().join("vault");
     if fail && !usn {
-        use kernel::*;
+        use aifina_core::*;
         let ctx = TenantCtx {
             org_id: org.clone(),
             tenant_id: format!("ten_{}", &org.as_str()[4..]).parse()?,

@@ -1,7 +1,7 @@
 //! Authenticated delivery and signed collection membership, before any accounting reads.
 use super::{FactValidator, TrustedSource, adapters};
 use crate::finbridge::{FactError, UnsupportedVersion, ValidatedFact};
-use kernel::{Money, MoneyError, TenantId};
+use aifina_core::{Money, MoneyError, TenantId};
 use serde_json::Value;
 
 /// Operator-selected route, independent of the command payload.
@@ -49,7 +49,7 @@ impl SubscriptionSource {
         let mut expected = self.ack_receipt_envelope();
         let position = cursor.to_string();
         expected.insert("ackedCursorSeq", &position);
-        if cursor <= 0 || raw != kernel::canonicalize_jcs_bytes(&expected)? {
+        if cursor <= 0 || raw != aifina_core::canonicalize_jcs_bytes(&expected)? {
             return Err(FactError::Untrusted);
         }
         Ok(())
@@ -219,7 +219,7 @@ impl FactValidator {
             let mut manifest = adapters::signed_json(&binding.source, &bytes, signature)?;
             if manifest["schema"] != binding.profile.archive_schema
                 || !binding.matches_scope(&manifest)
-                || kernel::canonicalize_jcs_bytes(&manifest)? != bytes
+                || aifina_core::canonicalize_jcs_bytes(&manifest)? != bytes
                 || manifest["sha256"] != format!("sha256:{:x}", Sha256::digest(raw))
             {
                 return Err(FactError::Contract(
@@ -231,9 +231,9 @@ impl FactValidator {
                 let line = member
                     .strip_suffix('\n')
                     .ok_or_else(|| FactError::Contract("missing archive LF".into()))?;
-                kernel::scan_json_strict(line.as_bytes())?;
+                aifina_core::scan_json_strict(line.as_bytes())?;
                 let fact: Value = serde_json::from_str(line)?;
-                if facts.len() >= 100 || kernel::canonicalize_jcs_bytes(&fact)? != line.as_bytes() {
+                if facts.len() >= 100 || aifina_core::canonicalize_jcs_bytes(&fact)? != line.as_bytes() {
                     return Err(FactError::Contract("invalid archive member".into()));
                 }
                 facts.push(fact);
@@ -243,7 +243,7 @@ impl FactValidator {
             manifest
         } else {
             let page = adapters::signed_json(&binding.source, raw, signature)?;
-            if kernel::canonicalize_jcs_bytes(&page)? != raw {
+            if aifina_core::canonicalize_jcs_bytes(&page)? != raw {
                 return Err(FactError::Contract("noncanonical signed page".into()));
             }
             page
@@ -460,7 +460,7 @@ pub struct CollectionMember {
 
 /// Decimal-string positions with backward-compatible safe-integer reads.
 pub mod cursor_wire {
-    pub use kernel::money::decimal_i64::serialize;
+    pub use aifina_core::money::decimal_i64::serialize;
     use serde::{Deserialize, Deserializer, de};
     use serde_json::Value;
 
@@ -468,7 +468,7 @@ pub mod cursor_wire {
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
         let v = Value::deserialize(d)?;
         v.as_i64()
-            .filter(|n| (0..=kernel::IJSON_MAX_SAFE_INT).contains(n))
+            .filter(|n| (0..=aifina_core::IJSON_MAX_SAFE_INT).contains(n))
             .or_else(|| super::position(&v).ok())
             .ok_or_else(|| de::Error::custom("invalid cursor"))
     }

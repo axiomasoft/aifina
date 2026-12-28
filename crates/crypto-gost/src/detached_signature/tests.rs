@@ -5,8 +5,8 @@ use der07::{
     Any, Tag,
     asn1::{ObjectIdentifier, OctetString, SetOfVec},
 };
-use kernel::SessionId;
-use ports::EdoBoxId;
+use aifina_core::SessionId;
+use aifina_ports::EdoBoxId;
 
 const GOST_FIXTURE: &[u8] =
     include_bytes!("../../../client-bridge/tests/fixtures/tax_return_signature.der");

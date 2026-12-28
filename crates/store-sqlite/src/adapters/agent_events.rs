@@ -2,11 +2,11 @@
 //! statements and bind the organization and tenant from the verified context.
 use super::tax::transaction::Transaction;
 use futures_util::FutureExt;
-use kernel::{PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use ports::{CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery};
+use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_ports::{CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
-use tax::ports::TaxStorePort;
+use aifina_tax::ports::TaxStorePort;
 
 /// Internal command name. The result is supplied only by the authorized MCP invocation.
 pub const RECORD: &str = "agent.record_tool_result";
@@ -96,7 +96,7 @@ impl Evidence {
 
 /// Parent ownership also supports legacy standalone databases with a derived tenant ID.
 pub const ORG: &str = "SELECT functional_currency FROM core_organization WHERE id=$1 AND (tenant_account_id=$2 OR (tenant_account_id IS NULL AND substr(id,5)=substr($2,5)))";
-pub use docs::adapters::hitl::{RUN, SESSION};
+pub use aifina_docs::adapters::hitl::{RUN, SESSION};
 /// Append the immutable arguments, result and claim-check.
 pub const EVENT: &str = "INSERT INTO agt_events(org_id,id,run_id,tool_name,created_at_ms,arguments,result,metadata) VALUES($1,$2,$2,$3,$4,$5,$6,$7)";
 fn denied() -> ProblemDetails {
@@ -115,7 +115,7 @@ pub async fn read(
     postgres: bool,
 ) -> Result<QueryPage, ProblemDetails> {
     if id == super::assistant_metering::PENDING {
-        tax::adapters::dispatch::verify_org(db, ctx).await?;
+        aifina_tax::adapters::dispatch::verify_org(db, ctx).await?;
         return super::assistant_metering::pending(db, ctx).await;
     }
     let (meta, cipher) = if postgres {

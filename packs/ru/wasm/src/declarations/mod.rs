@@ -166,8 +166,8 @@ pub(crate) fn compact(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel::{CurrencyCode, PrefixedUlid, WireMoney, canonicalize_jcs_string};
-    use ledger::domain::month_close::QuarterVatTurnover;
+    use aifina_core::{CurrencyCode, PrefixedUlid, WireMoney, canonicalize_jcs_string};
+    use aifina_ledger::domain::month_close::QuarterVatTurnover;
 
     #[test]
     fn tks_smoke_knd_1151001_deterministic_rounding() -> Result<(), PackErr> {

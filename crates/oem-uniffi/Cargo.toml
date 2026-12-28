@@ -1,5 +1,5 @@
 [package]
-name = "oem-uniffi"
+name = "aifina-oem-uniffi"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,16 +9,16 @@ repository.workspace = true
 publish.workspace = true
 
 [lib]
-name = "oem_uniffi"
+name = "aifina_oem_uniffi"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
-kernel.workspace = true
-ledger.workspace = true
-org.workspace = true
-parties.workspace = true
-stock.workspace = true
-tax.workspace = true
+aifina-core.workspace = true
+aifina-ledger.workspace = true
+aifina-org.workspace = true
+aifina-parties.workspace = true
+aifina-stock.workspace = true
+aifina-tax.workspace = true
 cel.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

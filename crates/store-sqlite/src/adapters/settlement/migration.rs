@@ -8,7 +8,7 @@ use rusqlite::{
     Connection, OptionalExtension,
     hooks::{AuthAction, AuthContext, Authorization},
 };
-use schema_gen::{DualDbDdlCompiler, fx_revaluation_tables, settlement_tables};
+use aifina_schema_gen::{DualDbDdlCompiler, fx_revaluation_tables, settlement_tables};
 
 use crate::adapters::schema_upgrade::table_indexes_and_triggers;
 use crate::standalone_db_opener::SqliteOpenError;

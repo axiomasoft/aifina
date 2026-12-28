@@ -22,15 +22,15 @@ mod scoped;
 mod signed;
 use cases::*;
 use journal_host::*;
-use kernel::{TenantCtx, jcs_sha256_hex};
-use ports::{CommandBus, CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
+use aifina_core::{TenantCtx, jcs_sha256_hex};
+use aifina_ports::{CommandBus, CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
 use scenario::*;
 use scoped::role_tx;
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::OnceLock;
-use store_pg::{self as pg, PgPool, metadata_database as database};
-use testkit::{TestPg19, document_scenario::Call};
+use aifina_store_pg::{self as pg, PgPool, metadata_database as database};
+use aifina_testkit::{TestPg19, document_scenario::Call};
 
 const DB: &str = "exports";
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -221,7 +221,7 @@ async fn dispatch(
     bus: &crate::pg_session::SessionBus,
     c: &TenantCtx,
     call: Call,
-) -> Result<CommandReceipt, kernel::ProblemDetails> {
+) -> Result<CommandReceipt, aifina_core::ProblemDetails> {
     bus.dispatch(
         c,
         CommandEnvelope {

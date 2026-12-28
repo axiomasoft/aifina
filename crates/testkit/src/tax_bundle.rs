@@ -1,7 +1,7 @@
 //! Reproducible signed releases with multi-role GL profiles, overlays, and golden vectors.
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::OrgId;
+use aifina_core::OrgId;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{Cursor, Write};
@@ -235,14 +235,14 @@ INSERT INTO tax_jurisdiction(id,iso_code,level,name,currency_code,valid_from) VA
     seed.push_str(&posted_fx(org)?);
     for r in releases {
         let meta = canonical(&json!({"trustedRootJcs":r.root}))?.replace('\'', "''");
-        let id = kernel::TaxId::generate();
+        let id = aifina_core::TaxId::generate();
         seed.push_str(&format!("INSERT INTO regc_package(id,created_at,version,channel,scope,content_schema_version,signature_meta,manifest_hash,pack_kind) SELECT '{id}',1000,'{}','stable','global',2,'{meta}','{}','federal_base' WHERE NOT EXISTS (SELECT 1 FROM regc_package WHERE manifest_hash='{}');",r.version,r.digest,r.digest));
     }
     Ok(seed)
 }
 fn posted_fx(org: &OrgId) -> Result<String, String> {
-    use kernel::{BusinessDate, PrefixedUlid, RoundingMode};
-    use ledger::domain::fx::{ContractFxRule, ContractUeCalculator, FxClauseMode, FxRateResolver};
+    use aifina_core::{BusinessDate, PrefixedUlid, RoundingMode};
+    use aifina_ledger::domain::fx::{ContractFxRule, ContractUeCalculator, FxClauseMode, FxRateResolver};
     let mut sql = "INSERT INTO ref_currency(id,code,numeric_code,minor_exponent,rounding_mode_amount,rounding_mode_price,created_at) VALUES('cur_01J00000000000000000000078','EUR','978',2,'HALF_UP','HALF_UP',1) ON CONFLICT(code) DO NOTHING;".to_owned();
     for (book, pfx) in [("MGMT", '7'), ("RSBU", '6')] {
         for &(code, kind, hex, rsbu_nu) in ACCOUNT_DEFS {

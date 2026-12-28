@@ -1,16 +1,16 @@
 //! Settlement basis checks for bank debits sharing one beneficiary INN (Z123/Z124).
-use kernel::{
+use aifina_core::{
     ActorId, BusinessDate, CurrencyCode, Money, OrgId, PartyId, PaymentId, PrefixedUlid,
     ProblemDetails, TenantCtx,
 };
-use ports::{
+use aifina_ports::{
     BankStatementEntryStatus, DualDbSqlTx, RawBankStatementEntry, SqlCell, SqlParam, SqlRow,
     ValidatedPaymentOrder58n,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
-use treasury::{
+use aifina_treasury::{
     adapters::sql::treasury_requests::{SETTLE, TreasurySqlHost, command},
     bdds_guard::{BddsBudgetGuard, LimitPolicy},
     dedup::{StatementDedupEngine, StatementRow, StatementScope},
@@ -376,15 +376,15 @@ impl TreasurySqlHost for LedgerHost {
 
 fn tenant_ctx() -> TenantCtx {
     TenantCtx {
-        tenant_id: kernel::TenantId::from_parts(1, 0, 1),
+        tenant_id: aifina_core::TenantId::from_parts(1, 0, 1),
         org_id: OrgId::from_parts(1, 0, 1),
         actor_id: ActorId::from_parts(1, 0, 2),
-        actor_kind: kernel::ActorKind::Human,
-        session_id: kernel::SessionId::from_parts(1, 0, 1),
+        actor_kind: aifina_core::ActorKind::Human,
+        session_id: aifina_core::SessionId::from_parts(1, 0, 1),
         active_role_id: "chief_accountant".into(),
         policy_epoch: 1,
         staff_epoch: 1,
-        correlation_id: kernel::CommandReceiptId::generate(),
+        correlation_id: aifina_core::CommandReceiptId::generate(),
         visible_direction_ids: "*".into(),
         read_sensitive: true,
         operational_unit_id: None,

@@ -1,8 +1,8 @@
 //! Signed publisher fixture shared with the hosted restart contract.
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::{ProblemDetails, canonicalize_jcs_bytes};
-use ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
+use aifina_core::{ProblemDetails, canonicalize_jcs_bytes};
+use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -29,7 +29,7 @@ impl EgressPort for Gateway {
             }
             let request: Value =
                 serde_json::from_slice(req.body_bytes.as_deref().unwrap_or_default())
-                    .map_err(store_sqlite::adapters::hitl::invalid)?;
+                    .map_err(aifina_store_sqlite::adapters::hitl::invalid)?;
             let d = json!({"org":request["org"],"party":request["party"],"observed_on":"2026-03-15","fresh_through":"2026-04-15","age_months":48,"staff":3,"changes":{},"risk":"Low","block":"None","status":{"terminated":false,"in_liquidation":false,"under_observation":false,"bankrupt":false,"disqualified":false,"invalid_id":false,"unreliable_particulars_days":0},"debt":{"minor":"0","currency":"RUB"},"bad_supplier":false});
             Ok(EgressResponse {
                 status_code: if request["asOf"] == "2026-03-16" {
@@ -39,7 +39,7 @@ impl EgressPort for Gateway {
                 },
                 headers: Default::default(),
                 body_bytes: canonicalize_jcs_bytes(&d)
-                    .map_err(store_sqlite::adapters::hitl::invalid)?,
+                    .map_err(aifina_store_sqlite::adapters::hitl::invalid)?,
             })
         })
     }
@@ -97,7 +97,7 @@ fn archive(id: &'static str, last: &str) -> Result<Package, Box<dyn std::error::
     let bytes = zip.finish()?.into_inner();
     Ok(Package {
         id,
-        metadata: kernel::canonicalize_jcs_string(
+        metadata: aifina_core::canonicalize_jcs_string(
             &json!({"legalVerifyKeyHex":key,"legalEvidenceSha256":digest}),
         )?,
         hash: hex::encode(Sha256::digest(&bytes)),

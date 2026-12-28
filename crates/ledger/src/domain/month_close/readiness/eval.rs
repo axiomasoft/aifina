@@ -1,6 +1,6 @@
 //! Pure evaluator, warning-acknowledgement guard, validator, and v1 downgrade for `MonthCloseReadinessV2`.
 
-use kernel::{ProblemDetails, jcs_sha256_hex};
+use aifina_core::{ProblemDetails, jcs_sha256_hex};
 use std::collections::BTreeSet;
 
 use super::{

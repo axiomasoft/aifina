@@ -1,6 +1,6 @@
 //! Populated pre-revision CST upgrade and app-role policies.
 use super::*;
-use store_pg::{PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL};
+use aifina_store_pg::{PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL};
 
 const TABLES: &str = "('studio_schema_revision','studio_schema_head','studio_index_job','cst_lines','cst_record','cst_module_link')";
 
@@ -61,7 +61,7 @@ pub(super) async fn upgrade(admin: &PgPool, c: &TenantCtx, fresh: &[String]) -> 
     let peers = [ctx(), ctx()];
     let contexts = [c, &peers[0], &peers[1]];
     let bundle = publish(1, 0)?.body["bundle"].take();
-    let raw = kernel::canonicalize_jcs_string(&bundle)?;
+    let raw = aifina_core::canonicalize_jcs_string(&bundle)?;
     let digest = first_ast_digest()?;
     for (actor, amounts) in contexts
         .iter()
@@ -78,7 +78,7 @@ pub(super) async fn upgrade(admin: &PgPool, c: &TenantCtx, fresh: &[String]) -> 
             sqlx::query("INSERT INTO cst_record(org_id,id,is_sandbox,entity_key,data_json,created_at,updated_at)
                 VALUES($1,$2,true,'acme.fleet.waybill',CAST($3 AS TEXT)::jsonb,1,1)")
                 .bind(actor.org_id.as_str()).bind(row["id"].as_str().ok_or("row")?)
-                .bind(kernel::canonicalize_jcs_string(&row["data"])?).execute(&old).await?;
+                .bind(aifina_core::canonicalize_jcs_string(&row["data"])?).execute(&old).await?;
         }
     }
     sqlx::query("INSERT INTO cst_record(org_id,id,is_sandbox,entity_key,data_json,created_at,updated_at) VALUES($1,$2,false,'acme.fleet.vehicle','{\"plate_no\":\"CST-17\"}',1,1)").bind(c.org_id.as_str()).bind(VEHICLE).execute(&old).await?;

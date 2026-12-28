@@ -31,7 +31,7 @@ pub fn init_bridge() {
 /// Canonical wire monetary DTO: `minor` is strictly a canonical decimal ASCII `i64` string.
 ///
 /// FRB codegen only generates Dart for types declared in this crate, so this mirrors
-/// `ports::wire::MoneyDto` field for field; conversions and validation go through it.
+/// `aifina_ports::wire::MoneyDto` field for field; conversions and validation go through it.
 #[frb(serialize)]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MoneyDto {
@@ -233,12 +233,12 @@ pub struct AifinaLocalCore {
 /// Opaque handle for an active virtualized `AxDataGrid` keyset cursor session.
 pub struct GridSession {
     pub(crate) engine: Arc<crate::core::LocalCoreEngine>,
-    pub(crate) state: studio::adapters::WindowSession,
+    pub(crate) state: aifina_studio::adapters::WindowSession,
 }
 
 /// Opaque handle for a transient direct-entry form.
 pub struct FormSession {
-    pub(crate) state: studio::adapters::DraftState,
+    pub(crate) state: aifina_studio::adapters::DraftState,
     pub(crate) binding: crate::grid_session::FormInstanceBinding,
 }
 
@@ -295,7 +295,7 @@ pub async fn initialize_local_core(
     master_password: String,
     authority_seal_dir: String,
 ) -> Result<InitializedLocalCore, ProblemDetailsDto> {
-    kernel::ensure_product_catalog_registered();
+    aifina_core::ensure_product_catalog_registered();
     standalone::initialize_local_core(
         app_data_dir,
         org_id,
@@ -316,7 +316,7 @@ pub async fn open_local_core(
     credential: KeystoreUnlockCredential,
     authority_seal_dir: String,
 ) -> Result<RustOpaque<AifinaLocalCore>, ProblemDetailsDto> {
-    kernel::ensure_product_catalog_registered();
+    aifina_core::ensure_product_catalog_registered();
     standalone::open_local_core(
         app_data_dir,
         org_id,

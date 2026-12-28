@@ -19,18 +19,18 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use ci::canary_gate::run_canary_gate;
-use ci::clean_core_gate::run_clean_core_gate;
-use ci::corpus_and_writeset::{check_workspace_dag_and_deny, verify_corpus_lock, verify_write_set};
-use ci::flaky_report::{build_report, parse_cargo_test_log};
-use ci::jcs_gate::run_jcs_gate;
-use ci::json_schema_gate::run_json_schema_gate;
-use ci::pii_ledger_leak_gate::run_pii_ledger_leak_gate;
-use ci::pooler_tx_lint::run_pooler_tx_lint;
-use ci::rules::{lint_path, run_ddl_parity_check};
-use ci::workspace_boundaries::{ALLOW_LIST, run_workspace_boundaries};
-use ci::zero_skip::{run_zero_skip_gate, run_zero_skip_with_cargo_args};
-use ci::{CiError, discover_repo_root, read_utf8_file};
+use aifina_ci::canary_gate::run_canary_gate;
+use aifina_ci::clean_core_gate::run_clean_core_gate;
+use aifina_ci::corpus_and_writeset::{check_workspace_dag_and_deny, verify_corpus_lock, verify_write_set};
+use aifina_ci::flaky_report::{build_report, parse_cargo_test_log};
+use aifina_ci::jcs_gate::run_jcs_gate;
+use aifina_ci::json_schema_gate::run_json_schema_gate;
+use aifina_ci::pii_ledger_leak_gate::run_pii_ledger_leak_gate;
+use aifina_ci::pooler_tx_lint::run_pooler_tx_lint;
+use aifina_ci::rules::{lint_path, run_ddl_parity_check};
+use aifina_ci::workspace_boundaries::{ALLOW_LIST, run_workspace_boundaries};
+use aifina_ci::zero_skip::{run_zero_skip_gate, run_zero_skip_with_cargo_args};
+use aifina_ci::{CiError, discover_repo_root, read_utf8_file};
 
 fn main() -> ExitCode {
     match run_cli() {
@@ -61,7 +61,7 @@ fn run_cli() -> Result<(), CiError> {
             let json_out = rest.iter().any(|a| a == "--json");
             let hits = lint_path(&path)?;
             if json_out {
-                let canonical = kernel::canonicalize_jcs_string(&hits)
+                let canonical = aifina_core::canonicalize_jcs_string(&hits)
                     .map_err(|e| CiError::Jcs(e.to_string()))?;
                 println!("{canonical}");
             } else if !hits.is_empty() {
@@ -275,7 +275,7 @@ fn run_cli() -> Result<(), CiError> {
             Ok(())
         }
         "vopr" | "chaos" | "h10-coverage" | "h10-coverage-gate" | "mutation-gate" => {
-            ci::qualification_cli::dispatch(&repo_root, subcmd, rest)
+            aifina_ci::qualification_cli::dispatch(&repo_root, subcmd, rest)
         }
         other => Err(CiError::InvalidArgs(format!(
             "unknown subcommand `{other}`"
@@ -323,7 +323,7 @@ fn parse_multi_opt_values(args: &[String], flag: &str) -> Result<Vec<String>, Ci
 }
 
 fn statutory(root: &std::path::Path, args: &[String]) -> Result<(), CiError> {
-    use ci::statutory_gate::{Holding, StatutoryVector};
+    use aifina_ci::statutory_gate::{Holding, StatutoryVector};
     use sha2::Digest;
     use std::collections::{BTreeMap, BTreeSet};
     let invalid = |s: &str| CiError::InvalidArgs(s.to_owned());
@@ -400,12 +400,12 @@ fn statutory(root: &std::path::Path, args: &[String]) -> Result<(), CiError> {
     struct Lock {
         vectors: BTreeMap<String, String>,
     }
-    let manifest: Lock = serde_json::from_str(&ci::read_utf8_file(&lock)?)
+    let manifest: Lock = serde_json::from_str(&aifina_ci::read_utf8_file(&lock)?)
         .map_err(|e| CiError::Corpus(e.to_string()))?;
     let mut cases = Vec::new();
     let mut matching = 0;
     for (path, digest) in manifest.vectors {
-        let raw = ci::read_utf8_file(&harness.join(&path))?;
+        let raw = aifina_ci::read_utf8_file(&harness.join(&path))?;
         if hex::encode(sha2::Sha256::digest(raw.as_bytes())) != digest {
             return Err(CiError::Corpus(path));
         }
@@ -444,9 +444,9 @@ fn statutory(root: &std::path::Path, args: &[String]) -> Result<(), CiError> {
     for db in databases {
         let holding = Holding::load(root, cases.clone())?;
         let count = if db == "sqlite" {
-            runtime.block_on(ci::statutory_sqlite(holding))?
+            runtime.block_on(aifina_ci::statutory_sqlite(holding))?
         } else {
-            runtime.block_on(ci::statutory_postgres(holding))?
+            runtime.block_on(aifina_ci::statutory_postgres(holding))?
         };
         println!(
             "statutory-gate {db}: {count} sealed VAT vectors, 1 regional and 1 AE golden example passed ({matching} matched corpus entries)"

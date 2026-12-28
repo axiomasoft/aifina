@@ -1,7 +1,7 @@
 //! Generic transaction-bound VAT / tax book dispatch helpers over [`DualDbSqlTx`].
 
-use kernel::{OrgId, ProblemDetails, TenantCtx};
-use ports::sql::DualDbSqlTx;
+use aifina_core::{OrgId, ProblemDetails, TenantCtx};
+use aifina_ports::sql::DualDbSqlTx;
 
 /// Maps VAT / tax book command keys (`<pack>.vat.<op>`) to required authz abilities.
 #[must_use]

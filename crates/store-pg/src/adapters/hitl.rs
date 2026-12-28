@@ -1,10 +1,10 @@
 //! Durable TX1 followed by an independently fenced TX2 on the selected pod.
 use crate::{PgCommandBus, PgStoreError, outbox::IdempotentClaimOutcome as Claim};
-use docs::adapters::hitl::{self, Action, COMMAND, denied, invalid};
-use kernel::{
+use aifina_docs::adapters::hitl::{self, Action, COMMAND, denied, invalid};
+use aifina_core::{
     CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
 };
-use ports::{CommandEnvelope, CommandReceipt, HitlDecision, OutboxEvent};
+use aifina_ports::{CommandEnvelope, CommandReceipt, HitlDecision, OutboxEvent};
 impl PgCommandBus {
     pub(crate) async fn confirm(
         &self,

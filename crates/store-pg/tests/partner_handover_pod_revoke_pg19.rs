@@ -11,18 +11,18 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use partners::PartnerError;
-use partners::client_handover::{HandoverRequest, PartnerHandoverRepository as _};
+use aifina_partners::PartnerError;
+use aifina_partners::client_handover::{HandoverRequest, PartnerHandoverRepository as _};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
-use store_pg::control_plane::apply_control_plane_migrations;
-use store_pg::{
+use aifina_store_pg::control_plane::apply_control_plane_migrations;
+use aifina_store_pg::{
     DATA_PLANE_P27_PARTNER_TX2_DDL_SQL, HandoverIntentBinding, PgPartnerHandoverRepository,
     PlacementRouter, TenantPrologueCtx, begin_read_tx, begin_write_tx,
     verify_and_consume_confirmation_token_in_tx, verify_autonomy_grant_in_tx,
     with_authz_valid_until_ms,
 };
-use testkit::TestPg19;
+use aifina_testkit::TestPg19;
 
 const CLUSTER_INIT_SQL: &str =
     include_str!("../../../infra/pg19/init/00_cluster_roles_and_extensions.sql");

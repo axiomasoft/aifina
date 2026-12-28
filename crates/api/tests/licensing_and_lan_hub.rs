@@ -1,6 +1,6 @@
 //! Run after cargo test -p server. Exercise the real sibling executable over TLS.
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use kernel::{CommandReceiptId, canonicalize_jcs_string};
+use aifina_core::{CommandReceiptId, canonicalize_jcs_string};
 use reqwest::{Client, RequestBuilder};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 use tempfile::TempDir;
-use testkit::{TestPg19, license};
+use aifina_testkit::{TestPg19, license};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 const INST: &str = "inst_01J00000000000000000000001";
@@ -109,10 +109,10 @@ impl Office {
         p["planeAInstance"]["hubIdentityPubKey"] = json!(self.public);
         p["planeCTariffler"]["quotas"]["maxConcurrentSeats"] = json!(cap);
         p["planeCTariffler"]["tarifflerPolicyEpoch"] = json!(seq);
-        let mut ring = licensing::versioned::TrustedKeyRing::empty();
+        let mut ring = aifina_licensing::versioned::TrustedKeyRing::empty();
         ring.insert(KID, key.verifying_key());
         let signed =
-            licensing::versioned::axlic_issuer::sign_payload_value_as_axlic(KID, &key, p, &ring)
+            aifina_licensing::versioned::axlic_issuer::sign_payload_value_as_axlic(KID, &key, p, &ring)
                 .map_err(|e| format!("{e:?}"))?;
         fs::write(self.dir.path().join("hub.axlic"), &signed.envelope_jcs)?;
         Ok(signed.envelope_jcs)

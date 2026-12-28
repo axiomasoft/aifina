@@ -1,14 +1,14 @@
 //! Native dispatch must release the sealed writer before the gateway sees the job.
 use super::journal_host::{envelope, initialize};
 use crate::{BANK_CONNECTOR, api::dispatch_command};
-use kernel::{CommandReceiptId, ProblemDetails, TenantCtx};
-use ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
+use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx};
+use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
-use store_sqlite::{engines::bank::proxyma::Proxyma, treasury::SqliteBankStore};
-use treasury::sync_worker::{BankWorkStore, Progress, Transition};
+use aifina_store_sqlite::{engines::bank::proxyma::Proxyma, treasury::SqliteBankStore};
+use aifina_treasury::sync_worker::{BankWorkStore, Progress, Transition};
 
 #[expect(dead_code, reason = "Use just the historical bank parents and QR call")]
 #[path = "../../../api/tests/support/bank_lease.rs"]

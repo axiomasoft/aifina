@@ -83,7 +83,7 @@ impl IsolatedPg19WithOdyssey {
             });
         }
 
-        let id = kernel::CommandReceiptId::generate();
+        let id = aifina_core::CommandReceiptId::generate();
         let pg_cname = format!("aifina-rls-pg-{id}");
         let ody_cname = format!("aifina-rls-ody-{id}");
         let mut launch = Command::new("docker");

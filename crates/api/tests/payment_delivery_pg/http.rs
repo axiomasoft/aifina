@@ -1,12 +1,12 @@
 use super::*;
-use api::{ApiConfig, ApiState, BearerSession};
-use authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
+use aifina_api::{ApiConfig, ApiState, BearerSession};
+use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use ed25519_dalek::{Signer, SigningKey};
-use kernel::{ActorId, ActorKind, OrgId, PaymentId, SessionId};
-use licensing::TrustedKeyRing;
-use store_pg::{OnPremSealAnchorAdapter, PgSemanticQuery, ServerSealFileAnchor};
-use store_sqlite::{
+use aifina_core::{ActorId, ActorKind, OrgId, PaymentId, SessionId};
+use aifina_licensing::TrustedKeyRing;
+use aifina_store_pg::{OnPremSealAnchorAdapter, PgSemanticQuery, ServerSealFileAnchor};
+use aifina_store_sqlite::{
     local_authority_anchor::AuthoritySealPayload, os_secret_store::InMemoryOsSecretStore,
 };
 use tokio_util::sync::CancellationToken;
@@ -27,7 +27,7 @@ pub(super) async fn host(
     let router = placement(pool, &[c]);
     let admission = Arc::new(PerOrgTokenBucket::new());
     let bus = licensed_bus(
-        store_pg::PgCommandBus::new_pre_admitted(router.clone(), admission.clone()),
+        aifina_store_pg::PgCommandBus::new_pre_admitted(router.clone(), admission.clone()),
         router.clone(),
     )?;
     let mut state = ApiState::with_pg_components(
@@ -44,7 +44,7 @@ pub(super) async fn host(
     let history = dir.join("destruction_history.jcs");
     let worm_key = SigningKey::from_bytes(&[3; 32]);
     if !history.exists() {
-        org::pii_vault::SignedWormActHistory::build_signed(0, &[], &worm_key)?
+        aifina_org::pii_vault::SignedWormActHistory::build_signed(0, &[], &worm_key)?
             .save_atomic_jcs(&history)?;
     }
     state
@@ -258,9 +258,9 @@ pub(super) async fn matrix(
     );
     // Bind active approval and execution-limit guard through the production ApiState API.
     {
-        use api::ApprovedOrderVersion;
-        use kernel::{CurrencyCode, Money, PrefixedUlid};
-        use treasury::{
+        use aifina_api::ApprovedOrderVersion;
+        use aifina_core::{CurrencyCode, Money, PrefixedUlid};
+        use aifina_treasury::{
             bdds_guard::LimitPolicy,
             budget_limits::{BudgetKind, BudgetLimitPool},
             execution_limit_guard::ExecutionLimitGuard,

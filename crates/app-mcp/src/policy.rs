@@ -1,5 +1,5 @@
 //! Conversation provenance and model-facing egress rules.
-use kernel::{ProblemDetails, WireMoney};
+use aifina_core::{ProblemDetails, WireMoney};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::Value;
@@ -22,7 +22,7 @@ impl Taint {
 
 /// Reject all nine locked commands even on behalf of a human approver.
 pub fn guard(key: &str, role: &str) -> Result<(), ProblemDetails> {
-    if authz::is_ai_forbidden_key(key)
+    if aifina_authz::is_ai_forbidden_key(key)
         || (matches!(key, "payroll_compensation" | "payroll.summary")
             && !matches!(role, "hr_payroll" | "chief_accountant"))
     {

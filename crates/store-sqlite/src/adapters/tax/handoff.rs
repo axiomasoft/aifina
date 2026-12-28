@@ -4,11 +4,11 @@
 //! preserving all existing extension fields and strictly requiring `status = 'DRAFT'`.
 //! Shared identically between SQLite and PostgreSQL 19.
 
-use docs::handoff::{self, DraftHandoffState, ReturnRequest, SubmitRequest};
-use kernel::{DocumentId, ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use ports::QueryPage;
+use aifina_docs::handoff::{self, DraftHandoffState, ReturnRequest, SubmitRequest};
+use aifina_core::{DocumentId, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_ports::QueryPage;
 use serde_json::{Value, json};
-use tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
+use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
 
 fn err(code: &str, msg: impl Into<String>, status: u16) -> ProblemDetails {
     ProblemDetails::from_code(code, msg.into())

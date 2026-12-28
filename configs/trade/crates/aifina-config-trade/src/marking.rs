@@ -1,7 +1,7 @@
 //! Decisions for shipping individually marked goods from accepted inventory.
 pub mod packing;
 use crate::gs1::parse_kiz;
-use kernel::{BusinessDate, PrefixedUlid, ProblemDetails, QtyMicro};
+use aifina_core::{BusinessDate, PrefixedUlid, ProblemDetails, QtyMicro};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Marketplace fulfilment and withdrawal SLA from the organization's shipping profile.
@@ -87,7 +87,7 @@ pub fn prepare_shipment(
             return Err(invalid("foreign lot or duplicate accepted KIZ"));
         }
         if channel != Channel::Fbo && (!full || unit.scanned != Some(unit.accepted)) {
-            return Err(kernel::problem_from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.marking.fbs_kiz_scan_required",
                 "full scan must match the accepted KIZ",
             ));

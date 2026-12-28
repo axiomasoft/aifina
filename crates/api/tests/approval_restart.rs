@@ -4,14 +4,14 @@
 mod actor_seats;
 #[path = "support/licensed_bus.rs"]
 mod licensed_bus;
-use kernel::{PrefixedUlid, TenantCtx};
+use aifina_core::{PrefixedUlid, TenantCtx};
 use sqlx::AssertSqlSafe;
 use std::sync::OnceLock;
-use store_pg::{
+use aifina_store_pg::{
     PgPool, TenantPrologueCtx, TenantTx, begin_write_tx, metadata_database as database,
 };
-use store_sqlite::adapters::agent_events::{self, EVENT, RUN, SESSION};
-use testkit::TestPg19;
+use aifina_store_sqlite::adapters::agent_events::{self, EVENT, RUN, SESSION};
+use aifina_testkit::TestPg19;
 #[path = "approval_restart/conformance.rs"]
 mod conformance;
 #[path = "approval_restart/decision.rs"]
@@ -285,7 +285,7 @@ async fn approval_history_and_signed_posting() -> Test {
     );
     let (pool, bus, reads) = journal_host::open(pg, &contexts).await?;
     for _ in 0..2 {
-        store_pg::apply_data_plane_p23_migrations(&admin).await?;
+        aifina_store_pg::apply_data_plane_p23_migrations(&admin).await?;
         assert_eq!(catalog(&admin).await?, fresh);
         for (c, id) in &rows {
             history(&pool, c, id.as_str(), false).await?;
