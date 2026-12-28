@@ -435,6 +435,7 @@ dependencies = [
  "aifina-bridges",
  "aifina-core",
  "aifina-ledger",
+ "aifina-sdk",
  "aifina-stock",
  "aifina-tax",
  "serde",
@@ -445,22 +446,13 @@ name = "aifina-config-enterprise"
 version = "0.1.0"
 dependencies = [
  "aifina-core",
- "aifina-docs",
- "aifina-ledger",
  "aifina-ports",
- "aifina-schema-gen",
  "aifina-sdk",
  "aifina-sdk-contracts",
- "aifina-store-sqlite",
- "aifina-studio",
- "aifina-tax",
- "aifina-wasm-host",
  "cel",
- "hex",
  "serde",
  "serde-saphyr",
  "serde_json",
- "sha2 0.10.9",
 ]
 
 [[package]]
@@ -472,6 +464,7 @@ dependencies = [
  "aifina-docs",
  "aifina-ledger",
  "aifina-org",
+ "aifina-sdk",
  "aifina-stock",
  "aifina-tax",
  "serde",
@@ -484,6 +477,7 @@ version = "0.1.0"
 dependencies = [
  "aifina-core",
  "aifina-ports",
+ "aifina-sdk",
  "blake3",
  "hex",
  "jiff 0.2.46",
@@ -503,6 +497,7 @@ dependencies = [
  "aifina-ledger",
  "aifina-org",
  "aifina-ports",
+ "aifina-sdk",
  "aifina-tax",
  "aifina-xml-xsd",
  "cel",
@@ -522,10 +517,8 @@ dependencies = [
 name = "aifina-config-trade"
 version = "0.1.0"
 dependencies = [
- "aifina-authz",
  "aifina-core",
- "aifina-ledger",
- "aifina-tax",
+ "aifina-sdk",
  "serde",
 ]
 
@@ -1274,6 +1267,12 @@ version = "0.1.0"
 dependencies = [
  "aifina-api",
  "aifina-authz",
+ "aifina-config-construction",
+ "aifina-config-enterprise",
+ "aifina-config-holding",
+ "aifina-config-marketplaces",
+ "aifina-config-payroll",
+ "aifina-config-trade",
  "aifina-core",
  "aifina-licensing",
  "aifina-pack-ru-transport-bank",

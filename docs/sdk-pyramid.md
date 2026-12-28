@@ -42,3 +42,19 @@ Layer 3: axiomasoft/aifina (host runtime & product compositions)
 
 - Detailed module-by-module transfer matrix: `packages/aifina-sdk/docs/extraction-matrix.md`.
 - `airesto` / `airesto-sdk` compatibility and migration guide: `packages/erp-sdk/docs/airesto-migration.md`.
+
+## Configurations Dogfooding & Replaceability (Раздел 8)
+
+- **SDK-pure configurations** (`0` forbidden internal deps: no `store-pg`, `store-sqlite`, `schema-gen`, `studio`, `wasm-host`, `ledger`, `docs`, `stock`, `tax`, `authz`):
+  - `configs/enterprise` (`aifina.config.enterprise`): `sdk_module::enterprise_module()`, pure `aifina-sdk` + `aifina-sdk-contracts` (`legacy_host.rs` lives in `crates/api/tests/enterprise_vertical_dual_db/`).
+  - `configs/trade` (`aifina.config.trade`): `sdk_module::trade_module()`, `register_default_costing_strategies()`, pure `DatedTaxRateRule` and `enforce_count_sod` (`aifina-sdk-inventory`).
+  - `configs/marketplaces` (`aifina.config.marketplaces`): `sdk_module::marketplaces_module()`, seller cabinets, orders, bitemporal commission tariffs, settlement ledger, payout reconciliation report & print template.
+- **SDK-projected configurations** (register `BuiltAifinaModule` descriptors and hooks; objectively remaining internal seams kept for existing host SQL/XML adapters):
+  - `configs/construction` (`aifina.config.construction`): `sdk_module::construction_module()` (remaining internal seams: `aifina-bridges`, `aifina-ledger`, `aifina-stock`, `aifina-tax` posting adapters).
+  - `configs/holding` (`aifina.config.holding`): `sdk_module::holding_module()` + `HoldingConsolidationHook` (remaining internal seams: `aifina-assets`, `aifina-docs`, `aifina-ledger`, `aifina-org`, `aifina-stock`, `aifina-tax` consolidation engines).
+  - `configs/payroll` (`aifina.config.payroll`): `sdk_module::payroll_module()` (remaining internal seams: `aifina-authz`, `aifina-bridges`, `aifina-ledger`, `aifina-org`, `aifina-tax`, `aifina-xml-xsd` statutory XML & EFS-1 adapters).
+- **Declarative replacement (`CompositionConfig` in `crates/server/src/composition.rs`)**:
+  - `disabled_base_modules` (env `AIFINA_DISABLED_BASE_MODULES`): skips built-in modules by exact ID or short alias (e.g. `"enterprise"` → `"aifina.config.enterprise"`), fail-closed if another mounted module has a hard dependency on it (`400 aifina.composition.disabled_dependency_conflict`).
+  - `service_overrides` (env `AIFINA_SERVICE_OVERRIDES` / legacy `AIFINA_SDK_OVERRIDES`): overrides DI bindings such as `inventory.costing_strategy`, `treasury.budget_limit_policy`, `domain.print_forms` fail-closed (`400 aifina.composition.unknown_service_override`).
+  - `module_priority` (env `AIFINA_MODULE_PRIORITY`): deterministic `(priority, module_id)` load and `ExtensionPatch` ordering.
+  - Also supports JSON configuration files via `CompositionConfig::from_file(path)`.

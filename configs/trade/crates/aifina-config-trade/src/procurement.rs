@@ -1,13 +1,10 @@
 //! Jurisdiction-neutral procurement coordinates, security roles, and dated advance rate helpers.
 
 use aifina_core::{
-    BusinessDate, DocumentId, OrgId, PartyId, PrefixedUlid, ProblemDetails, RationalRate,
-    RoundingMode, TaxId,
+    BusinessDate, DocumentId, PartyId, PrefixedUlid, ProblemDetails, RationalRate, RoundingMode,
+    TaxId,
 };
-use aifina_ledger::domain::settlement::ContractLockKey;
-use aifina_ledger::ports::settlement::SettlementRepository;
 use serde::Deserialize;
-use aifina_tax::domain::pack::PackData;
 
 /// Security instrument classification for procurement milestones.
 #[derive(Clone, Copy, Deserialize)]
@@ -30,7 +27,7 @@ pub enum Purpose {
 }
 
 impl Purpose {
-    /// Returns the `[debit_role, credit_role, is_off_balance]` tuple for this posting purpose.
+    /// Returns the `[debit_role, credit_role]` tuple for this posting purpose.
     #[must_use]
     pub fn roles(&self) -> [&'static str; 2] {
         match self {
@@ -70,24 +67,6 @@ pub struct Coordinates {
     pub filing_unit: TaxId,
 }
 
-impl Coordinates {
-    /// Verifies scope ownership and acquires the canonical contract lock on `tx`.
-    pub async fn lock_contract(
-        &self,
-        tx: &mut impl SettlementRepository,
-        org_id: OrgId,
-    ) -> Result<(), ProblemDetails> {
-        tx.verify_scope_ownership(&self.party, &self.contract, None)
-            .await?;
-        let key = ContractLockKey {
-            org_id,
-            party_id: self.party.clone(),
-            contract_id: self.contract.clone(),
-        };
-        tx.lock_contracts(&[key.canonical_string()]).await
-    }
-}
-
 /// Identifies the recorded settlement and the issued advance invoice.
 #[derive(Deserialize)]
 pub struct Receipt {
@@ -97,6 +76,23 @@ pub struct Receipt {
     pub document: DocumentId,
     /// Advance invoice number.
     pub invoice_number: String,
+}
+
+/// Pure dated tax-rate rule projection decoupled from `aifina-tax` internals.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DatedTaxRateRule {
+    /// Stable rule code (e.g. `"vat.advance.standard"`).
+    pub rule_code: String,
+    /// Inclusive start date.
+    pub valid_from: BusinessDate,
+    /// Exclusive end date (`None` means open-ended).
+    pub valid_to: Option<BusinessDate>,
+    /// Rounding policy bound to the rule.
+    pub rounding_mode: RoundingMode,
+    /// Rational numerator.
+    pub rate_num: i64,
+    /// Rational denominator.
+    pub rate_den: i64,
 }
 
 /// Returns `409 Conflict` for conflicting procurement milestone state.
@@ -109,20 +105,22 @@ pub fn milestone_conflict() -> ProblemDetails {
     .with_status(409)
 }
 
-/// Resolves the unique dated `HalfUp` advance tax rate from `PackData`.
+/// Resolves the unique dated `HalfUp` advance tax rate from `rules`.
 pub fn advance_rate(
-    pack: &PackData,
+    rules: &[DatedTaxRateRule],
     day: BusinessDate,
     code: &str,
 ) -> Result<RationalRate, ProblemDetails> {
     let invalid = |d: &str| {
         ProblemDetails::from_code("aifina.validation.invalid_payload", d).with_status(422)
     };
-    let rules = pack.rules.iter().filter(|r| {
-        r.rule_code == code && r.valid_from <= day && r.valid_to.is_none_or(|end| day < end)
+    let mut matched = rules.iter().filter(|r| {
+        r.rule_code == code
+            && r.valid_from <= day
+            && r.valid_to.is_none_or(|end| day < end)
+            && r.rounding_mode == RoundingMode::HalfUp
     });
-    let mut rules = rules.filter(|r| r.rounding_mode == RoundingMode::HalfUp);
-    let (Some(r), None) = (rules.next(), rules.next()) else {
+    let (Some(r), None) = (matched.next(), matched.next()) else {
         return Err(invalid("expected one dated VAT rule"));
     };
     RationalRate::new(r.rate_num, r.rate_den).map_err(|e| {

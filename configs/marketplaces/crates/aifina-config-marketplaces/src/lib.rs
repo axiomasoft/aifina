@@ -3,6 +3,7 @@
 pub mod compliance;
 pub mod reconciliation;
 pub mod report;
+pub mod sdk_module;
 
 use aifina_core::{OrgId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
 

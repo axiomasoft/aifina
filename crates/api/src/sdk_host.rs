@@ -271,6 +271,48 @@ pub fn core_shell_module() -> Result<BuiltAifinaModule, ProblemDetails> {
         .build()
 }
 
+/// Declarative module composition, disabling, override, and priority options for `aifina-sdk`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SdkCompositionOptions {
+    /// Base module IDs (or short suffixes such as `"enterprise"`, `"trade"`) to skip at boot.
+    pub disabled_base_modules: BTreeSet<String>,
+    /// Explicit DI service overrides (`service_key -> impl_name`), validated fail-closed.
+    pub service_overrides: BTreeMap<String, String>,
+    /// Deterministic module load/patch order (`module_id -> priority`; lower loads first).
+    pub module_priority: BTreeMap<String, i32>,
+}
+
+impl SdkCompositionOptions {
+    /// Returns `true` when `module_id` (or its `aifina.config.<short>` suffix) is disabled.
+    #[must_use]
+    pub fn is_module_disabled(&self, module_id: &str) -> bool {
+        if self.disabled_base_modules.contains(module_id) {
+            return true;
+        }
+        if let Some(short) = module_id.strip_prefix("aifina.config.")
+            && self.disabled_base_modules.contains(short)
+        {
+            return true;
+        }
+        false
+    }
+
+    /// Resolves configured load priority for `module_id` (exact match, short alias, or `0`).
+    #[must_use]
+    pub fn priority_for(&self, module_id: &str) -> i32 {
+        if let Some(p) = self.module_priority.get(module_id) {
+            return *p;
+        }
+        if let Some(short) = module_id.strip_prefix("aifina.config.")
+            && let Some(p) = self.module_priority.get(short)
+        {
+            return *p;
+        }
+        0
+    }
+}
+
 /// Runtime container bundling the embedded [`AifinaHost`], policy resolver, outbox mirror,
 /// inbox deduplicator, and per-webhook HMAC secrets.
 pub struct ApiSdkRuntime {
@@ -295,11 +337,13 @@ pub struct ApiSdkRuntime {
     ui_signing_key: ed25519_dalek::SigningKey,
     /// Authoritative module epoch states (`ACTIVE`, `PARKED`, `SECURITY_REVOKED`).
     module_epochs: RwLock<BTreeMap<String, aifina_core::ModuleEpochRecord>>,
+    /// Hard (non-optional) dependencies declared by mounted modules.
+    registered_dependencies: RwLock<BTreeMap<String, Vec<String>>>,
 }
 
 impl ApiSdkRuntime {
     /// Builds, wires default bridge/platform/ecosystem DI ports, registers core + enterprise
-    /// modules, and boots the embedded [`AifinaHost`] to `Ready`.
+    /// modules (with default composition options), and boots the embedded [`AifinaHost`] to `Ready`.
     pub fn build_default(
         authz: AuthzRuntime,
         clock_fn: Arc<dyn Fn() -> i64 + Send + Sync>,
@@ -308,21 +352,57 @@ impl ApiSdkRuntime {
         pii_vault: Arc<crate::pii_vault_runtime::PiiVaultRuntime>,
         config: AifinaRuntimeConfig,
     ) -> Result<Self, ProblemDetails> {
+        Self::build_with_options(
+            authz,
+            clock_fn,
+            ws_hub,
+            custody,
+            pii_vault,
+            config,
+            &SdkCompositionOptions::default(),
+        )
+    }
+
+    /// Builds the embedded [`AifinaHost`] honoring [`SdkCompositionOptions`] (disabled base modules).
+    pub fn build_with_options(
+        authz: AuthzRuntime,
+        clock_fn: Arc<dyn Fn() -> i64 + Send + Sync>,
+        ws_hub: Arc<WsIntentHub>,
+        custody: Arc<dyn FileCustodyPort>,
+        pii_vault: Arc<crate::pii_vault_runtime::PiiVaultRuntime>,
+        config: AifinaRuntimeConfig,
+        options: &SdkCompositionOptions,
+    ) -> Result<Self, ProblemDetails> {
         let policy_resolver = Arc::new(AifinaPolicySnapshotResolver::new(authz, clock_fn));
         let outbox = Arc::new(InMemoryOutboxPort::default());
         let inbox = Arc::new(InMemoryInboxPort::default());
         let core_mod = Arc::new(core_shell_module()?);
-        let enterprise_mod = Arc::new(aifina_config_enterprise::sdk_module::enterprise_module()?);
+        let mut initial_deps = BTreeMap::new();
 
-        let host = AifinaHost::builder()
+        let mut builder = AifinaHost::builder()
             .with_runtime_config(config)
             .with_policy_resolver(Arc::clone(&policy_resolver) as Arc<dyn PolicySnapshotProvider>)
             .with_idempotency_store(Arc::new(InMemoryIdempotencyStore::default()))
             .with_outbox(Arc::clone(&outbox) as _)
             .with_inbox(Arc::clone(&inbox) as _)
-            .with_aifina_module(core_mod)
-            .with_aifina_module(enterprise_mod)
-            .build()?;
+            .with_aifina_module(core_mod);
+
+        if !options.is_module_disabled("aifina.config.enterprise") {
+            let enterprise_mod =
+                Arc::new(aifina_config_enterprise::sdk_module::enterprise_module()?);
+            let m = ErpModule::manifest(&*enterprise_mod);
+            initial_deps.insert(
+                m.id.as_str().to_owned(),
+                m.dependencies
+                    .iter()
+                    .filter(|d| !d.optional)
+                    .map(|d| d.module_id.as_str().to_owned())
+                    .collect(),
+            );
+            builder = builder.with_aifina_module(enterprise_mod);
+        }
+
+        let host = builder.build()?;
 
         register_enterprise_pg_metadata_hook();
 
@@ -354,6 +434,45 @@ impl ApiSdkRuntime {
             }),
         )?;
         di.register_default::<dyn FileCustodyPort>("storage.port", custody)?;
+        // Built-in replaceable inventory costing & treasury budget limit strategies.
+        {
+            use aifina_sdk::aifina_sdk_inventory::{
+                CostingStrategy, FifoCostingStrategy, LifoCostingStrategy,
+                WeightedAverageCostingStrategy,
+            };
+            use aifina_sdk::aifina_sdk_treasury::{BudgetLimitPolicy, DefaultBudgetLimitPolicy};
+            use erp_sdk_runtime::OverrideSource;
+            di.register_named::<dyn CostingStrategy>(
+                "inventory.costing_strategy",
+                "default",
+                OverrideSource::Default,
+                Arc::new(FifoCostingStrategy),
+            )?;
+            di.register_named::<dyn CostingStrategy>(
+                "inventory.costing_strategy",
+                "fifo",
+                OverrideSource::Default,
+                Arc::new(FifoCostingStrategy),
+            )?;
+            di.register_named::<dyn CostingStrategy>(
+                "inventory.costing_strategy",
+                "lifo",
+                OverrideSource::Default,
+                Arc::new(LifoCostingStrategy),
+            )?;
+            di.register_named::<dyn CostingStrategy>(
+                "inventory.costing_strategy",
+                "weighted_average",
+                OverrideSource::Default,
+                Arc::new(WeightedAverageCostingStrategy),
+            )?;
+            di.register_named::<dyn BudgetLimitPolicy>(
+                "treasury.budget_limit_policy",
+                "default",
+                OverrideSource::Default,
+                Arc::new(DefaultBudgetLimitPolicy),
+            )?;
+        }
 
         host.event_bus()
             .register_subscriber(None, Arc::new(WsIntentEventSubscriber::new(ws_hub)))?;
@@ -382,6 +501,7 @@ impl ApiSdkRuntime {
             object_permissions: RwLock::new(BTreeMap::new()),
             ui_signing_key,
             module_epochs: RwLock::new(BTreeMap::new()),
+            registered_dependencies: RwLock::new(initial_deps),
         })
     }
 
@@ -549,7 +669,18 @@ impl ApiSdkRuntime {
         &self,
         module: Arc<dyn ErpModule>,
     ) -> Result<(), ProblemDetails> {
+        let m = module.manifest();
+        let mod_id = m.id.as_str().to_owned();
+        let hard_deps: Vec<String> = m
+            .dependencies
+            .iter()
+            .filter(|d| !d.optional)
+            .map(|d| d.module_id.as_str().to_owned())
+            .collect();
         self.host.register_module(module)?;
+        if let Ok(mut guard) = self.registered_dependencies.write() {
+            guard.insert(mod_id, hard_deps);
+        }
         block_on_sync(self.host.boot_all())?;
         block_on_sync(self.host.ready_all())?;
         Ok(())
@@ -648,9 +779,64 @@ impl ApiSdkRuntime {
         &self,
         module: Arc<BuiltAifinaModule>,
     ) -> Result<(), ProblemDetails> {
+        let m = ErpModule::manifest(&*module);
+        let mod_id = m.id.as_str().to_owned();
+        let hard_deps: Vec<String> = m
+            .dependencies
+            .iter()
+            .filter(|d| !d.optional)
+            .map(|d| d.module_id.as_str().to_owned())
+            .collect();
         self.host.register_aifina_module(module)?;
+        if let Ok(mut guard) = self.registered_dependencies.write() {
+            guard.insert(mod_id, hard_deps);
+        }
         block_on_sync(self.host.boot_all())?;
         block_on_sync(self.host.ready_all())?;
+        Ok(())
+    }
+
+    /// Validates disabled-module dependency conflicts and explicit DI overrides fail-closed,
+    /// then applies all verified overrides to [`ServiceContainer`](erp_sdk_runtime::ServiceContainer).
+    pub fn validate_and_apply_overrides(
+        &self,
+        options: &SdkCompositionOptions,
+    ) -> Result<(), ProblemDetails> {
+        if let Ok(deps_map) = self.registered_dependencies.read() {
+            for (mod_id, hard_deps) in deps_map.iter() {
+                for dep in hard_deps {
+                    if options.is_module_disabled(dep) {
+                        return Err(ProblemDetails::from_code(
+                            "aifina.composition.disabled_dependency_conflict",
+                            format!(
+                                "mounted module `{mod_id}` requires disabled base module `{dep}`"
+                            ),
+                        )
+                        .with_status(400));
+                    }
+                }
+            }
+        }
+        let services = self.host.services();
+        let diagnostics = services.diagnostics();
+        for (service_key, impl_name) in &options.service_overrides {
+            let valid = diagnostics
+                .iter()
+                .find(|info| info.service_key == *service_key)
+                .is_some_and(|info| info.candidates.iter().any(|c| c == impl_name));
+            if !valid {
+                return Err(ProblemDetails::from_code(
+                    "aifina.composition.unknown_service_override",
+                    format!(
+                        "override `{impl_name}` is not a registered candidate for service `{service_key}`"
+                    ),
+                )
+                .with_status(400));
+            }
+        }
+        for (service_key, impl_name) in &options.service_overrides {
+            services.select_override(service_key.clone(), impl_name.clone())?;
+        }
         Ok(())
     }
 }

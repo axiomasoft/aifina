@@ -15,6 +15,7 @@ aifina-core.workspace = true
 aifina-docs.workspace = true
 aifina-ledger.workspace = true
 aifina-org.workspace = true
+aifina-sdk.workspace = true
 aifina-stock.workspace = true
 aifina-tax.workspace = true
 serde.workspace = true

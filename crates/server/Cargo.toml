@@ -35,6 +35,12 @@ tokio-rustls.workspace = true
 x509-parser = "0.18"
 erp-sdk-api = { workspace = true }
 aifina-api = { workspace = true }
+aifina-config-construction = { workspace = true }
+aifina-config-enterprise = { workspace = true }
+aifina-config-holding = { workspace = true }
+aifina-config-marketplaces = { workspace = true }
+aifina-config-payroll = { workspace = true }
+aifina-config-trade = { workspace = true }
 aifina-core = { workspace = true }
 aifina-ports = { workspace = true }
 aifina-sdk = { workspace = true }

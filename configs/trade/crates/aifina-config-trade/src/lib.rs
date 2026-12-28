@@ -3,6 +3,7 @@
 pub mod gs1;
 pub mod marking;
 pub mod procurement;
+pub mod sdk_module;
 pub mod stocktake;
 pub mod unbilled;
 

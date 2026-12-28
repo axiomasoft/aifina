@@ -81,6 +81,7 @@ pub use router::{
     NINE_BARRIER_ORDER, PartnerSessionBinding, build_router, build_router_with_openapi,
 };
 pub use routes::bank_payment_orders::handoff::ApprovedOrderVersion;
+pub use sdk_host::SdkCompositionOptions;
 pub use tenancy::{
     ClientDirectEgressPolicy, EgressMode, EgressRouteRequest, PartnerClientGrantRecord,
     SessionHygieneTracker, SignableTarget, SodGovernanceMode, TaxHygieneAdvisorySignal,

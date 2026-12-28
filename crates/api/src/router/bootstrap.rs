@@ -56,13 +56,14 @@ impl ApiState {
         let custody: Arc<dyn FileCustodyPort> = Arc::new(InMemoryFileCustody::default());
         let pii_vault = Arc::new(PiiVaultRuntime::new_standalone_sqlite());
         let sdk_runtime = Arc::new(
-            crate::sdk_host::ApiSdkRuntime::build_default(
+            crate::sdk_host::ApiSdkRuntime::build_with_options(
                 authz.clone(),
                 Arc::clone(&clock_fn),
                 Arc::clone(&ws_hub),
                 Arc::clone(&custody),
                 Arc::clone(&pii_vault),
                 aifina_sdk::AifinaRuntimeConfig::default(),
+                &config.sdk_composition,
             )
             .unwrap_or_else(|e| {
                 tracing::error!(code = %e.code, detail = %e.detail, "sdk_runtime init failed");
@@ -234,13 +235,14 @@ impl ApiState {
             Arc::clone(&admission_control),
         ));
         let sdk_runtime = Arc::new(
-            crate::sdk_host::ApiSdkRuntime::build_default(
+            crate::sdk_host::ApiSdkRuntime::build_with_options(
                 authz.clone(),
                 Arc::clone(&clock_fn),
                 Arc::clone(&ws_hub),
                 Arc::clone(&custody),
                 Arc::clone(&pii_vault),
                 aifina_sdk::AifinaRuntimeConfig::default(),
+                &config.sdk_composition,
             )
             .unwrap_or_else(|e| {
                 tracing::error!(code = %e.code, detail = %e.detail, "sdk_runtime init failed");

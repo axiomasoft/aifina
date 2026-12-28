@@ -140,13 +140,16 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|p| format!("invalid server configuration ({})", p.code))?
     };
     let default_pod_id = pg_config.default_pod_id.clone();
+    let mut config = config;
     let composed = ComposedPlatform::compose(&CompositionConfig::from_env())
         .map_err(|p| format!("composition root failed ({})", p.code))?;
+    config.sdk_composition = composed.sdk_options();
     tracing::info!(
         active_packs = ?composed.active_packs,
         edo_operators = ?composed.edo.registered_codes(),
         bank_providers = ?composed.bank.provider_codes(),
         submission_gateways = ?composed.submission.codes(),
+        disabled_base_modules = ?config.sdk_composition.disabled_base_modules,
         "composed platform transport registries"
     );
     let runtime = ApiState::new_production_pg_with_upload(
@@ -157,7 +160,9 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await
     .map_err(|p| format!("production bootstrap failed ({})", p.code))?;
-    let mut state = composed.apply(runtime);
+    let mut state = composed
+        .apply_checked(runtime)
+        .map_err(|p| format!("composition apply failed ({}): {}", p.code, p.detail))?;
     if let Some(hub) = &hub {
         hub.configure(&mut state)?;
     }

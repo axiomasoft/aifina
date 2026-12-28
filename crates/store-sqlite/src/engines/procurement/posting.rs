@@ -1,9 +1,11 @@
 use super::*;
 use crate::engines::bank::acquiring::{JournalMapping, group};
-use aifina_docs::model::AdvanceInvoiceLink;
 use aifina_core::domain::temporal::TemporalSlice;
+use aifina_docs::model::AdvanceInvoiceLink;
 use aifina_ledger::application::coa_profile_loader::{CoaLoaderConfig, CoaProfileLoader};
-use aifina_ledger::application::intern_dimension_set::{Blake3DimensionSetService, DimensionSetConfig};
+use aifina_ledger::application::intern_dimension_set::{
+    Blake3DimensionSetService, DimensionSetConfig,
+};
 use aifina_ledger::application::posting_pipeline::PostingPipeline;
 use aifina_ledger::domain::coa::{BookScope, LegSide, OffBalanceBridge};
 use aifina_ledger::domain::dimensions::HotDimensionSlots;
@@ -127,7 +129,7 @@ pub async fn receive_advance(
     r: &Receipt,
     now: i64,
 ) -> ResultOf<JournalEntryId> {
-    c.lock_contract(tx, tx.org_id()).await?;
+    super::lock_contract(tx, c, tx.org_id()).await?;
     let p = Policy::load(tx, c.date, now).await?;
     let org = tx.org_id();
     tx.data().lock(org.as_str(), r.statement.as_str()).await?;

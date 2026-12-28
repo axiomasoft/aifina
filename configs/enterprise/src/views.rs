@@ -19,7 +19,7 @@ pub async fn query(
     q: QueryRequest,
     pg: bool,
 ) -> Result<QueryPage> {
-    aifina_tax::adapters::dispatch::authorize(ctx, query_ability(&q.view_key), !pg)?;
+    authorize(ctx, query_ability(&q.view_key), !pg)?;
     db.verify_org(ctx).await?;
     let live = enabled(db, ctx).await?;
     if !live
@@ -36,7 +36,7 @@ pub async fn query(
     }
     let data = match q.view_key.as_str() {
         "ent.status" => json!({"status":if live {"ACTIVE"} else {"READ_ONLY"},
-            "capabilities":if live {package::source()?["capabilities"].clone()} else {json!([])}}),
+            "capabilities":if live {crate::source()?["capabilities"].clone()} else {json!([])}}),
         "ent.reference" => {
             let id = PrefixedUlid::parse(q.filters["id"].as_str().ok_or_else(missing)?)
                 .map_err(invalid)?;

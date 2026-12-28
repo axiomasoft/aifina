@@ -3,11 +3,69 @@
 use super::{
     hitl::invalid, stock::Execution, stock_reconciliation_rows::Result, stock_storage::new_id,
 };
+use aifina_authz::adaptive_sod::{
+    AdaptiveSodEngine, SodAuditRecord, SodAuditSink, SodExecutionContext, SodGovernanceMode,
+};
 use aifina_config_trade::stocktake::*;
 use aifina_core::*;
+use aifina_tax::ports::TaxStorePort;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use aifina_tax::ports::TaxStorePort;
+
+/// Evaluate SOD-07 using the authenticated human and the saved recorder's principal.
+pub(super) fn approval(
+    ctx: &TenantCtx,
+    id: &PrefixedUlid,
+    recorder: String,
+    mode: Option<SodGovernanceMode>,
+    now: i64,
+) -> Result<Option<SodAuditRecord>> {
+    #[derive(Default)]
+    struct Audit(Option<SodAuditRecord>);
+    impl SodAuditSink for Audit {
+        fn record_in_tx(&mut self, entry: SodAuditRecord) -> Result<()> {
+            self.0 = Some(entry);
+            Ok(())
+        }
+    }
+    let mut execution = SodExecutionContext::new(
+        ctx.org_id.clone(),
+        ctx.actor_id.to_string(),
+        APPROVE,
+        "stocktake",
+        id.to_string(),
+        now / 1000,
+    );
+    execution.mode = mode;
+    execution.prior_step_principal_id = Some(recorder);
+    execution.prior_step_ability = Some(RECORD.into());
+    let mut audit = Audit::default();
+    AdaptiveSodEngine::default().evaluate_and_record(&execution, None, &mut audit)?;
+    Ok(audit.0)
+}
+
+/// Evaluate SOD-07 against every distinct principal who attested a count for this stocktake.
+pub(super) fn approval_all(
+    ctx: &TenantCtx,
+    id: &PrefixedUlid,
+    recorders: &[String],
+    mode: Option<SodGovernanceMode>,
+    now: i64,
+) -> Result<Option<SodAuditRecord>> {
+    let mut seen = BTreeSet::new();
+    let mut advisory = None;
+    for recorder in recorders {
+        if !seen.insert(recorder.as_str()) {
+            continue;
+        }
+        if let Some(record) = approval(ctx, id, recorder.clone(), mode, now)?
+            && advisory.is_none()
+        {
+            advisory = Some(record);
+        }
+    }
+    Ok(advisory)
+}
 
 pub(super) const REVISED_FROM: &str = "inventory.stocktake.revised_from";
 pub(super) const SUPERSEDED: &str = "inventory.stocktake.superseded";

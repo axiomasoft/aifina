@@ -1,6 +1,6 @@
 //! `M1 HR Lite` (`configs/payroll`, Layer 8 DAG): canonical `hr_person != hr_employment`,
 //! 2D `pay_calc_register` (zero `ALTER TABLE` to Phase 11 ZUP), NPD 24-month ban, EFS-1 outbox,
-//! and idempotent external 1C:ZUP 3.1 reflection import (`ADR-047`).
+//! and idempotent external payroll reflection import (`ADR-047`).
 
 #![forbid(unsafe_code)]
 
@@ -14,6 +14,7 @@ pub mod payroll_settlement;
 pub mod payroll_statutory;
 pub mod payroll_tax;
 pub mod ports;
+pub mod sdk_module;
 mod support;
 
 /// Optional Enterprise slots visible in this configuration for the active organization.

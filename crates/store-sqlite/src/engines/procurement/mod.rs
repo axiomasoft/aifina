@@ -8,22 +8,24 @@ use crate::engines::{
 use ProcurementTransaction as Writer;
 pub use aifina_config_trade::procurement::Coordinates;
 use aifina_config_trade::procurement::{
-    Receipt, Security, advance_rate, milestone_conflict as conflict,
+    DatedTaxRateRule, Receipt, Security, advance_rate, milestone_conflict as conflict,
 };
-use aifina_docs::model::{BuyerAcceptCode, PrimaryDocument};
+use aifina_core::OrgId;
 use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, JournalEntryId, Money, PrefixedUlid, ProblemDetails,
     RationalRate, RoundingMode, canonicalize_jcs_string,
 };
+use aifina_docs::model::{BuyerAcceptCode, PrimaryDocument};
 use aifina_ledger::application::settlement_allocation_engine::SettlementAllocationEngine;
 use aifina_ledger::application::settlement_commands::SettlementConfig;
+use aifina_ledger::domain::settlement::ContractLockKey;
 use aifina_ledger::ports::settlement::SettlementRepository;
 use aifina_ports::{CustodyBlobRef, DualDbSqlTx, FileCustodyPort, XsdValidator};
+use aifina_tax::{domain::pack::PackData, ports::TaxStorePort};
 pub use posting::receive_advance;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeMap;
-use aifina_tax::{domain::pack::PackData, ports::TaxStorePort};
 
 type ResultOf<T> = Result<T, ProblemDetails>;
 
@@ -55,6 +57,22 @@ enum Event {
     Award(Terms, Option<Receipt>),
     Acceptance(Box<Acceptance>),
 }
+/// Verifies scope ownership and acquires the canonical contract lock on `tx`.
+pub(super) async fn lock_contract(
+    tx: &mut impl Writer,
+    c: &Coordinates,
+    org_id: OrgId,
+) -> ResultOf<()> {
+    tx.verify_scope_ownership(&c.party, &c.contract, None)
+        .await?;
+    let key = ContractLockKey {
+        org_id,
+        party_id: c.party.clone(),
+        contract_id: c.contract.clone(),
+    };
+    tx.lock_contracts(&[key.canonical_string()]).await
+}
+
 struct Policy {
     vat: RuVatPackConfig,
     rate: RationalRate,
@@ -72,8 +90,20 @@ impl Policy {
             .and_then(|a| a.get(&date.inner().year().to_string()))
             .ok_or_else(|| invalid("missing dated procurement policy"))?
             .clone();
+        let rules: Vec<DatedTaxRateRule> = data
+            .rules
+            .iter()
+            .map(|r| DatedTaxRateRule {
+                rule_code: r.rule_code.clone(),
+                valid_from: r.valid_from,
+                valid_to: r.valid_to,
+                rounding_mode: r.rounding_mode,
+                rate_num: r.rate_num,
+                rate_den: r.rate_den,
+            })
+            .collect();
         let rate = advance_rate(
-            &data,
+            &rules,
             date,
             attrs.get("advance_rule").map_or("", String::as_str),
         )?;
@@ -125,7 +155,7 @@ pub async fn apply(
     aifina_bridges::sibling::uuid_v7(&c.external_uuid)?;
     let digest = hex::encode(digest);
     let org = tx.org_id();
-    c.lock_contract(tx, org.clone()).await?;
+    lock_contract(tx, c, org.clone()).await?;
     let kind = match &event.0 {
         Event::Bid(..) => "BID_SECURITY_LOCKED",
         Event::Award(..) => "CONTRACT_AWARDED",

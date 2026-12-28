@@ -13,16 +13,7 @@ aifina-core.workspace = true
 aifina-ports.workspace = true
 aifina-sdk.workspace = true
 aifina-sdk-contracts.workspace = true
-aifina-docs.workspace = true
-aifina-ledger.workspace = true
-aifina-schema-gen.workspace = true
-aifina-studio.workspace = true
-aifina-store-sqlite.workspace = true
-aifina-tax.workspace = true
-aifina-wasm-host.workspace = true
 cel.workspace = true
-hex.workspace = true
-sha2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
