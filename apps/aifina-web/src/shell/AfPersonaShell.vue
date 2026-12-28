@@ -14568,13 +14568,13 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
               :on-close-basis="closeCashDayBasis"
               :on-refresh="refreshOwnerCashDay" :on-refresh-all="refreshAllOwnerCashDay"
               :on-back-to-signal="backToOriginSignal" :on-request-deferral="requestCashDayDeferral"/>
-            <p v-if="active?.role==='owner' && cashAccessRequestedMessage" role="status" data-af-cash-access-requested-inspector>{{cashAccessRequestedMessage}}</p>
             <div v-else role="alert" data-af-owner-action-unavailable="open_due">
               <p v-if="!activeDay">Дата не выбрана. Выберите день, чтобы раскрыть платежи по снимку.</p>
               <p v-else>Источник детализации платежей на выбранную дату не подключён.</p>
               <p>{{OWNER_NAV_BY_KEY.cash.whenEmpty}}</p>
               <button type="button" data-af-owner-inspector-return @click="closePanel(true)">Вернуться к «{{OWNER_NAV_BY_KEY.cash.label}}»</button>
             </div>
+            <p v-if="active?.role==='owner' && cashAccessRequestedMessage" role="status" data-af-cash-access-requested-inspector>{{cashAccessRequestedMessage}}</p>
             <AfCalendarDeferralPanel
               v-if="deferralVisible"
               :controller="deferralCtrl"
