@@ -237,10 +237,18 @@ final class McLatePostingReceipt {
 
 final class McRunComparison {
   const McRunComparison({
+    this.orgId = '',
     required this.m1RunId,
     required this.m2RunId,
     required this.m1Revenue,
     required this.m2Revenue,
+    this.budgetVersion,
+    this.budgetPlan,
+    this.m1Actual,
+    this.m2Actual,
+    this.m1BudgetVariance,
+    this.m2BudgetVariance,
+    this.bankLineSecondSale,
     required this.linkedPartKey,
     required this.linkedDecisionId,
     required this.diffAuthor,
@@ -253,10 +261,18 @@ final class McRunComparison {
     this.replayed = false,
   });
 
+  final String orgId;
   final String m1RunId;
   final String m2RunId;
   final McMoneyMinor m1Revenue;
   final McMoneyMinor m2Revenue;
+  final String? budgetVersion;
+  final McMoneyMinor? budgetPlan;
+  final McMoneyMinor? m1Actual;
+  final McMoneyMinor? m2Actual;
+  final McMoneyMinor? m1BudgetVariance;
+  final McMoneyMinor? m2BudgetVariance;
+  final bool? bankLineSecondSale;
   final String linkedPartKey;
   final String linkedDecisionId;
   final String diffAuthor;
@@ -287,6 +303,9 @@ final class McStepAttempt {
     this.errorCode = '',
     this.note = '',
     this.frozenBody,
+    this.decision,
+    this.posting,
+    this.comparison,
   });
 
   final McStepKind step;
@@ -299,6 +318,9 @@ final class McStepAttempt {
   final String errorCode;
   final String note;
   final Map<String, Object?>? frozenBody;
+  final McDateDecisionReceipt? decision;
+  final McLatePostingReceipt? posting;
+  final McRunComparison? comparison;
 }
 
 abstract interface class MonthCloseDecisionDataSource {
@@ -452,12 +474,14 @@ final class MonthCloseDecisionController extends ChangeNotifier {
     _errorMessage = '';
   }
 
-  /// Hides sensitive source/comparison details on 403 revocation while preserving intent keys.
+  /// Hides sensitive source, receipts, and comparison details on 403 revocation while preserving intent keys.
   void revokeSourceAccess({String code = 'aifina.auth.permission_denied'}) {
     _epoch++;
     _sourceRevoked = true;
     _latePart = null;
     _selectedOption = null;
+    _decision = null;
+    _posting = null;
     _comparison = null;
     _errorCode = code;
     _errorMessage = kMcSourceRevokedMsg;
@@ -885,6 +909,10 @@ final class MonthCloseDecisionController extends ChangeNotifier {
         body: body,
       );
       if (epoch != _epoch) return;
+      if (_orgId.isNotEmpty && cmp.orgId.isNotEmpty && cmp.orgId != _orgId) {
+        revokeSourceAccess(code: 'aifina.auth.permission_denied');
+        return;
+      }
       _comparison = cmp;
       _activeRunId = cmp.activeRunId;
       _attempts[McStepKind.recloseC2] = McStepAttempt(
@@ -922,6 +950,22 @@ final class MonthCloseDecisionController extends ChangeNotifier {
         clientVersion: _clientVersion,
       );
       if (epoch != _epoch) return;
+      final resCmp = res.comparison;
+      if (_orgId.isNotEmpty &&
+          resCmp != null &&
+          resCmp.orgId.isNotEmpty &&
+          resCmp.orgId != _orgId) {
+        revokeSourceAccess(code: 'aifina.auth.permission_denied');
+        return;
+      }
+      if (res.status == McStepStatus.committed ||
+          res.decision != null ||
+          res.posting != null ||
+          resCmp != null) {
+        _sourceRevoked = false;
+        _errorCode = '';
+        _errorMessage = '';
+      }
       _attempts[step] = McStepAttempt(
         step: step,
         intentKey: key,
@@ -933,7 +977,16 @@ final class MonthCloseDecisionController extends ChangeNotifier {
         errorCode: res.errorCode,
         note: res.note,
         frozenBody: _attempts[step]?.frozenBody,
+        decision: res.decision,
+        posting: res.posting,
+        comparison: resCmp,
       );
+      if (res.decision != null) _decision = res.decision;
+      if (res.posting != null) _posting = res.posting;
+      if (resCmp != null) {
+        _comparison = resCmp;
+        _activeRunId = resCmp.activeRunId;
+      }
       notifyListeners();
     } catch (e) {
       if (epoch != _epoch) return;

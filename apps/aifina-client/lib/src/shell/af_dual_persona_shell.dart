@@ -818,6 +818,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   PersonaTransport? _derivedTaxReturnExportApi;
   int _taxReturnExportSeq = 0;
   McSectionTab _monthCloseTab = McSectionTab.readiness;
+  String _monthCloseDecisionReturnFindingKey = '';
   int _monthCloseIntentSeq = 0;
   int _monthCloseD1Seq = 0;
   int _monthClosePostSeq = 0;
@@ -2687,6 +2688,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       permissionsVersion: '',
     );
     _monthCloseTab = McSectionTab.readiness;
+    _monthCloseDecisionReturnFindingKey = '';
     _monthCloseAckReasonController.clear();
     _monthCloseDecisionReasonController.clear();
     _monthCloseFilterController.clear();
@@ -8505,25 +8507,39 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     );
   }
 
-  void _openMonthCloseDecisionTab() {
+  void _openMonthCloseDecisionTab({
+    String? externalPartKey,
+    String? returnFindingKey,
+  }) {
     _syncMonthCloseDecisionContext();
+    final partKey = (externalPartKey != null && externalPartKey.isNotEmpty)
+        ? externalPartKey
+        : 'S';
+    _monthCloseDecisionReturnFindingKey = returnFindingKey ?? '';
     setState(() => _monthCloseTab = McSectionTab.history);
-    if (_monthCloseDecisionController.latePart == null &&
+    if ((_monthCloseDecisionController.latePart == null ||
+            _monthCloseDecisionController.latePart!.externalPartKey != partKey) &&
         widget.monthCloseDecisionSource != null) {
       unawaited(
         _monthCloseDecisionController.loadLatePart(
           widget.monthCloseDecisionSource,
           sourceRunId: _monthCloseDecisionController.activeRunId,
-          externalPartKey: 'S',
+          externalPartKey: partKey,
         ),
       );
     }
   }
 
   void _returnFromMonthCloseConsent() {
-    final focus = _monthCloseTab == McSectionTab.history
-        ? _monthCloseDecisionTabFocus
-        : _monthCloseConsentTabFocus;
+    final returnFindingKey = _monthCloseTab == McSectionTab.history
+        ? _monthCloseDecisionReturnFindingKey
+        : '';
+    _monthCloseDecisionReturnFindingKey = '';
+    final FocusNode? focus = returnFindingKey.isNotEmpty
+        ? (_monthCloseRowFocusNodes[returnFindingKey] ?? _monthCloseDecisionTabFocus)
+        : (_monthCloseTab == McSectionTab.history
+              ? _monthCloseDecisionTabFocus
+              : _monthCloseConsentTabFocus);
     setState(() => _monthCloseTab = McSectionTab.readiness);
     _restoreFocusNode(focus, fallback: contentFocus);
   }
@@ -9030,6 +9046,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       );
     },
     onBackFromDrilldown: _closeMonthCloseDrilldown,
+    onOpenDecision: widget.monthCloseDecisionSource == null
+        ? null
+        : (finding, detail) => _openMonthCloseDecisionTab(
+            externalPartKey: detail?.linkedPartKey,
+            returnFindingKey: finding.findingKey,
+          ),
     onExport: (format) {
       unawaited(
         _monthCloseController.exportReport(

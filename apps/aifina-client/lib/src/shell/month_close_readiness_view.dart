@@ -29,6 +29,7 @@ class MonthCloseReadinessView extends StatelessWidget {
     required this.onExport,
     required this.onReconcilePending,
     required this.onOpenHelp,
+    this.onOpenDecision,
     this.isWideOverride,
   });
 
@@ -45,6 +46,7 @@ class MonthCloseReadinessView extends StatelessWidget {
   final ValueChanged<String> onExport;
   final VoidCallback onReconcilePending;
   final VoidCallback onOpenHelp;
+  final void Function(McFindingItem finding, McDrilldownDetail? detail)? onOpenDecision;
   final bool? isWideOverride;
 
   @override
@@ -294,7 +296,9 @@ class MonthCloseReadinessView extends StatelessWidget {
         child: Text(
           controller.filterQuery.isNotEmpty
               ? 'По фильтру причин нет.'
-              : 'Активных причин не найдено.',
+              : (snap.sourceErrors.isNotEmpty
+                    ? kMcSourceUnavailableEmptyMsg
+                    : 'Активных причин не найдено.'),
           softWrap: true,
         ),
       );
@@ -431,10 +435,41 @@ class MonthCloseReadinessView extends StatelessWidget {
           if (detail != null) ...[
             Text(detail.title, key: const ValueKey('mc_detail_title'), softWrap: true),
             Text('Маршрут: ${detail.route}', key: const ValueKey('mc_detail_route'), softWrap: true),
+            if ((detail.ownerRole.isNotEmpty ? detail.ownerRole : (activeFinding?.ownerRole ?? ''))
+                    .isNotEmpty ||
+                (detail.itemCount ?? activeFinding?.count) != null)
+              Text(
+                [
+                  if ((detail.ownerRole.isNotEmpty
+                          ? detail.ownerRole
+                          : (activeFinding?.ownerRole ?? ''))
+                      .isNotEmpty)
+                    'Ответственный: ${detail.ownerRole.isNotEmpty ? detail.ownerRole : activeFinding!.ownerRole}',
+                  if ((detail.itemCount ?? activeFinding?.count) != null)
+                    'Количество: ${detail.itemCount ?? activeFinding!.count}',
+                ].join(' · '),
+                key: const ValueKey('mc_detail_meta'),
+                softWrap: true,
+              ),
             if (detail.accountCode.isNotEmpty)
               Text('Счёт: ${detail.accountCode}', softWrap: true),
             if (detail.documentId.isNotEmpty)
               Text('Документ: ${detail.documentId}', softWrap: true),
+            if (detail.originalVersion.isNotEmpty)
+              Text(
+                'Версия оригинала: ${detail.originalVersion}',
+                key: const ValueKey('mc_detail_original_version'),
+                softWrap: true,
+              ),
+            if (detail.linkedPartKey.isNotEmpty || detail.linkedDecisionId.isNotEmpty)
+              Text(
+                [
+                  if (detail.linkedPartKey.isNotEmpty) 'Часть: ${detail.linkedPartKey}',
+                  if (detail.linkedDecisionId.isNotEmpty) 'Решение D1: ${detail.linkedDecisionId}',
+                ].join(' · '),
+                key: const ValueKey('mc_detail_decision_link'),
+                softWrap: true,
+              ),
             if (detail.positionIndex != null)
               Text(
                 'Позиция ${detail.positionIndex} из ${detail.totalRows}',
@@ -454,6 +489,12 @@ class MonthCloseReadinessView extends StatelessWidget {
                 softWrap: true,
               ),
             if (detail.note.isNotEmpty) Text(detail.note, softWrap: true),
+            if (onOpenDecision != null && activeFinding != null && status == McDrilldownStatus.open)
+              AfButton(
+                key: const ValueKey('mc_open_decision_link_btn'),
+                onPressed: () => onOpenDecision!(activeFinding, detail),
+                child: const Text('Открыть решение / две версии'),
+              ),
             if (detail.candidates.isNotEmpty && activeFinding != null) ...[
               const Text('Кандидаты / версии (выбор вручную):', softWrap: true),
               for (final cand in detail.candidates)

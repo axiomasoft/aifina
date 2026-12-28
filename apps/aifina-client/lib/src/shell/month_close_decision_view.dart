@@ -6,6 +6,7 @@ library;
 import 'package:aifina_ui/aifina_ui.dart';
 import 'package:flutter/services.dart';
 
+import 'month_close_consent_controller.dart';
 import 'month_close_decision_controller.dart';
 
 const double _kWideDecisionPx = 1366;
@@ -95,12 +96,12 @@ class MonthCloseDecisionView extends StatelessWidget {
               key: ValueKey('mc_decision_revoked_banner'),
               child: Text(kMcSourceRevokedMsg, softWrap: true),
             ),
-          if (part != null) _partCard(part, perms),
-          if (d1 != null) _d1ReceiptCard(d1),
-          if (post != null) _postReceiptCard(post),
+          if (part != null && !controller.sourceRevoked) _partCard(part, perms),
+          if (d1 != null && !controller.sourceRevoked) _d1ReceiptCard(d1),
+          if (post != null && !controller.sourceRevoked) _postReceiptCard(post),
           for (final step in McStepKind.values)
             if (controller.attemptFor(step) != null) _stepCard(controller.attemptFor(step)!),
-          if (cmp != null) _comparisonCard(cmp),
+          if (cmp != null && !controller.sourceRevoked) _comparisonCard(cmp),
         ],
       ),
     );
@@ -244,6 +245,12 @@ class MonthCloseDecisionView extends StatelessWidget {
 
   Widget _comparisonCard(McRunComparison cmp) {
     final delta = cmp.deltaRevenue();
+    String moneyOrDash(McMoneyMinor? m) => m == null ? '—' : '${m.minor} ${m.currency}';
+    final hasBudget =
+        cmp.budgetVersion != null ||
+        cmp.budgetPlan != null ||
+        cmp.m1BudgetVariance != null ||
+        cmp.m2BudgetVariance != null;
     return AfCard(
       key: const ValueKey('mc_comparison_card'),
       child: Column(
@@ -263,9 +270,20 @@ class MonthCloseDecisionView extends StatelessWidget {
             key: const ValueKey('mc_comparison_delta'),
             softWrap: true,
           ),
+          if (hasBudget)
+            Text(
+              'Бюджет ${cmp.budgetVersion ?? '—'} (план ${moneyOrDash(cmp.budgetPlan)}) · '
+              'исходный ${cmp.m1RunId}: факт ${moneyOrDash(cmp.m1Actual)}, '
+              'отклонение ${moneyOrDash(cmp.m1BudgetVariance)} → '
+              'редакция ${cmp.m2RunId}: факт ${moneyOrDash(cmp.m2Actual)}, '
+              'отклонение ${moneyOrDash(cmp.m2BudgetVariance)}',
+              key: const ValueKey('mc_comparison_budget'),
+              softWrap: true,
+            ),
           Text(
             'Сторно записей M1: ${cmp.m1ReversalCount} · исходная продажа сторнирована: '
-            '${cmp.sourceSaleReversed ? 'да' : 'нет'}',
+            '${cmp.sourceSaleReversed ? 'да' : 'нет'}'
+            '${cmp.bankLineSecondSale != null ? ' · вторая продажа от банковской строки: ${cmp.bankLineSecondSale! ? 'да' : 'нет'}' : ''}',
             key: const ValueKey('mc_comparison_reversals'),
             softWrap: true,
           ),

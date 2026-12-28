@@ -784,4 +784,223 @@ void main() {
     expect(find.byKey(const ValueKey('mc_row_l1:mc01:C')), findsNothing);
     expect(find.byKey(const ValueKey('mc_empty_findings')), findsOneWidget);
   });
+
+  testWidgets(
+    'J55 (X21c): open import/draft/missed shift with owner/count/version/link, preserve filter & focus on Back, block foreign org and unavailable empty false-zero',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(1366, 768));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+
+      final writes = <String>[];
+      final pendingDrilldown = Completer<McDrilldownDetail?>();
+      var hangDrilldown = false;
+      var returnUnavailableEmpty = false;
+
+      final items = <McFindingItem>[
+        McFindingItem(
+          findingKey: 'j55:import',
+          ruleCode: 'MC-21',
+          severity: McFindingSeverity.blocking,
+          objectRef: 'imp_01',
+          message: 'Незавершённый импорт выписки',
+          ownerRole: 'primary_accountant',
+          count: 3,
+          findingRef: _ledgerRef(sourceCode: 'MC-21', includeTranslation: false),
+          originConfirmed: true,
+        ),
+        McFindingItem(
+          findingKey: 'j55:draft',
+          ruleCode: 'MC-05',
+          severity: McFindingSeverity.blocking,
+          objectRef: 'draft_01',
+          message: 'Непроведённый черновик реализации',
+          ownerRole: 'chief_accountant',
+          count: 1,
+          findingRef: _ledgerRef(sourceCode: 'MC-05', includeTranslation: false),
+          originConfirmed: true,
+        ),
+        McFindingItem(
+          findingKey: 'j55:shift',
+          ruleCode: 'MC-14',
+          severity: McFindingSeverity.blocking,
+          objectRef: 'shift_01',
+          message: 'Пропущенная смена S',
+          ownerRole: 'pos_operator',
+          count: 1,
+          findingRef: _ledgerRef(sourceCode: 'MC-14', includeTranslation: false),
+          originConfirmed: true,
+        ),
+      ];
+
+      final source = _FakeMonthCloseSource(
+        onLoad: (orgId, bookCode, period) async {
+          if (returnUnavailableEmpty) {
+            return McReadinessSnapshot(
+              orgId: orgId,
+              bookCode: bookCode,
+              bookTitle: 'РСБУ',
+              postingPeriod: period,
+              scheduleSha256: 's-empty',
+              packSha256: 'p-empty',
+              checksEvaluated: 36,
+              passed: true,
+              rows: const <McFindingItem>[],
+              sourceErrors: const <McSourceError>[
+                McSourceError(
+                  sourceKey: 'pos.shifts',
+                  code: 'aifina.shifts.unavailable',
+                  message: 'Точка продаж недоступна (503)',
+                  blocksClose: true,
+                ),
+              ],
+            );
+          }
+          return McReadinessSnapshot(
+            orgId: orgId,
+            bookCode: bookCode,
+            bookTitle: 'РСБУ',
+            postingPeriod: period,
+            scheduleSha256: 's-j55',
+            packSha256: 'p-j55',
+            checksEvaluated: 36,
+            passed: false,
+            rows: orgId == _orgA ? items : const <McFindingItem>[],
+          );
+        },
+        onDrilldown: (orgId, finding, candidateId) async {
+          if (hangDrilldown) return pendingDrilldown.future;
+          return McDrilldownDetail(
+            orgId: orgId,
+            findingKey: finding.findingKey,
+            route: finding.actionRoute,
+            title: 'Основание · ${finding.objectRef}',
+            documentId: finding.objectRef,
+            ownerRole: finding.ownerRole,
+            itemCount: finding.count,
+            originalVersion: 'orig-v2',
+            linkedPartKey: finding.findingKey == 'j55:shift' ? 'S' : '',
+            linkedDecisionId: finding.findingKey == 'j55:shift' ? 'drf_01JTESTD1' : '',
+          );
+        },
+      );
+
+      await t.pumpWidget(
+        _app(
+          AfDualPersonaShell(
+            api: _makeApi(_orgA, writePaths: writes),
+            orgId: _orgA,
+            initialSection: 'close',
+            monthCloseSource: source,
+            account: const SizedBox.shrink(),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      // Open each of the three obstacles and verify owner, count, original version, and transition.
+      for (final expected in const [
+        ('j55:import', 'primary_accountant', 'Количество: 3'),
+        ('j55:draft', 'chief_accountant', 'Количество: 1'),
+        ('j55:shift', 'pos_operator', 'Количество: 1'),
+      ]) {
+        await t.ensureVisible(find.byKey(ValueKey('mc_open_${expected.$1}')));
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(ValueKey('mc_open_${expected.$1}')));
+        await t.pumpAndSettle();
+        final meta = t.widget<Text>(find.byKey(const ValueKey('mc_detail_meta'))).data ?? '';
+        expect(meta, contains('Ответственный: ${expected.$2}'));
+        expect(meta, contains(expected.$3));
+        expect(find.text('Версия оригинала: orig-v2'), findsOneWidget);
+        if (expected.$1 == 'j55:shift') {
+          expect(find.textContaining('Часть: S'), findsOneWidget);
+          expect(find.textContaining('Решение D1: drf_01JTESTD1'), findsOneWidget);
+        }
+        await t.tap(find.byKey(const ValueKey('mc_back_btn')));
+        await t.pumpAndSettle();
+        final rowFocus = Focus.of(
+          t.element(find.byKey(ValueKey('mc_row_${expected.$1}'))),
+          scopeOk: false,
+        );
+        expect(rowFocus.hasFocus || rowFocus.hasPrimaryFocus, isTrue);
+      }
+
+      // Filter preserved on Back from drilldown.
+      await t.enterText(find.byKey(const ValueKey('mc_filter_input')), 'shift');
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('mc_row_j55:import')), findsNothing);
+      expect(find.byKey(const ValueKey('mc_row_j55:shift')), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('mc_open_j55:shift')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('mc_back_btn')));
+      await t.pumpAndSettle();
+      final filterField = t.widget<EditableText>(
+        find.descendant(
+          of: find.byKey(const ValueKey('mc_filter_input')),
+          matching: find.byType(EditableText),
+        ),
+      );
+      expect(filterField.controller.text, 'shift');
+
+      // Switch org before in-flight drilldown resolves — foreign doc must never render.
+      hangDrilldown = true;
+      await t.tap(find.byKey(const ValueKey('mc_open_j55:shift')));
+      await t.pump();
+      await t.pumpWidget(
+        _app(
+          AfDualPersonaShell(
+            api: _makeApi(_orgB, writePaths: writes),
+            orgId: _orgB,
+            initialSection: 'close',
+            monthCloseSource: source,
+            account: const SizedBox.shrink(),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      pendingDrilldown.complete(
+        const McDrilldownDetail(
+          orgId: _orgA,
+          findingKey: 'j55:shift',
+          route: 'ledger.account.entries',
+          title: 'СЕКРЕТ КОМПАНИИ А',
+          documentId: 'doc_secret_org_a',
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.textContaining('СЕКРЕТ КОМПАНИИ А'), findsNothing);
+      expect(find.textContaining('doc_secret_org_a'), findsNothing);
+
+      // Unavailable POS source with empty findings must never show "no active causes" or allow close.
+      returnUnavailableEmpty = true;
+      await t.tap(find.byKey(const ValueKey('mc_check_readiness_btn')));
+      await t.pumpAndSettle();
+      expect(find.text(kMcSourceUnavailableEmptyMsg), findsOneWidget);
+      expect(find.text('Активных причин не найдено.'), findsNothing);
+      expect(find.text('Закрытие недоступно'), findsOneWidget);
+      expect(writes, isEmpty);
+    },
+  );
+
+  test('Direct foreign finding in openDrilldown fails closed', () async {
+    final ctrl = MonthCloseReadinessController();
+    ctrl.clearOnContextChange(orgId: _orgB, period: _period, permissionsVersion: 'p7');
+    var called = false;
+    final src = _FakeMonthCloseSource(
+      onLoad: (orgId, bookCode, period) async => throw UnimplementedError(),
+      onDrilldown: (orgId, finding, candidateId) async {
+        called = true;
+        return null;
+      },
+    );
+    await ctrl.openDrilldown(
+      src,
+      orgId: _orgB,
+      finding: _mc01DocD(), // belongs to _orgA
+      onChanged: () {},
+    );
+    expect(called, isFalse);
+    expect(ctrl.drilldownStatus, McDrilldownStatus.forbidden);
+    expect(ctrl.drilldownError, kMcForeignOrgMsg);
+    expect(ctrl.drilldown, isNull);
+  });
 }
