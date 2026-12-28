@@ -5,6 +5,7 @@ import {
   WAREHOUSE_STOCKTAKES_EMPTY_ACTION_LABEL,
   WAREHOUSE_STOCKTAKES_FORBIDDEN_MESSAGE,
   WAREHOUSE_STOCKTAKES_INCOMPLETE_NOTE,
+  WAREHOUSE_STOCKTAKES_ROUTE_REVOKED_MESSAGE,
   WAREHOUSE_STOCKTAKES_SCREEN_ID,
   WarehouseStocktakesPanel,
   buildStocktakeApproveUrl,
@@ -426,6 +427,65 @@ describe('L58 · warehouseStocktakes HTTP contract & Z224 UI', () => {
       expect(host.querySelector('[data-af-stk-detail]')).toBeNull();
       expect(host.querySelector('[data-af-stk-support-ref]')?.textContent).toBe('req_01J000000000000000000000Z1');
       expect(fetchSpy).toHaveBeenCalled();
+
+      // 5. Disabled assignment (navSections omits stocktakes) falls back to stock cleanly and clears URL params.
+      app.unmount();
+      host.innerHTML = '';
+      fetchSpy.mockClear();
+      const destNoStocktakes: Destination = {
+        ...dest,
+        navSections: ['stock', 'movements', 'sellers'],
+      };
+      const navNoStocktakes: Navigation = {
+        active: destNoStocktakes,
+        destinations: [destNoStocktakes],
+        orgId: ORG_A,
+        orgTitle: 'ООО «Альфа»',
+        permissionsVersion: 'p8',
+      };
+      const apiNoStocktakes: PersonaTransport = {
+        shell: async () => navNoStocktakes,
+        activate: async () => {},
+        screen: async () => ({...page, permissionsVersion: 'p8'}),
+        search: async () => [],
+        post: async () => {
+          throw new Error('Unexpected post');
+        },
+      };
+      window.history.replaceState({}, '', `/?section=stocktakes&stocktakeId=${STK_V1}&warehouseId=${WH_A}&status=OPEN`);
+      const appNoStocktakes = createApp(AfPersonaShell, {
+        api: apiNoStocktakes,
+        orgId: ORG_A,
+        orgTitle: 'ООО «Альфа»',
+      });
+      try {
+        appNoStocktakes.mount(host);
+        await flush();
+        expect(host.textContent).toContain(WAREHOUSE_STOCKTAKES_ROUTE_REVOKED_MESSAGE);
+        expect(host.querySelector(`[data-af-screen="${WAREHOUSE_STOCKTAKES_SCREEN_ID}"]`)).toBeNull();
+        expect(window.location.search).toContain('section=stock');
+        expect(window.location.search).not.toContain('stocktakes');
+        expect(window.location.search).not.toContain('stocktakeId');
+        expect(window.location.search).not.toContain('warehouseId');
+        expect(window.location.search).not.toContain('status=');
+        expect(window.location.search).not.toContain(STK_V1);
+        expect(fetchSpy.mock.calls.some(([u]) => String(u).includes('/stocktakes'))).toBe(false);
+
+        // popstate back to old disabled stocktakes URL resets and redirects cleanly again.
+        window.history.replaceState({}, '', `/?section=stocktakes&stocktakeId=${STK_V1}&warehouseId=${WH_A}&status=OPEN`);
+        window.dispatchEvent(new PopStateEvent('popstate'));
+        await flush();
+        expect(host.textContent).toContain(WAREHOUSE_STOCKTAKES_ROUTE_REVOKED_MESSAGE);
+        expect(host.querySelector(`[data-af-screen="${WAREHOUSE_STOCKTAKES_SCREEN_ID}"]`)).toBeNull();
+        expect(window.location.search).toContain('section=stock');
+        expect(window.location.search).not.toContain('stocktakes');
+        expect(window.location.search).not.toContain('stocktakeId');
+        expect(window.location.search).not.toContain('warehouseId');
+        expect(window.location.search).not.toContain('status=');
+        expect(fetchSpy.mock.calls.some(([u]) => String(u).includes('/stocktakes'))).toBe(false);
+      } finally {
+        appNoStocktakes.unmount();
+      }
     } finally {
       app.unmount();
       host.remove();

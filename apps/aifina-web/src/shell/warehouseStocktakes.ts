@@ -5,6 +5,8 @@ export const WAREHOUSE_STOCKTAKES_SCREEN_ID = 'aifina.warehouse_marketplace.stoc
 export const WAREHOUSE_STOCKTAKES_ACTION_ID = 'enter_count';
 export const WAREHOUSE_STOCKTAKES_FORBIDDEN_MESSAGE =
   'Доступ к инвентаризации закрыт или отозван. Данные очищены.';
+export const WAREHOUSE_STOCKTAKES_ROUTE_REVOKED_MESSAGE =
+  'Назначение «Инвентаризация» отключено для текущей роли. Выполнен возврат на разрешённый раздел без прежних полей.';
 export const WAREHOUSE_STOCKTAKES_EMPTY_MESSAGE =
   'Очередь пересчётов пуста.';
 export const WAREHOUSE_STOCKTAKES_EMPTY_ACTION_LABEL = 'Выбрать склад и начать пересчёт';

@@ -228,6 +228,7 @@ import {
 } from './warehouseMovements';
 import {
   WAREHOUSE_STOCKTAKES_FORBIDDEN_MESSAGE,
+  WAREHOUSE_STOCKTAKES_ROUTE_REVOKED_MESSAGE,
   WarehouseStocktakesPanel,
   createStocktakeHttpClient,
   readWarehouseStocktakesRoute,
@@ -4080,6 +4081,7 @@ function resetWarehouseStocktakesState(clearPending=false){
   wmsStkFocusTarget.value='';
   if(clearPending){
     wmsStkPending.value=null;
+    wmsStkFilter.value='';
     wmsStkWarehouseFilter.value='';
   }
 }
@@ -8693,6 +8695,7 @@ function focusSelectedDay(initiator:PanelInitiator|null=null){
   if(active.value?.role==='warehouse_marketplace'){
     const wRoute=readWarehouseStockRoute();
     const sRoute=readWarehouseSellersRoute();
+    const stkRoute=readWarehouseStocktakesRoute();
     const allowed=active.value.navSections??[];
     if(wRoute.section && allowed.includes(wRoute.section)){
       section.value=wRoute.section;
@@ -8708,7 +8711,6 @@ function focusSelectedDay(initiator:PanelInitiator|null=null){
         wmsSellerDetailView.value=sRoute.view;
         void loadSellerReports({requestedCabinetId:sRoute.cabinetId,requestedReportId:sRoute.reportId,requestedView:sRoute.view});
       } else if(wRoute.section==='stocktakes'){
-        const stkRoute=readWarehouseStocktakesRoute();
         resetWarehouseStockState(false);
         resetWarehouseSellersState(false);
         wmsStkFilter.value=stkRoute.status;
@@ -8725,6 +8727,12 @@ function focusSelectedDay(initiator:PanelInitiator|null=null){
       section.value=allowed.includes('stock')?'stock':(allowed[0]??'');
       routeNotice.value=WAREHOUSE_MOVEMENTS_ROUTE_REVOKED_MESSAGE;
       writeWarehouseStockRoute({section:section.value,lotId:''},'replace');
+    } else if(stkRoute.section==='stocktakes' && !allowed.includes('stocktakes')){
+      resetWarehouseStocktakesState(true);
+      const fallback=allowed.includes('stock')?'stock':(allowed[0]??'');
+      section.value=fallback;
+      routeNotice.value=WAREHOUSE_STOCKTAKES_ROUTE_REVOKED_MESSAGE;
+      writeWarehouseStocktakesRoute({section:fallback,status:'',warehouseId:'',stocktakeId:''},'replace');
     }
   }
   if(active.value?.role==='cfo'){
@@ -10421,6 +10429,7 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
     if(d.role==='warehouse_marketplace'){
       const wRoute=readWarehouseStockRoute();
       const sRoute=readWarehouseSellersRoute();
+      const stkRoute=readWarehouseStocktakesRoute();
       const allowed=d.navSections??[];
       const targetSection=wRoute.section && allowed.includes(wRoute.section)
         ? wRoute.section
@@ -10439,6 +10448,12 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
         section.value=allowed.includes('stock')?'stock':(allowed[0]??'');
         routeNotice.value=WAREHOUSE_MOVEMENTS_ROUTE_REVOKED_MESSAGE;
         writeWarehouseStockRoute({section:section.value,lotId:''},'replace');
+      } else if(stkRoute.section==='stocktakes' && !allowed.includes('stocktakes')){
+        resetWarehouseStocktakesState(true);
+        const fallback=allowed.includes('stock')?'stock':(allowed[0]??'');
+        section.value=fallback;
+        routeNotice.value=WAREHOUSE_STOCKTAKES_ROUTE_REVOKED_MESSAGE;
+        writeWarehouseStocktakesRoute({section:fallback,status:'',warehouseId:'',stocktakeId:''},'replace');
       } else if(targetSection==='stock'||targetSection==='movements'){
         resetWarehouseSellersState(false);
         void loadWarehouseStock({requestedLotId:wRoute.lotId});
@@ -10447,7 +10462,6 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
         resetWarehouseStocktakesState(false);
         void loadSellerReports({requestedCabinetId:sRoute.cabinetId,requestedReportId:sRoute.reportId,requestedView:sRoute.view});
       } else if(targetSection==='stocktakes'){
-        const stkRoute=readWarehouseStocktakesRoute();
         resetWarehouseStockState(false);
         resetWarehouseSellersState(false);
         wmsStkFilter.value=stkRoute.status;
@@ -11786,6 +11800,7 @@ function onPopState(event?:PopStateEvent){
   if(active.value?.role==='warehouse_marketplace'){
     const wRoute=readWarehouseStockRoute();
     const sRoute=readWarehouseSellersRoute();
+    const stkRoute=readWarehouseStocktakesRoute();
     const allowed=active.value.navSections??[];
     const targetSection=wRoute.section && allowed.includes(wRoute.section)
       ? wRoute.section
@@ -11796,6 +11811,12 @@ function onPopState(event?:PopStateEvent){
       section.value=allowed.includes('stock')?'stock':(allowed[0]??'');
       routeNotice.value=WAREHOUSE_MOVEMENTS_ROUTE_REVOKED_MESSAGE;
       writeWarehouseStockRoute({section:section.value,lotId:''},'replace');
+    } else if(stkRoute.section==='stocktakes' && !allowed.includes('stocktakes')){
+      resetWarehouseStocktakesState(true);
+      const fallback=allowed.includes('stock')?'stock':(allowed[0]??'');
+      section.value=fallback;
+      routeNotice.value=WAREHOUSE_STOCKTAKES_ROUTE_REVOKED_MESSAGE;
+      writeWarehouseStocktakesRoute({section:fallback,status:'',warehouseId:'',stocktakeId:''},'replace');
     } else if(targetSection==='stock'||targetSection==='movements'){
       resetWarehouseSellersState(false);
       const nextDir=wRoute.directionId || wmsDirectionId.value;
@@ -11812,7 +11833,6 @@ function onPopState(event?:PopStateEvent){
       wmsSellerDetailView.value=sRoute.view;
       void loadSellerReports({requestedCabinetId:sRoute.cabinetId,requestedReportId:sRoute.reportId,requestedView:sRoute.view});
     } else if(targetSection==='stocktakes'){
-      const stkRoute=readWarehouseStocktakesRoute();
       resetWarehouseStockState(false);
       resetWarehouseSellersState(false);
       wmsStkFilter.value=stkRoute.status;
@@ -12283,6 +12303,14 @@ function navigate(name:string) {
   const prevSection=section.value;
   if(active.value?.role==='chief_accountant' && name==='taxes' && !active.value.navSections?.includes('taxes')){
     revokeChiefTaxesRoute();
+    return;
+  }
+  if(active.value?.role==='warehouse_marketplace' && name==='stocktakes' && !active.value.navSections?.includes('stocktakes')){
+    resetWarehouseStocktakesState(true);
+    const fallback=active.value.navSections?.includes('stock')?'stock':(active.value.navSections?.[0]??'');
+    section.value=fallback;
+    routeNotice.value=WAREHOUSE_STOCKTAKES_ROUTE_REVOKED_MESSAGE;
+    writeWarehouseStocktakesRoute({section:fallback,status:'',warehouseId:'',stocktakeId:''},'replace');
     return;
   }
   section.value=name;
