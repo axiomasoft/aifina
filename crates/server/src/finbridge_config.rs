@@ -264,8 +264,18 @@ impl PinnedFinBridgeEgress {
         let status_code = response.status().as_u16();
         let mut headers = BTreeMap::new();
         for (name, value) in response.headers() {
+            let key = name.as_str();
+            if matches!(key, "x-axioma-wire-signature" | "x-billium-manifest")
+                && headers.contains_key(key)
+            {
+                return Err(ProblemDetails::from_code(
+                    "aifina.finbridge.invalid_contract",
+                    "duplicate FinBridge security header",
+                )
+                .with_status(422));
+            }
             if let Ok(text) = value.to_str() {
-                headers.insert(name.as_str().to_owned(), text.to_owned());
+                headers.insert(key.to_owned(), text.to_owned());
             }
         }
         let mut body_bytes = Vec::new();

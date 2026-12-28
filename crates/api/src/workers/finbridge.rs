@@ -318,8 +318,9 @@ impl Subscription {
         body: &str,
         signature: &str,
     ) {
-        let Some((owner, generation)) = expected_owner else {
-            return;
+        let (owner, generation) = match expected_owner {
+            Some((owner, generation)) => (owner.as_str(), *generation),
+            None => ("legacy", 0),
         };
         let operation_ref = format!("late-ack:{owner}:gen{generation}:cursor{cursor}");
         if let Err(archive_err) = self
@@ -329,7 +330,7 @@ impl Subscription {
                 &self.ctx,
                 LateAckRecord {
                     owner,
-                    generation: *generation,
+                    generation,
                     cursor,
                     operation_ref: &operation_ref,
                     body,

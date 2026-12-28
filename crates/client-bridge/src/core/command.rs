@@ -162,6 +162,11 @@ impl CommandBus for SqliteLocalCommandBus {
                 )
                 .with_status(409));
             }
+            aifina_store_sqlite::adapters::finbridge::verify_local_owner(
+                &tx,
+                ctx,
+                &cmd.command_key,
+            )?;
             if let Some(receipt) =
                 receipts::replay(&tx, ctx, &cmd, &receipt_payload_jcs, expected_version)?
             {

@@ -629,6 +629,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
             )
             .map_err(service::admission_error)?;
         let stream = self.lock_stream(source).await?;
+        self.verify_active_owner(Some(&stream), source).await?;
         let p = self
             .progress(&stream)
             .await?

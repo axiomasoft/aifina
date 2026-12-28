@@ -137,6 +137,9 @@ impl Subscription {
     pub async fn reconcile(&self, state: &ApiState) -> Result<(), ProblemDetails> {
         let _guard = self.serial.lock().await;
         self.authorize(state)?;
+        let expected_owner = self.service.admission.claimed_owner();
+        self.verify_owner_lease(state, expected_owner.as_ref())
+            .await?;
         let route = self.service.checkpoint_route.as_ref().ok_or_else(denied)?;
         for &currency in &route.currencies {
             let data = self
@@ -161,6 +164,8 @@ impl Subscription {
                 .exchange(state, EgressHttpMethod::Get, &target, wire)
                 .await?;
             self.authorize(state)?;
+            self.verify_owner_lease(state, expected_owner.as_ref())
+                .await?;
             self.service
                 .record_checkpoint(
                     state.command_bus.as_ref(),
@@ -184,6 +189,9 @@ impl Subscription {
     async fn maintenance(&self, state: &ApiState) -> Result<(), ProblemDetails> {
         let _guard = self.serial.lock().await;
         self.authorize(state)?;
+        let expected_owner = self.service.admission.claimed_owner();
+        self.verify_owner_lease(state, expected_owner.as_ref())
+            .await?;
         let now = crate::middleware::current_epoch_secs(state)
             .checked_mul(1000)
             .ok_or_else(|| invalid("clock out of range"))?;
@@ -200,6 +208,8 @@ impl Subscription {
         for (field, key) in [("openings", REPLAY), ("due", RECOGNIZE)] {
             for row in debt[field].as_array().into_iter().flatten() {
                 self.authorize(state)?;
+                self.verify_owner_lease(state, expected_owner.as_ref())
+                    .await?;
                 let mut ctx = self.ctx.clone();
                 ctx.correlation_id = CommandReceiptId::generate();
                 let payload = if key == REPLAY {
@@ -229,10 +239,16 @@ impl Subscription {
                     self.reconcile(state)
                         .await
                         .map(|()| None::<FinBridgePollOutcome>)
+                        .map_err(|error| (false, error))
                 } else {
-                    let pull = self.tick_with_outcome(state).await;
-                    self.maintenance(state).await?;
-                    pull.map(Some)
+                    let outcome = self
+                        .tick_with_outcome(state)
+                        .await
+                        .map_err(|error| (false, error))?;
+                    self.maintenance(state)
+                        .await
+                        .map_err(|error| (true, error))?;
+                    Ok(Some(outcome))
                 }
             };
             tokio::select! { biased; ()=stop.cancelled()=>break,
@@ -272,21 +288,17 @@ impl Subscription {
                         last_successful_cursor = through_cursor,
                         "FinBridge subscription poll completed"
                     ),
-                    Err(error) => {
-                        let (reason, last_successful_cursor) = if checkpoint {
-                            (
-                                classify_poll_error(&error),
-                                self.last_poll_status()
-                                    .and_then(|s| s.last_successful_cursor),
-                            )
-                        } else {
-                            self.record_poll_error(&error)
-                        };
+                    Err((maintenance, error)) => {
+                        let reason = classify_poll_error(&error);
+                        let last_successful_cursor = self
+                            .last_poll_status()
+                            .and_then(|s| s.last_successful_cursor);
                         tracing::warn!(
                             code = %error.code,
                             status = error.status,
                             reason,
                             checkpoint,
+                            maintenance,
                             route_profile = self.route_profile(),
                             ?last_successful_cursor,
                             "FinBridge subscription work failed"
@@ -694,5 +706,89 @@ mod tests {
                 last_error_reason: Some("Нет доступа"),
             })
         );
+    }
+
+    #[tokio::test]
+    async fn reconcile_refuses_frozen_owner_before_egress() {
+        struct FrozenOwnerQuery;
+        impl SemanticQuery for FrozenOwnerQuery {
+            fn execute<'a>(
+                &'a self,
+                _ctx: &'a TenantCtx,
+                req: QueryRequest,
+            ) -> BoxFuture<'a, Result<QueryPage, ProblemDetails>> {
+                Box::pin(async move {
+                    let data = if req.filters.get("chartOn").is_some() {
+                        json!({"ready": true, "stockVersion": "3"})
+                    } else if req.filters.get("progressOnly").is_some() {
+                        json!({"processed": "40", "pending": "40", "confirmed": "40"})
+                    } else if req.filters.get("ownerOnly").is_some() {
+                        json!({
+                            "ownerLease": {
+                                "owner": "worker-a",
+                                "generation": 2,
+                                "state": "FROZEN",
+                                "operationRef": "op-freeze-1",
+                                "updatedAt": 1_700_000_000_000_i64
+                            }
+                        })
+                    } else {
+                        json!(null)
+                    };
+                    Ok(QueryPage {
+                        data,
+                        next_cursor: None,
+                    })
+                })
+            }
+        }
+
+        let donor_key = SigningKey::from_bytes(&[23; 32]);
+        let mut ctx = TenantCtx {
+            tenant_id: aifina_core::TenantId::parse("ten_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
+            org_id: aifina_core::OrgId::parse("org_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
+            actor_id: aifina_core::ActorId::from_parts(1_700_000_000_000, 0, 1),
+            actor_kind: aifina_core::ActorKind::Service,
+            session_id: aifina_core::SessionId::from_parts(1_700_000_000_000, 0, 1),
+            active_role_id: "chief_accountant".to_owned(),
+            policy_epoch: 1,
+            staff_epoch: 1,
+            correlation_id: CommandReceiptId::generate(),
+            visible_direction_ids: "*".to_owned(),
+            read_sensitive: true,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
+        };
+        let svc = service(&ctx, &donor_key);
+        svc.admission.bind_owner("worker-a", 2);
+        ctx.actor_id = svc.actor.clone();
+        ctx.active_role_id = svc.role.clone();
+        let egress = Arc::new(ScriptedEgress {
+            donor_key: donor_key.clone(),
+            mode: AtomicU8::new(0),
+            hit: Notify::new(),
+            calls: AtomicU8::new(0),
+        });
+        let transport = FinBridgeTransport::new(
+            "https://subledger.test",
+            "ab".repeat(32),
+            "billing".into(),
+            SigningKey::from_bytes(&[1; 32]),
+            egress.clone(),
+        )
+        .unwrap();
+        let sub = Arc::new(Subscription::new(svc, ctx, transport, 2).unwrap());
+        let mut state = ApiState::new(ApiConfig::default(), CancellationToken::new());
+        state.command_bus = Arc::new(StubBus {
+            processed: Arc::new(AtomicI64::new(40)),
+        });
+        state.semantic_query = Arc::new(FrozenOwnerQuery);
+        state
+            .wire_verifying_keys
+            .insert("billing".into(), donor_key.verifying_key());
+        let state = Arc::new(state.with_finbridge(vec![sub.clone()]));
+        let err = sub.reconcile(&state).await.unwrap_err();
+        assert_eq!(err.code, "aifina.finbridge.owner_frozen");
+        assert_eq!(egress.calls.load(Ordering::Acquire), 0);
     }
 }

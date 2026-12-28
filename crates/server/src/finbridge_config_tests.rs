@@ -389,3 +389,66 @@ async fn config_loader_wires_disabled_empty_invalid_denied_and_live_tls_polling(
     admitted_handle.await.unwrap();
     tls_stop.cancel();
 }
+
+#[tokio::test]
+async fn pinned_egress_rejects_duplicate_wire_signature_header() {
+    let key_pair = rcgen::KeyPair::generate().unwrap();
+    let cert = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()])
+        .unwrap()
+        .self_signed(&key_pair)
+        .unwrap();
+    let pin = spki_sha256_hex(cert.der()).unwrap();
+    let ca_pem = cert.pem();
+    let private = PrivatePkcs8KeyDer::from(key_pair.serialize_der());
+    #[expect(
+        deprecated,
+        reason = "rcgen 0.13 exposes DER key bytes accepted directly by rustls ServerConfig"
+    )]
+    let tls_cfg = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert.der().clone()], private.into())
+        .unwrap();
+    let acceptor = TlsAcceptor::from(Arc::new(tls_cfg));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let origin = format!("https://127.0.0.1:{}", addr.port());
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut tls = acceptor.accept(stream).await.unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = tls.read(&mut buf).await.unwrap();
+        let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                    x-axioma-wire-signature: sig-a\r\n\
+                    x-axioma-wire-signature: sig-b\r\n\
+                    Content-Length: 2\r\nConnection: close\r\n\r\n{}";
+        tls.write_all(resp.as_bytes()).await.unwrap();
+        tls.shutdown().await.unwrap();
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let ca_path = dir.path().join("ca.pem");
+    std::fs::write(&ca_path, ca_pem.as_bytes()).unwrap();
+    let egress = PinnedFinBridgeEgress::open(
+        origin.clone(),
+        pin.clone(),
+        &ca_path,
+        5000,
+        1024 * 1024,
+    )
+    .unwrap();
+    let err = egress
+        .send(&EgressRequest {
+            org_id: OrgId::parse("org_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
+            connector_key: "finbridge".to_owned(),
+            target_uri: format!("{origin}/api/v1/aifina/facts?afterCursor=0&limit=1"),
+            method: EgressHttpMethod::Get,
+            headers: BTreeMap::new(),
+            body_bytes: None,
+            enforce_draft_only_payload_guard: false,
+            tls_pin_sha256: Some(pin),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "aifina.finbridge.invalid_contract");
+    assert_eq!(err.status, 422);
+    server.await.unwrap();
+}
