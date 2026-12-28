@@ -24,17 +24,17 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use aifina_authz::BoundaryFreePayloadValidator;
+use aifina_core::{
+    CommandReceiptId, LexicalJsonError, OrgId, ProblemDetails, canonicalize_jcs_bytes,
+    scan_json_strict,
+};
 use axum::body::Body;
 use axum::http::header::{ALLOW, CONTENT_TYPE, RETRY_AFTER};
 use axum::http::{HeaderMap, HeaderValue, Response, StatusCode};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ed25519_dalek::{Signature, VerifyingKey};
-use aifina_core::{
-    CommandReceiptId, LexicalJsonError, OrgId, ProblemDetails, canonicalize_jcs_bytes,
-    scan_json_strict,
-};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 
 /// Verify the original internal-ID contract for callers supplying their own epoch and replay guard.
@@ -72,37 +72,9 @@ pub fn verify_sibling_token(
     })
 }
 
-/// Canonical JSON media type (`application/json; charset=utf-8`).
-pub const JSON_CONTENT_TYPE: &str = "application/json; charset=utf-8";
-/// Canonical RFC 9457 media type (`application/problem+json; charset=utf-8`).
-pub const PROBLEM_JSON_CONTENT_TYPE: &str = "application/problem+json; charset=utf-8";
-
-/// Metadata envelope emitted on every successful REST response (`S03.01 §3.2`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ResponseMeta {
-    /// Per-request correlation ULID (`cmd_...`).
-    pub request_id: String,
-    /// Optional command receipt ULID (`cmd_...`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cmd_receipt_id: Option<String>,
-    /// `true` when response was replayed from an already-completed `cmd_receipt`.
-    pub idempotency_replayed: bool,
-    /// Active RBAC/ABAC policy epoch.
-    pub policy_epoch: u64,
-    /// Optional keyset pagination cursor.
-    pub next_cursor: Option<String>,
-}
-
-/// Canonical REST success response envelope (`data + meta`, strictly RFC 8785 JCS).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SuccessEnvelope<T: Serialize> {
-    /// Operation payload.
-    pub data: T,
-    /// Deterministic response metadata.
-    pub meta: ResponseMeta,
-}
+pub use erp_sdk_api::wire::{
+    JSON_CONTENT_TYPE, PROBLEM_JSON_CONTENT_TYPE, ResponseMeta, SuccessEnvelope,
+};
 
 tokio::task_local! {
     pub(crate) static REQUEST_CORRELATION_ID: CommandReceiptId;

@@ -38,6 +38,7 @@ pub(crate) mod procurement;
 mod procurement_smoke;
 pub mod reghub;
 pub(crate) mod scenario;
+pub(crate) mod sdk_extensions;
 pub(crate) mod sibling_deals;
 pub(crate) mod sibling_revocation;
 pub(crate) mod sibling_saga;

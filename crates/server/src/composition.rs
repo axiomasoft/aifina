@@ -4,11 +4,11 @@
 use std::sync::Arc;
 
 use aifina_api::ApiState;
+use aifina_core::ProblemDetails;
+use aifina_ports::{DocumentSigningPort, MandateVerifierPort, SignatureUpgradePort};
 use erp_sdk_banking::BankProviderRegistry;
 use erp_sdk_edo::EdoOperatorRegistry;
 use erp_sdk_submission::SubmissionGatewayRegistry;
-use aifina_core::ProblemDetails;
-use aifina_ports::{DocumentSigningPort, MandateVerifierPort, SignatureUpgradePort};
 
 /// Runtime pack-composition configuration resolved by `aifina-server`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,6 +19,8 @@ pub struct CompositionConfig {
     pub ru_proxyma_endpoint: String,
     /// Configured 64-hex-digit Proxyma TLS pin (used only when `enable_ru_pack` is `true`).
     pub ru_proxyma_pin_sha256: String,
+    /// Optional DI service override selections (`service_key -> impl_name`) for `sdk_runtime`.
+    pub sdk_overrides: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for CompositionConfig {
@@ -27,6 +29,7 @@ impl Default for CompositionConfig {
             enable_ru_pack: cfg!(feature = "pack-ru"),
             ru_proxyma_endpoint: "https://proxyma.invalid/api/v1".to_owned(),
             ru_proxyma_pin_sha256: "0".repeat(64),
+            sdk_overrides: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -51,6 +54,17 @@ impl CompositionConfig {
         {
             cfg.ru_proxyma_pin_sha256 = pin;
         }
+        if let Ok(raw) = std::env::var("AIFINA_SDK_OVERRIDES") {
+            for pair in raw.split(',') {
+                if let Some((key, val)) = pair.split_once('=') {
+                    let k = key.trim();
+                    let v = val.trim();
+                    if !k.is_empty() && !v.is_empty() {
+                        cfg.sdk_overrides.insert(k.to_owned(), v.to_owned());
+                    }
+                }
+            }
+        }
         cfg
     }
 }
@@ -71,6 +85,8 @@ pub struct ComposedPlatform {
     pub signature_upgrade: Option<Arc<dyn SignatureUpgradePort>>,
     /// Names of country transport packs registered in this composition root.
     pub active_packs: Vec<&'static str>,
+    /// Optional DI service override selections applied to `state.sdk_runtime`.
+    pub sdk_overrides: std::collections::BTreeMap<String, String>,
 }
 
 impl ComposedPlatform {
@@ -108,6 +124,7 @@ impl ComposedPlatform {
             mandate_verifier: None,
             signature_upgrade: None,
             active_packs,
+            sdk_overrides: config.sdk_overrides.clone(),
         })
     }
 
@@ -124,6 +141,10 @@ impl ComposedPlatform {
     /// Attaches all composed registries and ports onto `state`.
     #[must_use]
     pub fn apply(self, state: ApiState) -> ApiState {
+        let services = state.sdk_runtime.host.services();
+        for (service_key, impl_name) in &self.sdk_overrides {
+            let _ = services.select_override(service_key.clone(), impl_name.clone());
+        }
         state
             .with_registries(self.edo, self.bank, self.submission)
             .with_signing_ports(

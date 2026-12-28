@@ -74,8 +74,23 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
                         any_used = true;
                     }
                     line_orig = line.leg.amount.minor;
-                    let rem_a = line.leg.amount.minor.saturating_sub(used_a);
-                    let rem_b = line.leg.base_amount.minor.saturating_sub(used_b);
+                    let rem_a = line.leg.amount.minor.checked_sub(used_a).ok_or_else(|| {
+                        invalid_settlement(
+                            "aifina.ledger.amount_overflow",
+                            "storno amount subtraction overflow",
+                        )
+                    })?;
+                    let rem_b =
+                        line.leg
+                            .base_amount
+                            .minor
+                            .checked_sub(used_b)
+                            .ok_or_else(|| {
+                                invalid_settlement(
+                                    "aifina.ledger.amount_overflow",
+                                    "storno base amount subtraction overflow",
+                                )
+                            })?;
                     avail = avail.min(rem_a);
                     base_available = base_available.min(rem_b);
                 }

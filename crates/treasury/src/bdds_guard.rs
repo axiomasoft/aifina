@@ -95,9 +95,18 @@ impl BddsBudgetGuard {
             .with_status(422));
         }
         let used = self.consumed.checked_add(self.reserved).map_err(invalid)?;
-        let available_minor = self.limit.minor.saturating_sub(used.minor).max(0);
+        let available_minor = self
+            .limit
+            .minor
+            .checked_sub(used.minor)
+            .ok_or_else(|| invalid("budget available overflow"))?
+            .max(0);
         let projected = used.checked_add(amount).map_err(invalid)?;
-        let overrun_minor = projected.minor.saturating_sub(self.limit.minor).max(0);
+        let overrun_minor = projected
+            .minor
+            .checked_sub(self.limit.minor)
+            .ok_or_else(|| invalid("budget overrun overflow"))?
+            .max(0);
         Ok((
             Money::new(available_minor, self.limit.currency).map_err(invalid)?,
             Money::new(overrun_minor, self.limit.currency).map_err(invalid)?,

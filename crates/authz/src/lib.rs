@@ -49,6 +49,7 @@ pub use adaptive_sod::{
     SodAuditSink, SodEvalOutcome, SodExecutionContext, SodGovernanceMode, SodRuleSpec, SodScope,
     resolve_effective_principal, revalidate_background_step,
 };
+pub use erp_sdk_authz::{capability, scope_guard, snapshot_cache as sdk_snapshot_cache};
 pub use human_actor_proof::{
     AiForbiddenCommitGuard, ExecutionPhase, HumanActorProofVerifier, McpToolDescriptor,
     McpToolRegistry, OperationProofBinding, TrustedMfaEvidence,

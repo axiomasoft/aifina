@@ -10,13 +10,13 @@ use aifina_core::{
     canonicalize_jcs_bytes, canonicalize_jcs_string,
 };
 use aifina_ports::{BankStatementEntryStatus, ValidatedPaymentOrder58n};
+use aifina_treasury::execution_limit_guard::{
+    ExecutionLimitGuard, HandoffOutcome, HandoffRecord, HandoffRequest, SettlementReceipt,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use aifina_treasury::execution_limit_guard::{
-    ExecutionLimitGuard, HandoffOutcome, HandoffRecord, HandoffRequest, SettlementReceipt,
-};
 
 /// Active approval snapshot bound to a saved payment order.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1085,7 +1085,10 @@ impl DraftHandoffCoordinator {
                 .checked_add(exec_res)
                 .ok()
                 .and_then(|total| {
-                    Money::new(total.minor.saturating_sub(exec_lim.minor).max(0), currency).ok()
+                    total
+                        .minor
+                        .checked_sub(exec_lim.minor)
+                        .and_then(|diff| Money::new(diff.max(0), currency).ok())
                 })
                 .unwrap_or(zero),
             _ => guard

@@ -39,7 +39,9 @@ pub const CRATE_NAME: &str = "aifina-licensing";
 /// Compatibility alias to the unified `erp_sdk_licensing` crate (`v1` & `v1.1`).
 pub use erp_sdk_licensing as versioned;
 mod product;
+pub mod sdk_adapters;
 pub use product::verify_installed_axlic;
+pub use sdk_adapters::AxlicQuotaMeteringAdapter;
 
 /// Product selected by this host, independent of the reusable verifier.
 pub const PRODUCT_CODE: &str = "aifina";

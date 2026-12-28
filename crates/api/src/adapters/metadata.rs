@@ -4,6 +4,8 @@ use crate::{
     router::{ApiState, dispatch_idempotent_command},
     wire::{ResponseMeta, SuccessEnvelope, jcs_json_response, jcs_problem_response},
 };
+use aifina_core::{ProblemDetails, scan_json_strict};
+use aifina_ports::{CommandBus, QueryRequest, SemanticQuery};
 use axum::{
     Router,
     body::Body,
@@ -12,8 +14,6 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use aifina_core::{ProblemDetails, scan_json_strict};
-use aifina_ports::QueryRequest;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -269,7 +269,10 @@ pub(crate) fn command_ability(key: &str) -> Option<&'static str> {
     if let Some(a) = aifina_docs::adapters::legal_evidence::command_ability(key) {
         return Some(a);
     }
-    aifina_store_pg::adapters::metadata::command_ability(key, aifina_store_pg::current_pg_sandbox_mode())
+    aifina_store_pg::adapters::metadata::command_ability(
+        key,
+        aifina_store_pg::current_pg_sandbox_mode(),
+    )
 }
 pub(crate) fn query_ability(key: &str) -> Option<&'static str> {
     if let Some(a) = aifina_config_enterprise::query_ability(key) {
@@ -295,9 +298,8 @@ pub(crate) fn query_ability(key: &str) -> Option<&'static str> {
         return Some("ledger.entry.read");
     }
     match key {
-        aifina_store_sqlite::adapters::scenario::DIGEST | aifina_store_sqlite::adapters::scenario::MEMORY => {
-            Some("bank.statement.read")
-        }
+        aifina_store_sqlite::adapters::scenario::DIGEST
+        | aifina_store_sqlite::adapters::scenario::MEMORY => Some("bank.statement.read"),
         aifina_store_pg::adapters::journal::analytics::VIEW
         | "fin.period_lock"
         | "fin.tax_period_lock"
@@ -324,6 +326,82 @@ async fn command(
     Extension(ctx): Extension<PipelineRequestContext>,
     Path(key): Path<String>,
 ) -> Response<Body> {
+    if s.sdk_runtime.host.command_bus().has_handler(&key) {
+        let Some(claim) = ctx.idempotency_claim.clone() else {
+            return jcs_problem_response(
+                &ProblemDetails::from_code(
+                    "aifina.idempotency.key_missing",
+                    "Missing Idempotency-Key header for SDK module command",
+                )
+                .with_status(400),
+            );
+        };
+        if let Err(prob) = s.idempotency.begin_commit_cas(
+            ctx.tenant_ctx.org_id.as_str(),
+            &claim.command_key,
+            &claim.idempotency_key,
+            &claim.lease_token,
+        ) {
+            return jcs_problem_response(&prob);
+        }
+        let env = aifina_ports::CommandEnvelope {
+            command_key: key,
+            idempotency_key: claim.idempotency_key.clone(),
+            payload: ctx.parsed_body.clone(),
+        };
+        return match s
+            .sdk_runtime
+            .host
+            .command_bus()
+            .dispatch(&ctx.tenant_ctx, env)
+            .await
+        {
+            Ok(receipt) => {
+                let status = StatusCode::from_u16(receipt.status_code).unwrap_or(StatusCode::OK);
+                let body = SuccessEnvelope {
+                    data: receipt.data,
+                    meta: ResponseMeta {
+                        request_id: ctx.tenant_ctx.correlation_id.to_string(),
+                        cmd_receipt_id: Some(receipt.cmd_receipt_id.to_string()),
+                        idempotency_replayed: receipt.idempotency_replayed,
+                        policy_epoch: ctx.tenant_ctx.policy_epoch,
+                        next_cursor: None,
+                    },
+                };
+                let frozen_jcs = match aifina_core::canonicalize_jcs_string(&body) {
+                    Ok(raw) => raw,
+                    Err(e) => {
+                        return jcs_problem_response(&ProblemDetails::from_code(
+                            "aifina.sdk.invalid_receipt",
+                            e.to_string(),
+                        ));
+                    }
+                };
+                if let Err(prob) = s.idempotency.commit_cas(
+                    ctx.tenant_ctx.org_id.as_str(),
+                    &claim.command_key,
+                    &claim.idempotency_key,
+                    &claim.lease_token,
+                    crate::idempotency::StoredReceiptOutcome::UnaryJson {
+                        status_code: status.as_u16(),
+                        cached_response_jcs: frozen_jcs.clone(),
+                    },
+                ) {
+                    return jcs_problem_response(&prob);
+                }
+                Response::builder()
+                    .status(status)
+                    .header(
+                        axum::http::header::CONTENT_TYPE,
+                        crate::wire::JSON_CONTENT_TYPE,
+                    )
+                    .header("X-Idempotency-Replayed", "false")
+                    .body(Body::from(frozen_jcs.into_bytes()))
+                    .unwrap_or_else(|_| jcs_json_response(status, &body, &[]))
+            }
+            Err(problem) => jcs_problem_response(&problem),
+        };
+    }
     if command_ability(&key).is_none() {
         return unknown();
     }
@@ -372,6 +450,53 @@ async fn read(
     Path(key): Path<String>,
     Query(q): Query<Filters>,
 ) -> Response<Body> {
+    if s.sdk_runtime.host.query_bus().has_handler(&key) {
+        if let Err(e) = scan_json_strict(q.filters.as_bytes()) {
+            return jcs_problem_response(&ProblemDetails::from_code(
+                "aifina.validation.invalid_payload",
+                e.to_string(),
+            ));
+        }
+        let filters = match serde_json::from_str(&q.filters) {
+            Ok(v) => v,
+            Err(e) => {
+                return jcs_problem_response(&ProblemDetails::from_code(
+                    "aifina.validation.invalid_payload",
+                    e.to_string(),
+                ));
+            }
+        };
+        return match s
+            .sdk_runtime
+            .host
+            .query_bus()
+            .execute(
+                &ctx.tenant_ctx,
+                QueryRequest {
+                    view_key: key,
+                    filters,
+                    cursor: None,
+                    limit: aifina_core::DEFAULT_PAGE_LIMIT,
+                },
+            )
+            .await
+        {
+            Ok(page) => {
+                let body = SuccessEnvelope {
+                    data: page.data,
+                    meta: ResponseMeta {
+                        request_id: ctx.tenant_ctx.correlation_id.to_string(),
+                        cmd_receipt_id: None,
+                        idempotency_replayed: false,
+                        policy_epoch: ctx.tenant_ctx.policy_epoch,
+                        next_cursor: page.next_cursor,
+                    },
+                };
+                jcs_json_response(StatusCode::OK, &body, &[])
+            }
+            Err(problem) => jcs_problem_response(&problem),
+        };
+    }
     if query_ability(&key).is_none() {
         return unknown();
     }

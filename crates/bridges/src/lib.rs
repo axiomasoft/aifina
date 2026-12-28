@@ -9,6 +9,7 @@ pub mod finbridge;
 mod agelto;
 pub mod flexcrm;
 pub mod procurement;
+pub mod sdk_adapters;
 pub mod shift_close;
 pub mod sibling;
 

@@ -28,18 +28,18 @@ use crate::pii_vault_runtime::PiiVaultRuntime;
 use crate::tenancy::{PartnerClientGrantRecord, SessionHygieneTracker, TaxHygieneAdvisorySignal};
 use crate::wire::JtiReplayStore;
 use crate::ws::WsIntentHub;
-use arc_swap::ArcSwap;
-use axum::Router;
-use ed25519_dalek::VerifyingKey;
 use aifina_core::{ActorId, ActorKind, OrgId, SessionId, TenantId};
 use aifina_ports::{EntitlementMode, FileCustodyPort, HumanActorProof, SemanticQuery};
-use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize};
-use std::sync::{Arc, Mutex};
 use aifina_store_pg::{
     ExternalAuthorityAnchor, ExternalEffectGatewayPort, PerOrgTokenBucket, PgEntitlementStore,
     PlacementRouter, ResumableCasStore, WorkerPool,
 };
+use arc_swap::ArcSwap;
+use axum::Router;
+use ed25519_dalek::VerifyingKey;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize};
+use std::sync::{Arc, Mutex};
 
 /// Partner session epoch binding checked live against `aifina_cp` in Barrier 4 (`M11`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,6 +178,8 @@ pub struct ApiState {
     pub(crate) edo_last_exchange: Mutex<std::collections::BTreeMap<String, String>>,
     /// WebSocket `/ws/v1/intents` ticket & `RingBuffer` hub.
     pub ws_hub: Arc<WsIntentHub>,
+    /// Embedded dogfooded `aifina-sdk` host runtime (modules, buses, DI, UI extensions).
+    pub sdk_runtime: Arc<crate::sdk_host::ApiSdkRuntime>,
     pub(crate) sibling: crate::production::sibling::SiblingHost,
     /// Process-local wire signature nonce store.
     pub jti_replay_store: JtiReplayStore,

@@ -220,6 +220,7 @@ pub(super) fn platform_and_verticals_router() -> OpenApiRouter<Arc<ApiState>> {
             .merge(crate::routes::entitlements::entitlements_router())
             .merge(crate::adapters::metadata::router())
             .merge(crate::routes::ui_schema::router())
+            .merge(crate::routes::sdk_extensions::router())
             .merge(crate::routes::studio::router())
             .merge(crate::routes::catering::router())
             .merge(crate::routes::construction::router())

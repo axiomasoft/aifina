@@ -1,8 +1,9 @@
-//! `0 TTL` snapshot cache revalidating immediately against `PersonaRoleRegistry::rules_version`.
+//! `0 TTL` snapshot cache delegating to [`erp_sdk_authz::ZeroTtlVersionedCache`].
 
-use std::collections::{BTreeSet, HashMap, hash_map::Entry};
+use std::collections::BTreeSet;
 
 use aifina_core::{ActorKind, OrgId, ProblemDetails};
+use erp_sdk_authz::{VersionedSnapshot, ZeroTtlVersionedCache};
 
 use crate::pdp::SubjectSnapshot;
 use crate::persona_registry::{PersonaId, PersonaRoleRegistry};
@@ -19,7 +20,7 @@ struct SnapshotKey {
 /// In-memory `0 TTL` snapshot cache keyed by `(org_id, user_id, persona, actor_kind, delegated_by_ai)`.
 #[derive(Debug, Default)]
 pub struct ZeroTtlSnapshotCache {
-    entries: HashMap<SnapshotKey, SubjectSnapshot>,
+    inner: ZeroTtlVersionedCache<SnapshotKey, SubjectSnapshot>,
 }
 
 impl ZeroTtlSnapshotCache {
@@ -49,37 +50,33 @@ impl ZeroTtlSnapshotCache {
             delegated_by_ai,
         };
         let live_ver = registry.rules_version(org_id);
-        let entry = self.entries.entry(key);
-        let valid = |snap: &SubjectSnapshot| {
-            snap.rules_version == live_ver
-                && now_secs >= snap.compiled_at_secs
-                && snap.next_transition_at_secs.is_none_or(|t| now_secs < t)
-                && snap.direction_scope.as_slice() == direction_scope
-                && &snap.executive_secret_grants == executive_secret_grants
-        };
-        let entry = match entry {
-            Entry::Occupied(hit) if valid(hit.get()) => return Ok(hit.into_mut()),
-            stale_or_missing => stale_or_missing,
-        };
-        let compiled = SubjectSnapshot::compile(
-            registry,
-            org_id,
-            user_id,
-            actor_kind,
-            delegated_by_ai,
-            active_persona,
-            direction_scope.to_vec(),
-            executive_secret_grants.clone(),
+        self.inner.get_or_refresh(
+            key,
+            live_ver,
             now_secs,
-        );
-        match compiled {
-            Ok(snapshot) => Ok(entry.insert_entry(snapshot).into_mut()),
-            Err(error) => {
-                if let Entry::Occupied(stale) = entry {
-                    stale.remove();
-                }
-                Err(error)
-            }
-        }
+            |snap| {
+                snap.direction_scope.as_slice() == direction_scope
+                    && &snap.executive_secret_grants == executive_secret_grants
+            },
+            || {
+                let snapshot = SubjectSnapshot::compile(
+                    registry,
+                    org_id,
+                    user_id,
+                    actor_kind,
+                    delegated_by_ai,
+                    active_persona,
+                    direction_scope.to_vec(),
+                    executive_secret_grants.clone(),
+                    now_secs,
+                )?;
+                Ok(VersionedSnapshot {
+                    rules_version: snapshot.rules_version,
+                    compiled_at_secs: snapshot.compiled_at_secs,
+                    next_transition_at_secs: snapshot.next_transition_at_secs,
+                    value: snapshot,
+                })
+            },
+        )
     }
 }

@@ -90,8 +90,25 @@ pub(crate) async fn plan_reclass_sources<'a, R: SettlementRepository>(
             for idx in [c_idx, a_idx] {
                 let (used_a, used_b) = repo.load_line_storno_used(&ident.line_ids[idx]).await?;
                 let line = &entry.lines[idx];
-                avail_amt = avail_amt.min(line.leg.amount.minor.saturating_sub(used_a));
-                avail_base = avail_base.min(line.leg.base_amount.minor.saturating_sub(used_b));
+                let rem_a = line.leg.amount.minor.checked_sub(used_a).ok_or_else(|| {
+                    invalid_settlement(
+                        "aifina.ledger.amount_overflow",
+                        "storno amount subtraction overflow",
+                    )
+                })?;
+                let rem_b = line
+                    .leg
+                    .base_amount
+                    .minor
+                    .checked_sub(used_b)
+                    .ok_or_else(|| {
+                        invalid_settlement(
+                            "aifina.ledger.amount_overflow",
+                            "storno base amount subtraction overflow",
+                        )
+                    })?;
+                avail_amt = avail_amt.min(rem_a);
+                avail_base = avail_base.min(rem_b);
             }
         }
         if avail_amt <= 0 {

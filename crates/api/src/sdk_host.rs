@@ -1,0 +1,365 @@
+//! Embedded [`aifina_sdk::AifinaHost`] runtime powering dogfooded modules, dynamic
+//! command/query/event dispatch, UI extension projection, and DI overrides in `aifina-api`.
+
+#![forbid(unsafe_code)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, RwLock};
+
+use aifina_authz::ABILITY_CATALOG;
+use aifina_bridges::sdk_adapters::{FinBridgeBillingAdapter, SiblingFederationAdapter};
+use aifina_core::{
+    AccessRequirement, EventEnvelope, OutcomeState, ProblemDetails, TenantCtx, TrustTier,
+};
+use aifina_licensing::AxlicQuotaMeteringAdapter;
+use aifina_ports::integrations::{
+    BillingPort, FederationBridgePort, NotificationChannel, NotificationDeliveryReceipt,
+    NotificationPort, NotificationRequest, QuotaMeteringPort,
+};
+use aifina_ports::{BoxFuture, FileCustodyPort};
+use aifina_sdk::erp_sdk_ports::{ErpModule, EventSubscriber};
+use aifina_sdk::{
+    AifinaEntitlementSlot, AifinaHost, AifinaModuleBuilder, AifinaNavGroup, AifinaRuntimeConfig,
+    BuiltAifinaModule,
+};
+use erp_sdk_authz::{CapabilitySet, PolicySnapshotProvider, ScopePolicySnapshot};
+use erp_sdk_runtime::{
+    InMemoryIdempotencyStore, InMemoryInboxPort, InMemoryOutboxPort, block_on_sync,
+};
+
+use crate::authz_runtime::AuthzRuntime;
+use crate::ws::WsIntentHub;
+
+/// Fail-closed policy snapshot resolver bridging `AuthzRuntime` with dynamic module grants.
+pub struct AifinaPolicySnapshotResolver {
+    authz: AuthzRuntime,
+    clock_fn: Arc<dyn Fn() -> i64 + Send + Sync>,
+    policy_epochs: RwLock<BTreeMap<String, u64>>,
+    staff_epochs: RwLock<BTreeMap<String, u64>>,
+    module_abilities: RwLock<BTreeMap<(String, String), BTreeSet<String>>>,
+    org_entitlements: RwLock<BTreeMap<String, BTreeSet<String>>>,
+    enabled_flags: RwLock<BTreeSet<String>>,
+    contour: String,
+}
+
+impl AifinaPolicySnapshotResolver {
+    /// Creates a resolver anchored to `authz` and `clock_fn`.
+    #[must_use]
+    pub fn new(authz: AuthzRuntime, clock_fn: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
+        Self {
+            authz,
+            clock_fn,
+            policy_epochs: RwLock::new(BTreeMap::new()),
+            staff_epochs: RwLock::new(BTreeMap::new()),
+            module_abilities: RwLock::new(BTreeMap::new()),
+            org_entitlements: RwLock::new(BTreeMap::new()),
+            enabled_flags: RwLock::new(BTreeSet::new()),
+            contour: "cloud".to_owned(),
+        }
+    }
+
+    /// Sets the authoritative `policy_epoch` for `org_id`.
+    pub fn set_policy_epoch(&self, org_id: impl Into<String>, epoch: u64) {
+        if let Ok(mut map) = self.policy_epochs.write() {
+            map.insert(org_id.into(), epoch);
+        }
+    }
+
+    /// Sets the authoritative `staff_epoch` for `actor_id`.
+    pub fn set_staff_epoch(&self, actor_id: impl Into<String>, epoch: u64) {
+        if let Ok(mut map) = self.staff_epochs.write() {
+            map.insert(actor_id.into(), epoch);
+        }
+    }
+
+    /// Grants a dynamically registered module ability to `(org_id, actor_id)`.
+    pub fn grant_module_ability(
+        &self,
+        org_id: impl Into<String>,
+        actor_id: impl Into<String>,
+        ability: impl Into<String>,
+    ) {
+        if let Ok(mut map) = self.module_abilities.write() {
+            map.entry((org_id.into(), actor_id.into()))
+                .or_default()
+                .insert(ability.into());
+        }
+    }
+
+    /// Grants a commercial entitlement slot to `org_id`.
+    pub fn grant_entitlement_slot(&self, org_id: impl Into<String>, slot: impl Into<String>) {
+        if let Ok(mut map) = self.org_entitlements.write() {
+            map.entry(org_id.into()).or_default().insert(slot.into());
+        }
+    }
+
+    /// Enables a runtime feature flag for access-guard evaluation.
+    pub fn enable_feature_flag(&self, flag: impl Into<String>) {
+        if let Ok(mut set) = self.enabled_flags.write() {
+            set.insert(flag.into());
+        }
+    }
+}
+
+impl PolicySnapshotProvider for AifinaPolicySnapshotResolver {
+    fn resolve_snapshot<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+    ) -> BoxFuture<'a, Result<ScopePolicySnapshot, ProblemDetails>> {
+        Box::pin(async move {
+            let now = (self.clock_fn)();
+            let mut caps = CapabilitySet::empty();
+            if let Ok(snap) = self.authz.compile_snapshot_for_ctx(ctx, now) {
+                for spec in ABILITY_CATALOG {
+                    if snap.effective_mask.contains_bit(spec.bit_index) {
+                        caps.insert(spec.key);
+                    }
+                }
+            }
+            if let Ok(map) = self.module_abilities.read()
+                && let Some(extra) = map.get(&(
+                    ctx.org_id.as_str().to_owned(),
+                    ctx.actor_id.as_str().to_owned(),
+                ))
+            {
+                for ability in extra {
+                    caps.insert(ability.clone());
+                }
+            }
+
+            let expected_policy_epoch = self
+                .policy_epochs
+                .read()
+                .ok()
+                .and_then(|m| m.get(ctx.org_id.as_str()).copied())
+                .unwrap_or(ctx.policy_epoch);
+            let expected_staff_epoch = self
+                .staff_epochs
+                .read()
+                .ok()
+                .and_then(|m| m.get(ctx.actor_id.as_str()).copied())
+                .unwrap_or(ctx.staff_epoch);
+
+            let mut active_entitlement_slots =
+                BTreeSet::from([AifinaEntitlementSlot::AppCore.as_str().to_owned()]);
+            if let Ok(map) = self.org_entitlements.read()
+                && let Some(slots) = map.get(ctx.org_id.as_str())
+            {
+                active_entitlement_slots.extend(slots.iter().cloned());
+            }
+            let enabled_feature_flags = self
+                .enabled_flags
+                .read()
+                .map(|s| s.clone())
+                .unwrap_or_default();
+
+            Ok(ScopePolicySnapshot {
+                tenant_id: ctx.tenant_id.clone(),
+                org_id: ctx.org_id.clone(),
+                expected_policy_epoch,
+                expected_staff_epoch,
+                granted_abilities: caps,
+                active_entitlement_slots,
+                enabled_feature_flags,
+                allowed_operational_units: BTreeSet::new(),
+                active_contour: Some(self.contour.clone()),
+                human_proof_verified: false,
+            })
+        })
+    }
+}
+
+/// Event subscriber forwarding every `EventBus` envelope into org-scoped [`WsIntentHub`].
+pub struct WsIntentEventSubscriber {
+    ws_hub: Arc<WsIntentHub>,
+    patterns: Vec<String>,
+}
+
+impl WsIntentEventSubscriber {
+    /// Creates a new subscriber bridging events into `ws_hub`.
+    #[must_use]
+    pub fn new(ws_hub: Arc<WsIntentHub>) -> Self {
+        Self {
+            ws_hub,
+            patterns: vec!["*".to_owned()],
+        }
+    }
+}
+
+impl EventSubscriber for WsIntentEventSubscriber {
+    fn subscriber_id(&self) -> &str {
+        "aifina.core.ws_intent_bridge"
+    }
+
+    fn topic_patterns(&self) -> &[String] {
+        &self.patterns
+    }
+
+    fn on_event<'a>(
+        &'a self,
+        _ctx: &'a TenantCtx,
+        event: &'a EventEnvelope,
+    ) -> BoxFuture<'a, Result<(), ProblemDetails>> {
+        Box::pin(async move {
+            let channel = format!("org.{}.events", event.meta.org_id);
+            let _ = self.ws_hub.publish_event(
+                &event.meta.org_id,
+                channel,
+                event.meta.event_type.clone(),
+                event.payload.clone(),
+            );
+            Ok(())
+        })
+    }
+}
+
+/// Notification adapter forwarding `InApp` notifications into [`WsIntentHub`].
+pub struct WsIntentNotificationAdapter {
+    ws_hub: Arc<WsIntentHub>,
+}
+
+impl NotificationPort for WsIntentNotificationAdapter {
+    fn send<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        request: NotificationRequest,
+    ) -> BoxFuture<'a, Result<NotificationDeliveryReceipt, ProblemDetails>> {
+        Box::pin(async move {
+            let channel = format!("org.{}.notifications", ctx.org_id);
+            let ev = self.ws_hub.publish_event(
+                &ctx.org_id,
+                channel,
+                request.template_key,
+                serde_json::json!({
+                    "title": request.title,
+                    "body": request.body,
+                    "channel": request.channel,
+                }),
+            );
+            Ok(NotificationDeliveryReceipt {
+                delivery_id: ev.event_id,
+                channel: NotificationChannel::InApp,
+                outcome: OutcomeState::Confirmed,
+            })
+        })
+    }
+}
+
+/// Builds the built-in first-party `aifina.core.shell` module registered on startup.
+pub fn core_shell_module() -> Result<BuiltAifinaModule, ProblemDetails> {
+    AifinaModuleBuilder::new("aifina.core.shell", "0.1.0")
+        .name("AiFina Core Shell")
+        .description("Built-in platform shell navigation and extension host foundation")
+        .trust_tier(TrustTier::FirstParty)
+        .capability("core.shell")
+        .nav_item(
+            "core.dashboard",
+            AifinaNavGroup::Operations,
+            "Dashboard",
+            "/dashboard",
+            Some("home"),
+            1,
+            AccessRequirement::authenticated(),
+        )
+        .route(
+            "core.dashboard.route",
+            "/dashboard",
+            "studio.owner_cockpit",
+            "Dashboard",
+            AccessRequirement::authenticated(),
+        )
+        .build()
+}
+
+/// Runtime container bundling the embedded [`AifinaHost`], policy resolver, and outbox mirror.
+pub struct ApiSdkRuntime {
+    /// Embedded modular SDK host.
+    pub host: Arc<AifinaHost>,
+    /// Live fail-closed policy snapshot resolver.
+    pub policy_resolver: Arc<AifinaPolicySnapshotResolver>,
+    /// Transactional outbox mirror recording all `Integration` events published via `EventBus`.
+    pub outbox: Arc<InMemoryOutboxPort>,
+}
+
+impl ApiSdkRuntime {
+    /// Builds, wires default bridge/platform DI ports, registers core + enterprise modules,
+    /// and boots the embedded [`AifinaHost`] to `Ready`.
+    pub fn build_default(
+        authz: AuthzRuntime,
+        clock_fn: Arc<dyn Fn() -> i64 + Send + Sync>,
+        ws_hub: Arc<WsIntentHub>,
+        custody: Arc<dyn FileCustodyPort>,
+        config: AifinaRuntimeConfig,
+    ) -> Result<Self, ProblemDetails> {
+        let policy_resolver = Arc::new(AifinaPolicySnapshotResolver::new(authz, clock_fn));
+        let outbox = Arc::new(InMemoryOutboxPort::default());
+        let core_mod = Arc::new(core_shell_module()?);
+        let enterprise_mod = Arc::new(aifina_config_enterprise::sdk_module::enterprise_module()?);
+
+        let host = AifinaHost::builder()
+            .with_runtime_config(config)
+            .with_policy_resolver(Arc::clone(&policy_resolver) as Arc<dyn PolicySnapshotProvider>)
+            .with_idempotency_store(Arc::new(InMemoryIdempotencyStore::default()))
+            .with_outbox(Arc::clone(&outbox) as _)
+            .with_inbox(Arc::new(InMemoryInboxPort::default()))
+            .with_aifina_module(core_mod)
+            .with_aifina_module(enterprise_mod)
+            .build()?;
+
+        let di = host.services();
+        crate::sdk_domain_adapters::register_default_domain_ports(&di)?;
+        di.register_default::<dyn BillingPort>(
+            "billing.port",
+            Arc::new(FinBridgeBillingAdapter::new()),
+        )?;
+        di.register_default::<dyn QuotaMeteringPort>(
+            "quota.port",
+            Arc::new(AxlicQuotaMeteringAdapter::new()),
+        )?;
+        di.register_default::<dyn FederationBridgePort>(
+            "federation.bridge.port",
+            Arc::new(SiblingFederationAdapter::new()),
+        )?;
+        di.register_default::<dyn NotificationPort>(
+            "notification.port",
+            Arc::new(WsIntentNotificationAdapter {
+                ws_hub: Arc::clone(&ws_hub),
+            }),
+        )?;
+        di.register_default::<dyn FileCustodyPort>("storage.port", custody)?;
+
+        host.event_bus()
+            .register_subscriber(None, Arc::new(WsIntentEventSubscriber::new(ws_hub)))?;
+
+        block_on_sync(host.boot_all())?;
+        block_on_sync(host.ready_all())?;
+
+        Ok(Self {
+            host: Arc::new(host),
+            policy_resolver,
+            outbox,
+        })
+    }
+
+    /// Dynamically registers, boots, and readies an additional module on the running host.
+    pub fn register_and_boot_module(
+        &self,
+        module: Arc<dyn ErpModule>,
+    ) -> Result<(), ProblemDetails> {
+        self.host.register_module(module)?;
+        block_on_sync(self.host.boot_all())?;
+        block_on_sync(self.host.ready_all())?;
+        Ok(())
+    }
+
+    /// Dynamically registers, boots, and readies a full 1C-grade [`BuiltAifinaModule`].
+    pub fn register_and_boot_aifina_module(
+        &self,
+        module: Arc<BuiltAifinaModule>,
+    ) -> Result<(), ProblemDetails> {
+        self.host.register_aifina_module(module)?;
+        block_on_sync(self.host.boot_all())?;
+        block_on_sync(self.host.ready_all())?;
+        Ok(())
+    }
+}

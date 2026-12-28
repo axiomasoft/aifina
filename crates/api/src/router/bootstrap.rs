@@ -12,18 +12,18 @@ use crate::pii_vault_runtime::PiiVaultRuntime;
 use crate::tenancy::SessionHygieneTracker;
 use crate::wire::JtiReplayStore;
 use crate::ws::WsIntentHub;
-use arc_swap::ArcSwap;
 use aifina_core::{OrgId, TenantId};
 use aifina_org::pii_vault::PiiLedgerSanitizerMiddleware;
 use aifina_ports::{FileCustodyPort, SemanticQuery};
-use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 use aifina_store_pg::{
     PerOrgTokenBucket, PgEntitlementStore, PgFileCustody, PlacementRouter, ResumableCasStore,
     WorkerPool,
 };
+use arc_swap::ArcSwap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio_util::sync::CancellationToken;
 
 fn make_clock_fn(clock_override: Arc<AtomicI64>) -> Arc<dyn Fn() -> i64 + Send + Sync> {
@@ -53,6 +53,20 @@ impl ApiState {
         let clock_fn = make_clock_fn(Arc::clone(&clock_override));
         let raw_bus: Arc<dyn CommandBus> = Arc::new(DefaultInMemoryCommandBus);
         let raw_query: Arc<dyn SemanticQuery> = Arc::new(DefaultInMemorySemanticQuery);
+        let custody: Arc<dyn FileCustodyPort> = Arc::new(InMemoryFileCustody::default());
+        let sdk_runtime = Arc::new(
+            crate::sdk_host::ApiSdkRuntime::build_default(
+                authz.clone(),
+                Arc::clone(&clock_fn),
+                Arc::clone(&ws_hub),
+                Arc::clone(&custody),
+                aifina_sdk::AifinaRuntimeConfig::default(),
+            )
+            .unwrap_or_else(|e| {
+                tracing::error!(code = %e.code, detail = %e.detail, "sdk_runtime init failed");
+                std::process::abort()
+            }),
+        );
         let authz_bus: Arc<dyn CommandBus> = Arc::new(AuthzCommandBus::new(
             raw_bus,
             authz.clone(),
@@ -102,6 +116,7 @@ impl ApiState {
             edo_send_disabled: AtomicBool::new(false),
             edo_last_exchange: Mutex::new(std::collections::BTreeMap::new()),
             ws_hub,
+            sdk_runtime,
             jti_replay_store: JtiReplayStore::default(),
             sibling: Default::default(),
             sibling_verifying_keys: HashMap::new(),
@@ -111,7 +126,7 @@ impl ApiState {
             default_org_id: OrgId::from_parts(1_700_000_000_000, 0, 1),
             command_bus,
             semantic_query,
-            custody: Arc::new(InMemoryFileCustody::default()),
+            custody,
             placement_router: None,
             worker_pool: None,
             admission_control: Arc::new(PerOrgTokenBucket::new()),
@@ -216,6 +231,19 @@ impl ApiState {
             Arc::clone(&placement_router),
             Arc::clone(&admission_control),
         ));
+        let sdk_runtime = Arc::new(
+            crate::sdk_host::ApiSdkRuntime::build_default(
+                authz.clone(),
+                Arc::clone(&clock_fn),
+                Arc::clone(&ws_hub),
+                Arc::clone(&custody),
+                aifina_sdk::AifinaRuntimeConfig::default(),
+            )
+            .unwrap_or_else(|e| {
+                tracing::error!(code = %e.code, detail = %e.detail, "sdk_runtime init failed");
+                std::process::abort()
+            }),
+        );
         let router_opt = Some(Arc::clone(&placement_router));
         let authz_bus: Arc<dyn CommandBus> = Arc::new(AuthzCommandBus::new(
             command_bus,
@@ -257,10 +285,11 @@ impl ApiState {
             } else {
                 (None, None, None, None)
             };
-        let partner_epoch_cache =
-            Arc::new(aifina_partners::staff_epoch_revoker::PartnerStaffEpochCache::new(
+        let partner_epoch_cache = Arc::new(
+            aifina_partners::staff_epoch_revoker::PartnerStaffEpochCache::new(
                 aifina_partners::staff_epoch_revoker::MAX_CACHE_STALENESS_MS,
-            ));
+            ),
+        );
         let auth_epochs = Arc::new(super::bff_auth::DistributedAuthEpochCache::with_cp_pool(
             cp_p.clone(),
         ));
@@ -301,6 +330,7 @@ impl ApiState {
             edo_send_disabled: AtomicBool::new(false),
             edo_last_exchange: Mutex::new(std::collections::BTreeMap::new()),
             ws_hub,
+            sdk_runtime,
             jti_replay_store: JtiReplayStore::default(),
             sibling: Default::default(),
             sibling_verifying_keys: HashMap::new(),

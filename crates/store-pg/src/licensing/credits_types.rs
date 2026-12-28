@@ -20,11 +20,22 @@ pub struct PgCreditLedgerState {
 }
 
 impl PgCreditLedgerState {
-    /// Remaining available credits (`limit - reserved - spent`).
+    /// Checked remaining available credits (`limit - reserved - spent`), `None` on overflow.
+    #[must_use]
+    pub const fn checked_available_minor(&self) -> Option<i64> {
+        let Some(used) = self.reserved_minor.checked_add(self.spent_minor) else {
+            return None;
+        };
+        self.limit_minor.checked_sub(used)
+    }
+
+    /// Remaining available credits (`limit - reserved - spent`); fails closed to `0` on overflow.
     #[must_use]
     pub const fn available_minor(&self) -> i64 {
-        self.limit_minor
-            .saturating_sub(self.reserved_minor.saturating_add(self.spent_minor))
+        match self.checked_available_minor() {
+            Some(v) => v,
+            None => 0,
+        }
     }
 }
 
@@ -125,10 +136,22 @@ impl PgEntitlementStore {
                     });
                 };
                 let ledger = self.current_credit_ledger(ctx, acc, limit_credits).await?;
-                let used = ledger.reserved_minor.saturating_add(ledger.spent_minor);
+                let used = ledger
+                    .reserved_minor
+                    .checked_add(ledger.spent_minor)
+                    .ok_or_else(|| {
+                        ProblemDetails::from_code(
+                            "aifina.license.slot_not_entitled",
+                            "AI credit usage counter overflow",
+                        )
+                        .with_status(402)
+                    })?;
+                let allowed = ledger
+                    .checked_available_minor()
+                    .is_some_and(|avail| requested_delta <= avail);
                 Ok(QuotaCheckVerdict {
                     quota_key: quota_key.to_owned(),
-                    allowed: requested_delta <= ledger.available_minor(),
+                    allowed,
                     used,
                     limit: ledger.limit_minor,
                 })

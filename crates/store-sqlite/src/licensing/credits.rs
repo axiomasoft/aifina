@@ -30,11 +30,22 @@ pub struct SqliteCreditLedgerState {
 }
 
 impl SqliteCreditLedgerState {
-    /// Available minor units (`limit - reserved - spent`).
+    /// Checked available minor units (`limit - reserved - spent`), returning `None` on overflow.
+    #[must_use]
+    pub const fn checked_available_minor(&self) -> Option<i64> {
+        let Some(used) = self.reserved_minor.checked_add(self.spent_minor) else {
+            return None;
+        };
+        self.limit_minor.checked_sub(used)
+    }
+
+    /// Available minor units (`limit - reserved - spent`); fails closed to `0` on overflow.
     #[must_use]
     pub const fn available_minor(&self) -> i64 {
-        self.limit_minor
-            .saturating_sub(self.reserved_minor.saturating_add(self.spent_minor))
+        match self.checked_available_minor() {
+            Some(v) => v,
+            None => 0,
+        }
     }
 }
 
@@ -194,10 +205,15 @@ impl SqliteEntitlementStore {
                 },
             });
         }
-        if debt > 0 || amount > eff_limit.saturating_sub(reserved).saturating_sub(spent) {
+        let avail = reserved
+            .checked_add(spent)
+            .and_then(|used| eff_limit.checked_sub(used));
+        if debt > 0 || avail.is_none_or(|rem| amount > rem) {
             return Err(usage::cap_exceeded());
         }
-        let new_reserved = reserved + amount;
+        let new_reserved = reserved
+            .checked_add(amount)
+            .ok_or_else(usage::cap_exceeded)?;
         let id = PrefixedUlid::generate("ail").map_err(|e| conflict_409(e.to_string()))?;
         conn.execute("INSERT INTO lic_ai_credit_reservation
             (id,org_id,period_ym,operation_key_uuid,plan_id,step_id,lease_token,cmd_receipt_id,tx1_lease_token,

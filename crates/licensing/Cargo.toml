@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 erp-sdk-licensing = { workspace = true }
 aifina-core = { workspace = true }
+aifina-ports = { workspace = true }
 
 [dev-dependencies]
 serde_json.workspace = true

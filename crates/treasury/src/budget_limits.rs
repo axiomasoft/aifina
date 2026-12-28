@@ -114,7 +114,8 @@ impl BudgetLimitPool {
         let total = self.executed.checked_add(next_reserved).map_err(invalid)?;
         let overrun = total
             .minor
-            .saturating_sub(self.execution_limit.minor)
+            .checked_sub(self.execution_limit.minor)
+            .ok_or_else(|| invalid("execution overrun overflow"))?
             .max(0);
         Money::new(overrun, self.execution_limit.currency).map_err(invalid)
     }
@@ -336,7 +337,12 @@ pub fn reconcile_budget_totals(
                 key,
                 report_minor,
                 register_minor,
-                diff_minor: report_minor.saturating_sub(register_minor),
+                diff_minor: i64::try_from(i128::from(report_minor) - i128::from(register_minor))
+                    .unwrap_or(if report_minor >= register_minor {
+                        i64::MAX
+                    } else {
+                        i64::MIN
+                    }),
             });
         }
     }

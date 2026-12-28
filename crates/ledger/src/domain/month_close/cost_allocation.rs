@@ -273,7 +273,14 @@ pub fn plan_stage_5_6_cost_closing(
     }
     let sold = c
         .total_merchandise_base_minor
-        .saturating_sub(c.unsold_inventory_minor);
+        .checked_sub(c.unsold_inventory_minor)
+        .ok_or_else(|| {
+            ProblemDetails::from_code(
+                "aifina.ledger.amount_overflow",
+                "sold merchandise base underflow/overflow",
+            )
+            .with_status(422)
+        })?;
     let (tzr_b, c44b) = split_two(
         c.selling_44_bu_minor,
         cur,

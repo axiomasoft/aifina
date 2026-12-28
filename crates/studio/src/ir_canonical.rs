@@ -1,14 +1,14 @@
 //! Canonical Wave-1 WIT (`aifina:docs/doc-posting-hook@1.0.0`) facade over [`erp_sdk_studio`].
 #![forbid(unsafe_code)]
+use aifina_core::*;
+use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use erp_sdk_studio::application::bundle_service::AxiomaIrBundle as SdkBundle;
 use erp_sdk_studio::application::overlay_sandbox::{ActiveRevision, RevisionCommand as SdkRevCmd};
 use erp_sdk_studio::application::publish_gatekeeper::{self as sdk_gate, ReferenceLock};
 use erp_sdk_studio::domain::invalid;
 use erp_sdk_studio::promote::{EmittedPhysicalPackage, PluginPhysicalPackageEmitter as SdkEmitter};
 use erp_sdk_studio::sync::ast_patcher::{self as sdk_patch, PatchedSources};
-use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
-use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-use aifina_core::*;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, ops::Deref};
 /// Single canonical Wave-1 WIT world for synchronous document posting hooks.
@@ -105,7 +105,7 @@ impl AxiomaIrBundle {
     pub fn parse(bytes: &[u8]) -> Res<Self> {
         scan_json_strict(bytes).map_err(invalid)?;
         let ast: Value = serde_json::from_slice(bytes).map_err(invalid)?;
-        let inner = SdkBundle::parse(&jcs(&to_sdk(&ast)?)?)?;
+        let inner = SdkBundle::parse_with_allowed_worlds(bytes, &[CANONICAL_POSTING_HOOK_WORLD])?;
         Ok(Self(ast, inner))
     }
     /// Exact canonical JCS encoding preserving `aifina:docs/doc-posting-hook@1.0.0`.

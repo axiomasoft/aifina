@@ -24,6 +24,8 @@ pub mod pii_vault_runtime;
 pub mod production;
 pub mod router;
 pub mod routes;
+pub mod sdk_domain_adapters;
+pub mod sdk_host;
 pub mod tenancy;
 pub mod wire;
 pub mod workers;

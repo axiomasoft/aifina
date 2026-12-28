@@ -11,6 +11,9 @@ publish.workspace = true
 [dependencies]
 aifina-app-mcp.workspace = true
 erp-sdk-api.workspace = true
+erp-sdk-authz.workspace = true
+erp-sdk-runtime.workspace = true
+aifina-sdk.workspace = true
 aifina-assets.workspace = true
 aifina-bridges.workspace = true
 aifina-migration = { workspace = true, features = ["opening"] }
@@ -69,6 +72,7 @@ tempfile.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
+aifina-sdk-testing.workspace = true
 calamine.workspace = true
 aifina-config-trade.workspace = true
 aifina-wasm-host.workspace = true

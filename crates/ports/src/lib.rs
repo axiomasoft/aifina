@@ -7,9 +7,9 @@
 #![forbid(unsafe_code)]
 
 pub use erp_sdk_ports::{
-    BoxFuture, assistant_metering, cqrs, custody, db_error, egress, entitlement, hitl, human_proof,
-    ocr, os_secret_store, pack_catalog, retention_keyring, scenario, signing, sql, sync_contract,
-    xsd,
+    BoxFuture, assistant_metering, cqrs, cqrs_typed, custody, db_error, egress, entitlement,
+    events, fencing, hitl, human_proof, integrations, module, ocr, os_secret_store, pack_catalog,
+    retention_keyring, scenario, seat_lease, signing, sql, sync_contract, xsd,
 };
 
 pub mod bank;

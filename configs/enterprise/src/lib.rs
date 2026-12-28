@@ -4,12 +4,12 @@
 mod package;
 mod schema;
 
+use aifina_core::ProblemDetails;
 /// Sales-order contract types and scalar re-exports backed by the single `axioma-core` owner.
 pub use aifina_sdk_contracts::{
     BusinessDate, ECONOMIC_DATE_DESCRIPTOR, QtyScaled11, SALES_ORDER_CONTRACT_DESCRIPTOR,
     SalesOrderDraftDto, SalesOrderLineDto, ValidatedSalesOrderDraft,
 };
-use aifina_core::ProblemDetails;
 pub use package::Package;
 
 type Result<T> = std::result::Result<T, ProblemDetails>;
@@ -26,14 +26,15 @@ mod contracts;
 mod local;
 mod orders;
 mod pricing;
+pub mod sdk_module;
 mod views;
+use aifina_core::{ActorKind, DocumentId, PrefixedUlid, TenantCtx};
+use aifina_ports::{DualDbSqlTx, sql::SqlParam};
 pub use contracts::{
     ApprovalGraph, ApprovalInstance, ApprovalNode, ContractVersion, EscalationEvent,
     OptionalCapabilityGuard, StepState, TransitionOutcome,
 };
-use aifina_core::{ActorKind, DocumentId, PrefixedUlid, TenantCtx};
 pub use local::LocalEnterprise;
-use aifina_ports::{DualDbSqlTx, sql::SqlParam};
 pub use pricing::{BitemporalPrice, PricedLine, compute_discounted_price};
 use serde_json::Value;
 pub use views::{query, query_ability};

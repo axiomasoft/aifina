@@ -5,6 +5,11 @@ use crate::{
     wire::{jcs_json_response, jcs_problem_response},
 };
 use aifina_authz::PersonaId;
+use aifina_core::{BusinessDate, ProblemDetails};
+use aifina_studio::adapters::{
+    palette_search::{SEARCH_SCHEMA_V1, SearchHostState, SearchRequestV1, resolve_search_v1},
+    persona::{destination, resolve},
+};
 use axum::{
     Router,
     extract::{Extension, Path, Query, State},
@@ -12,13 +17,8 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use aifina_core::{BusinessDate, ProblemDetails};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use aifina_studio::adapters::{
-    palette_search::{SEARCH_SCHEMA_V1, SearchHostState, SearchRequestV1, resolve_search_v1},
-    persona::{destination, resolve},
-};
 use utoipa::ToSchema;
 
 /// A built-in navigation destination returned by `GET /api/v1/ui/shell`.
@@ -214,7 +214,7 @@ async fn load_search_v1(
     let mut effective_ctx = c.tenant_ctx.clone();
     effective_ctx.policy_epoch = snap_start.rules_version;
 
-    let result = resolve_search_v1(
+    let mut result = resolve_search_v1(
         s.semantic_query.as_ref(),
         &effective_ctx,
         req,
@@ -226,6 +226,47 @@ async fn load_search_v1(
         },
     )
     .await?;
+
+    // Merge authorized hits from dynamically registered aifina-sdk search sources additively.
+    if let Ok(sdk_snap) = erp_sdk_authz::PolicySnapshotProvider::resolve_snapshot(
+        s.sdk_runtime.policy_resolver.as_ref(),
+        &effective_ctx,
+    )
+    .await
+        && let Ok(sdk_hits) = s
+            .sdk_runtime
+            .host
+            .ui_registry()
+            .search(
+                &effective_ctx,
+                &sdk_snap,
+                &aifina_ports::integrations::SearchQuery {
+                    text: req.query.clone(),
+                    kinds: Vec::new(),
+                    limit: u32::try_from(req.limit.unwrap_or(20)).unwrap_or(20),
+                },
+            )
+            .await
+    {
+        for hit in sdk_hits {
+            result
+                .items
+                .push(aifina_studio::adapters::palette_search::SearchItemV1 {
+                    kind: if hit.kind.eq_ignore_ascii_case("command") {
+                        aifina_studio::adapters::palette_search::SearchItemKind::Command
+                    } else {
+                        aifina_studio::adapters::palette_search::SearchItemKind::Document
+                    },
+                    key: hit.key,
+                    label: hit.label,
+                    version: 1,
+                    role: effective_ctx.active_role_id.clone(),
+                    route_key: hit.target,
+                    screen_id: hit.screen_id,
+                    action_id: None,
+                });
+        }
+    }
 
     // Re-check assignment expiry (now >= T) and policy epoch right before emitting results.
     let now_end = current_epoch_secs(s);
