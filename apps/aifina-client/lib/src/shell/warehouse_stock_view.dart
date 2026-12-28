@@ -11,6 +11,7 @@ library;
 import 'package:aifina_ui/aifina_ui.dart';
 
 import '../transport/aifina_transport.dart';
+import 'warehouse_stocktake_view.dart';
 
 const String kWarehouseStockScreenId = 'aifina.warehouse_marketplace.stock';
 const String kWarehouseShowMovesActionId = 'show_moves';
@@ -702,6 +703,7 @@ final class WarehouseStockView extends StatelessWidget {
     this.onOpenSourceBasis,
     this.onCloseSourceBasis,
     this.onSelectMovementsPeriod,
+    this.stocktakeController,
   });
 
   final WarehouseStockController controller;
@@ -718,12 +720,19 @@ final class WarehouseStockView extends StatelessWidget {
   final ValueChanged<WarehouseLotMove>? onOpenSourceBasis;
   final VoidCallback? onCloseSourceBasis;
   final VoidCallback? onSelectMovementsPeriod;
+  final WarehouseStocktakeController? stocktakeController;
 
   @override
   Widget build(BuildContext context) {
     if (section != 'stock') {
       if (section == 'movements') {
         return _movementsSectionCard();
+      }
+      if (section == 'stocktakes' && stocktakeController != null) {
+        return WarehouseStocktakeView(
+          controller: stocktakeController!,
+          onOpenStockSection: onOpenStockSection,
+        );
       }
       final label = switch (section) {
         'stocktakes' => 'Инвентаризация (только чтение)',

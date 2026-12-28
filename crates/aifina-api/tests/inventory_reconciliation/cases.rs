@@ -196,21 +196,32 @@ impl Saved {
     pub(super) fn approval(&self) -> Call {
         Call::new(APPROVE, "approve", json!({"stocktakeId":self.sheet}))
     }
-    pub(super) async fn count(&self, send: impl AsyncFn(Call) -> Outcome, reverse: bool) {
+    pub(super) async fn count(
+        &self,
+        send: impl AsyncFn(Call) -> Outcome,
+        approve: impl AsyncFn(Call) -> Outcome,
+        reverse: bool,
+    ) {
         let approval = self.approval();
-        denied(send(approval).await, 409, INVALID);
+        denied(approve(approval).await, 409, INVALID);
         let (vote, late) = race(&send, record(&self.sheet, "vote"), movement(12), reverse).await;
         vote.expect("quorum");
         late.expect("later movement");
-        denied(send(self.approval()).await, 500, "aifina.tax.storage_error");
+        denied(send(self.approval()).await, 403, "aifina.auth.sod_conflict");
+        denied(
+            approve(self.approval()).await,
+            500,
+            "aifina.tax.storage_error",
+        );
     }
     pub(super) async fn finish(
         &self,
         send: impl AsyncFn(Call) -> Outcome,
+        approve: impl AsyncFn(Call) -> Outcome,
         reverse: bool,
         confirm: Call,
     ) {
-        duplicate(&send, self.approval(), reverse).await;
+        duplicate(&approve, self.approval(), reverse).await;
         let mut bad = confirm.clone();
         bad.body["signature"] = json!("00".repeat(64));
         bad.idempotency.push_str("-bad");
@@ -234,11 +245,14 @@ impl Saved {
     pub(super) async fn replay(
         &self,
         send: impl AsyncFn(Call) -> Outcome,
+        approve: impl AsyncFn(Call) -> Outcome,
         confirm: Call,
         code: &str,
     ) {
+        let (x, y) = race(&approve, self.approval(), self.approval(), true).await;
+        assert!(x.expect("durable replay").2);
+        assert!(y.expect("durable replay").2);
         for (a, b) in [
-            (self.approval(), record(&self.sheet, "vote")),
             (confirm, movement(20)),
             (movement(5), movement(6)),
             (movement(3), movement(4)),
@@ -247,6 +261,12 @@ impl Saved {
             assert!(x.expect("durable replay").2);
             assert!(y.expect("durable replay").2);
         }
+        assert!(
+            send(record(&self.sheet, "vote"))
+                .await
+                .expect("durable replay")
+                .2
+        );
         let mut changed = movement(7);
         assert_eq!(
             send(changed.clone()).await.expect("receipt").0,

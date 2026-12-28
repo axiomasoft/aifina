@@ -331,8 +331,11 @@ async fn postgres_reconciliation() -> Check {
         .await?;
         tx.commit().await?;
         let confirm = saved.confirmation(&c.org_id, &payload)?;
+        let mut approver = c.clone();
+        approver.actor_id = ActorId::parse(&id("usr", 3))?;
+        let approve = async |call| send_as(&bus, &approver, call).await;
         sqlx::query("CREATE TRIGGER reject_writeoff BEFORE INSERT ON inv_stock_movement FOR EACH ROW WHEN(substr(NEW.basis_id,1,4)='stk_') EXECUTE FUNCTION reject_atp()").execute(&db).await?;
-        saved.count(send, reverse).await;
+        saved.count(send, approve, reverse).await;
         let mut tx = tenant(&pool, &c, false).await?;
         assert_eq!(
             sqlx::query_scalar::<_, i64>(OPEN_COUNT)
@@ -345,7 +348,7 @@ async fn postgres_reconciliation() -> Check {
         sqlx::query("DROP TRIGGER reject_writeoff ON inv_stock_movement")
             .execute(&db)
             .await?;
-        saved.finish(send, reverse, confirm.clone()).await;
+        saved.finish(send, approve, reverse, confirm.clone()).await;
         drop((bus, reads));
         pool.close().await;
         let (pool, bus, reads) = journal_host::open_in(pg, &[&c, &peer], name).await?;
@@ -356,6 +359,7 @@ async fn postgres_reconciliation() -> Check {
         saved
             .replay(
                 async |call| send_as(&bus, &c, call).await,
+                async |call| send_as(&bus, &approver, call).await,
                 confirm,
                 "axioma.idempotency.fingerprint_mismatch",
             )

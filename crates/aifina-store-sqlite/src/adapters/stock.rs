@@ -35,8 +35,8 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
         | trace::PREPARE
         | trace::RECEIPT => Some("inventory.movement.post"),
         "inventory.match_invoice" | "inventory.adjust_cost" => Some("ledger.entry.post"),
-        "inventory.stocktake.open" | stocktake::RECORD => Some(stocktake::RECORD),
-        stocktake::APPROVE => Some(stocktake::APPROVE),
+        stocktake::OPEN | stocktake::RECORD => Some(stocktake::RECORD),
+        stocktake::APPROVE | stocktake::RETURN => Some(stocktake::APPROVE),
         _ => None,
     }
 }

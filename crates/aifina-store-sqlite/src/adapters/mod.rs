@@ -48,6 +48,7 @@ pub mod settlement;
 pub mod sibling;
 pub mod stock;
 mod stock_reconciliation;
+mod stock_reconciliation_audit;
 mod stock_reconciliation_rows;
 #[cfg(test)]
 mod stock_reconciliation_tests;

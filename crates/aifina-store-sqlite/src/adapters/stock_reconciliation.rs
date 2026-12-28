@@ -2,6 +2,7 @@
 use super::{
     hitl::invalid,
     stock::{Execution, Posted, StockWriter, problem},
+    stock_reconciliation_audit as sheet_audit,
     stock_reconciliation_rows::{self as rows, Result},
     stock_storage::*,
 };
@@ -142,6 +143,14 @@ struct Open {
     warehouse_id: PrefixedUlid,
     custody: String,
     commission: Mandate,
+    #[serde(default)]
+    previous_stocktake_id: Option<PrefixedUlid>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReturnInput {
+    stocktake_id: PrefixedUlid,
+    reason: String,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -152,10 +161,13 @@ struct Count {
 fn parse<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T> {
     serde_json::from_str(raw).map_err(invalid)
 }
-const SNAPSHOT:&str="SELECT t.status,CAST(t.commission_members AS TEXT) AS mandate,CAST(t.snapshot_seq AS TEXT) AS snapshot,
-    l.item_id,l.warehouse_id,l.item_variant_id,l.custody,CAST(l.book_qty_micro AS TEXT) AS book,CAST(l.raw_qty_micro AS TEXT) AS raw,
-    CAST(l.adjusted_qty_micro AS TEXT) AS adjusted,CAST(l.variance_qty_micro AS TEXT) AS variance,m.user_id AS recorder
-    FROM inv_stocktake t JOIN inv_stocktake_line l ON l.org_id=t.org_id AND l.stocktake_id=t.id LEFT JOIN core_membership m ON m.org_id=l.org_id AND m.id=l.recorder_membership_id WHERE t.org_id=$1 AND t.id=$2";
+const SNAPSHOT:&str="SELECT t.id AS stocktake_id,t.status,CAST(t.commission_members AS TEXT) AS mandate,CAST(t.snapshot_seq AS TEXT) AS snapshot,CAST(t.quorum AS TEXT) AS quorum,
+    t.approver_membership_id,t.posting_entry_id,
+    l.item_id,l.warehouse_id,l.item_variant_id,l.custody,l.recorder_membership_id,
+    CAST(l.book_qty_micro AS TEXT) AS book,CAST(l.raw_qty_micro AS TEXT) AS raw,
+    CAST(l.adjusted_qty_micro AS TEXT) AS adjusted,CAST(l.variance_qty_micro AS TEXT) AS variance,
+    m.user_id AS recorder,am.user_id AS approver_user_id
+    FROM inv_stocktake t JOIN inv_stocktake_line l ON l.org_id=t.org_id AND l.stocktake_id=t.id LEFT JOIN core_membership m ON m.org_id=l.org_id AND m.id=l.recorder_membership_id LEFT JOIN core_membership am ON am.org_id=t.org_id AND am.id=t.approver_membership_id WHERE t.org_id=$1 AND t.id=$2";
 async fn open(db: &mut impl StockWriter, run: &Execution<'_>, input: Open) -> Result<Posted> {
     let org = &run.ctx.org_id;
     let item = item(db, org, &input.item_variant_id).await?;
@@ -177,6 +189,44 @@ async fn open(db: &mut impl StockWriter, run: &Execution<'_>, input: Open) -> Re
         let ids = [org.as_str(), member.as_str()];
         one(db, member_sql, ids.map(Into::into).into()).await?;
     }
+    let revision_link = if let Some(prev_id) = input.previous_stocktake_id {
+        let prev = one(
+            db,
+            SNAPSHOT,
+            vec![org.as_str().into(), prev_id.as_str().into()],
+        )
+        .await?;
+        if prev["status"] == "CLOSED" {
+            return Err(conflict("previous stocktake already closed"));
+        }
+        let prev_audit = sheet_audit::load_state(db, org.as_str(), prev_id.as_str()).await?;
+        if prev_audit.superseded_by.is_some() {
+            return Err(conflict("previous stocktake already superseded"));
+        }
+        let return_reason = prev_audit
+            .return_reason
+            .clone()
+            .ok_or_else(|| conflict("previous stocktake was not returned"))?;
+        let prev_mandate: Mandate = parse(&prev["mandate"])?;
+        if prev["item_variant_id"] != p.variant.as_str()
+            || prev["warehouse_id"] != p.warehouse.as_str()
+            || prev["custody"] != input.custody
+            || prev_mandate.account_id != input.commission.account_id
+            || prev_mandate.method != input.commission.method
+        {
+            return Err(invalid(
+                "revised stocktake position differs from previous version",
+            ));
+        }
+        Some((
+            prev_id,
+            prev_audit.revision_or_one() + 1,
+            return_reason,
+            prev_audit.returned_by.unwrap_or_default(),
+        ))
+    } else {
+        None
+    };
     let id = new_id("stk")?;
     let seq = rows::high(db, org).await?;
     db.execute("INSERT INTO inv_stocktake(org_id,id,snapshot_seq,commission_members,quorum,status) VALUES($1,$2,$3,$4,$5,'OPEN')",vec![org.as_str().into(),id.as_str().into(),seq.into(),canonicalize_jcs_string(&input.commission).map_err(invalid)?.into(),quorum.into()]).await?;
@@ -184,6 +234,36 @@ async fn open(db: &mut impl StockWriter, run: &Execution<'_>, input: Open) -> Re
     args.push(id.as_str().into());
     db.execute("INSERT INTO inv_stocktake_line(org_id,item_id,item_variant_id,warehouse_id,custody,stocktake_id,id,book_qty_micro)
         SELECT $1,$2,$3,$4,$5,$6,$6,COALESCE(SUM(qty_micro),0) FROM inv_stock_movement WHERE org_id=$1 AND item_id=$2 AND item_variant_id=$3 AND warehouse_id=$4 AND custody=$5",args).await?;
+    if let Some((prev_id, revision, return_reason, returned_by)) = revision_link {
+        let rev_meta = json!({
+            "previousStocktakeId": prev_id,
+            "revision": revision,
+            "returnReason": return_reason,
+            "returnedBy": returned_by,
+        });
+        sheet_audit::audit_entry(
+            db,
+            run,
+            &id,
+            sheet_audit::REVISED_FROM,
+            prev_id.as_str(),
+            Some(&rev_meta),
+        )
+        .await?;
+        let sup_meta = json!({
+            "supersededByStocktakeId": id,
+            "revision": revision,
+        });
+        sheet_audit::audit_entry(
+            db,
+            run,
+            &prev_id,
+            sheet_audit::SUPERSEDED,
+            id.as_str(),
+            Some(&sup_meta),
+        )
+        .await?;
+    }
     Posted::receipt(id)
 }
 async fn audit(
@@ -193,9 +273,48 @@ async fn audit(
     action: &str,
     reason: &str,
 ) -> Result<()> {
+    sheet_audit::audit_entry(db, run, id, action, reason, None).await
+}
+async fn return_sheet(
+    db: &mut impl StockWriter,
+    run: &Execution<'_>,
+    input: ReturnInput,
+) -> Result<Posted> {
     let ctx = run.ctx;
-    db.execute("INSERT INTO sys_audit_record(org_id,id,created_at,actor_kind,actor_id,action,object_type,object_id,reason,correlation_id) VALUES($1,$2,$3,'HUMAN',$4,$5,'stocktake',$6,$7,$8)",vec![ctx.org_id.as_str().into(),new_id("aud")?.as_str().into(),run.now.into(),ctx.actor_id.as_str().into(),action.into(),id.as_str().into(),reason.into(),ctx.correlation_id.as_str().into()]).await?;
-    Ok(())
+    if ctx.actor_kind != ActorKind::Human {
+        return Err(invalid("human reviewer required").with_status(403));
+    }
+    let reason = input.reason.trim();
+    if reason.is_empty() {
+        return Err(invalid("return reason required"));
+    }
+    let org = ctx.org_id.as_str();
+    let id = input.stocktake_id;
+    let r = one(db, SNAPSHOT, vec![org.into(), id.as_str().into()]).await?;
+    if r["status"] != "OPEN" {
+        return Err(conflict("stocktake already closed"));
+    }
+    let actor = one(
+        db,
+        "SELECT id FROM core_membership WHERE org_id=$1 AND user_id=$2",
+        vec![org.into(), ctx.actor_id.as_str().into()],
+    )
+    .await
+    .map_err(|_| invalid("membership required").with_status(403))?;
+    let membership: PrefixedUlid = field(&actor, "id")?;
+    if !r.contains_key("raw") {
+        return Err(conflict("count missing"));
+    }
+    let state = sheet_audit::load_state(db, org, id.as_str()).await?;
+    if state.superseded_by.is_some() {
+        return Err(conflict("stocktake superseded by newer revision"));
+    }
+    if state.return_reason.is_some() {
+        return Err(conflict("stocktake already returned"));
+    }
+    let meta = json!({"membershipId": membership, "reason": reason});
+    sheet_audit::audit_entry(db, run, &id, RETURN, reason, Some(&meta)).await?;
+    Posted::receipt(id)
 }
 pub(super) async fn command(
     db: &mut impl StockWriter,
@@ -206,8 +325,11 @@ pub(super) async fn command(
     if matches!(key, "inventory.adjust_cost" | "inventory.match_invoice") {
         return rows::adjustment(db, run, key, parse(raw)?).await;
     }
-    if key == "inventory.stocktake.open" {
+    if key == OPEN {
         return open(db, run, parse(raw)?).await;
+    }
+    if key == RETURN {
+        return return_sheet(db, run, parse(raw)?).await;
     }
     let Count {
         stocktake_id: id,
@@ -224,6 +346,13 @@ pub(super) async fn command(
     let r = one(db, SNAPSHOT, vec![org.into(), id.as_str().into()]).await?;
     if r["status"] != "OPEN" {
         return Err(conflict("stocktake already closed"));
+    }
+    let state = sheet_audit::load_state(db, org, id.as_str()).await?;
+    if state.superseded_by.is_some() {
+        return Err(conflict("stocktake superseded by newer revision"));
+    }
+    if state.return_reason.is_some() {
+        return Err(conflict("stocktake returned for revision"));
     }
     let mandate: Mandate = parse(&r["mandate"])?;
     let member_sql = "SELECT id FROM core_membership WHERE org_id=$1 AND user_id=$2";
@@ -267,13 +396,20 @@ pub(super) async fn command(
         audit(db, run, &id, RECORD, membership.as_str()).await?;
         return Posted::receipt(id);
     }
-    let recorder = field(&r, "recorder").map_err(|_| conflict("count missing"))?;
+    let mut recorders: Vec<String> = state.attested_actors.iter().cloned().collect();
+    if let Ok(primary_recorder) = field::<String>(&r, "recorder")
+        && !recorders.contains(&primary_recorder)
+    {
+        recorders.push(primary_recorder);
+    }
+    if recorders.is_empty() {
+        return Err(conflict("count missing"));
+    }
     let mode = rows::settings(db, &ctx.org_id).await?.governance;
-    if let Some(record) = approval(ctx, &id, recorder, mode, run.now)? {
+    if let Some(record) = approval_all(ctx, &id, &recorders, mode, run.now)? {
         audit(db, run, &id, &record.action, &record.reason).await?;
     }
-    let attested=db.rows("SELECT DISTINCT reason FROM sys_audit_record WHERE org_id=$1 AND object_id=$2 AND object_type='stocktake' AND action=$3",vec![org.into(),id.as_str().into(),RECORD.into()]).await?;
-    if attested.len() != mandate.members.len() {
+    if state.attested_members.len() != mandate.members.len() {
         return Err(conflict("commission quorum incomplete"));
     }
     let variance: i64 = field(&r, "variance")?;
@@ -329,14 +465,87 @@ pub(super) async fn query(
 ) -> Result<aifina_ports::QueryPage> {
     verify_org(db, ctx).await?;
     let id: Count = serde_json::from_value(filters.clone()).map_err(invalid)?;
+    let org = ctx.org_id.as_str();
     let r = one(
         db,
         SNAPSHOT,
-        vec![ctx.org_id.as_str().into(), id.stocktake_id.as_str().into()],
+        vec![org.into(), id.stocktake_id.as_str().into()],
     )
     .await?;
+    let state = sheet_audit::load_state(db, org, id.stocktake_id.as_str()).await?;
     Ok(aifina_ports::QueryPage {
-        data: json!({"stocktakeId":id.stocktake_id,"status":r["status"],"bookQtyMicro":r["book"],"rawQtyMicro":r.get("raw"),"adjustedQtyMicro":r.get("adjusted"),"varianceQtyMicro":r.get("variance")}),
+        data: sheet_audit::project_view(org, &r, &state)?,
         next_cursor: None,
+    })
+}
+
+pub(super) async fn list(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    filters: &Value,
+) -> Result<aifina_ports::QueryPage> {
+    verify_org(db, ctx).await?;
+    let org = ctx.org_id.as_str();
+    let status_filter = filters
+        .get("status")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let wh_filter = filters
+        .get("warehouseId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let cursor = filters
+        .get("cursor")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let limit = filters
+        .get("limit")
+        .and_then(Value::as_i64)
+        .unwrap_or(50)
+        .clamp(1, 100) as usize;
+    let mut sql = String::from(
+        "SELECT t.id AS stocktake_id FROM inv_stocktake t JOIN inv_stocktake_line l ON l.org_id=t.org_id AND l.stocktake_id=t.id WHERE t.org_id=$1",
+    );
+    let mut params = vec![org.into()];
+    if let Some(wh) = wh_filter {
+        params.push(wh.into());
+        sql.push_str(&format!(" AND l.warehouse_id=${}", params.len()));
+    }
+    if let Some(cur) = cursor {
+        params.push(cur.into());
+        sql.push_str(&format!(" AND t.id<${}", params.len()));
+    }
+    sql.push_str(" ORDER BY t.id DESC");
+    let rows = db.rows(&sql, params).await?;
+    let mut items = Vec::new();
+    let mut has_more = false;
+    let mut next_cursor = None;
+    for row in rows {
+        let sid = &row["stocktake_id"];
+        let snap = one(db, SNAPSHOT, vec![org.into(), sid.as_str().into()]).await?;
+        let state = sheet_audit::load_state(db, org, sid).await?;
+        let view = sheet_audit::project_view(org, &snap, &state)?;
+        if let Some(want) = status_filter
+            && view["status"].as_str() != Some(want)
+        {
+            continue;
+        }
+        if items.len() == limit {
+            has_more = true;
+            break;
+        }
+        next_cursor = Some(sid.clone());
+        items.push(view);
+    }
+    let next = has_more.then_some(next_cursor).flatten();
+    Ok(aifina_ports::QueryPage {
+        data: json!({
+            "orgId": org,
+            "permissionsVersion": format!("p{}", ctx.policy_epoch),
+            "items": items,
+            "complete": !has_more,
+            "nextCursor": next,
+        }),
+        next_cursor: next,
     })
 }

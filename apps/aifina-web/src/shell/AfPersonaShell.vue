@@ -227,6 +227,14 @@ import {
   WarehouseMovementsPanel,
 } from './warehouseMovements';
 import {
+  WAREHOUSE_STOCKTAKES_FORBIDDEN_MESSAGE,
+  WarehouseStocktakesPanel,
+  createStocktakeHttpClient,
+  type StocktakePanelStatus,
+  type StocktakePendingAction,
+  type StocktakeRecord,
+} from './warehouseStocktakes';
+import {
   WAREHOUSE_SELLERS_BASIS_DENIED_MESSAGE,
   WAREHOUSE_SELLERS_DIRECTION_MISMATCH_MESSAGE,
   WAREHOUSE_SELLERS_FORBIDDEN_MESSAGE,
@@ -3825,6 +3833,178 @@ function resetWarehouseSellersState(clearUrl=false){
   wmsSellerFocusReportId.value='';
   if(clearUrl)writeWarehouseSellersRoute({section:'',cabinetId:'',reportId:'',view:''},'replace');
 }
+
+const wmsStkStatus=ref<StocktakePanelStatus>('idle');
+const wmsStkFilter=ref('');
+const wmsStkItems=ref<StocktakeRecord[]>([]);
+const wmsStkSelected=ref<StocktakeRecord|null>(null);
+const wmsStkComplete=ref(false);
+const wmsStkNextCursor=ref<string|null>(null);
+const wmsStkCanRecord=ref(false);
+const wmsStkCanApprove=ref(false);
+const wmsStkPending=ref<StocktakePendingAction|null>(null);
+const wmsStkError=ref('');
+const wmsStkSupportRef=ref('');
+const wmsStkNotice=ref('');
+let wmsStkReqSeq=0;
+const stocktakeClient=createStocktakeHttpClient();
+function nextStocktakeKey(action:string,id:string):string{
+  return `stk_${action}_${id}_${Date.now()}_${Math.random().toString(36).slice(2,8)}`;
+}
+function resetWarehouseStocktakesState(clearPending=false){
+  wmsStkReqSeq++;
+  wmsStkStatus.value='idle';
+  wmsStkItems.value=[];
+  wmsStkSelected.value=null;
+  wmsStkComplete.value=false;
+  wmsStkNextCursor.value=null;
+  wmsStkCanRecord.value=false;
+  wmsStkCanApprove.value=false;
+  wmsStkError.value='';
+  wmsStkSupportRef.value='';
+  wmsStkNotice.value='';
+  if(clearPending)wmsStkPending.value=null;
+}
+function syncStocktakeAbilities(){
+  const abilities=(active.value as {abilities?:readonly string[]}|null)?.abilities??[];
+  wmsStkCanRecord.value=abilities.includes('inventory.stocktake.record');
+  wmsStkCanApprove.value=abilities.includes('inventory.stocktake.approve_writeoff');
+}
+async function loadWarehouseStocktakes(opts:{cursor?:string;resetSelected?:boolean}={}){
+  const seq=++wmsStkReqSeq;
+  const org=activeOrg.value;
+  syncStocktakeAbilities();
+  wmsStkStatus.value='loading';
+  wmsStkError.value='';
+  wmsStkSupportRef.value='';
+  const res=await stocktakeClient.list({
+    status:wmsStkFilter.value||undefined,
+    cursor:opts.cursor,
+    expectedOrgId:org||undefined,
+  });
+  if(seq!==wmsStkReqSeq)return;
+  if(!res.ok){
+    if(res.error.status===401||res.error.status===403){
+      wmsStkItems.value=[];
+      wmsStkSelected.value=null;
+      wmsStkStatus.value='forbidden';
+      wmsStkError.value=res.error.detail||WAREHOUSE_STOCKTAKES_FORBIDDEN_MESSAGE;
+      wmsStkSupportRef.value=res.error.supportRef;
+      return;
+    }
+    wmsStkStatus.value='error';
+    wmsStkError.value=res.error.detail;
+    wmsStkSupportRef.value=res.error.supportRef;
+    return;
+  }
+  const merged=opts.cursor?[...wmsStkItems.value,...res.data.items]:res.data.items;
+  const byId=new Map<string,StocktakeRecord>();
+  for(const row of merged)byId.set(row.stocktakeId,row);
+  wmsStkItems.value=Array.from(byId.values());
+  wmsStkComplete.value=res.data.complete;
+  wmsStkNextCursor.value=res.data.nextCursor;
+  wmsStkStatus.value=wmsStkItems.value.length===0?'empty':'ready';
+  if(opts.resetSelected!==false && wmsStkSelected.value){
+    wmsStkSelected.value=byId.get(wmsStkSelected.value.stocktakeId)??null;
+  }
+}
+async function selectWarehouseStocktake(stocktakeId:string){
+  const seq=++wmsStkReqSeq;
+  const res=await stocktakeClient.get(stocktakeId,activeOrg.value||undefined);
+  if(seq!==wmsStkReqSeq)return;
+  if(!res.ok){
+    if(res.error.status===401||res.error.status===403){
+      wmsStkItems.value=[];
+      wmsStkSelected.value=null;
+      wmsStkStatus.value='forbidden';
+      wmsStkError.value=res.error.detail||WAREHOUSE_STOCKTAKES_FORBIDDEN_MESSAGE;
+      wmsStkSupportRef.value=res.error.supportRef;
+      return;
+    }
+    wmsStkError.value=res.error.detail;
+    wmsStkSupportRef.value=res.error.supportRef;
+    return;
+  }
+  wmsStkSelected.value=res.data;
+}
+async function runStocktakeMutation(action:StocktakePendingAction){
+  wmsStkNotice.value='';
+  wmsStkError.value='';
+  wmsStkSupportRef.value='';
+  const res=action.action==='record'
+    ? await stocktakeClient.record(action.stocktakeId,String(action.payload.rawQtyMicro??''),action.idempotencyKey)
+    : action.action==='return'
+      ? await stocktakeClient.returnSheet(action.stocktakeId,String(action.payload.reason??''),action.idempotencyKey)
+      : action.action==='approve'
+        ? await stocktakeClient.approve(action.stocktakeId,action.idempotencyKey)
+        : await stocktakeClient.open(action.payload,action.idempotencyKey);
+  if(!res.ok){
+    if(res.error.unknownOutcome){
+      wmsStkPending.value=action;
+    } else if(res.error.status===401||res.error.status===403){
+      if(res.error.code!=='aifina.auth.sod_conflict'){
+        wmsStkItems.value=[];
+        wmsStkSelected.value=null;
+        wmsStkStatus.value='forbidden';
+      }
+    }
+    wmsStkError.value=res.error.detail;
+    wmsStkSupportRef.value=res.error.supportRef;
+    return;
+  }
+  wmsStkPending.value=null;
+  wmsStkNotice.value=res.idempotencyReplayed?'Повтор подтверждён по прежней квитанции.':'Операция сохранена.';
+  await loadWarehouseStocktakes({resetSelected:false});
+  await selectWarehouseStocktake(res.data.aggregateId);
+}
+async function recordWarehouseStocktake(stocktakeId:string,rawQtyMicro:string){
+  await runStocktakeMutation({
+    action:'record',
+    stocktakeId,
+    idempotencyKey:nextStocktakeKey('record',stocktakeId),
+    payload:{stocktakeId,rawQtyMicro},
+  });
+}
+async function openWarehouseStocktakeRevision(previousStocktakeId:string){
+  const prev=wmsStkItems.value.find(i=>i.stocktakeId===previousStocktakeId)??wmsStkSelected.value;
+  if(!prev)return;
+  await runStocktakeMutation({
+    action:'open_v2',
+    stocktakeId:previousStocktakeId,
+    idempotencyKey:nextStocktakeKey('open_v2',previousStocktakeId),
+    payload:{
+      warehouseId:prev.warehouseId,
+      itemVariantId:prev.itemVariantId,
+      custody:prev.custody,
+      commission:prev.commission,
+      previousStocktakeId,
+    },
+  });
+}
+async function returnWarehouseStocktake(stocktakeId:string,reason:string){
+  await runStocktakeMutation({
+    action:'return',
+    stocktakeId,
+    idempotencyKey:nextStocktakeKey('return',stocktakeId),
+    payload:{stocktakeId,reason},
+  });
+}
+async function approveWarehouseStocktake(stocktakeId:string){
+  await runStocktakeMutation({
+    action:'approve',
+    stocktakeId,
+    idempotencyKey:nextStocktakeKey('approve',stocktakeId),
+    payload:{stocktakeId},
+  });
+}
+async function checkPendingWarehouseStocktake(){
+  if(!wmsStkPending.value)return;
+  await selectWarehouseStocktake(wmsStkPending.value.stocktakeId);
+}
+async function retryPendingWarehouseStocktake(){
+  if(!wmsStkPending.value)return;
+  await runStocktakeMutation(wmsStkPending.value);
+}
 function selectSellerCabinet(nextCab:string){
   wmsCabinetId.value=nextCab;
   clearSellerDetailState();
@@ -4583,6 +4763,7 @@ function lockProtectedView(
     resetInstancePluginsState(true);
     resetWarehouseStockState(true);
     resetWarehouseSellersState(true);
+    resetWarehouseStocktakesState(true);
     resetHrOrdersState(true);
     resetHrTimesheetsState(true);
     resetHrPayrollRunsState(true);
@@ -8271,12 +8452,18 @@ function focusSelectedDay(initiator:PanelInitiator|null=null){
         void loadWarehouseStock({requestedLotId:wRoute.lotId});
       } else if(wRoute.section==='sellers'){
         resetWarehouseStockState(false);
+        resetWarehouseStocktakesState(false);
         wmsCabinetId.value=sRoute.cabinetId;
         wmsSellerDetailView.value=sRoute.view;
         void loadSellerReports({requestedCabinetId:sRoute.cabinetId,requestedReportId:sRoute.reportId,requestedView:sRoute.view});
+      } else if(wRoute.section==='stocktakes'){
+        resetWarehouseStockState(false);
+        resetWarehouseSellersState(false);
+        void loadWarehouseStocktakes({resetSelected:true});
       } else {
         resetWarehouseStockState(false);
         resetWarehouseSellersState(false);
+        resetWarehouseStocktakesState(false);
       }
     } else if(wRoute.section==='movements' && !allowed.includes('movements')){
       resetWarehouseStockState(false);
@@ -9615,6 +9802,7 @@ function reset(clearOrgState=false) {
     resetInstancePluginsState(true);
     resetWarehouseStockState(true);
     resetWarehouseSellersState(true);
+    resetWarehouseStocktakesState(true);
     resetHrOrdersState(true);
     resetHrTimesheetsState(true);
     resetHrPayrollRunsState(true);
@@ -9983,10 +10171,16 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
         void loadWarehouseStock({requestedLotId:wRoute.lotId});
       } else if(targetSection==='sellers'){
         resetWarehouseStockState(false);
+        resetWarehouseStocktakesState(false);
         void loadSellerReports({requestedCabinetId:sRoute.cabinetId,requestedReportId:sRoute.reportId,requestedView:sRoute.view});
+      } else if(targetSection==='stocktakes'){
+        resetWarehouseStockState(false);
+        resetWarehouseSellersState(false);
+        void loadWarehouseStocktakes({resetSelected:true});
       } else {
         resetWarehouseStockState(false);
         resetWarehouseSellersState(false);
+        resetWarehouseStocktakesState(false);
       }
     }
     if(d.role==='cfo'){
@@ -11861,12 +12055,20 @@ function navigate(name:string) {
     }
     if(name==='sellers'){
       resetWarehouseStockState(false);
+      resetWarehouseStocktakesState(false);
       writeWarehouseSellersRoute({section:'sellers',cabinetId:wmsCabinetId.value,reportId:'',view:'report'},'replace');
       void loadSellerReports({resetSelected:true});
       return;
     }
+    if(name==='stocktakes'){
+      resetWarehouseStockState(false);
+      resetWarehouseSellersState(false);
+      void loadWarehouseStocktakes({resetSelected:true});
+      return;
+    }
     resetWarehouseStockState(false);
     resetWarehouseSellersState(false);
+    resetWarehouseStocktakesState(false);
   }
   if(active.value?.role==='hr_payroll'){
     if(name==='hr_orders'){
@@ -13132,6 +13334,32 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :on-load-more-moves="()=>wmsMovesNextCursor && wmsSelectedLot && void loadStockLotMovesPage(wmsSelectedLot.lotId,{cursor:wmsMovesNextCursor})"
           :on-reload="()=>{void loadWarehouseStock({resetSelected:false});if(wmsSelectedLot)void loadStockLotMovesPage(wmsSelectedLot.lotId);}"
           :on-open-help="()=>{helpOpen=true;}"
+        />
+        <WarehouseStocktakesPanel
+          v-else-if="page && active?.role==='warehouse_marketplace' && section==='stocktakes'"
+          :status="wmsStkStatus"
+          :status-filter="wmsStkFilter"
+          :items="wmsStkItems"
+          :selected="wmsStkSelected"
+          :complete="wmsStkComplete"
+          :next-cursor="wmsStkNextCursor"
+          :can-record="wmsStkCanRecord"
+          :can-approve="wmsStkCanApprove"
+          :pending-action="wmsStkPending"
+          :error="wmsStkError"
+          :support-ref="wmsStkSupportRef"
+          :notice="wmsStkNotice"
+          :on-select-status-filter="st=>{wmsStkFilter=st;void loadWarehouseStocktakes({resetSelected:true});}"
+          :on-select-sheet="id=>void selectWarehouseStocktake(id)"
+          :on-record-count="(id,raw)=>void recordWarehouseStocktake(id,raw)"
+          :on-open-revision="id=>void openWarehouseStocktakeRevision(id)"
+          :on-return-sheet="(id,reason)=>void returnWarehouseStocktake(id,reason)"
+          :on-approve-sheet="id=>void approveWarehouseStocktake(id)"
+          :on-check-pending="()=>void checkPendingWarehouseStocktake()"
+          :on-retry-pending="()=>void retryPendingWarehouseStocktake()"
+          :on-clear-pending="()=>{wmsStkPending=null;}"
+          :on-load-more="()=>wmsStkNextCursor && void loadWarehouseStocktakes({cursor:wmsStkNextCursor,resetSelected:false})"
+          :on-reload="()=>void loadWarehouseStocktakes({resetSelected:false})"
         />
         <WarehouseSellersPanel
           v-else-if="page && active?.role==='warehouse_marketplace' && section==='sellers'"

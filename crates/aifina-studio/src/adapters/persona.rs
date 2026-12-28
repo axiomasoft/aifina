@@ -242,6 +242,7 @@ pub async fn resolve(
                 },
                 "sectionEndpoints": {
                     "assets_stock": "/api/v1/assets/explain-balance",
+                    "stocktakes": "/api/v1/inventory/stocktakes",
                 },
             });
             // Forward queue completeness and continuation cursor strictly from the store query.
@@ -417,6 +418,7 @@ pub(super) fn section_page(d: &Destination) -> Result<PersonaPage, ProblemDetail
             "bank_statements": "/api/v2/bank/statements/capabilities",
             "parties": "/api/v1/org/parties",
             "recon": "/api/v1/bank/statements/movements",
+            "handoff": "/api/v1/docs/primary/{docId}/handoff",
         }),
         "bank_treasury_operator" => json!({
             "statements": "/api/v2/bank/statements/capabilities",
@@ -427,10 +429,13 @@ pub(super) fn section_page(d: &Destination) -> Result<PersonaPage, ProblemDetail
         "warehouse_marketplace" => json!({
             "stock": "/api/v1/inventory/balances",
             "movements": "/api/v1/inventory/lots/{lotId}/moves",
+            "stocktakes": "/api/v1/inventory/stocktakes",
+            "sellers": "/api/v1/metadata/views/sellers.report.list",
         }),
         "hr_payroll" => json!({
             "pii_cards": "/api/v1/hr/employees",
             "open_employee": "/api/v1/hr/employees/{employeeId}",
+            "export_employees": "/api/v1/hr/employees/export/xlsx",
         }),
         _ => json!({}),
     };

@@ -277,13 +277,32 @@ fn stocktake_during_movements() -> Result {
         403
     );
     assert_eq!(w.balance(WRITE_OFF.0)?, 0);
-    w.ctx.actor_id = other;
+    let recorder_actor = w.ctx.actor_id.clone();
+    w.ctx.actor_id = other.clone();
     w.write(stocktake::APPROVE, sheet.clone())?;
     let read = tax::query(&w.db, &w.ctx, stocktake::GET, &sheet, NOW)?.data;
-    assert_eq!(
-        read,
-        json!({"stocktakeId":sheet["stocktakeId"],"bookQtyMicro":"20000000","rawQtyMicro":"18000000","adjustedQtyMicro":"19000000","varianceQtyMicro":"-1000000","status":"CLOSED"})
-    );
+    assert_eq!(read["stocktakeId"], sheet["stocktakeId"]);
+    assert_eq!(read["orgId"], org.as_str());
+    assert_eq!(read["status"], "CLOSED");
+    assert_eq!(read["revision"], 1);
+    assert_eq!(read["bookQtyMicro"], "20000000");
+    assert_eq!(read["rawQtyMicro"], "18000000");
+    assert_eq!(read["adjustedQtyMicro"], "19000000");
+    assert_eq!(read["varianceQtyMicro"], "-1000000");
+    assert_eq!(read["recorder"], recorder_actor.as_str());
+    assert_eq!(read["recorderMembershipId"], member);
+    assert_eq!(read["attestedMembers"], json!([member]));
+    assert_eq!(read["attestedActors"], json!([recorder_actor.as_str()]));
+    assert_eq!(read["quorum"], 1);
+    assert_eq!(read["quorumMet"], true);
+    assert_eq!(read["commission"]["method"], "FIFO");
+    assert_eq!(read["commission"]["members"], json!([member]));
+    assert_eq!(read["commission"]["accountId"], w.base["accountId"]);
+    assert_eq!(read["warehouseId"], w.base["warehouseId"]);
+    assert_eq!(read["itemVariantId"], w.base["itemVariantId"]);
+    assert_eq!(read["custody"], "OWN");
+    assert_eq!(read["approverUserId"], other.as_str());
+    assert!(read["postingEntryId"].is_string());
     assert_eq!((w.balance(WRITE_OFF.0)?, w.balance(INPUT_TAX.0)?), (100, 0));
     // Four units sold, one written off, fifteen still on the original layer.
     let (doc, line) = w.document("LANDED_COST_DELTA", "2027-01-20", 20, 200, 0)?;
@@ -295,6 +314,213 @@ fn stocktake_during_movements() -> Result {
         assert_eq!(w.scalar(&format!("SELECT sum(delta_minor) FROM inv_cost_adjustment_allocation WHERE org_id=?1 AND terminal_type='{terminal}'"))?,total);
     }
     assert_eq!((w.balance(WRITE_OFF.0)?, w.balance(INPUT_TAX.0)?), (110, 0));
+    Ok(())
+}
+
+#[test]
+fn stocktake_return_v1_v2_and_multi_member_sod07() -> Result {
+    let mut w = Warehouse::new(Connection::open_in_memory()?, OrgId::generate(), json!({}))?;
+    let date = "2026-12-20";
+    let org = w.ctx.org_id.clone();
+    let actor_1 = w.ctx.actor_id.clone();
+    let actor_2 = ActorId::generate();
+    let actor_3 = ActorId::generate();
+    let mem_1 = id("mem")?;
+    let mem_2 = id("mem")?;
+    let mem_3 = id("mem")?;
+    for (m, user) in [(&mem_1, &actor_1), (&mem_2, &actor_2), (&mem_3, &actor_3)] {
+        w.db.execute(
+            "INSERT INTO core_membership(org_id,id,created_at,user_id,role) VALUES(?1,?2,1,?3,'owner')",
+            (org.as_str(), m, user.as_str()),
+        )?;
+    }
+    install_cost_policy(&w)?;
+    // Z224: 3_000_000 micro-units (3 units, total cost 300 RUB minor -> 100 per unit).
+    w.move_units(date, 3, Some(300))?;
+    let commission = json!({
+        "members": [mem_1, mem_2],
+        "method": "FIFO",
+        "accountId": w.base["accountId"]
+    });
+    let v1_res = w.write(
+        stocktake::OPEN,
+        json!({
+            "warehouseId": w.base["warehouseId"],
+            "itemVariantId": w.base["itemVariantId"],
+            "custody": "OWN",
+            "commission": commission,
+        }),
+    )?;
+    let v1_id = v1_res["aggregateId"].as_str().ok_or("v1 id")?.to_owned();
+    let v1_key = json!({"stocktakeId": v1_id});
+
+    // Cannot revise an unreturned sheet.
+    refused(
+        w.write(
+            stocktake::OPEN,
+            json!({
+                "warehouseId": w.base["warehouseId"],
+                "itemVariantId": w.base["itemVariantId"],
+                "custody": "OWN",
+                "commission": commission,
+                "previousStocktakeId": v1_id,
+            }),
+        ),
+        409,
+    )?;
+
+    // Both commission members record V1 = 2_000_000.
+    w.write(
+        stocktake::RECORD,
+        json!({"stocktakeId": v1_id, "rawQtyMicro": "2000000"}),
+    )?;
+    w.ctx.actor_id = actor_2.clone();
+    w.write(
+        stocktake::RECORD,
+        json!({"stocktakeId": v1_id, "rawQtyMicro": "2000000"}),
+    )?;
+
+    // Empty return reason rejected.
+    w.ctx.actor_id = actor_3.clone();
+    refused(
+        w.write(
+            stocktake::RETURN,
+            json!({"stocktakeId": v1_id, "reason": "   "}),
+        ),
+        422,
+    )?;
+
+    // Chief accountant returns V1 with explicit reason; 0 write-offs.
+    w.write(
+        stocktake::RETURN,
+        json!({"stocktakeId": v1_id, "reason": "Recheck warehouse shelf"}),
+    )?;
+    assert_eq!(w.balance(WRITE_OFF.0)?, 0);
+    // Returning again, recording, or approving returned V1 all fail with 409.
+    refused(
+        w.write(
+            stocktake::RETURN,
+            json!({"stocktakeId": v1_id, "reason": "dup"}),
+        ),
+        409,
+    )?;
+    refused(w.write(stocktake::APPROVE, v1_key.clone()), 409)?;
+    w.ctx.actor_id = actor_1.clone();
+    refused(
+        w.write(
+            stocktake::RECORD,
+            json!({"stocktakeId": v1_id, "rawQtyMicro": "2000000"}),
+        ),
+        409,
+    )?;
+
+    // Open V2 referencing returned V1.
+    let v2_res = w.write(
+        stocktake::OPEN,
+        json!({
+            "warehouseId": w.base["warehouseId"],
+            "itemVariantId": w.base["itemVariantId"],
+            "custody": "OWN",
+            "commission": commission,
+            "previousStocktakeId": v1_id,
+        }),
+    )?;
+    let v2_id = v2_res["aggregateId"].as_str().ok_or("v2 id")?.to_owned();
+    let v2_key = json!({"stocktakeId": v2_id});
+
+    // Cannot branch a second revision off already-superseded V1.
+    refused(
+        w.write(
+            stocktake::OPEN,
+            json!({
+                "warehouseId": w.base["warehouseId"],
+                "itemVariantId": w.base["itemVariantId"],
+                "custody": "OWN",
+                "commission": commission,
+                "previousStocktakeId": v1_id,
+            }),
+        ),
+        409,
+    )?;
+
+    // Member 1 records V2 = 2_000_000; independent approver gets 409 until full quorum.
+    w.write(
+        stocktake::RECORD,
+        json!({"stocktakeId": v2_id, "rawQtyMicro": "2000000"}),
+    )?;
+    w.ctx.actor_id = actor_3.clone();
+    refused(w.write(stocktake::APPROVE, v2_key.clone()), 409)?;
+
+    // Member 2 records V2 = 2_000_000.
+    w.ctx.actor_id = actor_2.clone();
+    w.write(
+        stocktake::RECORD,
+        json!({"stocktakeId": v2_id, "rawQtyMicro": "2000000"}),
+    )?;
+
+    // BOTH commission members (first AND second) are rejected by strict SOD-07 (403).
+    for member_actor in [&actor_1, &actor_2] {
+        w.ctx.actor_id = member_actor.clone();
+        let err = w
+            .write(stocktake::APPROVE, v2_key.clone())
+            .expect_err("commission member must not self-approve");
+        let prob = err.downcast_ref::<ProblemDetails>().ok_or("problem")?;
+        assert_eq!(prob.status, 403);
+        assert_eq!(prob.code, "aifina.auth.sod_conflict");
+    }
+    assert_eq!(w.balance(WRITE_OFF.0)?, 0);
+
+    // Independent chief accountant approves V2 -> single write-off 1_000_000, remaining 2_000_000.
+    w.ctx.actor_id = actor_3.clone();
+    w.write(stocktake::APPROVE, v2_key.clone())?;
+    assert_eq!(w.balance(WRITE_OFF.0)?, 100);
+    let remaining: i64 =
+        w.scalar("SELECT COALESCE(SUM(qty_micro),0) FROM inv_stock_movement WHERE org_id=?1")?;
+    assert_eq!(remaining, 2_000_000);
+
+    // Both parties read identical V2 reconciliation snapshot AND immutable V1 history.
+    for reader in [&actor_1, &actor_3] {
+        w.ctx.actor_id = reader.clone();
+        let v2 = tax::query(&w.db, &w.ctx, stocktake::GET, &v2_key, NOW)?.data;
+        assert_eq!(v2["status"], "CLOSED");
+        assert_eq!(v2["revision"], 2);
+        assert_eq!(v2["previousStocktakeId"], v1_id);
+        assert_eq!(v2["previousReturnReason"], "Recheck warehouse shelf");
+        assert_eq!(v2["bookQtyMicro"], "3000000");
+        assert_eq!(v2["rawQtyMicro"], "2000000");
+        assert_eq!(v2["varianceQtyMicro"], "-1000000");
+        assert_eq!(v2["quorum"], 2);
+        assert_eq!(v2["quorumMet"], true);
+        assert_eq!(v2["approverUserId"], actor_3.as_str());
+        assert_eq!(v2["approverMembershipId"], mem_3);
+        assert!(v2["postingEntryId"].is_string());
+
+        let v1 = tax::query(&w.db, &w.ctx, stocktake::GET, &v1_key, NOW)?.data;
+        assert_eq!(v1["status"], "RETURNED");
+        assert_eq!(v1["revision"], 1);
+        assert_eq!(v1["returnReason"], "Recheck warehouse shelf");
+        assert_eq!(v1["returnedBy"], actor_3.as_str());
+        assert_eq!(v1["supersededByStocktakeId"], v2_id);
+        assert!(v1["postingEntryId"].is_null());
+    }
+
+    // Queue listing returns [V2, V1] and supports status filtering.
+    let all = tax::query(&w.db, &w.ctx, stocktake::LIST, &json!({}), NOW)?.data;
+    assert_eq!(all["complete"], true);
+    let items = all["items"].as_array().ok_or("items")?;
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["stocktakeId"], v2_id);
+    assert_eq!(items[1]["stocktakeId"], v1_id);
+    let returned = tax::query(
+        &w.db,
+        &w.ctx,
+        stocktake::LIST,
+        &json!({"status": "RETURNED"}),
+        NOW,
+    )?
+    .data;
+    assert_eq!(returned["items"].as_array().ok_or("ret")?.len(), 1);
+    assert_eq!(returned["items"][0]["stocktakeId"], v1_id);
     Ok(())
 }
 

@@ -88,6 +88,7 @@ use aifina_bridges::sibling::deal;
 use aifina_core::{OrgId, PrefixedUlid};
 use aifina_stock::{LockedItem, PostingPlan, StockPostingPort};
 pub mod dispatch;
+mod handoff;
 pub use dispatch::command_ability;
 use dispatch::{Dispatch, Host};
 /// Semantic views served by this transaction adapter.
@@ -105,6 +106,7 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
                 | super::stock_views::LOT_MOVES
                 | super::stock_traceability::GET
                 | aifina_config_trade::stocktake::GET
+                | aifina_config_trade::stocktake::LIST
         ))
         .then_some("inventory.stock.read")
     })
@@ -116,6 +118,7 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
     .or_else(|| (key == bfo::VIEW).then_some("tax.calculation.run"))
     .or_else(|| assets_repo::query_ability(key))
     .or_else(|| (key == archive::MANIFEST).then_some(archive::EXPORT))
+    .or_else(|| handoff::query_ability(key))
     .or_else(|| aifina_docs::storage::query_ability(key))
     .or_else(|| ukep::query_ability(key))
     .or_else(|| edo::query_ability(key))
@@ -260,6 +263,9 @@ pub async fn query_in_tx(
     if key == aifina_config_trade::stocktake::GET {
         return super::stock_reconciliation::query(tx, ctx, filters).await;
     }
+    if key == aifina_config_trade::stocktake::LIST {
+        return super::stock_reconciliation::list(tx, ctx, filters).await;
+    }
     if key == super::catering::DELTA {
         return super::catering::decision(tx, ctx, filters).await;
     }
@@ -299,6 +305,9 @@ pub async fn query_in_tx(
     }
     if key == ocr::GET_PAIR_RESOLUTION {
         return ocr::pair_resolution::query_pair_resolution(tx, ctx, filters, local).await;
+    }
+    if handoff::query_ability(key).is_some() {
+        return handoff::query(tx, ctx, filters).await;
     }
     if aifina_docs::storage::query_ability(key).is_some() {
         let mut page =
