@@ -252,8 +252,26 @@ export type Ack = {
   foreignReceipt?:boolean;
 };
 export type ReconcileResult =
-  | { readonly outcome:'posted'; readonly journalEntryId?:string|null; readonly cmdReceiptId?:string|null; readonly docId?:string; readonly orgId?:string; readonly revision?:number; readonly draft?:Draft }
-  | { readonly outcome:'draft'; readonly revision?:number; readonly draft?:Draft }
+  | {
+    readonly outcome:'posted';
+    readonly journalEntryId?:string|null;
+    readonly cmdReceiptId?:string|null;
+    readonly docId?:string;
+    readonly orgId?:string;
+    readonly subjectId?:string;
+    readonly idempotencyKey?:string;
+    readonly revision?:number;
+    readonly draft?:Draft;
+  }
+  | {
+    readonly outcome:'draft';
+    readonly revision?:number;
+    readonly docId?:string;
+    readonly orgId?:string;
+    readonly subjectId?:string;
+    readonly idempotencyKey?:string;
+    readonly draft?:Draft;
+  }
   | { readonly outcome:'unknown'; readonly reason:string };
 export type Item = {id:string; label:string};
 export type SupplierMatchCandidate = {
@@ -858,6 +876,7 @@ interface ParsedActionResult {
   readonly receiptId?: string | undefined;
   readonly objectId?: string | undefined;
   readonly orgId?: string | undefined;
+  readonly subjectId?: string | undefined;
   readonly attemptKey?: string | undefined;
   readonly effects?: number | undefined;
   readonly revision?: number | undefined;
@@ -877,6 +896,9 @@ function parseActionResultEnvelope(raw: unknown): ParsedActionResult | null {
   const orgId = typeof payload['orgId'] === 'string' && payload['orgId']
     ? payload['orgId']
     : undefined;
+  const subjectId = typeof payload['subjectId'] === 'string' && payload['subjectId']
+    ? payload['subjectId']
+    : undefined;
   const attemptKey = typeof payload['attemptKey'] === 'string' && payload['attemptKey']
     ? payload['attemptKey']
     : undefined;
@@ -892,6 +914,7 @@ function parseActionResultEnvelope(raw: unknown): ParsedActionResult | null {
     ...(receiptId !== undefined ? {receiptId} : {}),
     ...(objectId !== undefined ? {objectId} : {}),
     ...(orgId !== undefined ? {orgId} : {}),
+    ...(subjectId !== undefined ? {subjectId} : {}),
     ...(attemptKey !== undefined ? {attemptKey} : {}),
     ...(effects !== undefined ? {effects} : {}),
     ...(revision !== undefined ? {revision} : {}),
@@ -2072,10 +2095,18 @@ export const personaTransport:PersonaTransport={
             return {outcome:'unknown',reason:'Запись журнала не соответствует организации или квитанции исходной попытки. Повтор заблокирован.'};
           }
           const journalEntryId=scopedParsed?.status==='found'?scopedParsed.journalEntryId:null;
+          const resolvedOrgId=action.orgId ?? finalDraft?.orgId;
+          const resolvedDocId=action.objectId ?? docId;
+          const resolvedKey=action.attemptKey ?? key;
           return {
             outcome:'posted',
             journalEntryId,
             cmdReceiptId:action.receiptId,
+            docId:resolvedDocId,
+            ...(resolvedOrgId?{orgId:resolvedOrgId}:{}),
+            ...(action.subjectId?{subjectId:action.subjectId}:{}),
+            ...(resolvedKey?{idempotencyKey:resolvedKey}:{}),
+            ...(action.revision!==undefined?{revision:action.revision}:{}),
             ...(finalDraft?{draft:finalDraft}:{}),
           };
         }
@@ -2091,7 +2122,16 @@ export const personaTransport:PersonaTransport={
                 reason:`Редакция черновика изменилась (ожидалась r${expectedRevision}, получена r${draft.revision}). Проверьте документ перед повтором.`,
               };
             }
-            return {outcome:'draft',revision:draft.revision,draft};
+            const resolvedOrgId=action.orgId ?? draft.orgId;
+            return {
+              outcome:'draft',
+              revision:draft.revision,
+              docId:action.objectId ?? docId,
+              ...(resolvedOrgId?{orgId:resolvedOrgId}:{}),
+              ...(action.subjectId?{subjectId:action.subjectId}:{}),
+              ...(action.attemptKey ?? key ? {idempotencyKey:action.attemptKey ?? key} : {}),
+              draft,
+            };
           }
           return {
             outcome:'unknown',
