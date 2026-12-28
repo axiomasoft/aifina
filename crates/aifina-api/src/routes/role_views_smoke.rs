@@ -891,3 +891,6 @@ fn urlencoding_filters(value: &Value) -> String {
         })
         .collect()
 }
+
+#[path = "stocktake_smoke.rs"]
+mod stocktake_smoke;

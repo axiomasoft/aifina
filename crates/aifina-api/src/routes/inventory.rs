@@ -11,10 +11,10 @@ use std::sync::Arc;
 use aifina_core::{PrefixedUlid, ProblemDetails};
 use aifina_ports::QueryRequest;
 
-const STK_OPEN: &str = "inventory.stocktake.open";
-const STK_RECORD: &str = "inventory.stocktake.record";
-const STK_RETURN: &str = "inventory.stocktake.return";
-const STK_APPROVE: &str = "inventory.stocktake.approve_writeoff";
+pub(crate) const STK_OPEN: &str = "inventory.stocktake.open";
+pub(crate) const STK_RECORD: &str = "inventory.stocktake.record";
+pub(crate) const STK_RETURN: &str = "inventory.stocktake.return";
+pub(crate) const STK_APPROVE: &str = "inventory.stocktake.approve_writeoff";
 const STK_GET: &str = "inventory.stocktake.get";
 const STK_LIST: &str = "inventory.stocktake.list";
 use axum::Router;

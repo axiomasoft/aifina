@@ -251,6 +251,10 @@ where
                     logical_cmd,
                     aifina_store_sqlite::engines::edo_commands::SYNC
                         | aifina_store_sqlite::engines::edo_commands::REPLY
+                        | crate::routes::inventory::STK_OPEN
+                        | crate::routes::inventory::STK_RECORD
+                        | crate::routes::inventory::STK_RETURN
+                        | crate::routes::inventory::STK_APPROVE
                 )
             {
                 object_id = serde_json::from_str::<Value>(&committed.body_jcs)
@@ -421,6 +425,10 @@ where
                 | aifina_store_sqlite::engines::archive::SEAL
                 | aifina_docs::handoff::SUBMIT
                 | aifina_docs::handoff::RETURN
+                | crate::routes::inventory::STK_OPEN
+                | crate::routes::inventory::STK_RECORD
+                | crate::routes::inventory::STK_RETURN
+                | crate::routes::inventory::STK_APPROVE
                 | aifina_store_sqlite::engines::edo_commands::SYNC
                 | aifina_store_sqlite::engines::edo_commands::REPLY
                 | aifina_treasury::adapters::sql::treasury_requests::CREATE
