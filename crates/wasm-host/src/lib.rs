@@ -3,6 +3,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod plugin_bridge;
+
 pub use erp_sdk_wasm_host::{
     ALLOWED_WASI_INTERFACES, AotCacheKey, AotError, BANNED_HTTP_CRATE, BATCH_EPOCH_DEADLINE_TICKS,
     BATCH_FUEL_BUDGET, BATCH_MAX_MEMORY_BYTES, DeploymentProfile, DeterministicMonotonicClock,
@@ -10,15 +12,19 @@ pub use erp_sdk_wasm_host::{
     HOOK_MAX_MEMORY_BYTES, HostStoreState, INIT_FUEL_BUDGET, KIB, LOCAL_CWASM_CACHE_MAX_BYTES,
     LOCKED_DETERMINISM_FLAGS, LocalCwasmCache, MAX_BR_TABLE_TARGETS, MAX_HOOK_WASM_BYTES,
     MAX_HOSTCALL_FUEL_BYTES, MAX_JAVY_HOOK_BYTES, MAX_RANDOM_BYTES, MAX_RESOURCE_HANDLES,
-    MAX_WASM_STACK_BYTES, MIB, OS_WORKER_STACK_BYTES, POSTING_HOOK_SAVEPOINT, PluginRuntimeState,
-    PolicyViolation, PostingHookAbortDecision, PostingHookAbortGuard, SignedCwasmEnvelope,
-    TrackingLimiter, WASMTIME_PIN_VERSION, WasmHostError, WasmHostRuntime, WasmProblemDetails,
-    WasmtimeDeterminismFlags, WorkloadClass, aot_cache, build_hardened_engine,
-    configure_strict_7_interface_linker, create_sandboxed_store, engine, error, executor,
-    hard_revoke_and_bump_epochs, kernel_release_allows_pagemap_scan, killswitch_hook, limiter,
-    linker, load_verified_cwasm_ram, local_cwasm_cache, map_trap_to_rfc9457, policy,
-    precompile_from_verified_wasm, run_preinstantiated_blocking, spawn_shared_epoch_ticker,
-    validate_wasm_policy, wasmparser, wasmtime,
+    MAX_WASM_STACK_BYTES, MIB, OS_WORKER_STACK_BYTES, POSTING_HOOK_SAVEPOINT,
+    PluginCapabilityWhitelist, PluginRuntimeState, PolicyViolation, PostingHookAbortDecision,
+    PostingHookAbortGuard, SignedCwasmEnvelope, TrackingLimiter, WASMTIME_PIN_VERSION,
+    WasmHostError, WasmHostRuntime, WasmProblemDetails, WasmtimeDeterminismFlags, WorkloadClass,
+    aot_cache, build_hardened_engine, configure_strict_7_interface_linker, create_sandboxed_store,
+    engine, error, executor, hard_revoke_and_bump_epochs, kernel_release_allows_pagemap_scan,
+    killswitch_hook, limiter, linker, load_verified_cwasm_ram, local_cwasm_cache,
+    map_trap_to_rfc9457, policy, precompile_from_verified_wasm, run_preinstantiated_blocking,
+    spawn_shared_epoch_ticker, validate_wasm_policy, wasmparser, wasmtime,
+};
+pub use plugin_bridge::{
+    CANONICAL_AIFINA_PLUGIN_WORLD, EntityReadCallback, RegisterQueryCallback,
+    WASM_FUEL_EXHAUSTED_CODE, WASM_MODULE_REVOKED_CODE, WasmPluginInstance,
 };
 
 #[cfg(target_os = "linux")]

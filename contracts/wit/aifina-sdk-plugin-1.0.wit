@@ -1,0 +1,47 @@
+/// Universal AiFina SDK dynamic plugin WIT contract (`aifina:sdk@1.0.0`).
+///
+/// Aligned with `erp-sdk:plugin@1.0.0`. Strictly zero floating-point types
+/// (`f32`/`f64` forbidden by host validator). All payloads use canonical
+/// RFC 8785 JCS UTF-8 JSON strings. Direct filesystem, socket, HTTP, clock,
+/// random, and CLI imports are forbidden.
+package aifina:sdk@1.0.0;
+
+interface host-callbacks {
+    /// Capability-gated read query against host domain ports under the caller's tenant context.
+    read-entity: func(entity-key: string, id: string, policy-epoch: u64) -> result<string, string>;
+    /// Capability-gated query for register balance/slice snapshots.
+    query-register: func(register-key: string, params-jcs: string, policy-epoch: u64) -> result<string, string>;
+    /// Emits a structured non-PII diagnostic trace line.
+    trace: func(level: string, message: string);
+}
+
+interface plugin-lifecycle {
+    /// Returns canonical JCS module manifest JSON.
+    describe-manifest: func() -> string;
+    /// Returns canonical JCS metadata bundle JSON.
+    describe-metadata: func() -> string;
+    /// Handles a dynamic command dispatched by the host command bus.
+    handle-command: func(command-key: string, payload-jcs: string, tenant-ctx-jcs: string) -> result<string, string>;
+    /// Handles a subscribed domain/integration event envelope.
+    on-event: func(event-envelope-jcs: string, tenant-ctx-jcs: string) -> result<_, string>;
+}
+
+interface posting-hook {
+    /// Validates a document before posting.
+    before-post: func(doc-jcs: string, ctx-jcs: string) -> result<_, string>;
+    /// Computes additional accumulation/info/ledger movements as canonical JCS JSON.
+    build-movements: func(doc-jcs: string, ctx-jcs: string) -> result<string, string>;
+    /// Runs non-mutating post-commit notifications or checks.
+    after-post: func(doc-jcs: string, ctx-jcs: string) -> result<_, string>;
+    /// Validates or blocks reversal/unposting of a document.
+    before-unpost: func(doc-jcs: string, ctx-jcs: string) -> result<_, string>;
+    /// Validates document structure before save.
+    validate-document: func(doc-jcs: string, ctx-jcs: string) -> result<string, string>;
+}
+
+/// Canonical dynamic plugin world (backward compatible with `doc-posting-hook`).
+world plugin {
+    import host-callbacks;
+    export plugin-lifecycle;
+    export posting-hook;
+}

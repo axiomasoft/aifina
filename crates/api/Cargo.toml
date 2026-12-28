@@ -39,6 +39,7 @@ aifina-render = { workspace = true }
 aifina-store-pg = { workspace = true }
 aifina-store-sqlite = { workspace = true }
 aifina-tax-host = { workspace = true }
+aifina-wasm-host.workspace = true
 aifina-parser-sandbox = { workspace = true }
 reqwest.workspace = true
 axum = { workspace = true }
@@ -76,7 +77,6 @@ zip.workspace = true
 aifina-sdk-testing.workspace = true
 calamine.workspace = true
 aifina-config-trade.workspace = true
-aifina-wasm-host.workspace = true
 aifina-pack-ru-transport-bank.workspace = true
 blake3.workspace = true
 jsonschema.workspace = true

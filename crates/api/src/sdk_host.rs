@@ -339,6 +339,10 @@ pub struct ApiSdkRuntime {
     module_epochs: RwLock<BTreeMap<String, aifina_core::ModuleEpochRecord>>,
     /// Hard (non-optional) dependencies declared by mounted modules.
     registered_dependencies: RwLock<BTreeMap<String, Vec<String>>>,
+    /// Shared lazily initialized hardened Wasmtime host runtime for dynamic SDK plugins.
+    wasm_runtime: RwLock<Option<Arc<aifina_wasm_host::WasmHostRuntime>>>,
+    /// Hot-loaded dynamic `aifina:sdk/plugin@1.0.0` WASM instances keyed by `module_id`.
+    wasm_plugins: RwLock<BTreeMap<String, Arc<aifina_wasm_host::WasmPluginInstance>>>,
 }
 
 impl ApiSdkRuntime {
@@ -502,6 +506,8 @@ impl ApiSdkRuntime {
             ui_signing_key,
             module_epochs: RwLock::new(BTreeMap::new()),
             registered_dependencies: RwLock::new(initial_deps),
+            wasm_runtime: RwLock::new(None),
+            wasm_plugins: RwLock::new(BTreeMap::new()),
         })
     }
 
@@ -729,6 +735,12 @@ impl ApiSdkRuntime {
             }
             guard.insert(record.module_id.as_str().to_owned(), record.clone());
         }
+        if record.status != aifina_core::ModuleEpochStatus::Active
+            && let Ok(plugins) = self.wasm_plugins.read()
+            && let Some(plugin) = plugins.get(record.module_id.as_str())
+        {
+            plugin.revoke();
+        }
         let _ = ws_hub.publish_event(
             org_id,
             format!("org.{org_id}.events"),
@@ -838,6 +850,53 @@ impl ApiSdkRuntime {
             services.select_override(service_key.clone(), impl_name.clone())?;
         }
         Ok(())
+    }
+
+    /// Hot-loads a dynamic `aifina:sdk/plugin@1.0.0` `.wasm` module into the running host
+    /// without recompilation or server restart.
+    pub fn load_wasm_plugin(
+        &self,
+        wasm_bytes: &[u8],
+        whitelist: aifina_wasm_host::PluginCapabilityWhitelist,
+        killswitch: Arc<arc_swap::ArcSwap<aifina_reghub::FourBarrierKillSwitchCoordinator>>,
+        fuel_budget: Option<u64>,
+    ) -> Result<crate::wasm_bridge::WasmPluginRegistration, ProblemDetails> {
+        let rt = {
+            let existing = self.wasm_runtime.read().ok().and_then(|g| g.clone());
+            if let Some(r) = existing {
+                r
+            } else {
+                let created = crate::wasm_bridge::init_wasm_runtime()?;
+                if let Ok(mut guard) = self.wasm_runtime.write() {
+                    *guard = Some(Arc::clone(&created));
+                }
+                created
+            }
+        };
+        let (reg, instance, built) = crate::wasm_bridge::build_wasm_sdk_module(
+            rt,
+            wasm_bytes,
+            whitelist,
+            killswitch,
+            fuel_budget,
+        )?;
+        self.register_and_boot_aifina_module(built)?;
+        if let Ok(mut guard) = self.wasm_plugins.write() {
+            guard.insert(reg.module_id.clone(), instance);
+        }
+        Ok(reg)
+    }
+
+    /// Looks up a hot-loaded WASM plugin instance by `module_id`.
+    #[must_use]
+    pub fn wasm_plugin(
+        &self,
+        module_id: &str,
+    ) -> Option<Arc<aifina_wasm_host::WasmPluginInstance>> {
+        self.wasm_plugins
+            .read()
+            .ok()
+            .and_then(|g| g.get(module_id).cloned())
     }
 }
 

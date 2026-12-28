@@ -74,6 +74,7 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
         .route("/api/v1/sdk/lists/{object_key}", get(get_list_view))
         .route("/api/v1/sdk/reports/{report_key}/run", post(run_report))
         .route("/api/v1/sdk/print/{template_key}", post(render_print))
+        .route("/api/v1/sdk/plugins/wasm", post(load_wasm_plugin_http))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1582,6 +1583,75 @@ async fn render_print(
         .await
     {
         Ok(receipt) => jcs_json_response(StatusCode::OK, &receipt, &[]),
+        Err(err) => jcs_problem_response(&err),
+    }
+}
+
+async fn load_wasm_plugin_http(
+    State(s): State<Arc<ApiState>>,
+    Extension(ctx): Extension<PipelineRequestContext>,
+    body: Bytes,
+) -> Response<Body> {
+    use base64::Engine;
+    let snapshot = match resolve_snapshot(&s, &ctx).await {
+        Ok(snap) => snap,
+        Err(err) => return jcs_problem_response(&err),
+    };
+    if !snapshot.granted_abilities.has("plugin.org.enable")
+        && !snapshot
+            .granted_abilities
+            .has("studio.package.publish_prod")
+    {
+        return jcs_problem_response(
+            &ProblemDetails::from_code(
+                "aifina.authz.access_denied",
+                "missing plugin.org.enable ability to load WASM plugin",
+            )
+            .with_status(403),
+        );
+    }
+    let payload: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => {
+            return jcs_problem_response(
+                &ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
+                    .with_status(422),
+            );
+        }
+    };
+    let Some(wasm_b64) = payload.get("wasmBase64").and_then(Value::as_str) else {
+        return jcs_problem_response(
+            &ProblemDetails::from_code(
+                "aifina.validation.invalid_payload",
+                "missing wasmBase64 field",
+            )
+            .with_status(422),
+        );
+    };
+    let wasm_bytes = match base64::engine::general_purpose::STANDARD.decode(wasm_b64) {
+        Ok(b) => b,
+        Err(e) => {
+            return jcs_problem_response(
+                &ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
+                    .with_status(422),
+            );
+        }
+    };
+    let whitelist: aifina_wasm_host::PluginCapabilityWhitelist = payload
+        .get("whitelist")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_else(|| aifina_wasm_host::PluginCapabilityWhitelist {
+            expected_policy_epoch: ctx.tenant_ctx.policy_epoch,
+            ..aifina_wasm_host::PluginCapabilityWhitelist::default()
+        });
+    let fuel_budget = payload.get("fuelBudget").and_then(Value::as_u64);
+    let killswitch = Arc::new(arc_swap::ArcSwap::from(s.reghub_killswitch.load_full()));
+    match s
+        .sdk_runtime
+        .load_wasm_plugin(&wasm_bytes, whitelist, killswitch, fuel_budget)
+    {
+        Ok(reg) => jcs_json_response(StatusCode::CREATED, &reg, &[]),
         Err(err) => jcs_problem_response(&err),
     }
 }

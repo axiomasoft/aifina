@@ -669,6 +669,10 @@ fn openapi_sdk_report_run() {}
 #[expect(dead_code, reason = "utoipa path marker for SDK extensions")]
 fn openapi_sdk_print() {}
 
+#[utoipa::path(post, path = "/api/v1/sdk/plugins/wasm", tag = "sdk", responses((status = 201, description = "Hot-load validated zero-float WASM plugin"), (status = 422, description = "WASM_FLOAT_FORBIDDEN or policy violation")))]
+#[expect(dead_code, reason = "utoipa path marker for SDK extensions")]
+fn openapi_sdk_wasm_plugin_load() {}
+
 /// OpenAPI 3.1.0 paths for universal `aifina-sdk` extension endpoints.
 #[derive(OpenApi)]
 #[openapi(
@@ -691,7 +695,8 @@ fn openapi_sdk_print() {}
         openapi_sdk_form,
         openapi_sdk_list,
         openapi_sdk_report_run,
-        openapi_sdk_print
+        openapi_sdk_print,
+        openapi_sdk_wasm_plugin_load
     )
 )]
 pub struct SdkExtensionsOpenApi;

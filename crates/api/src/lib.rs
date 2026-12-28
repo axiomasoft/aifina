@@ -28,6 +28,7 @@ pub mod sdk_domain_adapters;
 pub mod sdk_ecosystem_adapters;
 pub mod sdk_host;
 pub mod tenancy;
+pub mod wasm_bridge;
 pub mod wire;
 pub mod workers;
 pub mod ws;
