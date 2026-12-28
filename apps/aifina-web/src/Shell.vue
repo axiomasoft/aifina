@@ -7,6 +7,7 @@ import {resetBrandTokens} from './theme/applyBrandTokens';
 
 const props=defineProps<{
   orgId?:string|undefined;
+  actorId?:string|undefined;
   orgTitle?:string|undefined;
   personaApi?:PersonaTransport|undefined;
   brandContext?:AppBrandContext|undefined;
@@ -81,8 +82,8 @@ onUnmounted(() => {
     <p>{{scopeNotice}}</p>
     <button type="button" @click="returnToCompanies">Вернуться к списку компаний</button>
   </div>
-  <App v-else :key="scopeEpoch + ':' + (activeOrgId || '')"
+  <App v-else :key="scopeEpoch + ':' + (activeOrgId || '') + ':' + (actorId || '')"
     :persona-api="personaApi" :brand-context="brandContext"
-    :org-id="activeOrgId" :org-title="activeOrgTitle"
+    :org-id="activeOrgId" :actor-id="actorId" :org-title="activeOrgTitle"
     :on-scope-change="onScopeChange" :on-return-to-companies="returnToCompanies" />
 </template>

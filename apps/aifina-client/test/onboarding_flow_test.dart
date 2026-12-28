@@ -44,7 +44,7 @@ void main() {
     await invoke('Слова сохранены');
     await t.enterText(find.byType(EditableText).first, '7707083893');
     await invoke('Найти компанию');
-    expect(find.textContaining('Нет связи'), findsOneWidget);
+    expect(find.textContaining('Автозаполнение не подключено'), findsOneWidget);
     await t.enterText(find.byType(EditableText).last, 'Example');
     await t.tap(find.text('ОСНО'));
     await t.pump();

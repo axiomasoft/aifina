@@ -54,13 +54,21 @@ export function createBffClient(expired: () => void) {
   let csrf = '';
   let expiresAt = 0;
   let generation = 0;
+  let expectedOrgId = '';
+  let expectedActorId = '';
   let blocked: BffWriteBlocked = 'none';
   let restoring: Promise<void> | null = null;
   function clear() {
     generation++;
     csrf = '';
     expiresAt = 0;
+    expectedOrgId = '';
+    expectedActorId = '';
     restoring = null;
+  }
+  function setExpectedScope(scope: { readonly orgId?: string | undefined; readonly actorId?: string | undefined } | null) {
+    expectedOrgId = (scope?.orgId ?? '').trim();
+    expectedActorId = (scope?.actorId ?? '').trim();
   }
   function hasValidCsrf(): boolean {
     return Boolean(csrf) && expiresAt > Date.now() / 1000;
@@ -85,9 +93,18 @@ export function createBffClient(expired: () => void) {
     }
     const headers = new Headers(init.headers);
     const write = !['GET', 'HEAD'].includes(init.method?.toUpperCase() ?? 'GET');
+    const isFreshLogin = url.pathname === '/api/v1/auth/bff/session' && headers.get('X-Aifina-Restore') !== '1';
     // Origin and Sec-Fetch-Site are UA-controlled. Never follow a redirect with a token.
     if (write && csrf && url.pathname !== '/api/v1/auth/bff/session')
       headers.set('X-Axioma-CSRF', csrf);
+    if (!isFreshLogin && url.pathname !== '/api/v1/auth/bff/logout') {
+      if (expectedOrgId && !headers.has('X-Aifina-Org-Id')) {
+        headers.set('X-Aifina-Org-Id', expectedOrgId);
+      }
+      if (expectedActorId && !headers.has('X-Aifina-Actor-Id')) {
+        headers.set('X-Aifina-Actor-Id', expectedActorId);
+      }
+    }
     headers.set('AiFina-Version', '2026-10-01');
     const sent = generation;
     try {
@@ -124,6 +141,7 @@ export function createBffClient(expired: () => void) {
   }
   return {
     request,
+    setExpectedScope,
     writeState(): { ready: boolean; blocked: BffWriteBlocked } {
       return { ready: hasValidCsrf() && blocked === 'none', blocked };
     },

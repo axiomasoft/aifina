@@ -64,6 +64,8 @@ final class AifinaLaunchConfig {
     this.nativeLibraryPath,
     this.initialSchemaId = 'ledger.manual_memo',
     this.initialOwnerRoute,
+    this.inviteId,
+    this.targetDocId,
   });
 
   final Uri? cloudServerUri;
@@ -74,6 +76,8 @@ final class AifinaLaunchConfig {
   final String? nativeLibraryPath;
   final String initialSchemaId;
   final String? initialOwnerRoute;
+  final String? inviteId;
+  final String? targetDocId;
 
   bool get isCloudMode => cloudServerUri != null;
 
@@ -122,6 +126,9 @@ final class AifinaLaunchConfig {
         Platform.environment['AIFINA_INITIAL_ROUTE'] ??
         Platform.environment['AIFINA_OWNER_ROUTE'];
 
+    final String? inviteId = readFlag('invite-id');
+    final String? targetDocId = readFlag('target-doc');
+
     return AifinaLaunchConfig(
       cloudServerUri: serverUrl != null && serverUrl.isNotEmpty ? Uri.parse(serverUrl) : null,
       appDataDir: dataDir,
@@ -130,6 +137,8 @@ final class AifinaLaunchConfig {
       osVaultMode: vaultMode,
       nativeLibraryPath: nativeLib,
       initialOwnerRoute: extractOwnerRouteFromLaunchArg(rawRoute),
+      inviteId: inviteId != null && inviteId.isNotEmpty ? inviteId : null,
+      targetDocId: targetDocId != null && targetDocId.isNotEmpty ? targetDocId : null,
     );
   }
 
@@ -184,6 +193,10 @@ final class BootstrappedAifinaClient {
     this.extensionSlotController,
     this.writeMode,
     this.unlockProblem,
+    this.serverOrigin,
+    this.activeRole,
+    this.targetDocId,
+    this.targetDoc,
   });
 
   final String? orgId;
@@ -215,17 +228,30 @@ final class BootstrappedAifinaClient {
   final AfWebViewSlotController? extensionSlotController;
   final String? writeMode;
   final ProblemDetails? unlockProblem;
+  final String? serverOrigin;
+  final String? activeRole;
+  final String? targetDocId;
+  final Json? targetDoc;
 }
 
 /// Initializes native `AifinaRustLib` (offline) or `HttpWsTransport` (cloud), opens an existing
 /// standalone encrypted database via `credential` (never creating a keystore with a hardcoded
 /// password), attaches `AifinaLifecycleCoordinator`, and loads the initial `UiSchemaV2`.
+///
+/// When [deferInitialSchema] is `true` in cloud mode, the transport is returned without fetching
+/// [AifinaLaunchConfig.initialSchemaId] so the caller can first confirm invitation, membership,
+/// active role, and target document access explicitly.
 Future<BootstrappedAifinaClient> bootstrapAifinaClient(
   AifinaLaunchConfig config, {
   KeystoreUnlockCredential credential = const OsVaultUnlockCredential(),
+  HttpJsonExecutor? httpExecutor,
+  bool deferInitialSchema = false,
 }) async {
   if (config.isCloudMode) {
-    final HttpWsTransport transport = HttpWsTransport(baseUri: config.cloudServerUri!);
+    final HttpWsTransport transport = HttpWsTransport(
+      baseUri: config.cloudServerUri!,
+      httpExecutor: httpExecutor,
+    );
     final AifinaLifecycleCoordinator lifecycle = AifinaLifecycleCoordinator(transport);
     await lifecycle.attach();
     final HttpPersonaTransport persona = HttpPersonaTransport(transport);
@@ -323,6 +349,7 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         monthCloseConsentSource: monthCloseConsentSource,
         extensionSlotController: slotController,
         unlockProblem: problem,
+        serverOrigin: origin,
       );
     }
   }
@@ -598,8 +625,12 @@ final class _AifinaAppState extends State<AifinaApp> {
                   formHandler: hostFormHandler,
                   extensionHandler: widget.extensionActionHandler,
                 );
+      final Json? resolvedFilters = widget.session.initialFilters ??
+          (widget.session.targetDocId != null && widget.session.targetDocId!.isNotEmpty
+              ? <String, Object?>{'id': widget.session.targetDocId}
+              : null);
       final account = AfFormRenderer(
-          key: ValueKey((forms, transport, orgId)),
+          key: ValueKey((forms, transport, orgId, widget.session.targetDocId)),
           schema: schema,
           orgId: orgId,
           confirmation: forms is ConfirmationTransport ? forms as ConfirmationTransport : null,

@@ -3,6 +3,8 @@
 mod fix;
 #[path = "oidc_bff_and_stepup/logout_admission.rs"]
 mod logout_admission;
+#[path = "oidc_bff_and_stepup/scope_closure.rs"]
+mod scope_closure;
 #[path = "support/seat.rs"]
 mod seat;
 use aifina_api::*;
@@ -289,6 +291,21 @@ async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res
     let p = (pod, tmp.path(), lsk.verifying_key());
     let cold = boot(&db, p, oidc, &ctx, stop.clone()).await?;
     cold.set_clock_override_epoch_secs(Some(NOW));
+    cold.authz
+        .set_governance_mode(&ctx.org_id, SodGovernanceMode::SoloFasttrack);
+    cold.authz.grant_role(
+        aifina_authz::UserRoleAssignment {
+            id: "asn_chief_cold".into(),
+            org_id: ctx.org_id.clone(),
+            user_id: ctx.actor_id.to_string(),
+            role_id: "builtin.chief_accountant".into(),
+            valid_from_secs: 0,
+            valid_to_secs: None,
+            granted_by: "usr_root".into(),
+            grant_reason: "document".into(),
+        },
+        SodGovernanceMode::SoloFasttrack,
+    )?;
     let restarted = serve(build_router(Arc::new(cold)), stop.clone()).await?;
     let resume = |cookie: &str| {
         browser(c.post(format!("http://{restarted}/api/v1/auth/bff/session")))

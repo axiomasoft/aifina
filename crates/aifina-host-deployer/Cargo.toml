@@ -24,6 +24,7 @@ tokio.workspace = true
 aifina-store-pg.workspace = true
 
 [dev-dependencies]
+aifina-authz.workspace = true
 aifina-licensing.workspace = true
 sqlx.workspace = true
 aifina-store-pg = { workspace = true, features = ["test-support"] }

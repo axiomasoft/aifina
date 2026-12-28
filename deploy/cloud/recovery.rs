@@ -78,6 +78,21 @@ async fn restore(pg: &TestPg19) -> Res<PgPool> {
 async fn session(cp: &PgPool, ctx: &TenantCtx, policy: u64, expected: u16, code: &str) -> Res {
     let mut api = ApiState::new(Default::default(), Default::default());
     api.set_clock_override_epoch_secs(Some(NOW));
+    api.authz
+        .set_governance_mode(&ctx.org_id, aifina_api::SodGovernanceMode::SoloFasttrack);
+    api.authz.grant_role(
+        aifina_authz::UserRoleAssignment {
+            id: "asn_owner_recovery".into(),
+            org_id: ctx.org_id.clone(),
+            user_id: ctx.actor_id.to_string(),
+            role_id: "builtin.owner".into(),
+            valid_from_secs: 0,
+            valid_to_secs: None,
+            granted_by: "usr_root".into(),
+            grant_reason: "recovery_fixture".into(),
+        },
+        aifina_api::SodGovernanceMode::SoloFasttrack,
+    )?;
     api.bff_sessions = Arc::new(BffSessionStore::with_cp_pool(Some(cp.clone())));
     api.auth_epochs = Arc::new(DistributedAuthEpochCache::with_cp_pool(Some(cp.clone())));
     let key = signer();
