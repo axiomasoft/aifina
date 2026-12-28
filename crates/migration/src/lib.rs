@@ -18,7 +18,7 @@ pub use mig_3gate_recon::{
 pub use olap::OlapError;
 
 /// Crate identifier.
-pub const CRATE_NAME: &str = "aifina-migration";
+pub const CRATE_NAME: &str = "migration";
 
 #[cfg(test)]
 #[path = "../tests/bsl_safe_mode_static_audit_test.rs"]

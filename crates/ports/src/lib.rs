@@ -68,7 +68,7 @@ pub use tax_submission::{
 };
 
 /// Crate identifier.
-pub const CRATE_NAME: &str = "aifina-ports";
+pub const CRATE_NAME: &str = "ports";
 
 /// Runtime-independent licensing contracts.
 pub mod licensing {

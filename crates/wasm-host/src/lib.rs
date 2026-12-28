@@ -25,7 +25,7 @@ pub use axioma_wasm_host::{
 pub use axioma_wasm_host::load_verified_cwasm_sealed_memfd;
 
 /// Crate identifier.
-pub const CRATE_NAME: &str = "aifina-wasm-host";
+pub const CRATE_NAME: &str = "wasm-host";
 /// Single canonical Wave-1 WIT world for synchronous document posting hooks.
 pub const CANONICAL_POSTING_HOOK_WORLD: &str = "aifina:docs/doc-posting-hook@1.0.0";
 /// RFC 9457 machine code emitted when `wasmparser` rejects `f32`/`f64` opcodes (`422`).

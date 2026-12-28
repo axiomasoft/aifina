@@ -207,7 +207,7 @@ pub const PG19_SDK_BASELINE_TABLES_RLS_SQL: &str =
     include_str!("../../../infra/pg19/migrations/0003_sdk_baseline_tables_paired_force_rls.sql");
 
 /// Crate identifier.
-pub const CRATE_NAME: &str = "aifina-store-pg";
+pub const CRATE_NAME: &str = "store-pg";
 
 pub mod adapters;
 pub mod edo_repo;

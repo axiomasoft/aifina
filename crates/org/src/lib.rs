@@ -50,4 +50,4 @@ pub const SQLITE_STRICT_PII_VAULT_DDL: &str = concat!(
 );
 
 /// Crate identifier.
-pub const CRATE_NAME: &str = "aifina-org";
+pub const CRATE_NAME: &str = "org";

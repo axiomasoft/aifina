@@ -30,7 +30,7 @@ pub use axioma_client_bridge::{
 };
 
 /// Crate identifier.
-pub const CRATE_NAME: &str = "aifina-client-bridge";
+pub const CRATE_NAME: &str = "client-bridge";
 
 mod adapters;
 pub use adapters::with_local_egress_port;

@@ -54,7 +54,7 @@ pub fn apply_sqlite_p27_partner_tx2_migrations(
 }
 
 /// Crate identifier.
-pub const CRATE_NAME: &str = "aifina-store-sqlite";
+pub const CRATE_NAME: &str = "store-sqlite";
 
 pub mod adapters;
 pub mod edo_repo;

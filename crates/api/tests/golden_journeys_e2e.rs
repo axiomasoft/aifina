@@ -195,19 +195,16 @@ fn production_suites() -> Check {
 fn library_suites() -> Check {
     for (package, case) in [
         (
-            "aifina-client-bridge",
+            "client-bridge",
             "core::statement_smoke::statement_smoke_native_camt_and_draft_replay",
         ),
+        ("licensing", "product_vectors::signed_issuer_products"),
         (
-            "aifina-licensing",
-            "product_vectors::signed_issuer_products",
-        ),
-        (
-            "aifina-store-sqlite",
+            "store-sqlite",
             "licensing::credits::tests::credits_year_boundary_and_debt",
         ),
         (
-            "aifina-store-sqlite",
+            "store-sqlite",
             "licensing::draft_outbox_repo::tests::soft_eviction_drafts_survive_reopen_and_replay_once",
         ),
     ] {
@@ -228,11 +225,11 @@ fn rust_journeys_and_physical_recovery() -> Check {
         "build",
         "--locked",
         "-p",
-        "aifina-server",
+        "server",
         "-p",
-        "aifina-cli",
+        "cli",
         "-p",
-        "aifina-parser-worker",
+        "parser-worker",
     ]))?;
     production_suites()?;
     library_suites()
@@ -258,7 +255,7 @@ async fn tourism_delivery_and_revoke() -> Check {
     run(cargo()
         .current_dir(&pubhub)
         .args(["build", "--locked", "-p", "pubhub"]))?;
-    run(cargo().args(["build", "--locked", "-p", "aifina-cli"]))?;
+    run(cargo().args(["build", "--locked", "-p", "cli"]))?;
     let exe = std::env::current_exe()?;
     let bin = exe
         .parent()
@@ -278,7 +275,7 @@ async fn tourism_delivery_and_revoke() -> Check {
 
 #[test]
 fn native_onboarding_and_chat() -> Check {
-    run(cargo().args(["build", "--locked", "-p", "aifina-client-bridge"]))?;
+    run(cargo().args(["build", "--locked", "-p", "client-bridge"]))?;
     let exe = std::env::current_exe()?;
     let bin = exe
         .parent()

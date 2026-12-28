@@ -34,7 +34,7 @@ pub use axioma_licensing::{
 pub type AifinaOperationClassifier = PlatformOperationClassifier;
 
 /// Crate identifier.
-pub const CRATE_NAME: &str = "aifina-licensing";
+pub const CRATE_NAME: &str = "licensing";
 
 /// Compatibility alias to the unified `axioma_licensing` crate (`v1` & `v1.1`).
 pub use axioma_licensing as versioned;

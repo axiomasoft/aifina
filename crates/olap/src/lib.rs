@@ -16,4 +16,4 @@ pub use axioma_olap::{
 };
 
 /// Crate identifier.
-pub const CRATE_NAME: &str = "aifina-olap";
+pub const CRATE_NAME: &str = "olap";
