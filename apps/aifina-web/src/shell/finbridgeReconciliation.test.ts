@@ -749,4 +749,40 @@ describe('H14a FinBridge reconciliation Vue (J19–J22, wire format, negative pa
     };
     expect(assignRes.effects).toBe('1');
   });
+
+  it('normalizes Rust OwnerLease shape and negates legacy 2/3 donor-local deltas', () => {
+    const parsed = parseFinBridgeEffectsPayload(
+      {
+        streamId: 'sub_billium_default',
+        processed: '10',
+        pending: '0',
+        confirmed: '10',
+        lag: '0',
+        knownTail: '10',
+        effectVersion: '1',
+        ownerLease: {owner: 'worker-a', generation: 4, state: 'ACTIVE'},
+        checkpoint: {
+          id: 'rcn_legacy',
+          authenticated: '1',
+          currency: 'RUB',
+          delta_6201: '150',
+          delta_6202: '-50',
+          checked_ms: '1700000000000',
+        },
+      },
+      {
+        orgId: 'org_01JTESTA',
+        streamId: 'sub_billium_default',
+        currency: 'RUB',
+        canRead: true,
+        canManage: false,
+      },
+    );
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.snapshot.ownerId).toBe('worker-a');
+    expect(parsed.snapshot.ownerGeneration).toBe('4');
+    expect(parsed.snapshot.threeWay?.deltaReceivables).toBe('-150');
+    expect(parsed.snapshot.threeWay?.deltaUnappliedCash).toBe('50');
+  });
 });

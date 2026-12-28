@@ -699,6 +699,12 @@ export function parseFinBridgeEffectsPayload(
     return {ok: false, status: 422, message: FINBRIDGE_CURRENCY_MIX_MESSAGE};
   }
 
+  const negateDecimalStr = (raw: string): string => {
+    const parsed = parseIntStr(raw);
+    if (parsed === null) return raw;
+    return (parsed === 0n ? 0n : -parsed).toString();
+  };
+
   const authenticated = checkpoint ? checkpoint.authenticated : false;
   let threeWay: FinBridgeThreeWayReceipt | null = null;
   if (isRecord(data['threeWay'])) {
@@ -712,12 +718,12 @@ export function parseFinBridgeEffectsPayload(
     if (!parsedTw.ok) {
       return {ok: false, status: 422, message: parsedTw.reason};
     }
-    // Preserve checkpoint deltas if legacy 2/3 JSON didn't repeat them.
+    // Preserve checkpoint deltas if legacy 2/3 JSON didn't repeat them (negate donor-local to local-donor).
     if (parsedTw.receipt.legacyTwoOfThree && checkpoint) {
       threeWay = {
         ...parsedTw.receipt,
-        deltaReceivables: checkpoint.delta6201,
-        deltaUnappliedCash: checkpoint.delta6202,
+        deltaReceivables: negateDecimalStr(checkpoint.delta6201),
+        deltaUnappliedCash: negateDecimalStr(checkpoint.delta6202),
       };
     } else {
       threeWay = parsedTw.receipt;
@@ -730,8 +736,8 @@ export function parseFinBridgeEffectsPayload(
       currency: checkpoint.currency || expected.currency.toUpperCase(),
       cutoffCursor,
       effectVersion,
-      deltaReceivables: checkpoint.delta6201,
-      deltaUnappliedCash: checkpoint.delta6202,
+      deltaReceivables: negateDecimalStr(checkpoint.delta6201),
+      deltaUnappliedCash: negateDecimalStr(checkpoint.delta6202),
       deltaExposures: null,
       localOpenExposuresTotal: '0',
       donorOpenExposuresTotal: null,
@@ -770,6 +776,18 @@ export function parseFinBridgeEffectsPayload(
 
   const openings = parseOpenings(data['openings'], expected.currency.toUpperCase());
   const ownerLease = isRecord(data['ownerLease']) ? data['ownerLease'] : null;
+  const ownerId = ownerLease
+    ? (typeof ownerLease['owner'] === 'string' && ownerLease['owner'].trim()
+      ? ownerLease['owner']
+      : (typeof ownerLease['ownerId'] === 'string' && ownerLease['ownerId'].trim()
+        ? ownerLease['ownerId']
+        : undefined))
+    : undefined;
+  const ownerGeneration = ownerLease
+    ? (typeof ownerLease['generation'] === 'number' && Number.isSafeInteger(ownerLease['generation']) && ownerLease['generation'] >= 0
+      ? String(ownerLease['generation'])
+      : (readDecimalString(ownerLease['generation']) ?? undefined))
+    : undefined;
 
   const correctiveFactsAfterCutoff: {sourceFactRef: string; cursor: string; summary: string}[] = [];
   if (Array.isArray(data['correctiveFactsAfterCutoff'])) {
@@ -805,8 +823,8 @@ export function parseFinBridgeEffectsPayload(
       knownTail,
       complete,
       syncStatus: typeof data['syncStatus'] === 'string' ? data['syncStatus'] : null,
-      ...(ownerLease && typeof ownerLease['ownerId'] === 'string' ? {ownerId: ownerLease['ownerId']} : {}),
-      ...(ownerLease && typeof ownerLease['generation'] === 'string' ? {ownerGeneration: ownerLease['generation']} : {}),
+      ...(ownerId !== undefined ? {ownerId} : {}),
+      ...(ownerGeneration !== undefined ? {ownerGeneration} : {}),
       checkpoint,
       threeWay,
       openings,

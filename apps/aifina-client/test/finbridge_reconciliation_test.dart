@@ -778,4 +778,46 @@ void main() {
     }
     expect(filterFbOpenings(items, 'all', 'f_vat').single.id, '4');
   });
+
+  test('normalizes Rust OwnerLease shape and negates legacy 2/3 donor-local deltas', () {
+    final parsed = parseFbEffectsPayload(
+      <String, Object?>{
+        'streamId': 'sub_billium_default',
+        'processed': '10',
+        'pending': '0',
+        'confirmed': '10',
+        'lag': '0',
+        'knownTail': '10',
+        'effectVersion': '1',
+        'ownerLease': <String, Object?>{
+          'owner': 'worker-a',
+          'generation': 4,
+          'state': 'ACTIVE',
+        },
+        'checkpoint': <String, Object?>{
+          'id': 'rcn_legacy',
+          'authenticated': '1',
+          'currency': 'RUB',
+          'delta_6201': '150',
+          'delta_6202': '-50',
+          'checked_ms': '1700000000000',
+        },
+      },
+      expectedOrgId: _orgA,
+      expectedStreamId: 'sub_billium_default',
+      expectedCurrency: 'RUB',
+      canRead: true,
+      canManage: false,
+    );
+    expect(parsed.error, isNull);
+    final snap = parsed.snapshot!;
+    expect(snap.ownerId, 'worker-a');
+    expect(snap.ownerGeneration, '4');
+    expect(snap.threeWay?.deltaReceivables, '-150');
+    expect(snap.threeWay?.deltaUnappliedCash, '50');
+    expect(
+      snap.threeWay?.legacyTwoOfThree,
+      isTrue,
+    );
+  });
 }

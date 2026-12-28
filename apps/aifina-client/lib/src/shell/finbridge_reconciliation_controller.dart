@@ -136,6 +136,7 @@ bool _isFbAuthFailure(Object failure) {
   return failure.status == 401 ||
       failure.status == 403 ||
       failure.code.startsWith('aifina.auth.') ||
+      failure.code.startsWith('aifina.authz.') ||
       failure.code.startsWith('axioma.auth.');
 }
 
@@ -1129,6 +1130,12 @@ parseFbEffectsPayload(
     return (snapshot: null, status: 422, error: kFbCurrencyMixMessage);
   }
 
+  String negateFbDec(String raw) {
+    final v = BigInt.tryParse(raw);
+    if (v == null) return raw;
+    return (v == BigInt.zero ? BigInt.zero : -v).toString();
+  }
+
   final authenticated = checkpoint?.authenticated ?? false;
   FbThreeWayReceipt? threeWay;
   if (data['threeWay'] is Map) {
@@ -1145,8 +1152,8 @@ parseFbEffectsPayload(
     }
     if (parsed.receipt!.legacyTwoOfThree && checkpoint != null) {
       threeWay = parsed.receipt!.copyWith(
-        deltaReceivables: checkpoint.delta6201,
-        deltaUnappliedCash: checkpoint.delta6202,
+        deltaReceivables: negateFbDec(checkpoint.delta6201),
+        deltaUnappliedCash: negateFbDec(checkpoint.delta6202),
       );
     } else {
       threeWay = parsed.receipt;
@@ -1159,8 +1166,8 @@ parseFbEffectsPayload(
       currency: checkpoint.currency.isNotEmpty ? checkpoint.currency : expCur,
       cutoffCursor: cutoffCursor,
       effectVersion: effectVersion,
-      deltaReceivables: checkpoint.delta6201,
-      deltaUnappliedCash: checkpoint.delta6202,
+      deltaReceivables: negateFbDec(checkpoint.delta6201),
+      deltaUnappliedCash: negateFbDec(checkpoint.delta6202),
       deltaExposures: null,
       localOpenExposuresTotal: '0',
       donorOpenExposuresTotal: null,
@@ -1226,6 +1233,13 @@ parseFbEffectsPayload(
     }
   }
 
+  final ownerRaw = ownerLease?['owner'] ?? ownerLease?['ownerId'];
+  final ownerId = ownerRaw is String ? ownerRaw.trim() : '';
+  final genRaw = ownerLease?['generation'];
+  final ownerGeneration = genRaw is int
+      ? (genRaw >= 0 ? genRaw.toString() : '')
+      : (_readFbDec(genRaw) ?? '');
+
   return (
     snapshot: FbEffectsSnapshot(
       orgId: orgId,
@@ -1240,8 +1254,8 @@ parseFbEffectsPayload(
       knownTail: knownTail,
       complete: complete,
       syncStatus: data['syncStatus'] is String ? data['syncStatus'] as String : null,
-      ownerId: _readFbStr(ownerLease?['ownerId']),
-      ownerGeneration: _readFbStr(ownerLease?['generation']),
+      ownerId: ownerId,
+      ownerGeneration: ownerGeneration,
       checkpoint: checkpoint,
       threeWay: threeWay,
       openings: openings,
