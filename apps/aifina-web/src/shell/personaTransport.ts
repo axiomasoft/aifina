@@ -189,6 +189,7 @@ export type Screen = {document:{schemaJson:UiSchemaV2}; bindings:Record<string,{
 export type NavigationContract = {
   screenId:string;
   routeKey:string;
+  content?:string;
   primary:{actionId:string; label:string; scope:string};
   whenEmpty:string;
 };

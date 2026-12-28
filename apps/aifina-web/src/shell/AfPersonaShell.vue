@@ -561,6 +561,7 @@ const pendingActionConfirm=shallowRef<{request:FormActionRequest;prompt:string;t
 const actionBusy=ref(false);
 let actionInitiatorEl:HTMLElement|null=null;
 const chief=shallowRef<Page>(),entry=ref(''),panel=ref<Panel>(''),section=ref(''),error=ref('');
+const primaryOcrOpen=ref(false);
 const domain=ref(''),busy=ref(false),reload=ref(0),reversed=ref(false),mismatch=ref(false);
 const WIDE_BREAKPOINT_PX=1366;
 const SAFE_DAY_RE=/^\d{4}-\d{2}-\d{2}$/;
@@ -911,10 +912,11 @@ async function openSavedTarget(item:SavedTargetRef,via:SavedTargetKind){
   lastDraft.value=res.targetId;
   bookmarkOrg.value=scope.orgId;
   missingRequestedDoc.value=false;
+  primaryOcrOpen.value=false;
   routeNotice.value='';
   writeQueueRoute({docId:res.targetId},'push');
   page.value=res.page;
-  if(scope.role==='chief_accountant')chief.value=res.page;
+  if(scope.role==='chief_accountant'||scope.role==='primary_accountant')chief.value=res.page;
   savedTargetsCtrl.recordRecent({
     targetId:matched.id,
     routeKey:res.routeKey,
@@ -4711,7 +4713,7 @@ async function selectGlobalSearchItem(item:GlobalPaletteItem){
     bookmarkOrg.value=org;
     writeQueueRoute({docId:item.key},'push');
     page.value=fresh;
-    if(role==='chief_accountant')chief.value=fresh;
+    if(role==='chief_accountant'||role==='primary_accountant')chief.value=fresh;
     paletteOpen.value=false;
     paletteReturnActive.value=true;
   }catch(e){
@@ -5591,13 +5593,13 @@ function hasDirtyApprovalDraft():boolean {
   return false;
 }
 function hasUnsavedRoleEdits():boolean {
-  if(active.value?.role==='chief_accountant' && workbenchRef.value?.hasUnsaved?.()){
+  if((active.value?.role==='chief_accountant'||active.value?.role==='primary_accountant') && workbenchRef.value?.hasUnsaved?.()){
     return true;
   }
   return hasDirtyApprovalDraft();
 }
 function clearRoleDraftEdits(){
-  if(active.value?.role==='chief_accountant'){
+  if(active.value?.role==='chief_accountant'||active.value?.role==='primary_accountant'){
     workbenchRef.value?.discardUnsaved?.();
   }
   const prefix=currentApprovalPrefix.value;
@@ -5747,7 +5749,7 @@ async function rereadCurrentRoleScreen(
       return false;
     }
     page.value=fresh;
-    if(role==='chief_accountant')chief.value=fresh;
+    if(role==='chief_accountant'||role==='primary_accountant')chief.value=fresh;
     return true;
   }catch(e){
     if(signal.aborted || seq!==scopeSeq.value || org!==activeOrg.value)return false;
@@ -6326,8 +6328,14 @@ function buildOcrMatchScope(overrideOrgId?:string):OcrReviewScope {
     canPost,
   };
 }
+const primaryWorkbenchActive=computed(()=>
+  active.value?.role==='primary_accountant'
+  && (!section.value || section.value==='primary_docs')
+  && Boolean(active.value?.navSections?.includes('primary_docs'))
+  && !primaryOcrOpen.value);
 const ocrMatchActive=computed(()=>
   active.value?.role!=='external_auditor'
+  && (active.value?.role!=='primary_accountant' || primaryOcrOpen.value)
   && section.value==='primary_docs'
   && Boolean(active.value?.navSections?.includes('primary_docs')));
 const auditorDocsActive=computed(()=>
@@ -9768,6 +9776,7 @@ function reset(clearOrgState=false) {
   auditorInitialDocId.value='';
   error.value=errorSupportRef.value=panel.value=section.value=domain.value=entry.value=routeNotice.value=ownerNavNotice.value='';
   missingRequestedDoc.value=false;
+  primaryOcrOpen.value=false;
   activeFieldError.value=null;
   ownerInspectorMode.value='';
   actionResult.value=null;
@@ -9859,6 +9868,7 @@ function bookmarkDoc(id:string){
   bookmarkOrg.value=activeOrg.value;
   if(id){
     missingRequestedDoc.value=false;
+  primaryOcrOpen.value=false;
     routeNotice.value='';
     const matched=page.value?.drafts?.find(d=>d.id===id);
     if(matched && active.value && !protectedViewLocked.value && !errorIsAuth.value && !mismatch.value){
@@ -10334,8 +10344,11 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
       const oRoute=readOcrMatchRoute(typeof window==='undefined'?'':window.location.search);
       ocrMatchCtrl.switchScope(buildOcrMatchScope());
       if(oRoute.docId||oRoute.attemptKey){
+        if(d.role==='primary_accountant')primaryOcrOpen.value=true;
         section.value='primary_docs';
         void ocrMatchCtrl.restoreFromRoute();
+      } else if(d.role==='primary_accountant'){
+        primaryOcrOpen.value=false;
       }
     }
     if(d.navSections?.includes('edo')){
@@ -10576,7 +10589,7 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
       writeOwnerRoute({section:'',filter:'',row:''},'replace');
       writeCashDayRoute({asOfDay:'',day:'',snapshotId:'',horizonDays:null,currency:'',dayKind:'',period:''},'replace');
     }
-    if(d.role==='chief_accountant'){
+    if(d.role==='chief_accountant' || d.role==='primary_accountant'){
       chief.value=result;
       if(savedReturn && activeOrg.value===expectedOrg){
         focusRestoredReturnTarget(savedReturn);
@@ -11370,7 +11383,7 @@ function onPopState(event?:PopStateEvent){
     const knownDest=choices.value.find(c=>c.role===targetRole);
     if(knownDest && active.value && !mismatch.value && hasUnsavedRoleEdits()){
       const rollbackUrl=lastCommittedRoleUrl||currentLocationUrl();
-      const reopenUnsaved=active.value.role==='chief_accountant' && Boolean(workbenchRef.value?.hasUnsaved?.());
+      const reopenUnsaved=(active.value.role==='chief_accountant'||active.value.role==='primary_accountant') && Boolean(workbenchRef.value?.hasUnsaved?.());
       const triggerEl=document.activeElement instanceof HTMLElement && shellRoot.value?.contains(document.activeElement)
         ? document.activeElement
         : null;
@@ -11701,9 +11714,15 @@ function onPopState(event?:PopStateEvent){
     } else if(section.value==='edo' && active.value?.role==='primary_accountant'){
       edoHistoryOpen.value=false;
       if(active.value?.navSections?.includes('primary_docs')){
+        const oRoute=readOcrMatchRoute(typeof window==='undefined'?'':window.location.search);
         section.value='primary_docs';
-        ocrMatchCtrl.switchScope(buildOcrMatchScope());
-        void ocrMatchCtrl.restoreFromRoute();
+        if(oRoute.docId||oRoute.attemptKey){
+          primaryOcrOpen.value=true;
+          ocrMatchCtrl.switchScope(buildOcrMatchScope());
+          void ocrMatchCtrl.restoreFromRoute();
+        } else {
+          primaryOcrOpen.value=false;
+        }
       }
     }
   }
@@ -12256,9 +12275,19 @@ function navigate(name:string) {
   }
   if(name==='primary_docs' && active.value?.navSections?.includes('primary_docs')){
     if(leavingEdo || leavingWhatIf)pushCleanUrl();
+    if(active.value?.role==='primary_accountant' && !primaryOcrOpen.value){
+      void nextTick(()=>{
+        const target=document.querySelector<HTMLElement>('[data-af-screen-id="aifina.primary_accountant.primary_docs"]') ?? contentEl.value;
+        target?.focus();
+      });
+      return;
+    }
     ocrMatchCtrl.switchScope(buildOcrMatchScope());
     void ocrMatchCtrl.restoreFromRoute();
     return;
+  }
+  if(name!=='primary_docs'){
+    primaryOcrOpen.value=false;
   }
   if(name!=='primary_docs' && ocrMatchCtrl.draft.value){
     writeOcrMatchRoute({docId:'',pairId:'',attemptKey:'',focusKey:''},'replace');
@@ -13707,7 +13736,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
             v-if="active?.role==='primary_accountant' && active?.navSections?.includes('primary_docs')"
             type="button"
             data-af-edo-open-match
-            @click="navigate('primary_docs')"
+            @click="primaryOcrOpen=true;navigate('primary_docs')"
           >
             Разобрать входящий
           </button>
@@ -13938,7 +13967,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
             <p v-if="!ownerVisibleApprovals.length" role="status">{{ownerItem.whenEmpty}}</p>
           </div>
         </section>
-        <AfFormRenderer v-else-if="page && schema && active?.role!=='chief_accountant'" ref="form"
+        <AfFormRenderer v-else-if="page && schema && active?.role!=='chief_accountant' && !primaryWorkbenchActive" ref="form"
           :key="page.formSession??schema.schemaId" :schema="schema" :bindings="page.screen.bindings"
           :row-height-px="active?.rowHeightPx" :form-session="page.formSession??schema.revisionId??schema.schemaId"
           @action="handleFormAction" @change="(field,v)=>emit('change',field,v)"/>
@@ -13946,7 +13975,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :org-title="activeOrgTitle" :actor-scope="page?.actorId ?? chief?.actorId" :period="activePeriod"
           :initial-filter="queueFilter" :on-filter-change="updateFilter" :on-field-error="onWorkbenchFieldError"
           :suppress-auto-open="missingRequestedDoc"
-          :active="active?.role==='chief_accountant' && !report && !chiefTaxesActive && !ruleUpdateOpen && !monthCloseActive && !bankStatementsActive && !paymentHandoffActive && !holdingConsolidationActive && !budgetPlanFactActive && !whatIfActive && !ocrMatchActive && !ukepActive && !bulkDecisionActive && !batchPostingActive && !extension"
+          :active="(active?.role==='chief_accountant' || primaryWorkbenchActive) && !report && !chiefTaxesActive && !ruleUpdateOpen && !monthCloseActive && !bankStatementsActive && !paymentHandoffActive && !holdingConsolidationActive && !budgetPlanFactActive && !whatIfActive && !ocrMatchActive && !ukepActive && !bulkDecisionActive && !batchPostingActive && !extension"
           :bookmark="bookmarkDoc"/>
         <section v-if="page && ((active?.role==='bank_treasury_operator' && !bankStatementsActive && !paymentHandoffActive && !budgetReviewActive && (deferralVisible || section==='calendar')) || (active?.role==='cfo' && (deferralVisible || section==='calendar' || section==='treasury')))" data-af-calendar-section>
           <div v-if="section==='calendar' && !deferralCtrl.baselineSeries.value" role="status" data-af-calendar-empty>

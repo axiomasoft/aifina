@@ -174,6 +174,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   const [queueCompleteFlagRef,setQueueCompleteFlag]=state<boolean|undefined>(props.page.queueComplete);
   const [turnoverZeroFlagRef,setTurnoverZeroFlag]=state<boolean|undefined>(props.page.turnoverZero);
   const [canCreateFlagRef,setCanCreateFlag]=state<boolean|undefined>(props.page.canCreateDraft);
+  const [navigationRef,setNavigation]=state<Page['navigation']>(props.page.navigation);
   const [asOfRef,setAsOf]=state<string>(props.page.asOf ?? props.page.freshness ?? (Array.isArray(props.page.drafts) ? new Date().toISOString() : ''));
   const [hasDraftsArrayRef,setHasDraftsArray]=state<boolean>(Array.isArray(props.page.drafts));
   const restoredUnsaved = consumeUnsavedReceiptSnapshot(props.orgId??'', ownerKey());
@@ -240,6 +241,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     setQueueCompleteFlag(p.queueComplete);
     setTurnoverZeroFlag(p.turnoverZero);
     setCanCreateFlag(p.canCreateDraft);
+    setNavigation(p.navigation);
     setAsOf(p.asOf ?? p.freshness ?? (Array.isArray(p.drafts) ? new Date().toISOString() : ''));
   }
   function restoreSuspendedUnsavedIfAllowed(org:string, role:string){
@@ -2087,7 +2089,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       if(disposed || sentAccessEpoch!==accessEpoch || props.orgId!==org)return;
       const nav = await api.shell();
       if(disposed || sentAccessEpoch!==accessEpoch || props.orgId!==org)return;
-      const allowed = nav.destinations.some(d=>d.role==='chief_accountant' || d.screenKey===schema.schemaId);
+      const allowed = nav.destinations.some(d=>d.role===currentRoleRef.value || d.role==='chief_accountant' || d.screenKey===schema.schemaId);
       if(!allowed){
         releaseSeat();
         setAccessDenied(true);
@@ -2261,8 +2263,9 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   const showSeatRecoveryBanner = Boolean(seatBannerText) || currentBlockedByRecovery;
   const postLabel = seatNeedsConfirm ? 'Подтвердить проведение' : 'Post document';
   const postButton=<button disabled={seatBlocked||seatBusy||currentBlockedByAttempt||currentBlockedByRecovery} onClick={()=>post(true)}>{postLabel}</button>;
-  return <section ref={host} tabindex={0} onKeydown={keys} aria-label={schema.title} data-af-queue-state={queueState}>
+  return <section ref={host} tabindex={0} onKeydown={keys} aria-label={schema.title} data-af-queue-state={queueState} data-af-screen-id={navigationRef.value?.screenId||undefined}>
     <h2>{schema.title}</h2>
+    {navigationRef.value?.content&&<p data-af-screen-content="1">{navigationRef.value.content}</p>}
     <div style={{display:'flex',flexWrap:'wrap',gap:'0.5rem',alignItems:'center'}}>
       {!isAccessBlocked&&<button onClick={()=>{setPalette(true);void search(filter);}}>Command palette</button>}
       <button type="button" data-af-queue-refresh disabled={loading} onClick={()=>void refreshQueue()}>Обновить очередь</button>
@@ -2362,8 +2365,8 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     {!unsavedOpen&&emptyConfirmed&&<section aria-label="Пустая очередь" data-af-empty-queue="1" data-af-zero-turnover={turnoverZeroFlagRef.value?'1':undefined}>
       <p>{turnoverZeroFlagRef.value?'Очередь документов пуста. За период зафиксирован нулевой оборот (0,00 RUB).':'Очередь документов пуста.'}{props.orgTitle||props.orgId?` Компания: ${props.orgTitle||props.orgId}.`:''}{props.period?` Период: ${props.period}.`:''}</p>
       {canCreate
-        ? <><p>{hasLocalUnsaved?'Есть локальный несохранённый черновик поступления.':'Подтверждено: документов к проверке нет. Создать первый документ.'}</p>
-          <button type="button" data-af-create-receipt onClick={openUnsavedReceipt}>{hasLocalUnsaved?'Продолжить несохранённое поступление':'Создать поступление'}</button></>
+        ? <><p>{hasLocalUnsaved?'Есть локальный несохранённый черновик поступления.':`Подтверждено: документов к проверке нет. ${navigationRef.value?.whenEmpty || 'Создать первый документ'}.`}</p>
+          <button type="button" data-af-create-receipt onClick={openUnsavedReceipt}>{hasLocalUnsaved?'Продолжить несохранённое поступление':(navigationRef.value?.primary?.label || 'Создать поступление')}</button></>
         : <div role="status" data-af-create-denied="1">
           <p>Создание недоступно: у текущей роли нет права на создание поступления. Запросите доступ без смены роли.</p>
           <button type="button" data-af-request-access onClick={requestAccess}>Запросить доступ</button>
