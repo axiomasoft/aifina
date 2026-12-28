@@ -5,6 +5,7 @@ import {
   MONTH_CLOSE_FORBIDDEN_MESSAGE,
   MONTH_CLOSE_MISSING_CANDIDATE_MESSAGE,
   MONTH_CLOSE_READONLY_NOTE,
+  MONTH_CLOSE_SOURCE_UNAVAILABLE_EMPTY_MESSAGE,
   MONTH_CLOSE_UNCONFIGURED_MESSAGE,
   filterFindings,
   findingRowKey,
@@ -257,6 +258,20 @@ export const MonthCloseReadinessPanel = defineComponent({
                       : ''),
                 ),
                 props.drilldown.subtitle ? h('p', {style: 'margin:0'}, props.drilldown.subtitle) : null,
+                props.drilldown.ownerRole || props.drilldown.itemCount !== undefined
+                  ? h(
+                      'p',
+                      {style: 'margin:0;font-size:.9rem', 'data-af-mc-drilldown-meta': ''},
+                      [
+                        props.drilldown.ownerRole ? `Ответственный: ${props.drilldown.ownerRole}` : '',
+                        props.drilldown.itemCount !== undefined
+                          ? `Количество: ${props.drilldown.itemCount}`
+                          : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · '),
+                    )
+                  : null,
                 props.drilldown.value
                   ? h('p', {style: 'margin:0'}, `Сумма: ${moneyText(props.drilldown.value)}`)
                   : null,
@@ -551,9 +566,13 @@ export const MonthCloseReadinessPanel = defineComponent({
                   ? h(
                       'p',
                       {role: 'status', 'data-af-mc-empty': ''},
-                      snap.findings.length === 0 && snap.unmappedLedgerBlockers.length === 0
-                        ? MONTH_CLOSE_EMPTY_MESSAGE
-                        : 'По текущему фильтру причин не найдено.',
+                      snap.sourceErrors.length > 0 &&
+                        snap.findings.length === 0 &&
+                        snap.unmappedLedgerBlockers.length === 0
+                        ? MONTH_CLOSE_SOURCE_UNAVAILABLE_EMPTY_MESSAGE
+                        : snap.findings.length === 0 && snap.unmappedLedgerBlockers.length === 0
+                          ? MONTH_CLOSE_EMPTY_MESSAGE
+                          : 'По текущему фильтру причин не найдено.',
                     )
                   : h(
                       'div',

@@ -9,11 +9,14 @@ import {
   LEDGER_PRECHECK_CATALOG,
   LEDGER_PRECHECK_REVISION,
   LEDGER_TO_COPILOT_TRANSLATION_VERSION,
+  MONTH_CLOSE_EMPTY_MESSAGE,
   MONTH_CLOSE_EXPORT_REVOKED_MESSAGE,
   MONTH_CLOSE_FOREIGN_ORG_MESSAGE,
+  MONTH_CLOSE_SOURCE_UNAVAILABLE_EMPTY_MESSAGE,
   findingRowKey,
   formatMoneyDiffMinor,
   parsePreflightPayload,
+  summarizeReadinessCounts,
   validateFindingRefV2,
   type McDrilldownDetail,
   type McExportArtifact,
@@ -598,5 +601,302 @@ describe('J09b month-close readiness drill-down in Vue', () => {
     el.querySelector<HTMLButtonElement>('[data-af-mc-check]')?.click();
     await flush();
     expect(el.querySelector('[data-af-mc-error]')?.textContent).toContain('req_503');
+  });
+
+  it('J55: opens unfinished import, draft, and missed shift; preserves filters/period/focus; resets details on org switch before late reply', async () => {
+    const importItem = makeFindingL1ToA1({
+      sourceCode: 'MC-18',
+      displayCode: 'MC-07',
+      objectKind: 'import',
+      objectId: 'imp_j55',
+      route: 'ledger.bank.statement_gap',
+      message: 'Незавершённый импорт выписки',
+      ownerRole: 'Оператор импорта',
+      itemCount: 2,
+      candidates: [{id: 'cand_imp', label: 'Пакет импорта imp_j55', kind: 'import', docId: 'doc_imp_j55'}],
+    });
+    const draftItem = makeFindingL1ToA1({
+      sourceCode: 'MC-07',
+      displayCode: 'MC-08',
+      objectKind: 'document',
+      objectId: 'doc_01JJ55DRAFT000000000000001',
+      route: 'ledger.ar.advances',
+      message: 'Непроведённый черновик документа',
+      ownerRole: 'Бухгалтер по первичке',
+      itemCount: 1,
+      candidates: [{id: 'cand_draft', label: 'Черновик УПД-12', kind: 'document', docId: 'doc_01JJ55DRAFT000000000000001'}],
+    });
+    const missedShiftItem = makeFindingL1ToA1({
+      sourceCode: 'MC-24',
+      displayCode: 'MC-04',
+      objectKind: 'shift',
+      objectId: 'shift_j55',
+      route: 'ledger.transit.items',
+      message: 'Пропущенная смена точки продаж',
+      ownerRole: 'Администратор точки',
+      itemCount: 3,
+      candidates: [{id: 'cand_shift', label: 'Смена shift_j55', kind: 'shift', docId: 'doc_shift_j55'}],
+    });
+
+    const postSpy = vi.fn(async () => ({aggregateId: 'doc_1', cmdReceiptId: 'cmd_01J00000000000000000000001'}));
+    let resolveLateDrilldown: ((d: McDrilldownDetail) => void) | null = null;
+    let holdDrilldown = false;
+    let drilldownMode: 'ok' | '403' | 'foreign' = 'ok';
+    let readinessChecks = 0;
+
+    const api = makeShellApi({
+      post: postSpy,
+      shell: async () => {
+        const dest: Destination = {
+          role: 'chief_accountant',
+          title: 'Главный бухгалтер',
+          screenKey: 'studio.chief_workbench',
+          navSections: ['primary_docs', 'close', 'reports'],
+        };
+        return {
+          active: dest,
+          destinations: [dest],
+          orgId: currentOrg,
+          orgTitle: currentOrg === 'org_01JTESTA' ? 'ООО Альфа' : 'ООО Бета',
+          period: currentOrg === 'org_01JTESTA' ? '2026-12' : '2026-11',
+        };
+      },
+      screen: async () => makeChiefPage(currentOrg),
+      loadMonthCloseReadiness: async req => {
+        readinessChecks++;
+        if (req.orgId !== 'org_01JTESTA') {
+          return {
+            orgId: req.orgId,
+            bookCode: req.bookCode,
+            bookTitle: 'РСБУ (RSBU)',
+            postingPeriod: req.postingPeriod,
+            checkVersion: 'chk-org-b',
+            passed: true,
+            effectivePassed: true,
+            legacyV1: false,
+            findings: [],
+            unmappedLedgerBlockers: [],
+            sourceErrors: [],
+          };
+        }
+        return {
+          orgId: 'org_01JTESTA',
+          bookCode: 'RSBU',
+          bookTitle: 'РСБУ (RSBU)',
+          postingPeriod: '2026-12',
+          checkVersion: 'chk-j55',
+          passed: false,
+          effectivePassed: false,
+          legacyV1: false,
+          findings: [importItem, draftItem, missedShiftItem],
+          unmappedLedgerBlockers: [],
+          sourceErrors: [],
+        };
+      },
+      loadMonthCloseDrilldown: async req => {
+        if (drilldownMode === '403') {
+          throw await PersonaProblem.from(
+            new Response(
+              JSON.stringify({code: 'aifina.auth.permission_denied', detail: 'drilldown revoked'}),
+              {status: 403, headers: {'Content-Type': 'application/json'}},
+            ),
+          );
+        }
+        if (drilldownMode === 'foreign') {
+          return {
+            findingKey: req.findingKey,
+            orgId: 'org_01JFOREIGN',
+            originConfirmed: true,
+            sourceCode: req.sourceCode ?? '',
+            displayCode: req.displayCode ?? '',
+            objectKind: req.objectKind,
+            objectId: req.objectId,
+            actionRoute: req.actionRoute,
+            title: 'СЕКРЕТ ЧУЖОЙ КОМПАНИИ',
+            primaryDocId: 'doc_foreign_secret',
+            candidates: [],
+            readonlyOnly: false,
+          };
+        }
+        if (holdDrilldown) {
+          return new Promise<McDrilldownDetail>(resolve => {
+            resolveLateDrilldown = resolve;
+          });
+        }
+        const matched = [importItem, draftItem, missedShiftItem].find(f => f.objectRef === req.objectId)!;
+        return {
+          findingKey: req.findingKey,
+          orgId: req.orgId,
+          originConfirmed: true,
+          sourceCode: matched.ruleCode,
+          displayCode: matched.displayCode,
+          objectKind: req.objectKind,
+          objectId: req.objectId,
+          actionRoute: req.actionRoute,
+          title: matched.message,
+          subtitle: `Запись ${matched.objectRef}`,
+          ownerRole: matched.ownerRole,
+          itemCount: matched.itemCount,
+          ...(matched.candidates[0]?.docId ? {primaryDocId: matched.candidates[0].docId} : {}),
+          candidates: matched.candidates,
+          readonlyOnly: false,
+        };
+      },
+    });
+
+    let currentOrg = 'org_01JTESTA';
+    const {defineComponent, h, ref} = await import('vue');
+    const orgIdRef = ref(currentOrg);
+    const orgTitleRef = ref('ООО Альфа');
+    const Host = defineComponent({
+      setup() {
+        return () => h(AfPersonaShell, {api, orgId: orgIdRef.value, orgTitle: orgTitleRef.value});
+      },
+    });
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    mountedApp = createApp(Host);
+    mountedApp.mount(container);
+    await flush();
+    const el = container;
+
+    el.querySelector<HTMLButtonElement>('[data-af-section="close"]')?.click();
+    await flush();
+
+    // Activate filter & search query before opening each of the 3 blockers.
+    el.querySelector<HTMLButtonElement>('[data-af-mc-filter="ledger"]')?.click();
+    await flush();
+    expect(el.querySelectorAll('[data-af-mc-finding]').length).toBe(3);
+
+    for (const item of [importItem, draftItem, missedShiftItem]) {
+      const key = findingRowKey(item);
+      const row = el.querySelector(`[data-af-mc-finding="${CSS.escape(key)}"]`);
+      expect(row?.textContent).toContain(item.message);
+      expect(row?.textContent).toContain(item.ownerRole);
+      expect(row?.textContent).toContain(`Количество: ${item.itemCount}`);
+
+      const btn = el.querySelector<HTMLButtonElement>(`[data-af-mc-finding-btn="${CSS.escape(key)}"]`)!;
+      btn.click();
+      await flush();
+
+      const drill = el.querySelector('[data-af-mc-drilldown="open"]');
+      expect(drill?.textContent).toContain(item.message);
+      expect(drill?.textContent).toContain(item.ownerRole);
+      expect(drill?.textContent).toContain(`Количество: ${item.itemCount}`);
+      expect(el.querySelector(`[data-af-mc-open-primary="${item.candidates[0]!.docId}"]`)).not.toBeNull();
+
+      el.querySelector<HTMLButtonElement>('[data-af-mc-drilldown-back]')?.click();
+      await flush();
+      expect(el.querySelector('[data-af-mc-drilldown]')).toBeNull();
+      expect(el.querySelector('[data-af-mc-filter="ledger"]')?.getAttribute('aria-pressed')).toBe('true');
+      expect(el.querySelector<HTMLInputElement>('[data-af-mc-period]')?.value).toBe('2026-12');
+      expect(document.activeElement).toBe(btn);
+    }
+
+    // Foreign orgId inside drilldown detail is rejected without disclosing the document.
+    drilldownMode = 'foreign';
+    const importBtn = el.querySelector<HTMLButtonElement>(`[data-af-mc-finding-btn="${CSS.escape(findingRowKey(importItem))}"]`)!;
+    importBtn.click();
+    await flush();
+    expect(el.querySelector('[data-af-mc-drilldown="forbidden"]')?.textContent).toContain(MONTH_CLOSE_FOREIGN_ORG_MESSAGE);
+    expect(el.textContent).not.toContain('СЕКРЕТ ЧУЖОЙ КОМПАНИИ');
+
+    // Open primary doc notice, then lose rights (403) on drilldown: content and notice cleared; restore and re-check without posting.
+    drilldownMode = 'ok';
+    importBtn.click();
+    await flush();
+    el.querySelector<HTMLButtonElement>('[data-af-mc-open-primary="doc_imp_j55"]')?.click();
+    await flush();
+    expect(el.querySelector('[data-af-mc-notice]')?.textContent).toContain('doc_imp_j55');
+    drilldownMode = '403';
+    importBtn.click();
+    await flush();
+    expect(el.querySelector('[data-af-mc-drilldown="forbidden"]')).not.toBeNull();
+    expect(el.querySelector('[data-af-mc-notice]')).toBeNull();
+    drilldownMode = 'ok';
+    const checksBefore = readinessChecks;
+    el.querySelector<HTMLButtonElement>('[data-af-mc-check]')?.click();
+    await flush();
+    expect(readinessChecks).toBe(checksBefore + 1);
+    expect(el.querySelector<HTMLInputElement>('[data-af-mc-period]')?.value).toBe('2026-12');
+    expect(postSpy).not.toHaveBeenCalled();
+
+    // Hold drilldown response open, then switch org BEFORE response arrives.
+    holdDrilldown = true;
+    importBtn.click();
+    await flush();
+    expect(el.querySelector('[data-af-mc-drilldown="loading"]')).not.toBeNull();
+    expect(resolveLateDrilldown).not.toBeNull();
+
+    currentOrg = 'org_01JTESTB';
+    orgIdRef.value = currentOrg;
+    orgTitleRef.value = 'ООО Бета';
+    await flush();
+
+    // Details reset immediately; Org A's period and URL params are cleared.
+    expect(el.querySelector('[data-af-mc-drilldown]')).toBeNull();
+    expect(el.querySelector('[data-af-mc-findings-list]')).toBeNull();
+    expect(window.location.search).not.toContain('mcFinding=');
+
+    // Late response from Org A arrives after switching to Org B -> MUST NOT disclose document.
+    resolveLateDrilldown!({
+      findingKey: findingRowKey(importItem),
+      orgId: 'org_01JTESTA',
+      originConfirmed: true,
+      sourceCode: 'MC-18',
+      displayCode: 'MC-07',
+      objectKind: 'import',
+      objectId: 'imp_j55',
+      actionRoute: 'ledger.bank.statement_gap',
+      title: 'ЗАПОЗДАЛЫЙ ДОКУМЕНТ КОМПАНИИ А',
+      primaryDocId: 'doc_secret_org_a',
+      candidates: [],
+      readonlyOnly: false,
+    });
+    await flush();
+    expect(el.textContent).not.toContain('ЗАПОЗДАЛЫЙ ДОКУМЕНТ КОМПАНИИ А');
+    expect(el.textContent).not.toContain('doc_secret_org_a');
+  });
+
+  it('X21a: source unavailability with empty findings never yields zero or false completion', async () => {
+    // Even if server erroneously sends effectivePassed: true alongside a blocking source error, client forces false.
+    const parsed = parsePreflightPayload(
+      {
+        data: {
+          orgId: 'org_01JTESTA',
+          bookCode: 'RSBU',
+          postingPeriod: '2026-12',
+          passed: true,
+          effectivePassed: true,
+          findings: [],
+          unmappedLedgerBlockers: [],
+          sourceErrors: [
+            {
+              sourceKey: 'shifts.point_1',
+              label: 'Точка продаж #1',
+              ownerRole: 'Администратор точки',
+              status: 503,
+              code: 'aifina.shifts.unavailable',
+              message: 'Нет связи с точкой продаж',
+              blocksClose: true,
+            },
+          ],
+        },
+      },
+      {orgId: 'org_01JTESTA', bookCode: 'RSBU', postingPeriod: '2026-12'},
+    );
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.snapshot.effectivePassed).toBe(false);
+    expect(summarizeReadinessCounts(parsed.snapshot).canProceedToClose).toBe(false);
+
+    const el = await mountShell(makeShellApi({loadMonthCloseReadiness: async () => parsed.snapshot}));
+    el.querySelector<HTMLButtonElement>('[data-af-section="close"]')?.click();
+    await flush();
+
+    expect(el.querySelector('[data-af-mc-source-error="shifts.point_1"]')?.textContent).toContain('Недоступность источника не равна нулю');
+    const emptyMsg = el.querySelector('[data-af-mc-empty]')?.textContent ?? '';
+    expect(emptyMsg).toBe(MONTH_CLOSE_SOURCE_UNAVAILABLE_EMPTY_MESSAGE);
+    expect(emptyMsg).not.toContain(MONTH_CLOSE_EMPTY_MESSAGE);
   });
 });

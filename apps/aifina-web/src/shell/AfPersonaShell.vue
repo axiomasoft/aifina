@@ -4791,6 +4791,8 @@ function resetMonthCloseState(clearUrl=false){
   mcHistoryStatus.value='idle';
   mcHistoryError.value='';
   if(clearUrl){
+    mcBookCode.value='RSBU';
+    mcPeriod.value='';
     mcTab.value='readiness';
     mcSourceFilter.value='all';
     mcSearchQuery.value='';
@@ -5644,6 +5646,8 @@ async function openMonthCloseFinding(item:McFindingItem,opts:{pushRoute?:boolean
       actionRoute:refV2?.actionRoute??'readonly.unconfirmed',
       title:`${item.ruleCode} · ${item.objectRef}`,
       subtitle:item.message,
+      ownerRole:item.ownerRole,
+      itemCount:item.itemCount,
       ...(item.listPosition!==undefined?{listPosition:item.listPosition}:{}),
       ...(item.listLength!==undefined?{listLength:item.listLength}:{}),
       candidates:item.candidates,
@@ -5683,8 +5687,17 @@ async function openMonthCloseFinding(item:McFindingItem,opts:{pushRoute?:boolean
       controller.signal,
     );
     if(controller.signal.aborted||dSeq!==mcDrilldownSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if(org && detail.orgId && detail.orgId!==org){
+      mcDrilldown.value=null;
+      mcNotice.value='';
+      mcDrilldownStatus.value='forbidden';
+      mcDrilldownError.value=MONTH_CLOSE_FOREIGN_ORG_MESSAGE;
+      return;
+    }
     mcDrilldown.value={
       ...detail,
+      ownerRole:detail.ownerRole??item.ownerRole,
+      itemCount:detail.itemCount??item.itemCount,
       readonlyOnly:detail.readonlyOnly || !item.originConfirmed,
     };
     mcDrilldownStatus.value='open';
@@ -5692,6 +5705,7 @@ async function openMonthCloseFinding(item:McFindingItem,opts:{pushRoute?:boolean
     if(controller.signal.aborted||dSeq!==mcDrilldownSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
     mcDrilldown.value=null;
     if(isAuthFailure(e)){
+      mcNotice.value='';
       mcDrilldownStatus.value='forbidden';
       mcDrilldownError.value=e instanceof PersonaProblem?e.message:MONTH_CLOSE_FORBIDDEN_MESSAGE;
       return;
