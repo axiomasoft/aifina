@@ -13,20 +13,23 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::{Extension, Path as AxumPath, Query, State};
 use axum::http::{Response, StatusCode};
-use axum::routing::get;
+use axum::routing::{get, post};
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+#[path = "hr_pii_export.rs"]
+mod export;
 
 use super::admin_access::permits_live;
 use crate::middleware::{PipelineRequestContext, current_epoch_secs};
 use crate::router::ApiState;
 use crate::wire::{jcs_json_response, jcs_problem_response};
 
-fn no_store() -> Vec<(&'static str, String)> {
+pub(super) fn no_store() -> Vec<(&'static str, String)> {
     vec![("cache-control", "private, no-store".to_owned())]
 }
 
-fn denied() -> ProblemDetails {
+pub(super) fn denied() -> ProblemDetails {
     ProblemDetails::from_code(
         "aifina.auth.permission_denied",
         "Access to employee personal fields is denied or revoked",
@@ -70,7 +73,7 @@ fn check_hr_pii_access(
     Ok(snap.rules_version)
 }
 
-fn tail_mask(raw: &str, keep: usize) -> String {
+pub(super) fn tail_mask(raw: &str, keep: usize) -> String {
     let chars: Vec<char> = raw.chars().collect();
     if chars.len() <= keep {
         return format!("•••{raw}");
@@ -79,7 +82,7 @@ fn tail_mask(raw: &str, keep: usize) -> String {
     format!("•••{suffix}")
 }
 
-fn opt_str<'a>(v: &'a Value, key: &str) -> &'a str {
+pub(super) fn opt_str<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
@@ -403,10 +406,22 @@ async fn handle_open_employee(
     )
 }
 
-/// Mounts read-only HR masked employee card routes.
+/// Mounts HR masked employee card and revocable XLSX export routes.
 pub(crate) fn router() -> Router<Arc<ApiState>> {
     Router::new()
         .route("/api/v1/hr/employees", get(handle_list_employees))
+        .route(
+            "/api/v1/hr/employees/export/xlsx",
+            post(export::handle_create_export),
+        )
+        .route(
+            "/api/v1/hr/employees/export/{exportId}",
+            get(export::handle_download_export),
+        )
+        .route(
+            "/api/v1/hr/employees/export/{exportId}/revoke",
+            post(export::handle_revoke_export),
+        )
         .route(
             "/api/v1/hr/employees/{employeeId}",
             get(handle_open_employee),

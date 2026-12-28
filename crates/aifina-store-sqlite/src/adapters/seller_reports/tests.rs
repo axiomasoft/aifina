@@ -346,5 +346,212 @@ async fn bank_payout() -> Test {
     Ok(())
 }
 
+#[tokio::test]
+async fn z225_final_page_conflict_and_unlinked_return_guard() -> Test {
+    let f = Fixture::new()?;
+    let date = BusinessDate::parse(DAY)?;
+    let period = DateRange::new(date, date)?;
+    let money = |n| WireMoney::new(n, CurrencyCode::RUB);
+    let report = Report {
+        default_segment: None,
+        id: "report".into(),
+        dates: period,
+        controls: Controls {
+            for_pay: money(65_000),
+            bank_payout: money(65_000),
+        },
+    };
+    let sale_fp = fingerprint(&f.ctx.org_id, "profile", &["sale-1"])?;
+    let ret_fp = fingerprint(&f.ctx.org_id, "profile", &["ret-1"])?;
+    let comm_fp = fingerprint(&f.ctx.org_id, "profile", &["comm-1"])?;
+    let svc_fp = fingerprint(&f.ctx.org_id, "profile", &["svc-1"])?;
+    let stage_lines = |lines: Vec<ReportLine>,
+                       identities: Vec<Vec<String>>,
+                       prev: Option<&str>,
+                       next: Option<&str>| {
+        let f_ref = &f;
+        let report_ref = &report;
+        let prev = prev.map(str::to_owned);
+        let next = next.map(str::to_owned);
+        async move {
+            let bytes = canonicalize_jcs_bytes(&(&lines, &identities)).map_err(invalid)?;
+            let stored = retain_source(
+                &f_ref.cas,
+                &f_ref.ctx.org_id,
+                &bytes,
+                "application/json",
+                jiff::Timestamp::from_millisecond(NOW).map_err(invalid)?,
+            )
+            .await?;
+            let source = SourcePage {
+                custody_sha256: stored.sha256_hex.clone(),
+                document_id: f_ref.doc.clone(),
+                period,
+                payout_due_on: date,
+                identities,
+                previous_next_cursor: prev.clone(),
+                retention_code: None,
+            };
+            let bus = SourcePageBus {
+                writer: &f_ref.writer,
+                custody: &f_ref.cas,
+                signer: &f_ref.key,
+                source: &source,
+            };
+            report_ref
+                .stage(
+                    &bus,
+                    &f_ref.ctx,
+                    &f_ref.cab,
+                    &stored,
+                    (prev.as_deref().unwrap_or("p1"), next.as_deref()),
+                    &lines,
+                )
+                .await
+        }
+    };
+
+    let sale: ReportLine = serde_json::from_value(json!({
+        "fingerprint": sale_fp, "operation": "SALE", "buyerSegment": "B2C_KVO26",
+        "qtyMicro": "1000000", "netForPay": money(100_000)
+    }))?;
+    // Stage sale first so RETURN references the real persisted origin_line_id (FK).
+    stage_lines(vec![sale], vec![vec!["sale-1".into()]], None, Some("p1b")).await?;
+    let sale_origin_id = f.get().await?["lines"][0]["id"]
+        .as_str()
+        .ok_or_else(|| invalid("missing sale line id"))?
+        .to_owned();
+    let ret: ReportLine = serde_json::from_value(json!({
+        "fingerprint": ret_fp, "operation": "RETURN", "buyerSegment": "B2C_KVO26",
+        "qtyMicro": "1000000", "netForPay": money(-20_000),
+        "saleEconomicDate": DAY, "vatRateCode": "VAT_20", "taxRegimeAtSale": "OSNO",
+        "originLineId": sale_origin_id
+    }))?;
+    let comm: ReportLine = serde_json::from_value(json!({
+        "fingerprint": comm_fp, "operation": "COMMISSION", "buyerSegment": "B2C_KVO26",
+        "qtyMicro": "0", "netForPay": money(-10_000)
+    }))?;
+    // Page 1b interrupted before services (-5000): delta is -5000.
+    stage_lines(
+        vec![ret, comm],
+        vec![vec!["ret-1".into()], vec!["comm-1".into()]],
+        Some("p1b"),
+        Some("p2"),
+    )
+    .await?;
+    let mid = f.get().await?;
+    assert_eq!(mid["reconciliationDelta"]["minor"], "-5000");
+    assert_eq!(mid["calculatedLinesNet"]["minor"], "70000");
+    delivery::rejected(f.write(POST, json!({})).await, 400)?;
+
+    // Add services (-5000) WITHOUT terminal page flag: delta is 0, posting MUST still fail.
+    let svc: ReportLine = serde_json::from_value(json!({
+        "fingerprint": svc_fp, "operation": "LOGISTICS", "buyerSegment": "B2C_KVO26",
+        "qtyMicro": "0", "netForPay": money(-5_000)
+    }))?;
+    stage_lines(
+        vec![svc.clone()],
+        vec![vec!["svc-1".into()]],
+        Some("p2"),
+        Some("p3"),
+    )
+    .await?;
+    let zero_incomplete = f.get().await?;
+    assert_eq!(zero_incomplete["reconciliationDelta"]["minor"], "0");
+    delivery::rejected(f.write(POST, json!({})).await, 400)?;
+
+    // Replay identical services (-5000) and confirm terminal page -> 4 unique lines.
+    stage_lines(vec![svc], vec![vec!["svc-1".into()]], Some("p3"), None).await?;
+    assert_eq!(f.get().await?["lines"].as_array().map(Vec::len), Some(4));
+
+    // Conflicting -5001 under same line key must return 409 and preserve -5000.
+    let svc_conflict: ReportLine = serde_json::from_value(json!({
+        "fingerprint": svc_fp, "operation": "LOGISTICS", "buyerSegment": "B2C_KVO26",
+        "qtyMicro": "0", "netForPay": money(-5_001)
+    }))?;
+    let conflict = stage_lines(
+        vec![svc_conflict],
+        vec![vec!["svc-1".into()]],
+        Some("p3"),
+        None,
+    )
+    .await
+    .expect_err("conflicting line must be rejected");
+    assert_eq!(conflict.status, 409);
+    let after_conflict = f.get().await?;
+    assert_eq!(after_conflict["reconciliationDelta"]["minor"], "0");
+    assert_eq!(after_conflict["lines"].as_array().map(Vec::len), Some(4));
+
+    // Complete & balanced report posts with a single journal group.
+    let basis = f.journal_amount(false, 65_000)?;
+    assert_eq!(
+        f.write(POST, json!({"journalEntryId": basis})).await?["postingStatus"],
+        "POSTED"
+    );
+    assert_eq!(f.group_count()?, 1);
+
+    // L59-B3: Separate report containing RETURN without origin_line_id (with origin_missing_reason)
+    // is allowed in staging for review, but posting MUST be refused until linked.
+    let f2 = Fixture::new()?;
+    let ret2_fp = fingerprint(&f2.ctx.org_id, "profile", &["ret-unlinked"])?;
+    let unlinked_ret: ReportLine = serde_json::from_value(json!({
+        "fingerprint": ret2_fp, "operation": "RETURN", "buyerSegment": "B2C_KVO26",
+        "qtyMicro": "1000000", "netForPay": money(-20_000),
+        "saleEconomicDate": DAY, "vatRateCode": "VAT_20", "taxRegimeAtSale": "OSNO",
+        "originMissingReason": "source invoice pending lookup"
+    }))?;
+    let r2 = Report {
+        default_segment: None,
+        id: "report".into(),
+        dates: period,
+        controls: Controls {
+            for_pay: money(-20_000),
+            bank_payout: money(-20_000),
+        },
+    };
+    let bytes2 =
+        canonicalize_jcs_bytes(&(&vec![unlinked_ret.clone()], &vec![vec!["ret-unlinked"]]))?;
+    let stored2 = retain_source(
+        &f2.cas,
+        &f2.ctx.org_id,
+        &bytes2,
+        "application/json",
+        jiff::Timestamp::from_millisecond(NOW)?,
+    )
+    .await?;
+    let source2 = SourcePage {
+        custody_sha256: stored2.sha256_hex.clone(),
+        document_id: f2.doc.clone(),
+        period,
+        payout_due_on: date,
+        identities: vec![vec!["ret-unlinked".into()]],
+        previous_next_cursor: None,
+        retention_code: None,
+    };
+    let bus2 = SourcePageBus {
+        writer: &f2.writer,
+        custody: &f2.cas,
+        signer: &f2.key,
+        source: &source2,
+    };
+    r2.stage(
+        &bus2,
+        &f2.ctx,
+        &f2.cab,
+        &stored2,
+        ("p1", None),
+        &[unlinked_ret],
+    )
+    .await?;
+    let blocked_ret = f2
+        .write(POST, json!({}))
+        .await
+        .expect_err("unlinked return must block posting");
+    assert_eq!(blocked_ret.status, 422);
+    assert!(blocked_ret.detail.contains("origin_line_id"));
+    assert_eq!(f2.group_count()?, 0);
+    Ok(())
+}
+
 #[path = "../../../tests/seller_reports/delivery.rs"]
 mod delivery;

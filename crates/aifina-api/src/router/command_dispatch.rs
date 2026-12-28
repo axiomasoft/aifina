@@ -419,6 +419,8 @@ where
                 | aifina_store_sqlite::engines::ocr::INTAKE
                 | aifina_store_sqlite::engines::archive::PACKAGE
                 | aifina_store_sqlite::engines::archive::SEAL
+                | aifina_docs::handoff::SUBMIT
+                | aifina_docs::handoff::RETURN
                 | aifina_store_sqlite::engines::edo_commands::SYNC
                 | aifina_store_sqlite::engines::edo_commands::REPLY
                 | aifina_treasury::adapters::sql::treasury_requests::CREATE

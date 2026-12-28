@@ -159,6 +159,20 @@ pub(super) async fn post(
     now: i64,
 ) -> Result<()> {
     require(h["complete"] == "yes", "report import is incomplete")?;
+    let unlinked = db
+        .rows(
+            "SELECT id FROM mkt_seller_report_line \
+             WHERE org_id=$1 AND report_id=$2 AND op_kind='RETURN' \
+               AND (origin_line_id IS NULL OR trim(origin_line_id) = '') \
+             LIMIT 1",
+            vec![ctx.org_id.as_str().into(), h["id"].as_str().into()],
+        )
+        .await?;
+    if !unlinked.is_empty() {
+        return Err(
+            invalid("return without origin_line_id is held until manual review").with_status(422),
+        );
+    }
     let decision = totals(db, ctx.org_id.as_str(), h).await?;
     if !decision.allows_posting() {
         require(

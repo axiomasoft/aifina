@@ -5,6 +5,7 @@ pub mod adapters;
 pub mod application;
 pub mod archive;
 pub mod commands;
+pub mod handoff;
 pub mod model;
 pub mod ocr;
 pub mod ports;

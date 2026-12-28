@@ -21,6 +21,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+#[path = "primary_docs_handoff.rs"]
+mod handoff;
+
 const MANIFEST: &str = "/api/v1/docs/archive/{docId}/manifest";
 const SEAL: &str = "/api/v1/docs/archive/{docId}/seal";
 const ROOT: &str = "/api/v1/docs/primary";
@@ -33,6 +36,8 @@ const OCR_ATTEMPT: &str = "/api/v1/docs/ocr/attempts/{attemptKey}";
 const PAIR_RESOLVE: &str = "/api/v1/docs/ocr/pairs/resolve";
 const PAIR_RESOLUTION: &str = "/api/v1/docs/ocr/pairs/resolution";
 const ONE: &str = "/api/v1/docs/primary/{docId}";
+const HANDOFF: &str = "/api/v1/docs/primary/{docId}/handoff";
+const HANDOFF_RETURN: &str = "/api/v1/docs/primary/{docId}/handoff/return";
 const POST: &str = "/api/v1/docs/primary/{docId}/post";
 const RENDER: &str = "/api/v1/docs/primary/{docId}/render-pdf";
 fn bad(e: impl ToString) -> ProblemDetails {
@@ -65,38 +70,54 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
         .route(PAIR_RESOLUTION, axum::routing::get(pair_resolution))
         .route(ROOT, post(create))
         .route(ONE, axum::routing::get(get))
+        .route(HANDOFF, post(handoff::submit).get(handoff::get_handoff))
+        .route(HANDOFF_RETURN, post(handoff::return_revision))
         .route(POST, post(post_doc))
         .route(RENDER, post(render))
 }
 pub(crate) fn admit(
     s: &ApiState,
     ctx: &TenantCtx,
+    method: &str,
     template: &str,
     path: &str,
     body: &mut Value,
     now: i64,
 ) -> Result<(), ProblemDetails> {
-    let ability = match template {
-        super::ukep::PREPARE | super::ukep::SUBMIT => aifina_store_sqlite::engines::ukep::SUBMIT,
-        super::ukep::VALIDATE => "edo.mchd.manage",
-        super::ukep::MANDATES
-        | super::ukep::SIGNATURES
-        | super::edo::LIST
-        | super::edo::DELIVERIES
-        | super::edo::DELIVERY
-        | super::edo::HISTORY => "edo.envelope.read",
-        super::edo::SYNC | super::edo::REPLY => "edo.envelope.stage_reply",
-        super::migration::CONFIRM
-        | super::migration::OPEN
-        | super::migration::SYNC
-        | super::migration::REPORT
-        | super::migration::DIFF
-        | super::migration::SCREEN
-        | super::migration_ingest::PATH => aifina_migration::ingest::staging::ABILITY,
-        ROOT | INTAKE | CONFIRM_FIELD | REPLACE_SOURCE | PAIR_RESOLVE => "doc.primary.draft",
-        ONE | RENDER | DRAFT | VERIFIED_DRAFT | OCR_ATTEMPT | PAIR_RESOLUTION => "doc.primary.read",
-        POST | SEAL => "doc.primary.post",
-        MANIFEST => aifina_store_sqlite::engines::archive::EXPORT,
+    let ability = match (method, template) {
+        (_, super::ukep::PREPARE | super::ukep::SUBMIT) => {
+            aifina_store_sqlite::engines::ukep::SUBMIT
+        }
+        (_, super::ukep::VALIDATE) => "edo.mchd.manage",
+        (
+            _,
+            super::ukep::MANDATES
+            | super::ukep::SIGNATURES
+            | super::edo::LIST
+            | super::edo::DELIVERIES
+            | super::edo::DELIVERY
+            | super::edo::HISTORY,
+        ) => "edo.envelope.read",
+        (_, super::edo::SYNC | super::edo::REPLY) => "edo.envelope.stage_reply",
+        (
+            _,
+            super::migration::CONFIRM
+            | super::migration::OPEN
+            | super::migration::SYNC
+            | super::migration::REPORT
+            | super::migration::DIFF
+            | super::migration::SCREEN
+            | super::migration_ingest::PATH,
+        ) => aifina_migration::ingest::staging::ABILITY,
+        (_, ROOT | INTAKE | CONFIRM_FIELD | REPLACE_SOURCE | PAIR_RESOLVE) | ("POST", HANDOFF) => {
+            "doc.primary.draft"
+        }
+        ("GET", HANDOFF)
+        | (_, ONE | RENDER | DRAFT | VERIFIED_DRAFT | OCR_ATTEMPT | PAIR_RESOLUTION) => {
+            "doc.primary.read"
+        }
+        (_, POST | SEAL | HANDOFF_RETURN) => "doc.primary.post",
+        (_, MANIFEST) => aifina_store_sqlite::engines::archive::EXPORT,
         _ => return Ok(()),
     };
     if let Some(p) = s
@@ -107,21 +128,24 @@ pub(crate) fn admit(
         return Err(p);
     }
     if matches!(
-        template,
-        POST | SEAL
-            | CONFIRM_FIELD
-            | REPLACE_SOURCE
-            | super::edo::REPLY
-            | super::ukep::PREPARE
-            | super::ukep::SUBMIT
+        (method, template),
+        (
+            _,
+            POST | SEAL | HANDOFF_RETURN | CONFIRM_FIELD | REPLACE_SOURCE
+        ) | ("POST", HANDOFF)
+            | (
+                _,
+                super::edo::REPLY | super::ukep::PREPARE | super::ukep::SUBMIT
+            )
     ) {
         let field = match template {
-            POST | SEAL => "docId",
+            POST | SEAL | HANDOFF | HANDOFF_RETURN => "docId",
             CONFIRM_FIELD | REPLACE_SOURCE => "draftId",
             _ => "envelopeId",
         };
-        let id =
-            DocumentId::parse(path.split('/').rev().nth(1).unwrap_or_default()).map_err(bad)?;
+        let seg_idx = if template == HANDOFF_RETURN { 2 } else { 1 };
+        let id = DocumentId::parse(path.split('/').rev().nth(seg_idx).unwrap_or_default())
+            .map_err(bad)?;
         let obj = body
             .as_object_mut()
             .ok_or_else(|| bad("expected command object"))?;

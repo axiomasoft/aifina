@@ -634,7 +634,7 @@ pub(crate) async fn admit(
             .await;
     }
     super::assets::admit(state, ctx, method, template, path, body, now)?;
-    super::primary_docs::admit(state, ctx, template, path, body, now)?;
+    super::primary_docs::admit(state, ctx, method, template, path, body, now)?;
     let ability = match (method, template) {
         ("POST", super::bank_payment_orders::ORDERS | super::bank_connections::QR) => {
             Some("bank.draft.create")

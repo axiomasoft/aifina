@@ -409,6 +409,8 @@ async fn primary_doc_direct_link_denies_owner_and_allows_authorized_role() -> Re
     Ok(())
 }
 
+#[path = "handoff_and_export_smoke.rs"]
+mod handoff_and_export;
 #[path = "persona_smoke.rs"]
 mod persona;
 #[path = "role_views_smoke.rs"]

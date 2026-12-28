@@ -1,8 +1,8 @@
 //! Shared transaction routing. Only operations requiring the host connection
 //! return to the PG or SQLite adapter. Neither path opens a second transaction.
 use super::{
-    archive, assets_repo, authorize, bank, bfo, deal, edo, failure, ocr, seller_reports, stock,
-    stock_command, ukep,
+    archive, assets_repo, authorize, bank, bfo, deal, edo, failure, handoff, ocr, seller_reports,
+    stock, stock_command, ukep,
 };
 use crate::{
     adapters::{primary_docs, sibling},
@@ -47,6 +47,7 @@ enum Route {
     Assets,
     Archive,
     Ocr,
+    DocHandoff,
     Primary,
     Signature,
     Edo,
@@ -85,6 +86,7 @@ fn resolve(key: &str) -> Option<(Route, &'static str)> {
     .or_else(|| bfo::ability(key).map(|a| (Route::Filing, a)))
     .or_else(|| assets_repo::command_ability(key).map(|a| (Route::Assets, a)))
     .or_else(|| archive::command_ability(key).map(|a| (Route::Archive, a)))
+    .or_else(|| handoff::command_ability(key).map(|a| (Route::DocHandoff, a)))
     .or_else(|| primary_docs::command_ability(key).map(|a| (Route::Primary, a)))
     .or_else(|| ukep::command_ability(key).map(|a| (Route::Signature, a)))
     .or_else(|| edo::command_ability(key).map(|a| (Route::Edo, a)))
@@ -176,6 +178,7 @@ pub async fn command_in_tx(
             ocr::pair_resolution::command_resolve_pair(tx, ctx, &raw, now, local).await?
         }
         Route::Ocr => ocr::storage::save(tx, ctx, &raw, now).await?,
+        Route::DocHandoff => handoff::command(tx, ctx, key, payload).await?,
         Route::Primary => return Ok(Dispatch::Primary(raw)),
         Route::Signature => return Ok(Dispatch::Signature),
         Route::Edo => edo::enqueue(tx, ctx, key, payload, idempotency).await?,
