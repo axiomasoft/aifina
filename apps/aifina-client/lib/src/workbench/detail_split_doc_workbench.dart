@@ -2018,6 +2018,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       startOrgEpoch: startOrgEpoch,
       startAdmissionEpoch: startAdmissionEpoch,
       onSentIdRemoved: onSentIdRemoved,
+      activeSeatGrant: activeSeatGrant,
     );
   }
 
@@ -2096,7 +2097,9 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     required int startOrgEpoch,
     required int startAdmissionEpoch,
     required ValueChanged<String>? onSentIdRemoved,
+    SeatLeaseGrant? activeSeatGrant,
   }) async {
+    final seatManager = _session.seatManager;
     try {
       final api = widget.api;
       final ack = (seatManager != null && api is SeatBoundDraftPoster)
@@ -2376,7 +2379,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                 : parsed.postingGroupId;
             _session.postedIds.add(docId);
             _session.retiredKeysByDoc.putIfAbsent(docId, () => <String>{}).add(current.attemptKey);
-            attempts[docId] = current.copyWith(
+            final updated = current.copyWith(
               status: _PostAttemptStatus.posted,
               cmdReceiptId: current.cmdReceiptId.isNotEmpty
                   ? current.cmdReceiptId

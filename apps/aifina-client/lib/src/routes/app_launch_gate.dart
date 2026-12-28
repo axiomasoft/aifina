@@ -985,7 +985,9 @@ class AppLaunchGate extends StatefulWidget {
 }
 
 class _Launch extends State<AppLaunchGate> {
-  String branch = '', message = '', role = 'owner', regime = '', taxId = '', name = '', server = '', recovery = '';
+  String branch = '', message = '', supportRef = '', role = 'owner', regime = '', taxId = '', name = '', server = '', recovery = '';
+  bool showHelp = false, errorIsLocal = false, showSupportCode = false;
+  final SupportCodeRecoveryController _supportCodeController = SupportCodeRecoveryController();
   String _teamStep = 'server'; // server | invite_review | membership_select | request_invite | team_resume
   String _selectedOrgId = '';
   String _selectedTeamRole = '';

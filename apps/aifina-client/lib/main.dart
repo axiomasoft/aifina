@@ -248,6 +248,7 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
   bool deferInitialSchema = false,
 }) async {
   if (config.isCloudMode) {
+    final String origin = config.cloudServerUri!.origin;
     final HttpWsTransport transport = HttpWsTransport(
       baseUri: config.cloudServerUri!,
       httpExecutor: httpExecutor,

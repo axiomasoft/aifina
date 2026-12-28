@@ -2126,6 +2126,42 @@ final class HttpWsTransport
     return _checked(result.statusCode, result.body);
   }
 
+  /// Sends an authenticated HTTP request returning the raw decoded JSON (`Map` or `List`).
+  Future<({int statusCode, Object? body})> _sendJsonAny({
+    required String method,
+    required String path,
+    Map<String, String> extraHeaders = const <String, String>{},
+    String? bodyJson,
+  }) async {
+    final Uri uri = _baseUri.resolve(path);
+    final Map<String, String> headers = <String, String>{
+      HttpHeaders.acceptHeader: 'application/json',
+      'AiFina-Version': _apiVersion,
+      if (bodyJson != null) HttpHeaders.contentTypeHeader: 'application/json; charset=utf-8',
+      if (Platform.environment['AIFINA_BEARER_TOKEN'] case final String token)
+        HttpHeaders.authorizationHeader: 'Bearer $token',
+      ...extraHeaders,
+    };
+    if (_httpExecutor != null) {
+      return _httpExecutor(method: method, uri: uri, headers: headers, bodyJson: bodyJson);
+    }
+    final HttpClientRequest req = await _client.openUrl(method, uri);
+    headers.forEach(req.headers.set);
+    if (bodyJson != null) req.write(bodyJson);
+    final HttpClientResponse res;
+    final String text;
+    try {
+      res = await req.close().timeout(const Duration(seconds: 60));
+      text = await utf8.decodeStream(res).timeout(const Duration(seconds: 60));
+    } on TimeoutException {
+      req.abort();
+      rethrow;
+    }
+    if (text.trim().isEmpty) return (statusCode: res.statusCode, body: <String, Object?>{});
+    final Object? decoded = jsonDecode(text);
+    return (statusCode: res.statusCode, body: decoded);
+  }
+
   /// Sends an authenticated HTTP request expecting raw binary bytes (e.g., PDF/XLSX export).
   /// On non-2xx responses parses JSON `ProblemDetails` and throws without returning partial bytes.
   Future<({int statusCode, String contentType, List<int> bytes})> _sendBinary({
@@ -2207,23 +2243,6 @@ final class HttpWsTransport
       ...errMap,
       'status': res.statusCode,
     });
-  }
-
-  Future<({int statusCode, Map<String, Object?> body})> _sendJson({
-    required String method,
-    required String path,
-    Map<String, String> extraHeaders = const <String, String>{},
-    String? bodyJson,
-  }) async {
-    final result = await _sendJsonAny(
-      method: method,
-      path: path,
-      extraHeaders: extraHeaders,
-      bodyJson: bodyJson,
-    );
-    final Map<String, Object?> map =
-        result.body is Map<String, Object?> ? result.body! as Map<String, Object?> : <String, Object?>{};
-    return (statusCode: result.statusCode, body: map);
   }
 
   ({int statusCode, Map<String, Object?> body}) _checked(int statusCode, Map<String, Object?> body) {

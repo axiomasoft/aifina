@@ -261,7 +261,6 @@ async function runCheck() {
     }
     const restoredTarget = consumeExpiredReturnTarget(
       confirmedOrgId.value || undefined,
-      confirmedActorId.value || undefined,
     );
     clearReturnTarget();
     if (restoredTarget && route.fullPath !== restoredTarget) {
@@ -533,7 +532,7 @@ function onExpired(event: Event) {
     const activeOrg = selected.value?.orgId ?? confirmedOrgId.value;
     const activeActor = confirmedActorId.value;
     const savedPath = sanitizeReturnTarget(route.fullPath);
-    markSessionExpiredContext(activeOrg, savedPath, activeActor);
+    markSessionExpiredContext(activeOrg, savedPath);
     saveReturnTarget(savedPath);
     abortController?.abort();
     scopeEpoch++;

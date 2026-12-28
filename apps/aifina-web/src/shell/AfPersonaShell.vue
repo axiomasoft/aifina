@@ -560,6 +560,7 @@ import {
   type RuleUpdatePorts,
   type RuleUpdateTab,
 } from '../tax/ruleUpdateImpact';
+import {
   FINBRIDGE_ASSIGN_FORBIDDEN_MESSAGE,
   FINBRIDGE_FORBIDDEN_MESSAGE,
   FINBRIDGE_FOREIGN_SCOPE_MESSAGE,
@@ -12773,6 +12774,8 @@ function onPopState(event?:PopStateEvent){
       });
     } else if(ruleUpdateOpen.value){
       ruleUpdateOpen.value=false;
+    }
+  }
   if(active.value?.role==='chief_accountant' || active.value?.navSections?.includes('finbridge_recon')){
     const fbRoute=readFinBridgeRoute();
     const wantFb=fbRoute.fbView==='billium_recon' || (fbRoute.section==='finbridge_recon' && Boolean(active.value?.navSections?.includes('finbridge_recon')));
@@ -13369,6 +13372,7 @@ function navigate(name:string) {
     if(bulkDecisionCtrl.pendingAttempt.value?.state!=='unknown_outcome'){
       writeBulkDecisionRoute({reviewIntentKey:'',acceptIntentKey:'',focusKey:''},'replace');
     }
+  }
   if(name==='finbridge_recon' && active.value?.navSections?.includes('finbridge_recon')){
     openFinBridgeRecon({pushRoute:true});
     return;

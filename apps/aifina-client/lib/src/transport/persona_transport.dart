@@ -322,6 +322,7 @@ abstract interface class EdoHistoryApi {
     String? humanActorProof,
     String? clientVersion,
   });
+}
 
 class HttpSeatLeaseApi implements SeatLeaseApi {
   HttpSeatLeaseApi(this.host);
@@ -404,6 +405,8 @@ class HttpPersonaTransport
         SeatBoundDraftPoster {
   HttpPersonaTransport(this.host);
   final HttpWsTransport host;
+  @override
+  late final SeatLeaseApi seats = HttpSeatLeaseApi(host);
   Future<PersonaJson> request(
     String path, {
     PersonaJson? body,
@@ -414,8 +417,6 @@ class HttpPersonaTransport
       if (key != null) 'Idempotency-Key': key,
       if (extraHeaders != null) ...extraHeaders,
     };
-  @override
-  late final SeatLeaseApi seats = HttpSeatLeaseApi(host);
     final reply = await host._sendJson(
       method: body == null ? 'GET' : 'POST',
       path: '/api/v1/$path',
