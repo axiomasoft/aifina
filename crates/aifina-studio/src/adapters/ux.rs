@@ -12,7 +12,8 @@ pub(crate) fn validate(
     let mut fields = 0;
     let mut primary = 0;
     let mut rules = [true; 10];
-    rules[1] = (4..=7).contains(&rail.len()) && !rail.iter().any(|id| id.starts_with("pubhub"));
+    // Match the maximum live `PersonaSpec::nav_rail_limit` (8 for ChiefAccountant with bank_statements).
+    rules[1] = (4..=8).contains(&rail.len()) && !rail.iter().any(|id| id.starts_with("pubhub"));
     while let Some(n) = nodes.pop() {
         for key in ["children", "actions", "columns"] {
             nodes.extend(n[key].as_array().into_iter().flatten());

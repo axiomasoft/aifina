@@ -73,6 +73,12 @@ fn rejects_each_ux_violation() {
             (422, "aifina.studio.invalid_schema", code)
         );
     }
+    let over_rail = ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9"];
+    let over = validate(&json!({"root":{}}), &over_rail, false, &[]).unwrap_err();
+    assert_eq!(
+        (over.status, over.code.as_str(), over.detail.as_str()),
+        (422, "aifina.studio.invalid_schema", "G-02")
+    );
 }
 
 #[test]

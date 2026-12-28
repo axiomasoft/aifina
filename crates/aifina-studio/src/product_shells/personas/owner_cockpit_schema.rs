@@ -1,8 +1,6 @@
 //! Financial overview rendered from treasury and analytics measures supplied by the caller.
 #[path = "owner_cockpit_profile.rs"]
 mod profile;
-#[path = "owner_cockpit_proposals.rs"]
-mod proposals;
 
 use super::{AxfBinding, page};
 use crate::axf_compiler::{AxfCompiler, CompiledShell, ShellCommand, ShellPersona, invalid};
