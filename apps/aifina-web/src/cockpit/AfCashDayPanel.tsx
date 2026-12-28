@@ -619,7 +619,7 @@ export const AfCashDayPanel = defineComponent({
                     ? []
                     : facts?.flows ?? [];
                 const loadingComp = comp?.kind === 'loading' || comp?.kind === 'partial';
-                if (!basisDenied && displayFlows.length > 0) {
+                if (!basisSnapshotChanged && !basisDenied && displayFlows.length > 0) {
                   return (
                     <ul class="af-cash-day-flows" data-af-cash-flows>
                       {displayFlows.map((flow, idx) => (
@@ -666,7 +666,7 @@ export const AfCashDayPanel = defineComponent({
                     </ul>
                   );
                 }
-                if (!basisDenied && !loadingComp && comp?.kind !== 'error' && comp?.kind !== 'snapshot_changed') {
+                if (!basisSnapshotChanged && !basisDenied && !loadingComp && comp?.kind !== 'error' && comp?.kind !== 'snapshot_changed') {
                   return (
                     <p role="status" data-af-cash-flows-empty>
                       На {day ? formatCashDayRu(day) : 'выбранную дату'} нет запланированных выплат или

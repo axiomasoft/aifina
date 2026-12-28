@@ -13,7 +13,11 @@ import {
   type TaxDeadlineBasisState,
   type TaxDeadlinePanelState,
 } from '../cockpit/taxDeadline';
-import type {CashBasisAccessState,CashReconciliationBasis} from '../cockpit/bankExplanation';
+import {
+  selectMonotonicReconciliationBasis,
+  type CashBasisAccessState,
+  type CashReconciliationBasis,
+} from '../cockpit/bankExplanation';
 import {
   extractOwnerSignalDetails,
   formatCashDayRu,
@@ -5135,9 +5139,13 @@ const cashCurrency=ref('');
 const cashDayKind=ref<CashDayKind|''>('');
 const cashOriginSignalId=ref('');
 const cashPanelState=shallowRef<CashDayPanelState>({kind:'idle'});
+const cashReconciliationBasis=shallowRef<CashReconciliationBasis|null>(null);
+const cashLastConfirmedVersion=ref('');
+const cashAccessRequestedMessage=ref('');
 let cashRequestSeq=0;
 const cashBasisState=shallowRef<CashBasisAccessState|null>(null);
 let cashBasisSeq=0;
+let cashBasisAbort:AbortController|null=null;
 const ownerBankGuideOpen=ref(false);
 let ownerBankGuideTriggerEl:HTMLElement|null=null;
 const taxDeadlineState=shallowRef<TaxDeadlinePanelState>({kind:'idle'});
@@ -8883,11 +8891,18 @@ function closePanel(restoreFocus=false){
     if(restoreFocus)focusSelectedDay(initiator);
   }
 }
+function cancelCashBasis(){
+  cashBasisSeq++;
+  cashBasisAbort?.abort();
+  cashBasisAbort=null;
+}
 function clearCashDayState(clearUrl=false){
   cashRequestSeq++;
-  cashBasisSeq++;
+  cancelCashBasis();
   dayCompSeq++;
   cashSnapshot.value=null;
+  cashReconciliationBasis.value=null;
+  cashAccessRequestedMessage.value='';
   cashExpectedSnapshotId.value='';
   cashExpectedPermissionsVersion.value='';
   cashExpectedPolicyEpoch.value=null;
@@ -8904,6 +8919,7 @@ function clearCashDayState(clearUrl=false){
   ownerBankGuideTriggerEl=null;
   clearOwnerTaxState(clearUrl);
   if(clearUrl){
+    cashLastConfirmedVersion.value='';
     writeCashDayRoute({asOfDay:'',day:'',snapshotId:'',horizonDays:null,currency:'',dayKind:'',period:''},'replace');
   }
 }
@@ -9171,21 +9187,87 @@ async function loadOwnerTaxBasis(loadMore=false){
     };
   }
 }
+function applyForecastReconciliationBasis(snapshot:ForecastSnapshot,day:string,replace=false){
+  const incoming=snapshot.reconciliationBasis??null;
+  if(!incoming){
+    if(replace){
+      cashReconciliationBasis.value=null;
+      cashBasisState.value=null;
+      cashAccessRequestedMessage.value='';
+    }
+    return;
+  }
+  if(incoming.snapshotId && snapshot.id && incoming.snapshotId!==snapshot.id){
+    // Never silently drop a newer basis when a stale older snapshotId arrives out of order.
+    const current=cashReconciliationBasis.value;
+    if(current && incoming.version<current.version && !replace){
+      return;
+    }
+    cashReconciliationBasis.value=null;
+    cashBasisState.value={
+      kind:'snapshot_changed',
+      expectedSnapshotId:snapshot.id,
+      actualSnapshotId:incoming.snapshotId,
+      targetDay:day||snapshot.asOfDay,
+    };
+    return;
+  }
+  if(incoming.authDenied){
+    const lastConfirmed=cashLastConfirmedVersion.value||incoming.lastConfirmedVersion||'';
+    cashReconciliationBasis.value={
+      ...incoming,
+      ...(lastConfirmed?{lastConfirmedVersion:lastConfirmed}:{}),
+    };
+    cashBasisState.value={
+      kind:'denied',
+      sourceId:incoming.snapshotId||snapshot.id,
+      message:'Доступ к основанию ограничен. Реквизиты и детализация скрыты.',
+      ...(lastConfirmed?{lastConfirmedVersion:lastConfirmed}:{}),
+      ...(incoming.supportRef?{supportRef:incoming.supportRef}:{}),
+    };
+    return;
+  }
+  const current=replace?null:cashReconciliationBasis.value;
+  const next=selectMonotonicReconciliationBasis(current,incoming);
+  if(current && next===current && incoming.version<current.version){
+    return;
+  }
+  cashReconciliationBasis.value=next;
+  cashLastConfirmedVersion.value=next.lastConfirmedVersion||snapshot.id||cashLastConfirmedVersion.value;
+  if(replace || cashBasisState.value?.kind==='snapshot_changed' || cashBasisState.value?.kind==='denied'){
+    cashBasisState.value=null;
+    cashAccessRequestedMessage.value='';
+  }
+}
 async function openCashDayBasis(flow:ForecastTraceEntry){
+  if(active.value?.role!=='owner' || !ownerAllowedKeys.value.includes('cash'))return;
   const sourceId=flow.sourceId??'';
-  if(!sourceId)return;
+  const lastConfirmedVersion=cashLastConfirmedVersion.value||cashSnapshot.value?.id||cashExpectedSnapshotId.value;
+  if(!sourceId || flow.accessDenied){
+    cashBasisState.value={
+      kind:'denied',
+      sourceId:sourceId||flow.reason,
+      ...(lastConfirmedVersion?{lastConfirmedVersion}:{}),
+      message:'Доступ к первичному документу ограничен. Показан разрешённый итог; для доступа обратитесь к главному бухгалтеру или администратору доступа.',
+    };
+    void nextTick(()=>contentEl.value?.querySelector<HTMLElement>('[data-af-cash-basis-denied]')?.focus());
+    return;
+  }
+  cashBasisAbort?.abort();
+  const controller=new AbortController();
+  cashBasisAbort=controller;
   const seq=++cashBasisSeq;
   const scope=scopeSeq.value;
   const org=activeOrg.value;
   const role=active.value?.role??'';
-  const lastConfirmedVersion=cashSnapshot.value?.id||cashExpectedSnapshotId.value;
+  cashAccessRequestedMessage.value='';
   cashBasisState.value={kind:'loading',sourceId};
   try{
-    const res=await props.api.screen('studio.chief_workbench','='+sourceId,session.value?.signal);
-    if(seq!==cashBasisSeq || scope!==scopeSeq.value || activeOrg.value!==org || (active.value?.role??'')!==role)return;
+    const res=await props.api.screen('studio.chief_workbench','='+sourceId,controller.signal);
+    if(controller.signal.aborted || seq!==cashBasisSeq || scope!==scopeSeq.value || activeOrg.value!==org || (active.value?.role??'')!==role || active.value?.role!=='owner')return;
     const incoming=res.drafts??[];
     if(org && ((res.orgId && res.orgId!==org) || incoming.some(d=>d.orgId && d.orgId!==org))){
-      cashBasisState.value=null;
+      clearCashDayState(true);
       rejectOrgMismatch();
       return;
     }
@@ -9200,24 +9282,18 @@ async function openCashDayBasis(flow:ForecastTraceEntry){
       void nextTick(()=>contentEl.value?.querySelector<HTMLElement>('[data-af-cash-basis-denied]')?.focus());
       return;
     }
-    const amountRaw=found.lines?.[0]?.amount;
-    let amount={minor:'0' as ReturnType<typeof parseMoneyDto>['minor'],currency:(cashCurrency.value||'RUB') as CurrencyCode};
-    try{
-      if(amountRaw)amount=parseMoneyDto(amountRaw);
-    }catch{
-      // Keep zero placeholder if line amount is not present.
-    }
+    const version=flow.sourceVersion?`${flow.sourceVersion} (r${found.revision})`:`r${found.revision}`;
     cashBasisState.value={
       kind:'allowed',
       sourceId:found.id,
-      version:`r${found.revision}`,
+      version,
       title:`${found.docKind?`${found.docKind} `:''}${found.number||found.id}`,
-      amount,
-      note:'Режим только для чтения. Чтение не меняет статус документа и не отправляет платежи.',
+      amount:flow.contribution.p50,
+      note:flow.reason||'Режим только для чтения. Чтение не меняет статус документа и не отправляет платежи.',
     };
     void nextTick(()=>contentEl.value?.querySelector<HTMLElement>('[data-af-cash-basis-detail]')?.focus());
   }catch(e){
-    if(seq!==cashBasisSeq || scope!==scopeSeq.value || activeOrg.value!==org || (active.value?.role??'')!==role)return;
+    if(controller.signal.aborted || seq!==cashBasisSeq || scope!==scopeSeq.value || activeOrg.value!==org || (active.value?.role??'')!==role || active.value?.role!=='owner')return;
     const supportRef=e instanceof PersonaProblem?safeRef(e.requestId):'';
     if(isAuthFailure(e)){
       cashBasisState.value={
@@ -9237,12 +9313,15 @@ async function openCashDayBasis(flow:ForecastTraceEntry){
       };
     }
     void nextTick(()=>contentEl.value?.querySelector<HTMLElement>('[data-af-cash-basis-denied]')?.focus());
+  }finally{
+    if(cashBasisAbort===controller)cashBasisAbort=null;
   }
 }
 function requestCashDayAccess(sourceId:string){
   props.onCashBasisAccessRequest?.(sourceId);
   const prevSupport=cashBasisState.value?.kind==='denied'?cashBasisState.value.supportRef:undefined;
-  const lastConfirmedVersion=cashSnapshot.value?.id||cashExpectedSnapshotId.value;
+  const lastConfirmedVersion=cashLastConfirmedVersion.value||cashSnapshot.value?.id||cashExpectedSnapshotId.value;
+  cashAccessRequestedMessage.value=`Запрос доступа отправлен. Последняя подтверждённая версия: ${lastConfirmedVersion||'не подтверждена'}.`;
   cashBasisState.value={
     kind:'denied',
     sourceId,
@@ -9252,7 +9331,7 @@ function requestCashDayAccess(sourceId:string){
   };
 }
 function closeCashDayBasis(){
-  cashBasisSeq++;
+  cancelCashBasis();
   cashBasisState.value=null;
   void nextTick(()=>contentEl.value?.querySelector<HTMLElement>('[data-af-cash-day-heading]')?.focus());
 }
@@ -9649,8 +9728,11 @@ function syncEmbeddedForecast(screen:Workspace['screen']|undefined,skipDefaultDa
     if(!skipDefaultDay && !activeDay.value){
       activeDay.value=resolveMinimumDay(parsed)??resolveFirstGapDay(parsed)??'';
     }
+    applyForecastReconciliationBasis(parsed,activeDay.value,false);
   }catch(e){
     cashSnapshot.value=null;
+    cashReconciliationBasis.value=null;
+    cashBasisState.value=null;
     const msg=e instanceof Error && e.message.includes('currency_mismatch')
       ?'Несовместимые валюты в снимке прогноза. Раскрытие остановлено.'
       :'Не удалось прочитать снимок прогноза.';
@@ -9704,7 +9786,7 @@ async function loadOwnerCashDay(opts:{
   const role=active.value?.role??'';
   const signal=session.value?.signal;
   if(props.api.loadForecastSnapshot && asOfDay && currency){
-    cashBasisSeq++;
+    cancelCashBasis();
     cashBasisState.value=null;
     dayCompSeq++;
     dayCompState.value=null;
@@ -9756,6 +9838,15 @@ async function loadOwnerCashDay(opts:{
             period:activePeriod.value,
           },'replace');
         }
+        applyForecastReconciliationBasis(
+          verification.snapshot,
+          opts.preserveEmptyDay?'':(verification.day||day),
+          opts.replaceSnapshot===true,
+        );
+      }else{
+        cancelCashBasis();
+        cashReconciliationBasis.value=null;
+        cashBasisState.value=null;
       }
       cashPanelState.value={kind:'verified',verification};
       if(verification.status==='ok' && props.api.loadDayComposition && verification.day && verification.snapshot.id){
@@ -9778,6 +9869,9 @@ async function loadOwnerCashDay(opts:{
       if(signal?.aborted || reqId!==cashRequestSeq || seq!==scopeSeq.value || org!==activeOrg.value || role!==(active.value?.role??'')){
         return;
       }
+      cancelCashBasis();
+      cashReconciliationBasis.value=null;
+      cashBasisState.value=null;
       const supportRef=e instanceof PersonaProblem?safeRef(e.requestId):'';
       if(e instanceof PersonaProblem && e.status===404 && expectedSnapshotId){
         cashSnapshot.value=null;
@@ -9836,6 +9930,12 @@ async function loadOwnerCashDay(opts:{
     ...(expectedPolicyEpoch!==null?{policyEpoch:expectedPolicyEpoch}:{}),
     ...(day?{day}:{}),
   });
+  if(verification.status==='ok'){
+    applyForecastReconciliationBasis(verification.snapshot,verification.day||day,opts.replaceSnapshot===true);
+  }else{
+    cashReconciliationBasis.value=null;
+    cashBasisState.value=null;
+  }
   cashPanelState.value={kind:'verified',verification};
 }
 function openOwnerDayDrilldown(target:CashDayDrilldownTarget,recordBack=true){
@@ -9865,6 +9965,9 @@ function openOwnerDayDrilldown(target:CashDayDrilldownTarget,recordBack=true){
   });
 }
 function switchOwnerCashDay(day:string,dayKind:CashDayKind){
+  cancelCashBasis();
+  cashBasisState.value=null;
+  cashAccessRequestedMessage.value='';
   cashDayKind.value=dayKind;
   activeDay.value=day;
   void loadOwnerCashDay({
@@ -12822,6 +12925,8 @@ onBeforeUnmount(()=>{
   clearExpiryTimer();
   selectController?.abort();
   selectController=null;
+  cashBasisAbort?.abort();
+  cashBasisAbort=null;
   targets.dispose();
   window.removeEventListener('resize',onResize);
   window.removeEventListener('popstate',onPopState,true);
@@ -14299,7 +14404,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
             </template>
             <AfCashDayPanel :state="cashPanelState" :period="activePeriod" :freshness="activeFreshness"
               :origin-label="OWNER_NAV_BY_KEY.cockpit.label" surface="main"
-              :reconciliation-basis="props.cashReconciliationBasis??null"
+              :reconciliation-basis="cashReconciliationBasis??props.cashReconciliationBasis??null"
               :basis-state="cashBasisState"
               :show-breakdown="props.cashShowBreakdown!==false"
               :composition-state="dayCompState"
@@ -14310,6 +14415,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
               :on-switch-day="switchOwnerCashDay" :on-refresh="refreshOwnerCashDay"
               :on-refresh-all="refreshAllOwnerCashDay" :on-back-to-signal="backToOriginSignal"
               :on-request-deferral="requestCashDayDeferral"/>
+            <p v-if="cashAccessRequestedMessage" role="status" data-af-cash-access-requested>{{cashAccessRequestedMessage}}</p>
             <AfCalendarDeferralPanel
               v-if="deferralVisible"
               :controller="deferralCtrl"
@@ -14452,7 +14558,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
             <AfCashDayPanel v-if="cashPanelState.kind!=='idle'" :state="cashPanelState"
               :period="activePeriod" :freshness="activeFreshness" :origin-label="OWNER_NAV_BY_KEY.cockpit.label"
               surface="inspector"
-              :reconciliation-basis="props.cashReconciliationBasis??null"
+              :reconciliation-basis="cashReconciliationBasis??props.cashReconciliationBasis??null"
               :basis-state="cashBasisState"
               :show-breakdown="props.cashShowBreakdown!==false"
               :composition-state="dayCompState"
@@ -14462,6 +14568,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
               :on-close-basis="closeCashDayBasis"
               :on-refresh="refreshOwnerCashDay" :on-refresh-all="refreshAllOwnerCashDay"
               :on-back-to-signal="backToOriginSignal" :on-request-deferral="requestCashDayDeferral"/>
+            <p v-if="active?.role==='owner' && cashAccessRequestedMessage" role="status" data-af-cash-access-requested-inspector>{{cashAccessRequestedMessage}}</p>
             <div v-else role="alert" data-af-owner-action-unavailable="open_due">
               <p v-if="!activeDay">Дата не выбрана. Выберите день, чтобы раскрыть платежи по снимку.</p>
               <p v-else>Источник детализации платежей на выбранную дату не подключён.</p>
@@ -14527,7 +14634,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
             <AfCashDayPanel v-if="active?.role==='owner' && cashPanelState.kind!=='idle'" :state="cashPanelState"
               :period="activePeriod" :freshness="activeFreshness" :origin-label="OWNER_NAV_BY_KEY.cockpit.label"
               surface="inspector"
-              :reconciliation-basis="props.cashReconciliationBasis??null"
+              :reconciliation-basis="cashReconciliationBasis??props.cashReconciliationBasis??null"
               :basis-state="cashBasisState"
               :show-breakdown="props.cashShowBreakdown!==false"
               :composition-state="dayCompState"
@@ -14537,6 +14644,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
               :on-close-basis="closeCashDayBasis"
               :on-refresh="refreshOwnerCashDay" :on-refresh-all="refreshAllOwnerCashDay"
               :on-back-to-signal="backToOriginSignal" :on-request-deferral="requestCashDayDeferral"/>
+            <p v-if="active?.role==='owner' && cashAccessRequestedMessage" role="status" data-af-cash-access-requested-inspector>{{cashAccessRequestedMessage}}</p>
             <AfCalendarDeferralPanel
               v-if="active?.role==='owner' && deferralVisible"
               :controller="deferralCtrl"
