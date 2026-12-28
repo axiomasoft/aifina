@@ -59,6 +59,29 @@ fn decode<T: serde::de::DeserializeOwned>(v: Value) -> Result<T, ProblemDetails>
     })
 }
 
+/// Execute seat eviction inside a caller-owned transaction (for atomic rollback/commit tests).
+pub async fn evict_seat_in_tx(
+    tx: &mut TenantTx<'_>,
+    ctx: &TenantCtx,
+    lease_id: &PrefixedUlid,
+    expected_fencing_seq: Option<i64>,
+    confirm: bool,
+) -> Result<Value, ProblemDetails> {
+    let outcome = Seats {
+        tx,
+        ctx,
+        license: None,
+    }
+    .evict_seat(lease_id, expected_fencing_seq, confirm)
+    .await?;
+    Ok(serde_json::json!({
+        "status": outcome.status,
+        "clientGraceWindow": outcome.client_grace_window,
+        "fencingSeq": outcome.fencing_seq,
+        "released": outcome.released,
+    }))
+}
+
 pub(crate) async fn dispatch(
     tx: &mut TenantTx<'_>,
     ctx: &TenantCtx,
@@ -70,12 +93,15 @@ pub(crate) async fn dispatch(
         ctx,
         license: Some(store),
     };
-    let port: &mut dyn SeatLeasePort = &mut repo;
     let data = match cmd.command_key.as_str() {
-        "lic.seat.acquire" => serde_json::json!(port.acquire_seat(decode(cmd.payload)?).await?),
-        "lic.seat.heartbeat" => serde_json::json!(port.heartbeat_seat(current_grant()?).await?),
+        "lic.seat.acquire" => {
+            serde_json::json!(repo.acquire_seat(decode(cmd.payload)?).await?)
+        }
+        "lic.seat.heartbeat" => {
+            serde_json::json!(repo.heartbeat_seat(current_grant()?).await?)
+        }
         "lic.seat.release" => {
-            port.release_seat(current_grant()?).await?;
+            repo.release_seat(current_grant()?).await?;
             serde_json::json!({"released":true})
         }
         "lic.seat.evict" => {
@@ -84,8 +110,35 @@ pub(crate) async fn dispatch(
                 cmd.payload["leaseId"].as_str().ok_or_else(invalid)?,
             )
             .map_err(|_| invalid())?;
-            port.force_evict_seat(lease).await?;
-            serde_json::json!({"status":"soft_evict_pending","clientGraceWindow":900})
+            let expected_fencing_seq = match cmd.payload.get("expectedFencingSeq") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(v.as_i64().ok_or_else(|| {
+                    ProblemDetails::from_code(
+                        "aifina.validation.invalid_payload",
+                        "expectedFencingSeq must be an integer",
+                    )
+                    .with_status(422)
+                })?),
+            };
+            let confirm = match cmd.payload.get("confirm") {
+                None | Some(Value::Null) => false,
+                Some(v) => v.as_bool().ok_or_else(|| {
+                    ProblemDetails::from_code(
+                        "aifina.validation.invalid_payload",
+                        "confirm must be a boolean",
+                    )
+                    .with_status(422)
+                })?,
+            };
+            let outcome = repo
+                .evict_seat(&lease, expected_fencing_seq, confirm)
+                .await?;
+            serde_json::json!({
+                "status": outcome.status,
+                "clientGraceWindow": outcome.client_grace_window,
+                "fencingSeq": outcome.fencing_seq,
+                "released": outcome.released,
+            })
         }
         _ => return Err(invalid()),
     };

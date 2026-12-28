@@ -579,6 +579,8 @@ import {
   type FinBridgeThreeWayReceipt,
 } from './finbridgeReconciliation';
 import {FinBridgeReconPanel,type FinBridgeSelectedFact} from './FinBridgeReconPanel';
+import {SeatSessionsPanel} from './SeatSessionsPanel';
+import {clearAllSeatSessionsStores} from './seatSessionsStore';
 
 const roles=['owner','cfo','chief_accountant','primary_accountant','bank_treasury_operator',
   'hr_payroll','warehouse_marketplace','external_auditor','org_admin','instance_admin'] as const;
@@ -5021,6 +5023,7 @@ function lockProtectedView(
   lastNavPermissionsVersion='';
   protectedViewLocked.value=true;
   resumeVerificationPending.value=Boolean(opts.awaitResume);
+  clearAllSeatSessionsStores();
   if(opts.preserveReceipt===false){
     savedTargetsCtrl.clearResolved(true);
     bumpSavedTargets();
@@ -14374,6 +14377,12 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :server-offset-ms="serverOffsetMs"
           @access-revoked="onTrialBalanceAccessRevoked"
           @open-help="toggleHelp"
+        <SeatSessionsPanel
+          v-else-if="page && active?.role==='instance_admin' && section==='licensing'"
+          :seats="props.api.seats"
+          :scope-key="`${activeOrg}::${active?.role??''}::${activeInstallationId}`"
+          :active-org-id="activeOrg"
+          :active-role="active?.role??''"
         />
         <InstanceAdminPluginsPanel
           v-else-if="page && active?.role==='instance_admin' && section==='plugins'"

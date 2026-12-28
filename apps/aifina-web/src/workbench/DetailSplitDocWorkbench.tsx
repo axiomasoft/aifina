@@ -129,9 +129,21 @@ function seatMessage(snap:SeatSnapshot):string {
     return `Слишком частые попытки перехвата места${code}. Повторите позже. Чтение остаётся доступным.`;
   }
   if (snap.status==='revoked') {
+    if (snap.errorCode==='SEAT_LEASE_EXPIRED') {
+      return `Срок аренды рабочего места истёк${code}. Отправка остановлена, локальный черновик сохранён.`;
+    }
     return `Аренда рабочего места отозвана или истекла${code}. Отправка остановлена, локальный черновик сохранён.`;
   }
   if (snap.status==='error') {
+    if (snap.acquireUnknown) {
+      const activeInfo = snap.activeCheckedBeforeRetry
+        ? ` Активные места сверены (занято: ${snap.occupiedCount}).`
+        : ' Перед повтором будут проверены активные места.';
+      return `Исход выдачи рабочего места неизвестен${code}.${activeInfo}${expiry} Отправка остановлена, локальный черновик сохранён.`;
+    }
+    if (snap.expiresAtSecs) {
+      return `Не удалось продлить аренду рабочего места${code}. Текущий срок до ${formatSeatExpiry(snap.expiresAtSecs)}. Отправка остановлена до продления, локальный черновик сохранён.`;
+    }
     return `Не удалось подтвердить аренду рабочего места${code}. Отправка остановлена, локальный черновик сохранён.`;
   }
   return '';
@@ -378,13 +390,14 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     }
   }
   let seatManager = props.api.seats
-    ? createSeatLeaseManager({api:props.api.seats, onChange:handleSeatSnapshot})
+    ? createSeatLeaseManager({api:props.api.seats, scopeKey:props.orgId??'', onChange:handleSeatSnapshot})
     : null;
-  function releaseSeat(){
-    void seatManager?.release();
+  function releaseSeat(force = false){
+    void seatManager?.release(force ? {force:true} : undefined);
     if(!disposed){setSeatConfirm(false);setSeatRecoveryLock(false);setStaleBlockedDocIds({});setSeatNotice('');}
   }
-  const onReleaseEvent = () => releaseSeat();
+  const onReleaseEvent = () => releaseSeat(true);
+  const onPageHideEvent = () => releaseSeat(false);
   const onSessionExpired = (event:Event) => {
     const reason = (event as CustomEvent<{reason?:string}>).detail?.reason;
     clearAllStoredSupplierAttempts();
@@ -749,7 +762,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   }
   window.addEventListener('aifina:seat-release-requested', onReleaseEvent);
   window.addEventListener('aifina:session-expired', onSessionExpired);
-  window.addEventListener('pagehide', onReleaseEvent);
+  window.addEventListener('pagehide', onPageHideEvent);
   window.addEventListener('popstate', onPopState);
   if(props.active && filterRef.value.trim()){
     void runSearch(filterRef.value, false);
@@ -775,14 +788,14 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     suspendedUnsaved=null;
     window.removeEventListener('aifina:seat-release-requested', onReleaseEvent);
     window.removeEventListener('aifina:session-expired', onSessionExpired);
-    window.removeEventListener('pagehide', onReleaseEvent);
+    window.removeEventListener('pagehide', onPageHideEvent);
     window.removeEventListener('popstate', onPopState);
-    releaseSeat();
+    releaseSeat(false);
   });
   watch(() => props.api.seats, nextSeats => {
     void seatManager?.release();
     seatManager = nextSeats
-      ? createSeatLeaseManager({api:nextSeats, onChange:handleSeatSnapshot})
+      ? createSeatLeaseManager({api:nextSeats, scopeKey:props.orgId??'', onChange:handleSeatSnapshot})
       : null;
     setSeatConfirm(false);
     setSeatRecoveryLock(false);
@@ -817,7 +830,10 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     const restored = loadStoredAttempts(nextOrg??'');
     const restoredSupplier = loadStoredSupplierAttempt(nextOrg??'', undefined, ownerKey());
     sent.value = new Set(Object.keys(restored));
-    releaseSeat();
+    releaseSeat(false);
+    seatManager = props.api.seats
+      ? createSeatLeaseManager({api:props.api.seats, scopeKey:nextOrg??'', onChange:handleSeatSnapshot})
+      : null;
     setAttempts(restored);
     setReconciling({});
     setStatuses({});

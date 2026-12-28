@@ -12,6 +12,8 @@ import 'package:aifina_bridge/aifina_bridge.dart';
 import 'package:aifina_contracts/aifina_contracts.dart';
 import 'package:crypto/crypto.dart';
 
+import 'seat_lease.dart';
+
 export 'package:aifina_bridge/aifina_bridge.dart'
     show
         AifinaRustLib,
@@ -27,6 +29,7 @@ export 'package:aifina_bridge/aifina_bridge.dart'
         initAifinaRustLib,
         isAifinaRustLibInitialized;
 export 'package:aifina_contracts/aifina_contracts.dart';
+export 'seat_lease.dart';
 
 part 'persona_transport.dart';
 part '../ai_chat/chat_transport.dart';
@@ -2204,6 +2207,23 @@ final class HttpWsTransport
       ...errMap,
       'status': res.statusCode,
     });
+  }
+
+  Future<({int statusCode, Map<String, Object?> body})> _sendJson({
+    required String method,
+    required String path,
+    Map<String, String> extraHeaders = const <String, String>{},
+    String? bodyJson,
+  }) async {
+    final result = await _sendJsonAny(
+      method: method,
+      path: path,
+      extraHeaders: extraHeaders,
+      bodyJson: bodyJson,
+    );
+    final Map<String, Object?> map =
+        result.body is Map<String, Object?> ? result.body! as Map<String, Object?> : <String, Object?>{};
+    return (statusCode: result.statusCode, body: map);
   }
 
   ({int statusCode, Map<String, Object?> body}) _checked(int statusCode, Map<String, Object?> body) {

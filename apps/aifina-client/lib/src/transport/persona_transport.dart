@@ -322,6 +322,67 @@ abstract interface class EdoHistoryApi {
     String? humanActorProof,
     String? clientVersion,
   });
+
+class HttpSeatLeaseApi implements SeatLeaseApi {
+  HttpSeatLeaseApi(this.host);
+  final HttpWsTransport host;
+
+  @override
+  Future<List<SeatSummary>> active() async {
+    final reply = await host._sendJsonAny(
+      method: 'GET',
+      path: '/api/v1/licensing/seats',
+    );
+    final Object? raw = reply.body;
+    if (raw is List<Object?>) return SeatSummary.parseList(raw);
+    if (raw is Map<String, Object?>) {
+      final Object? nested = raw['items'] ?? raw['seats'] ?? raw['data'];
+      if (nested is List<Object?>) return SeatSummary.parseList(nested);
+    }
+    return const <SeatSummary>[];
+  }
+
+  @override
+  Future<SeatLeaseGrant> acquire(
+    String executionContextId, {
+    SeatClientKind clientKind = SeatClientKind.flutterDesktop,
+  }) async {
+    final reply = await host._sendJson(
+      method: 'POST',
+      path: '/api/v1/licensing/seats/acquire',
+      bodyJson: _formJson(<String, Object?>{
+        'productCode': kSeatProductCode,
+        'executionContextId': executionContextId,
+        'clientKind': clientKind.wireValue,
+      }),
+    );
+    return SeatLeaseGrant.fromJson(reply.body);
+  }
+
+  @override
+  Future<SeatLeaseGrant> heartbeat(SeatLeaseGrant grant) async {
+    final reply = await host._sendJson(
+      method: 'POST',
+      path: '/api/v1/licensing/seats/heartbeat',
+      extraHeaders: <String, String>{
+        'X-Seat-Grant': canonicalSeatGrantJson(grant),
+      },
+      bodyJson: '{}',
+    );
+    return SeatLeaseGrant.fromJson(reply.body);
+  }
+
+  @override
+  Future<void> release(SeatLeaseGrant grant) async {
+    await host._sendJson(
+      method: 'POST',
+      path: '/api/v1/licensing/seats/release',
+      extraHeaders: <String, String>{
+        'X-Seat-Grant': canonicalSeatGrantJson(grant),
+      },
+      bodyJson: '{}',
+    );
+  }
 }
 
 class HttpPersonaTransport
@@ -338,7 +399,9 @@ class HttpPersonaTransport
         CalendarDeferralApi,
         BudgetPlanFactApi,
         UkepSigningApi,
-        EdoHistoryApi {
+        EdoHistoryApi,
+        SeatLeaseProvider,
+        SeatBoundDraftPoster {
   HttpPersonaTransport(this.host);
   final HttpWsTransport host;
   Future<PersonaJson> request(
@@ -351,6 +414,8 @@ class HttpPersonaTransport
       if (key != null) 'Idempotency-Key': key,
       if (extraHeaders != null) ...extraHeaders,
     };
+  @override
+  late final SeatLeaseApi seats = HttpSeatLeaseApi(host);
     final reply = await host._sendJson(
       method: body == null ? 'GET' : 'POST',
       path: '/api/v1/$path',
@@ -429,6 +494,27 @@ class HttpPersonaTransport
       ),
     );
     return {'cmdReceiptId': ack.cmdReceiptId, 'aggregateId': ack.aggregateId};
+  }
+
+  @override
+  Future<PersonaJson> postDraftWithSeat(PersonaJson d, {SeatLeaseGrant? seatGrant}) async {
+    final reply = await host._sendJson(
+      method: 'POST',
+      path: '/api/v1/docs/primary/${Uri.encodeComponent(d['id'] as String)}/post',
+      bodyJson: _formJson(<String, Object?>{
+        'expectedDraftRevision': d['revision'],
+        'resources': d['resources'],
+      }),
+      extraHeaders: <String, String>{
+        'Idempotency-Key': d['idempotencyKey'] as String,
+        if (seatGrant != null) 'X-Seat-Grant': canonicalSeatGrantJson(seatGrant),
+      },
+    );
+    final result = reply.body;
+    return <String, Object?>{
+      'cmdReceiptId': (result['meta'] as PersonaJson)['cmdReceiptId'],
+      'aggregateId': (result['data'] as PersonaJson)['aggregateId'],
+    };
   }
 
   @override

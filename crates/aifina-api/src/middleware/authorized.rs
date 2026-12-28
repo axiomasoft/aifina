@@ -558,7 +558,13 @@ pub(super) async fn dispatch(
         .map(|_| request.uri().path().to_owned());
     let span = ctx.dispatch_span();
     request.extensions_mut().insert(ctx);
-    let grant = inv_bill2_bypass::grant(&request);
+    let wall_now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0i64, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    let grant = crate::routes::licensing_seats::active_grant(
+        inv_bill2_bypass::grant(&request),
+        wall_now_secs,
+    );
     let delivery_seat_grant = f1_delivery_check.as_ref().and_then(|_| grant.clone());
     let host = state.sibling.sqlite.clone();
     let dispatch = crate::partner_runtime::with_active_partner_ctx(partner_context, async move {
