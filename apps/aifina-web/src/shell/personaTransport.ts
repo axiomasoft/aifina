@@ -1654,13 +1654,34 @@ export const personaTransport:PersonaTransport={
     if(!rev1||!rev2){
       throw HttpProblem.unexpectedContentType(response.status,readRequestId(response));
     }
+    const optMoney=(k:string)=>{
+      const v=body[k];
+      if(!v||typeof v!=='object')return undefined;
+      const r=v as Record<string,unknown>;
+      return typeof r['minor']==='string'&&typeof r['currency']==='string'
+        ? {minor:r['minor'],currency:r['currency']}
+        : undefined;
+    };
+    const budgetPlan=optMoney('budgetPlan');
+    const m1Actual=optMoney('m1Actual');
+    const m2Actual=optMoney('m2Actual');
+    const m1BudgetVariance=optMoney('m1BudgetVariance');
+    const m2BudgetVariance=optMoney('m2BudgetVariance');
     return {
+      ...(typeof body['orgId']==='string'?{orgId:body['orgId']}:{}),
       m1RunId:req.predecessorRunId,
       m2RunId,
       m1Status:'SUPERSEDED',
       m2Status:typeof body['status']==='string'?body['status']:'SUCCEEDED',
       m1Revenue:rev1,
       m2Revenue:rev2,
+      ...(typeof body['budgetVersion']==='string'?{budgetVersion:body['budgetVersion']}:{}),
+      ...(budgetPlan?{budgetPlan}:{}),
+      ...(m1Actual?{m1Actual}:{}),
+      ...(m2Actual?{m2Actual}:{}),
+      ...(m1BudgetVariance?{m1BudgetVariance}:{}),
+      ...(m2BudgetVariance?{m2BudgetVariance}:{}),
+      ...(typeof body['bankLineSecondSale']==='boolean'?{bankLineSecondSale:body['bankLineSecondSale']}:{}),
       linkedPartKey:typeof body['linkedPartKey']==='string'?body['linkedPartKey']:'',
       linkedDecisionId:typeof body['linkedDecisionId']==='string'?body['linkedDecisionId']:'',
       diffAuthor:typeof body['diffAuthor']==='string'?body['diffAuthor']:'',
@@ -1672,8 +1693,9 @@ export const personaTransport:PersonaTransport={
     };
   },
   lookupMonthCloseStepReceipt:async (req,signal)=>{
+    const qs=req.commandKey?'?commandKey='+encodeURIComponent(req.commandKey):'';
     const raw=await request<unknown>(
-      'actions/'+encodeURIComponent(req.intentKey)+'/result',
+      'actions/'+encodeURIComponent(req.intentKey)+'/result'+qs,
       undefined,
       undefined,
       signal,

@@ -4828,6 +4828,8 @@ function revokeDecisionSourceAccess(code='aifina.auth.permission_denied'){
   mcDecisionSourceRevoked.value=true;
   mcDecisionPart.value=null;
   mcDecisionOption.value=null;
+  mcDecisionReceipt.value=null;
+  mcDecisionPosting.value=null;
   mcDecisionComparison.value=null;
   mcDecisionErrorCode.value=code;
   mcDecisionErrorMessage.value=MC_SOURCE_REVOKED_MESSAGE;
@@ -4918,18 +4920,20 @@ async function openMonthCloseDecision(sourceRunId?:string,externalPartKey?:strin
 async function runDecisionD1(intentKey:string,body:Readonly<Record<string,unknown>>,priorSend:number){
   if(!props.api.recordLateDateDecision)return;
   const ep=mcDecisionEpoch;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
   const sendCount=priorSend+1;
   mcDecisionErrorCode.value='';
   mcDecisionErrorMessage.value='';
   setDecisionAttempt('decisionD1',{step:'decisionD1',intentKey,status:'submitting',sendCount,receiptId:'',effects:0,replayed:false,errorCode:'',note:'',frozenBody:body});
   try{
     const receipt=await props.api.recordLateDateDecision({
-      orgId:activeOrg.value,
+      orgId:org,
       intentKey,
       clientVersion:mcConsentDraft.value?.clientContractVersion??MONTH_CLOSE_CLIENT_VERSION,
       body,
     });
-    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    if(ep!==mcDecisionEpoch||seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
     if(receipt.groupConfirmed||receipt.postingGroupId){
       mcDecisionErrorCode.value='aifina.ledger.date_decision_must_not_confirm_group';
       mcDecisionErrorMessage.value='Решение D1 не может само подтверждать группу проводок.';
@@ -4991,18 +4995,20 @@ async function retryDecisionD1(){
 async function runPostByD1(postingIntentKey:string,body:Readonly<Record<string,unknown>>,priorSend:number){
   if(!props.api.postLatePartByDecision)return;
   const ep=mcDecisionEpoch;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
   const sendCount=priorSend+1;
   mcDecisionErrorCode.value='';
   mcDecisionErrorMessage.value='';
   setDecisionAttempt('postPart',{step:'postPart',intentKey:postingIntentKey,status:'submitting',sendCount,receiptId:'',effects:0,replayed:false,errorCode:'',note:'',frozenBody:body});
   try{
     const receipt=await props.api.postLatePartByDecision({
-      orgId:activeOrg.value,
+      orgId:org,
       postingIntentKey,
       clientVersion:mcConsentDraft.value?.clientContractVersion??MONTH_CLOSE_CLIENT_VERSION,
       body,
     });
-    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    if(ep!==mcDecisionEpoch||seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
     mcDecisionPosting.value=receipt;
     setDecisionAttempt('postPart',{
       step:'postPart',
@@ -5059,19 +5065,25 @@ async function retryPostByD1(){
 async function runRecloseC2(intentKey:string,predecessor:string,body:Readonly<Record<string,unknown>>,priorSend:number){
   if(!props.api.triggerMonthCloseReclose)return;
   const ep=mcDecisionEpoch;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
   const sendCount=priorSend+1;
   mcDecisionErrorCode.value='';
   mcDecisionErrorMessage.value='';
   setDecisionAttempt('recloseC2',{step:'recloseC2',intentKey,status:'submitting',sendCount,receiptId:'',effects:0,replayed:false,errorCode:'',note:'',frozenBody:body});
   try{
     const cmp=await props.api.triggerMonthCloseReclose({
-      orgId:activeOrg.value,
+      orgId:org,
       intentKey,
       clientVersion:mcConsentDraft.value?.clientContractVersion??MONTH_CLOSE_CLIENT_VERSION,
       predecessorRunId:predecessor,
       body,
     });
-    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    if(ep!==mcDecisionEpoch||seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
+    if(org && cmp.orgId && cmp.orgId!==org){
+      revokeDecisionSourceAccess('aifina.auth.permission_denied');
+      return;
+    }
     mcDecisionComparison.value=cmp;
     mcDecisionActiveRunId.value=cmp.activeRunId;
     setDecisionAttempt('recloseC2',{
@@ -5180,14 +5192,25 @@ async function reconcileDecisionStep(step:McDecisionStepKind){
   const cur=mcDecisionAttempts.value[step];
   if(!cur?.intentKey||!props.api.lookupMonthCloseStepReceipt)return;
   const ep=mcDecisionEpoch;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
   try{
     const res=await props.api.lookupMonthCloseStepReceipt({
-      orgId:activeOrg.value,
+      orgId:org,
       intentKey:cur.intentKey,
       commandKey:commandKeyForStep(step),
       clientVersion:mcConsentDraft.value?.clientContractVersion??MONTH_CLOSE_CLIENT_VERSION,
     });
-    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    if(ep!==mcDecisionEpoch||seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
+    if(res.comparison?.orgId && org && res.comparison.orgId!==org){
+      revokeDecisionSourceAccess('aifina.auth.permission_denied');
+      return;
+    }
+    if(res.status==='committed'||res.decision||res.posting||res.comparison){
+      mcDecisionSourceRevoked.value=false;
+      mcDecisionErrorCode.value='';
+      mcDecisionErrorMessage.value='';
+    }
     setDecisionAttempt(step,{
       step,
       intentKey:cur.intentKey,
@@ -5207,7 +5230,7 @@ async function reconcileDecisionStep(step:McDecisionStepKind){
       mcDecisionActiveRunId.value=res.comparison.activeRunId;
     }
   }catch(e){
-    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    if(ep!==mcDecisionEpoch||seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
     if(isAuthFailure(e)){
       revokeDecisionSourceAccess(e instanceof PersonaProblem?e.code:'aifina.auth.permission_denied');
     }else{
