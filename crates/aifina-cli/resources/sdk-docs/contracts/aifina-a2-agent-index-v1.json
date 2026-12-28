@@ -1,0 +1,152 @@
+{
+  "agentIndexSchemaVersion": 1,
+  "snapshotId": "aifina-a2-agent-index-v1-455fb1e0a33e",
+  "derivedFromDocsSnapshot": "aifina-a2-docs-index-v1-455fb1e0a33e",
+  "owner": "aifina-sdk",
+  "product": "aifina",
+  "sdkRelease": "A2",
+  "addsTools": false,
+  "grantsPermissions": false,
+  "searchExecutesCommand": false,
+  "installedMcpCatalog": {
+    "schemaPath": "plan/examples/schemas/aifina-dev-mcp-tools.v1.schema.json",
+    "version": "v1",
+    "schemaSha256": "6bf6537ad7e2b7459efd78b496d0c0db7749a916a2b8b7334cc7ab5fc4ca3615",
+    "sourceRev": "455fb1e0a33e6ef9c99574444cbfaa47f9718092",
+    "tools": [
+      "aifina_search_docs",
+      "aifina_get_schema",
+      "aifina_inspect_sdk",
+      "aifina_plan_extension",
+      "aifina_validate_studio_yaml",
+      "aifina_validate_ui_schema",
+      "aifina_validate_wit",
+      "aifina_check_double_entry",
+      "aifina_run_tests",
+      "aifina_replay_hook",
+      "aifina_explain_error",
+      "aifina_generate_fixture",
+      "aifina_introspect_enterprise",
+      "aifina_simulate_sandbox",
+      "aifina_preview_artifact"
+    ]
+  },
+  "entries": [
+    {
+      "entryId": "aifina-A1-ru-ent.order.save-v1.0.0",
+      "operationKey": "ent.order.save",
+      "sdkRelease": "A1",
+      "language": "ru",
+      "keywords": [
+        "ent.order.save",
+        "ent_sales_order",
+        "заказ",
+        "базовая версия"
+      ],
+      "articleRef": {
+        "canonicalUri": "docs://aifina/A1/ru/ent.order.save/v1.0.0",
+        "path": "docs/aifina/A1/ru/ent-order-save.md",
+        "articleVersion": "1.0.0",
+        "contentSha256": "6a9356d1d00dd486251a559c493e79810a7be0e43eef8c52e874153c58ca9ee6",
+        "readable": true,
+        "supportState": "deprecated"
+      },
+      "declaredTool": {
+        "name": "aifina_inspect_sdk",
+        "declaredVersion": "v1",
+        "schemaSha256": "6bf6537ad7e2b7459efd78b496d0c0db7749a916a2b8b7334cc7ab5fc4ca3615",
+        "status": "known",
+        "readOnly": true,
+        "callable": false,
+        "limitation": "aifina_inspect_sdk searches OpenAPI paths only and does not expose command ent.order.save"
+      },
+      "permittedAction": {
+        "commandKey": "ent.order.save",
+        "requiredAbility": "doc.primary.draft",
+        "allowed": false,
+        "executesCommand": false,
+        "reason": "Static read-only index never grants or executes ent.order.save."
+      }
+    },
+    {
+      "entryId": "aifina-A2-ru-ent.order.save-v1.1.0",
+      "operationKey": "ent.order.save",
+      "sdkRelease": "A2",
+      "language": "ru",
+      "keywords": [
+        "ent.order.save",
+        "ent_sales_order",
+        "Куратор",
+        "Куратор заказа",
+        "Заказ → добавить поле",
+        "doc.primary.draft",
+        "doc.sales_invoice.header.right",
+        "doc.common.extra_attributes"
+      ],
+      "articleRef": {
+        "canonicalUri": "docs://aifina/A2/ru/ent.order.save/v1.1.0",
+        "path": "docs/aifina/A2/ru/ent-order-save.md",
+        "articleVersion": "1.1.0",
+        "contentSha256": "9db5f151c99a456a91b16c9e64aa9b70a8506f0f01c4ea8ca86517cd4c00b004",
+        "readable": true,
+        "supportState": "experiment"
+      },
+      "declaredTool": {
+        "name": "aifina_inspect_sdk",
+        "declaredVersion": "v1",
+        "schemaSha256": "6bf6537ad7e2b7459efd78b496d0c0db7749a916a2b8b7334cc7ab5fc4ca3615",
+        "status": "known",
+        "readOnly": true,
+        "callable": false,
+        "limitation": "aifina_inspect_sdk searches OpenAPI paths only and does not expose command ent.order.save"
+      },
+      "permittedAction": {
+        "commandKey": "ent.order.save",
+        "requiredAbility": "doc.primary.draft",
+        "allowed": false,
+        "executesCommand": false,
+        "reason": "Static read-only index never grants or executes ent.order.save."
+      }
+    },
+    {
+      "entryId": "aifina-A2-en-ent.order.save-v1.1.0",
+      "operationKey": "ent.order.save",
+      "sdkRelease": "A2",
+      "language": "en",
+      "keywords": [
+        "ent.order.save",
+        "ent_sales_order",
+        "Куратор",
+        "Куратор заказа",
+        "Order -> Add Field",
+        "doc.primary.draft",
+        "doc.sales_invoice.header.right",
+        "doc.common.extra_attributes"
+      ],
+      "articleRef": {
+        "canonicalUri": "docs://aifina/A2/en/ent.order.save/v1.1.0",
+        "path": "docs/aifina/A2/en/ent-order-save.md",
+        "articleVersion": "1.1.0",
+        "contentSha256": "5d5cf09a1e430496b6a150f01582c533668cb261ab8e1d5f23bfe0973d1da6ae",
+        "readable": true,
+        "supportState": "experiment"
+      },
+      "declaredTool": {
+        "name": "aifina_inspect_sdk",
+        "declaredVersion": "v1",
+        "schemaSha256": "6bf6537ad7e2b7459efd78b496d0c0db7749a916a2b8b7334cc7ab5fc4ca3615",
+        "status": "known",
+        "readOnly": true,
+        "callable": false,
+        "limitation": "aifina_inspect_sdk searches OpenAPI paths only and does not expose command ent.order.save"
+      },
+      "permittedAction": {
+        "commandKey": "ent.order.save",
+        "requiredAbility": "doc.primary.draft",
+        "allowed": false,
+        "executesCommand": false,
+        "reason": "Static read-only index never grants or executes ent.order.save."
+      }
+    }
+  ]
+}

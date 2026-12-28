@@ -7,14 +7,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const DOCS: &str = include_str!("../../../docs/llms-full.txt");
 macro_rules! schema {
     ($f:literal) => {
-        include_str!(concat!(
-            "../../../plan/examples/schemas/",
-            $f,
-            ".schema.json"
-        ))
+        include_str!(concat!("../resources/schemas/", $f, ".schema.json"))
     };
 }
 pub(super) fn schema(name: &str) -> Result<Value> {
@@ -71,10 +66,18 @@ pub(super) async fn invoke(name: &str, a: &Value) -> Result<Value> {
             commands::addon::run(action, &path)
         }
         "aifina_search_docs" => {
-            let needle = field("query")?.to_lowercase();
-            Ok(
-                json!({"matches":DOCS.lines().filter(|s|s.to_lowercase().contains(&needle)).take(a["limit"].as_u64().unwrap_or(10) as usize).collect::<Vec<_>>()}),
-            )
+            let needle = field("query")?;
+            let limit = a["limit"].as_u64().unwrap_or(10) as usize;
+            let release = a
+                .get("version")
+                .and_then(Value::as_str)
+                .unwrap_or(docs_resource::DEFAULT_SDK_RELEASE);
+            let language = a
+                .get("language")
+                .and_then(Value::as_str)
+                .unwrap_or(docs_resource::DEFAULT_LANGUAGE);
+            let root = docs_resource::resolve_docs_root();
+            docs_resource::search_docs(&root, needle, limit, release, language)
         }
         "aifina_get_schema" => schema(field("schemaName")?),
         "aifina_inspect_sdk" => inspect_sdk(a),
@@ -140,7 +143,8 @@ pub(super) fn validate_ui(doc: Value) -> Result<()> {
 }
 
 const SUPPORTED_SDK_VERSION: &str = "v1";
-const VERSION_HINT: &str = "Return to SDK version selection and choose supported version v1.";
+const VERSION_HINT: &str =
+    "Return to SDK version selection and choose supported version v1, A2, or rollback A1.";
 
 fn sdk_problem(code: &'static str, status: u16, detail: impl Into<String>) -> ProblemDetails {
     ProblemDetails::from_code(code, detail.into())
@@ -161,13 +165,22 @@ fn inspect_sdk(a: &Value) -> Result<Value> {
         .get("version")
         .and_then(Value::as_str)
         .unwrap_or(SUPPORTED_SDK_VERSION);
-    if version != SUPPORTED_SDK_VERSION {
-        return Err(sdk_problem(
-            "aifina.sdk.unsupported_version",
-            422,
-            format!("Unsupported SDK version: {version}"),
-        ));
-    }
+    let docs_release = match version {
+        SUPPORTED_SDK_VERSION => None,
+        docs_resource::DEFAULT_SDK_RELEASE => Some(docs_resource::DEFAULT_SDK_RELEASE),
+        docs_resource::LEGACY_SDK_RELEASE => Some(docs_resource::LEGACY_SDK_RELEASE),
+        _ => {
+            return Err(sdk_problem(
+                "aifina.sdk.unsupported_version",
+                422,
+                format!("Unsupported SDK version: {version}"),
+            ));
+        }
+    };
+    let language = a
+        .get("language")
+        .and_then(Value::as_str)
+        .unwrap_or(docs_resource::DEFAULT_LANGUAGE);
     let role = a.get("role").and_then(Value::as_str).unwrap_or("author");
     let can_read = a.get("canRead").and_then(Value::as_bool).unwrap_or(true) && role != "denied";
     if !can_read {
@@ -202,16 +215,34 @@ fn inspect_sdk(a: &Value) -> Result<Value> {
 
     let mut out = json!({
         "target": target,
-        "version": SUPPORTED_SDK_VERSION,
-        "supportedVersions": [SUPPORTED_SDK_VERSION],
+        "version": version,
+        "supportedVersions": if docs_release.is_some() {
+            json!([SUPPORTED_SDK_VERSION, docs_resource::DEFAULT_SDK_RELEASE, docs_resource::LEGACY_SDK_RELEASE])
+        } else {
+            json!([SUPPORTED_SDK_VERSION])
+        },
         "paths": paths,
     });
     if order {
+        let root = docs_resource::resolve_docs_root();
+        let release = docs_release.unwrap_or(docs_resource::DEFAULT_SDK_RELEASE);
+        let docs_ref = docs_resource::order_docs_ref(&root, release, language)?;
+        out["docsRef"] = docs_ref;
         out["entry"] = json!({
             "entity": "ent_sales_order",
             "action": "add_field",
             "readOnly": !can_edit,
             "fallbackSlot": aifina_studio::ui_plugin_l1::FALLBACK_EXTRA_ATTRIBUTES_SLOT,
+        });
+    } else if let Some(release) = docs_release {
+        let root = docs_resource::resolve_docs_root();
+        let meta = docs_resource::load_meta(&root)?;
+        out["docsSnapshot"] = json!({
+            "snapshotId": meta.docs.snapshot_id,
+            "sdkRelease": release,
+            "activeRelease": meta.docs.sdk_release,
+            "previousRelease": meta.docs.previous_release,
+            "bundleSourceRev": docs_resource::DOCS_BUNDLE_SOURCE_REV,
         });
     }
 

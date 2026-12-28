@@ -168,8 +168,8 @@ axioma-chaos          = { git = "https://github.com/axiomasoft/erp-sdk.git", rev
 axioma-cli            = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
 axioma-release-gate   = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046", default-features = false }
 
-# 0a-sdk. Autonomous AiFina SDK contract crate (pinned G20a commit, zero DB/PG)
-aifina-sdk-contracts  = { git = "file:///home/vostrikov/projects/packages/aifina-sdk", rev = "4dd705e867763174627d6a2f7cd0be2556028a1f", default-features = false }
+# 0a-sdk. Autonomous AiFina SDK contract crate (pinned G36a+G36c commit, zero DB/PG)
+aifina-sdk-contracts  = { git = "file:///home/vostrikov/projects/packages/aifina-sdk", rev = "b8637fda26e7c3c74be927edff9d8d76bd3b86ce", default-features = false }
 
 # 0b. Internal workspace crates
 aifina-core           = { path = "crates/aifina-core", default-features = false }

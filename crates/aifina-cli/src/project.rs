@@ -342,8 +342,69 @@ pub(super) async fn command(argv: &[String]) -> Result<Value> {
             create("hooks/src/lib.rs",b"wit_bindgen::generate!({world:\"doc-posting-hook\"});\nstruct Hook;\nimpl Guest for Hook {fn before_post(_:DocEvent)->Result<(),PostingError>{Ok(())} fn on_post(_:DocEvent)->Result<PostingDelta,PostingError>{Ok(PostingDelta{lines:Vec::new()})}}\nexport!(Hook);\n")?;
         }
         ["check"] | ["check", "--json"] => return check(),
+        ["help"] | ["--help"] | ["-h"] => {
+            return docs_resource::help_report(
+                &docs_resource::resolve_docs_root(),
+                docs_resource::DEFAULT_SDK_RELEASE,
+                docs_resource::DEFAULT_LANGUAGE,
+            );
+        }
+        ["help", rest @ ..] => {
+            let (flags, _) = commands::parse_flags(rest, &["--version", "--lang"])?;
+            return docs_resource::help_report(
+                &docs_resource::resolve_docs_root(),
+                flag_or(&flags, "--version", docs_resource::DEFAULT_SDK_RELEASE),
+                flag_or(&flags, "--lang", docs_resource::DEFAULT_LANGUAGE),
+            );
+        }
+        ["docs", "search", query, rest @ ..] => {
+            let (flags, _) = commands::parse_flags(rest, &["--version", "--lang", "--limit"])?;
+            let limit = flag_or(&flags, "--limit", "10")
+                .parse::<usize>()
+                .map_err(invalid)?;
+            return docs_resource::search_docs(
+                &docs_resource::resolve_docs_root(),
+                query,
+                limit,
+                flag_or(&flags, "--version", docs_resource::DEFAULT_SDK_RELEASE),
+                flag_or(&flags, "--lang", docs_resource::DEFAULT_LANGUAGE),
+            );
+        }
+        ["docs", "show", operation_key, rest @ ..] => {
+            let (flags, _) = commands::parse_flags(rest, &["--version", "--lang"])?;
+            return docs_resource::show_operation(
+                &docs_resource::resolve_docs_root(),
+                operation_key,
+                flag_or(&flags, "--version", docs_resource::DEFAULT_SDK_RELEASE),
+                flag_or(&flags, "--lang", docs_resource::DEFAULT_LANGUAGE),
+            );
+        }
+        ["docs", "verify-candidate", path] => {
+            return docs_resource::verify_candidate(
+                &docs_resource::resolve_docs_root(),
+                Path::new(path),
+            );
+        }
         ["inspect", "sdk"] => {
             return tools::invoke("aifina_inspect_sdk", &json!({"target":"sdk"})).await;
+        }
+        ["inspect", "sdk", target, rest @ ..] => {
+            let (flags, include_slots, include_commands) = parse_inspect_flags(rest)?;
+            let mut payload = json!({
+                "target": target,
+                "includeSlots": include_slots,
+                "includeCommands": include_commands,
+            });
+            if let Some(v) = flags.get("--version").and_then(|vs| vs.last()) {
+                payload["version"] = json!(v);
+            }
+            if let Some(l) = flags.get("--lang").and_then(|vs| vs.last()) {
+                payload["language"] = json!(l);
+            }
+            if let Some(r) = flags.get("--role").and_then(|vs| vs.last()) {
+                payload["role"] = json!(r);
+            }
+            return tools::invoke("aifina_inspect_sdk", &payload).await;
         }
         ["inspect", "archive", path] => return read_local_archive(Path::new(path)),
         ["inspect", "package", path] => return addon::verify_package(Path::new(path), false),
@@ -406,11 +467,48 @@ pub(super) async fn command(argv: &[String]) -> Result<Value> {
         }
         _ => {
             return Err(invalid(
-                "expected init, add page|hook, dev, check --json, inspect sdk|archive, test, replay, pack, pack build, publish, upgrade, studio promote, sdk package or mcp dev",
+                "expected help, docs search|show|verify-candidate, init, add page|hook, dev, check --json, inspect sdk|archive, test, replay, pack, pack build, publish, upgrade, studio promote, sdk package or mcp dev",
             ));
         }
     }
     Ok(json!({"created":args}))
+}
+
+fn flag_or<'a>(flags: &'a BTreeMap<String, Vec<String>>, key: &str, default: &'a str) -> &'a str {
+    flags
+        .get(key)
+        .and_then(|v| v.last())
+        .map_or(default, String::as_str)
+}
+
+fn parse_inspect_flags(args: &[&str]) -> Result<(BTreeMap<String, Vec<String>>, bool, bool)> {
+    let (mut flags, mut include_slots, mut include_commands, mut i) =
+        (BTreeMap::<String, Vec<String>>::new(), false, false, 0);
+    while i < args.len() {
+        match args[i] {
+            "--include-slots" => include_slots = true,
+            "--include-commands" => include_commands = true,
+            k @ ("--version" | "--lang" | "--role") => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .copied()
+                    .ok_or_else(|| invalid(format!("missing value for {k}")))?;
+                flags.entry(k.to_owned()).or_default().push(v.to_owned());
+            }
+            other
+                if other.starts_with("--version=")
+                    || other.starts_with("--lang=")
+                    || other.starts_with("--role=") =>
+            {
+                let (k, v) = other.split_once('=').ok_or_else(|| invalid(other))?;
+                flags.entry(k.to_owned()).or_default().push(v.to_owned());
+            }
+            other => return Err(invalid(format!("unknown flag: {other}"))),
+        }
+        i += 1;
+    }
+    Ok((flags, include_slots, include_commands))
 }
 
 #[cfg(test)]
