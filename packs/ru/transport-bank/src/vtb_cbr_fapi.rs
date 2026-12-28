@@ -1,13 +1,13 @@
 //! VTB / CBR FAPI Open Banking plugin (`vtb_cbr_fapi`, `CREATED` drafts, PAR + PKCE S256).
 
-use aifina_core::{BusinessDate, DateRange, Money, ProblemDetails};
-use aifina_ports::{BankConnectionId, BoxFuture, HumanActorProof};
 use axioma_banking::{
     AcquiringSlipBatch, BankAccountRef, BankDataError, BankDraftReceipt, BankProviderPlugin,
     BankTransportCtx, DraftStatus, DynamicQrRequest, DynamicQrTicket, NormalizedStatementBatch,
     NormalizedStatementEntry, StatementEntryStatus, ValidatedPaymentDraft,
     compute_pkce_s256_challenge,
 };
+use kernel::{BusinessDate, DateRange, Money, ProblemDetails};
+use ports::{BankConnectionId, BoxFuture, HumanActorProof};
 use serde::{Deserialize, Serialize};
 
 use crate::{RuStatementLine, WireDecodeError};

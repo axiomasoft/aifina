@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use aifina_core::{BusinessDate, Money, PrefixedUlid, ProblemDetails};
-use aifina_ports::ports::payroll::adjustment::{
+use kernel::{BusinessDate, Money, PrefixedUlid, ProblemDetails};
+use ports::ports::payroll::adjustment::{
     AdjustmentEffects, AdjustmentSnapshot, RegisterDelta, Revision,
 };
 

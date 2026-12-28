@@ -1,17 +1,17 @@
-# S03.01 — Спецификация REST OpenAPI 3.1 (`crates/aifina-api`: `Axum 0.8 + utoipa 6 + rmcp`), Конверта RFC 9457 (+ `hint`), Идемпотентности, WebSocket и Моста `aifina-client-bridge`
+# S03.01 — Спецификация REST OpenAPI 3.1 (`crates/api`: `Axum 0.8 + utoipa 6 + rmcp`), Конверта RFC 9457 (+ `hint`), Идемпотентности, WebSocket и Моста `aifina-client-bridge`
 
 > **Родительский хаб:** [`S03 — Межсистемные контракты, REST/Wire, MCP, .atcp v2 и FinBridge`](../S03-contracts-rest-wire-mcp-atcp-and-finbridge.md) · [**Оверрайд 2.0**](../../00-ARCHITECTURE-OVERRIDE.md) · [**Rust ERP SDK & Pins `v2/01`**](../v2/01-rust-erp-sdk-structure-naming-and-pins.md) · [**Studio 2.0 `v2/03`**](../v2/03-studio-managed-forms-and-3level-sdk.md)
 > **Источники истины:** [`DECISIONS.md`](../../DECISIONS.md), [`Кластер 01 (ADR-001..008)`](../../decisions/01-platform-stack-rust-and-3-contours.md), [`Кластер 02 (ADR-009..016)`](../../decisions/02-tenancy-access-licensing-and-whitelabel.md), [`Кластер 05 (ADR-033..040)`](../../decisions/05-edo-ukep-archive-and-bank-treasury.md), [`Кластер 09 (ADR-058..065)`](../../decisions/09-studio-sdk-agentools-and-ai.md).
 
 ---
 
-## 1. Архитектура единого Rust HTTP/WS/MCP хоста `crates/aifina-api` + `crates/aifina-server` (`Axum 0.8 + utoipa 6 + rmcp >= 3.12.1`)
+## 1. Архитектура единого Rust HTTP/WS/MCP хоста `crates/api` + `crates/server` (`Axum 0.8 + utoipa 6 + rmcp >= 3.12.1`)
 
-Серверная точка входа **`crates/aifina-server`** собирается как единый нативный Rust-бинарник (`Rust Edition 2024`, `rustc >= 1.99.1`, `cargo build --release`) поверх **`crates/aifina-api`** (`Axum 0.8`, `Tower 0.5`, `tower-http 0.6`, `utoipa >= 6.0` для автогенерации `contracts/openapi/aifina-v1.openapi.json` и `rmcp >= 3.12.1` с `default-features = false` — без `chrono` для обхода **RUSTSEC-2026-0543**). Серверный Dart (`Relic`, `Shelf`, `apps/aifina-server` на Dart, `dart build cli`, `Serverpod`) и HTTP-sidecar бизнес-логики физически исключены ([`00-ARCHITECTURE-OVERRIDE.md §1`](../../00-ARCHITECTURE-OVERRIDE.md)).
+Серверная точка входа **`crates/server`** собирается как единый нативный Rust-бинарник (`Rust Edition 2024`, `rustc >= 1.99.1`, `cargo build --release`) поверх **`crates/api`** (`Axum 0.8`, `Tower 0.5`, `tower-http 0.6`, `utoipa >= 6.0` для автогенерации `contracts/openapi/aifina-v1.openapi.json` и `rmcp >= 3.12.1` с `default-features = false` — без `chrono` для обхода **RUSTSEC-2026-0543**). Серверный Dart (`Relic`, `Shelf`, `apps/aifina-server` на Dart, `dart build cli`, `Serverpod`) и HTTP-sidecar бизнес-логики физически исключены ([`00-ARCHITECTURE-OVERRIDE.md §1`](../../00-ARCHITECTURE-OVERRIDE.md)).
 
 ### 1.1 Детерминированный 9-барьерный Tower-конвейер (`ApiPipeline`)
 
-Каждый входящий HTTP-запрос (и транспорт `POST /mcp/v1`) проходит строго упорядоченный конвейер из **9 барьеров Tower** до диспетчеризации в `CommandBus` (`crates/aifina-ports`) или `SemanticQuery`:
+Каждый входящий HTTP-запрос (и транспорт `POST /mcp/v1`) проходит строго упорядоченный конвейер из **9 барьеров Tower** до диспетчеризации в `CommandBus` (`crates/ports`) или `SemanticQuery`:
 
 ```mermaid
 flowchart LR
@@ -29,7 +29,7 @@ flowchart LR
 
 1. **Запрет контекста в теле/query (`Boundary-Free Payload Law`) и контракт Apps 2B (`v2/03 §3.2`):** ни один клиентский маршрут `/api/v1/*` (кроме `/api/v1/org/switch` и `/api/v1/partner/*`) не принимает `org_id` или `tenant_id` из JSON-тела. Активный `OrgId` (**Префиксный ULID** `org_01J...`, `30–31` симв., `^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$`) извлекается исключительно из верифицированного токена либо заголовка `X-Axioma-Org-Id`, сверенного с `aifina-authz` PDP. Поддерживаются версионирование заголовком **`AiFina-Version: 2026-10-01`**, раскрытие связей `expand[]=party&expand[]=lines.item` (до 4 уровней), курсорная пагинация и окно хранения `Idempotency-Key` **30 дней** в `cmd_receipt`.
 2. **1-RTT пролог `TenantTx` (`aifina-store-pg`, `sqlx 0.9`, PG 19 `FORCE RLS`) и freeze-буфер вебхуков (`<= 4 с`):** перед выполнением SQL внутри транзакции `TenantTx` выставляет `SET LOCAL statement_timeout = '15000ms'` и 8 локальных параметров `set_config('axioma.*', ..., true)` + `pg_advisory_xact_lock_shared(hashtextextended('org:' || org_id, 0))`. На время cutover-окна переноса тенанта (`<= 4 с`) входящие вебхуки буферизуются или получают `503 Service Unavailable` с `Retry-After: 5`. Криптографические challenge подписания (`GostSignerPort`) используют раздельный TTL: **`60 с`** для локального токена (`cryptoki` / КриптоПро / Рутокен) и **`24 ч`** для асинхронного мобильного пуша МП «Госключ».
-3. **Протокол Rust `GracefulShutdown` (`crates/aifina-server`, POSIX `SIGTERM`/`SIGINT` + Windows SCM):** переводит `/readyz` в `503 Service Unavailable`, активирует graceful drain `axum::serve(...).with_graceful_shutdown(...)` (`20 с`), дренирует активные `TenantTx` / `Outbox` задачи (`10 с`), сбрасывает OTLP-буферы и закрывает пул БД (в On-Prem SQLite-режиме `aifina-store-sqlite` исполняет `PRAGMA wal_checkpoint(TRUNCATE)`).
+3. **Протокол Rust `GracefulShutdown` (`crates/server`, POSIX `SIGTERM`/`SIGINT` + Windows SCM):** переводит `/readyz` в `503 Service Unavailable`, активирует graceful drain `axum::serve(...).with_graceful_shutdown(...)` (`20 с`), дренирует активные `TenantTx` / `Outbox` задачи (`10 с`), сбрасывает OTLP-буферы и закрывает пул БД (в On-Prem SQLite-режиме `aifina-store-sqlite` исполняет `PRAGMA wal_checkpoint(TRUNCATE)`).
 
 ---
 
@@ -204,7 +204,7 @@ flowchart LR
 | `POST` | `/api/v1/migration/1c/intake` | `org.migration.execute` | `Intake1cArchiveCommand` | Приём архива `.afmig` / `EnterpriseData` из `AiFina_Extractor.epf` на разбор в `aifina-xml-xsd` |
 | `GET` | `/api/v1/migration/1c/runs/{runId}/coa-map` | `ledger.coa.read` | `MigrationCoaMappingQuery` | Предложения `AiCoaMapper` по маппингу кастомных субсчетов и субконто 1С |
 | `POST` | `/api/v1/migration/1c/runs/{runId}/post-opening` | `org.migration.execute` | `PostOpeningBalances000Command` | Ввод начальных остатков через двойной счёт `000` (`suspense_balancing === 0`, `ADR-056`) |
-| `POST` | `/api/v1/migration/1c/runs/{runId}/verify-3gate` | `org.migration.execute` | `VerifyMigration3GateCommand` | 3-Gate сверка `INV-MIG-3` в `crates/aifina-migration` (`mig_3gate_recon.rs` поверх PG 19 `ROLLUP/CUBE`, 0 `DuckDB` на M1) и режим `Parallel Run` |
+| `POST` | `/api/v1/migration/1c/runs/{runId}/verify-3gate` | `org.migration.execute` | `VerifyMigration3GateCommand` | 3-Gate сверка `INV-MIG-3` в `crates/migration` (`mig_3gate_recon.rs` поверх PG 19 `ROLLUP/CUBE`, 0 `DuckDB` на M1) и режим `Parallel Run` |
 | `POST` | `/api/v1/migration/mode/export-snapshot` | `org.migration.execute` | `ExportModeMigrationCommand` | Детерминированная выгрузка `MigrationSnapshot` (`SQLite WAL <-> PostgreSQL 19`, `ADR-009`) |
 
 ### 2.13 Группа 12: Мультибухгалтерия и Консоль Партнёра B2B2C (`/api/v1/partner/*`)
@@ -271,7 +271,7 @@ flowchart LR
 
 ### 3.3 Конверт ошибок **RFC 9457 Problem Details** (`application/problem+json`, с обязательным `hint` для ИИ и UI)
 
-Все ошибки во всех поверхностях (HTTP `aifina-api`, `aifina check --json`, `aifina-wasm-host`, рендереры `aifina-studio`) возвращаются строго со структурой RFC 9457 (`crates/aifina-core::ProblemDetails`), включая поле **`hint`** (`v2/03 §5`):
+Все ошибки во всех поверхностях (HTTP `aifina-api`, `aifina check --json`, `aifina-wasm-host`, рендереры `aifina-studio`) возвращаются строго со структурой RFC 9457 (`crates/kernel::ProblemDetails`), включая поле **`hint`** (`v2/03 §5`):
 
 ```json
 {
@@ -347,7 +347,7 @@ flowchart LR
 
 ## 4. Протокол идемпотентности мутаций (`Idempotency-Key` + `lease_token` CAS + `streaming_artifact`)
 
-Идемпотентность всех HTTP-мутаций и MCP-вызовов опирается на таблицу `cmd_receipt` (`crates/aifina-store-pg` / `crates/aifina-store-sqlite`: уникальный индекс `cmd_receipt_identity (org_id, command_key, idempotency_key)`, окно хранения **30 дней**) и расширение OpenAPI `x-aifina-idempotency: unary | streaming_artifact | saga_step | wire_event`.
+Идемпотентность всех HTTP-мутаций и MCP-вызовов опирается на таблицу `cmd_receipt` (`crates/store-pg` / `crates/store-sqlite`: уникальный индекс `cmd_receipt_identity (org_id, command_key, idempotency_key)`, окно хранения **30 дней**) и расширение OpenAPI `x-aifina-idempotency: unary | streaming_artifact | saga_step | wire_event`.
 
 1. **Формат ключа (REST и MCP):** в HTTP передаётся заголовок `Idempotency-Key: <ascii_printable_16..128>` (`ULID` / `UUIDv7`); на проводе `POST /mcp/v1` передаётся эквивалентный блок `_meta["com.axioma/idempotency"] = {"key": "<16..128>", "phase": "prepare" | "commit"}`, обрабатываемый единым координатором.
 2. **Полный 6-компонентный дайджест запроса (`Request Tuple Fingerprint`):** во избежание коллизий при переиспользовании ключа на другом URL или с другими параметрами сервер вычисляет отпечаток над всеми значимыми компонентами запроса в алфавитном порядке ключей RFC 8785 JCS:
@@ -379,7 +379,7 @@ stateDiagram-v2
 
 Чтобы исключить передачу Bearer-токена в URL query string (утечка в access-логах прокси), подключение к `/ws/v1/intents` выполняется по **двухшаговому обмену одноразового тикета**:
 1. Клиент запрашивает `POST /api/v1/personas/ws-ticket` (или передаёт заголовок `Sec-WebSocket-Protocol: aifina.intents.v1, ticket.<32_byte_base64url>` с `TTL = 30 с`, одноразовое погашение в памяти/Redis).
-2. Все сообщения фреймируются в UTF-8 JSON с монотонным `seq` и `eventId` (`PrefixedUlid`), позволяя клиенту при переподключении дозапросить пропущенные события (`{"op": "resume", "lastEventId": "cmd_01JEF..."}`) из кольцевого буфера `RingBuffer` (`crates/aifina-core`).
+2. Все сообщения фреймируются в UTF-8 JSON с монотонным `seq` и `eventId` (`PrefixedUlid`), позволяя клиенту при переподключении дозапросить пропущенные события (`{"op": "resume", "lastEventId": "cmd_01JEF..."}`) из кольцевого буфера `RingBuffer` (`crates/kernel`).
 
 | Топик (`channel`) | Направление | События (`intentType`) | Назначение в UX (`AXF v1`) |
 |---|---|---|---|
@@ -391,29 +391,29 @@ stateDiagram-v2
 
 ---
 
-## 6. Транспортные границы Unified Rust Core: прямые вызовы крейтов, `aifina-parser-sandbox` и мост `crates/aifina-client-bridge` (FRB v2 Native ONLY)
+## 6. Транспортные границы Unified Rust Core: прямые вызовы крейтов, `aifina-parser-sandbox` и мост `crates/client-bridge` (FRB v2 Native ONLY)
 
 > **Архитектурный статус (AiFina 2.0, [`00-ARCHITECTURE-OVERRIDE.md §3, §5`](../../00-ARCHITECTURE-OVERRIDE.md)):**
-> Поскольку 100% бизнес-логики и сервер `crates/aifina-api` / `crates/aifina-server` работают нативно в Rust, устаревшие прослойки `RustComputePort`, ручной C11 FFI `crates/aifina-ffi/src/lib.rs`, Dart-пакет `packages/aifina_rust_bridge` и HTTP бизнес-роуты в `crates/aifina-sidecar` **удалены** (историческая заглушка [`examples/rust/aifina_rs_ffi.h`](../../examples/rust/aifina_rs_ffi.h) сохранена только с уведомлением о депрекации; модули `storage_safety_gate.rs` и `pkcs11_bridge.rs` перенесены в `crates/aifina-store-sqlite` и `crates/aifina-crypto-gost`).
+> Поскольку 100% бизнес-логики и сервер `crates/api` / `crates/server` работают нативно в Rust, устаревшие прослойки `RustComputePort`, ручной C11 FFI `crates/aifina-ffi/src/lib.rs`, Dart-пакет `packages/aifina_rust_bridge` и HTTP бизнес-роуты в `crates/aifina-sidecar` **удалены** (историческая заглушка [`examples/rust/aifina_rs_ffi.h`](../../examples/rust/aifina_rs_ffi.h) сохранена только с уведомлением о депрекации; модули `storage_safety_gate.rs` и `pkcs11_bridge.rs` перенесены в `crates/store-sqlite` и `crates/crypto-gost`).
 
 ### 6.1 Распределение адаптеров внутри `crates/aifina-rs` (`Reuse First`, порог `<= 250 LOC`)
 
-| Поверхность / Порт (`crates/aifina-ports`) | Целевой Rust-крейт | Утверждённый движок / библиотека (`v2/01 §4.1`) | Изоляция и лимиты |
+| Поверхность / Порт (`crates/ports`) | Целевой Rust-крейт | Утверждённый движок / библиотека (`v2/01 §4.1`) | Изоляция и лимиты |
 |---|---|---|---|
-| `DocumentRenderPort` (PDF/A-2u/3u) | `crates/aifina-render` | **`Typst 0.15.1`** (`typst-pdf`/`krilla`) + ~100 LOC XMP-патчер `lopdf` + гейт `veraPDF` | Прямой вызов внутри Rust (`SLA < 30 ms p99`, 0 `WeasyPrint`) |
-| `DocumentRenderPort` (XLSX) | `crates/aifina-render` | **`rust_xlsxwriter >= 0.105.0`** (`constant_memory`, `rust_decimal`, `zmij`) | Барьер `10^15-1`, экранирование формул `=+-@`, `TMPDIR` на диск (удаляет `xlsx_zip64_stream.rs`) |
-| `XsdValidator` + `TabularParserPort` | `crates/aifina-xml-xsd` | Обёртка `<= 200 LOC` над **`libxml2`** (`NONET`, 0 `NOENT`/`DTDLOAD`/`<!DOCTYPE>`, `encoding_rs`) + shadow CI `uppsala >= 0.12.1` + **`calamine >= 0.39.0`** | Строго внутри **`crates/aifina-parser-sandbox`** (`bwrap` Linux / `sandbox-exec` macOS / `JobObject` Windows), анти-Zip-bomb `<= 50x` |
-| `CryptoProvider` (`GostSignerPort`) | `crates/aifina-crypto-gost` | КриптоПро `libcades`/DSS + **`cryptoki >= 0.12.1`** + RustCrypto (`cms`, `x509-cert >= 0.3`, `der >= 0.8`, `streebog >= 0.11`) + OpenSSL 3.5 `gost-provider` в CI | Удаляет самописные `gost_verify.rs`, `cades_enhancer.rs`, `gost3410`; `mchd_003` сжат до `<= 250 LOC` в `packs/ru` |
-| `StorageSafetyGate` | `crates/aifina-store-sqlite` | `storage_safety_gate.rs` + `rusqlite` + upstream амальгамация **`sqlite3mc 2.7.1`** поверх SQLite `>= 3.54` (резерв `sqlcipher-src v421`) | Блок `SMB/NFS/WebDAV/OneDrive/iCloud/Яндекс.Диск` + `.aifina.lock` + 3 барьера PRAGMA |
-| Страновые алгоритмы и хуки 2A | `crates/aifina-wasm-host` | **`Wasmtime >= 49.0.3 / 51.x`** (WASI 0.2 sync, `contracts/wit/aifina-{tax,docs}.wit`) | AOT `.cwasm`, `PoolingAllocationConfig`, `Fuel <= 10M`, `RAM <= 16 MiB` (`64 MiB` batch), `Epoch <= 15 ms`, 0 WASI Preview 0/1 |
-| Аналитика и 3-Gate сверка 1С | `crates/aifina-analytics` + `crates/aifina-migration` | PostgreSQL 19 `ROLLUP/CUBE` + `FORCE RLS` + `mig_3gate_recon.rs` | **`0 DuckDB` на M1** (удаляет раскол `arrow 54/60`) |
+| `DocumentRenderPort` (PDF/A-2u/3u) | `crates/render` | **`Typst 0.15.1`** (`typst-pdf`/`krilla`) + ~100 LOC XMP-патчер `lopdf` + гейт `veraPDF` | Прямой вызов внутри Rust (`SLA < 30 ms p99`, 0 `WeasyPrint`) |
+| `DocumentRenderPort` (XLSX) | `crates/render` | **`rust_xlsxwriter >= 0.105.0`** (`constant_memory`, `rust_decimal`, `zmij`) | Барьер `10^15-1`, экранирование формул `=+-@`, `TMPDIR` на диск (удаляет `xlsx_zip64_stream.rs`) |
+| `XsdValidator` + `TabularParserPort` | `crates/xml-xsd` | Обёртка `<= 200 LOC` над **`libxml2`** (`NONET`, 0 `NOENT`/`DTDLOAD`/`<!DOCTYPE>`, `encoding_rs`) + shadow CI `uppsala >= 0.12.1` + **`calamine >= 0.39.0`** | Строго внутри **`crates/parser-sandbox`** (`bwrap` Linux / `sandbox-exec` macOS / `JobObject` Windows), анти-Zip-bomb `<= 50x` |
+| `CryptoProvider` (`GostSignerPort`) | `crates/crypto-gost` | КриптоПро `libcades`/DSS + **`cryptoki >= 0.12.1`** + RustCrypto (`cms`, `x509-cert >= 0.3`, `der >= 0.8`, `streebog >= 0.11`) + OpenSSL 3.5 `gost-provider` в CI | Удаляет самописные `gost_verify.rs`, `cades_enhancer.rs`, `gost3410`; `mchd_003` сжат до `<= 250 LOC` в `packs/ru` |
+| `StorageSafetyGate` | `crates/store-sqlite` | `storage_safety_gate.rs` + `rusqlite` + upstream амальгамация **`sqlite3mc 2.7.1`** поверх SQLite `>= 3.54` (резерв `sqlcipher-src v421`) | Блок `SMB/NFS/WebDAV/OneDrive/iCloud/Яндекс.Диск` + `.aifina.lock` + 3 барьера PRAGMA |
+| Страновые алгоритмы и хуки 2A | `crates/wasm-host` | **`Wasmtime >= 49.0.3 / 51.x`** (WASI 0.2 sync, `contracts/wit/aifina-{tax,docs}.wit`) | AOT `.cwasm`, `PoolingAllocationConfig`, `Fuel <= 10M`, `RAM <= 16 MiB` (`64 MiB` batch), `Epoch <= 15 ms`, 0 WASI Preview 0/1 |
+| Аналитика и 3-Gate сверка 1С | `crates/analytics` + `crates/migration` | PostgreSQL 19 `ROLLUP/CUBE` + `FORCE RLS` + `mig_3gate_recon.rs` | **`0 DuckDB` на M1** (удаляет раскол `arrow 54/60`) |
 
 ### 6.2 Транспорт между Rust Core и двумя ультра-тонкими UI-рендерерами (`0%` бизнес-логики в UI)
 
 1. **`apps/aifina-client` (Thin Flutter Native Desktop & Mobile ONLY):**
-   - **Offline-режим:** вызывает **`crates/aifina-client-bridge`** через **`flutter_rust_bridge >= 2.13.0` (Native C-ABI ONLY)**: `RustOpaque<GridSession>` для `AxDataGrid` (окно 50–100 строк без копирования 100k+ записей), `ZeroCopyBuffer<Vec<u8>>` для PDF/XLSX/вложений, денежный wire `{"currency":"RUB","minor":"1250050"}`.
-   - **Cloud/On-Prem режим:** типизированный HTTPS + WS клиент к `crates/aifina-api` (`/api/v1/*`, `/ws/v1/intents`).
+   - **Offline-режим:** вызывает **`crates/client-bridge`** через **`flutter_rust_bridge >= 2.13.0` (Native C-ABI ONLY)**: `RustOpaque<GridSession>` для `AxDataGrid` (окно 50–100 строк без копирования 100k+ записей), `ZeroCopyBuffer<Vec<u8>>` для PDF/XLSX/вложений, денежный wire `{"currency":"RUB","minor":"1250050"}`.
+   - **Cloud/On-Prem режим:** типизированный HTTPS + WS клиент к `crates/api` (`/api/v1/*`, `/ws/v1/intents`).
    - **Жёсткий запрет:** `0%` Flutter Web (`dart2wasm`/`skwasm`/`main_web.dart`), `0%` FRB-WASM, `0%` прямого `sqlite3`/`drift`/`postgres`.
 2. **`apps/aifina-web` (Thin React 19 / TypeScript SPA, Cloud & On-Prem Browser):**
-   - Общается с `crates/aifina-api` строго по **HTTPS + WS** через автогенерированный из `contracts/openapi/aifina-v1.openapi.json` (`utoipa 6`) типизированный TS-клиент (`tsc --strict`, `0 any`, `0 number` для денег — строго `MoneyDto { minor: string; currency: string }`).
+   - Общается с `crates/api` строго по **HTTPS + WS** через автогенерированный из `contracts/openapi/aifina-v1.openapi.json` (`utoipa 6`) типизированный TS-клиент (`tsc --strict`, `0 any`, `0 number` для денег — строго `MoneyDto { minor: string; currency: string }`).
    - Отрисовывает те же самые JSON-схемы Управляемых форм 2.0 из `aifina-studio`, поддерживает `<iframe sandbox>` (SEP-1865) для сторонних плагинов, `Module Federation 2.0` только для 1st-party `configs/*` и поставляет Web Component `<aifina-deal-invoices>` для `FlexCRM`.

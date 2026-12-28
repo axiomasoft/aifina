@@ -2,8 +2,6 @@
 
 use std::fmt;
 
-use aifina_core::{BusinessDate, DateRange, ProblemDetails, scan_json_strict};
-use aifina_ports::{BankConnectionId, BoxFuture, HumanActorProof};
 use axioma_banking::{
     AcquiringSlipBatch, BankAccountRef, BankAccountRefExt, BankDataError, BankDraftReceipt,
     BankEgressClient, BankProviderPlugin, BankTransportCtx, DraftOnlyEgressEnforcer, DraftStatus,
@@ -11,6 +9,8 @@ use axioma_banking::{
     draft_only_enforcer::verify_human_draft_proof,
     transport::{decode_egress_json, upstream_error, verify_https_url},
 };
+use kernel::{BusinessDate, DateRange, ProblemDetails, scan_json_strict};
+use ports::{BankConnectionId, BoxFuture, HumanActorProof};
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::nspk_qr::NspkQrRegistration;

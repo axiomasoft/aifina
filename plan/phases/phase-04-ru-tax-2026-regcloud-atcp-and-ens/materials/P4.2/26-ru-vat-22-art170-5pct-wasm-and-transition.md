@@ -7,7 +7,7 @@
 
 ## 1. Карта файлов, крейтов и точных пинов
 
-`crates/aifina-rs/crates/aifina-tax/**` **не изменяется ни на 1 байт**. Вся РФ-специфика НДС живёт строго в `packs/ru/{atcp,wasm,connector}` с соблюдением закона `AxiomaNoTaxLiterals` (в Rust-исходниках `packs/ru/{wasm,connector}/src/vat/` запрещены литералы `122`, `107`, `105`, `50000` и любые `f32`/`f64` — все ставки, пороги и счета `76.АВ`/`68.02`/`19.xx` поступают из `packs/ru/atcp/` через `batch_snapshot_jcs`).
+`crates/aifina-rs/crates/tax/**` **не изменяется ни на 1 байт**. Вся РФ-специфика НДС живёт строго в `packs/ru/{atcp,wasm,connector}` с соблюдением закона `AxiomaNoTaxLiterals` (в Rust-исходниках `packs/ru/{wasm,connector}/src/vat/` запрещены литералы `122`, `107`, `105`, `50000` и любые `f32`/`f64` — все ставки, пороги и счета `76.АВ`/`68.02`/`19.xx` поступают из `packs/ru/atcp/` через `batch_snapshot_jcs`).
 
 | Путь файла | Ответственность |
 |---|---|
@@ -386,10 +386,10 @@ pub enum TransitionCase {
 
 ### Команды приёмки
 ```bash
-cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-ci -- lint --check-country-ban crates/aifina-rs/crates/aifina-tax/src
+cargo run --manifest-path crates/aifina-rs/Cargo.toml -p ci -- lint --check-country-ban crates/aifina-rs/crates/tax/src
 ! rg -n '\b(f32|f64|122|107|105|50000)\b' packs/ru/wasm/src/vat packs/ru/connector/src/vat
 cargo build --manifest-path packs/ru/wasm/Cargo.toml --target wasm32-wasip2 --release
 cargo test --manifest-path packs/ru/wasm/Cargo.toml -- vat
-cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-ci -- zero-skip --packages aifina-pack-ru-connector
-cargo test --manifest-path crates/aifina-rs/Cargo.toml -p aifina-store-pg --test rls_mutation_suite -- ru_vat_
+cargo run --manifest-path crates/aifina-rs/Cargo.toml -p ci -- zero-skip --packages aifina-pack-ru-connector
+cargo test --manifest-path crates/aifina-rs/Cargo.toml -p store-pg --test rls_mutation_suite -- ru_vat_
 ```

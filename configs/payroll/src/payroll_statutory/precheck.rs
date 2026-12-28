@@ -2,15 +2,15 @@
 
 use std::collections::BTreeMap;
 
-use aifina_core::ProblemDetails;
-use aifina_ports::XsdValidationReport;
-use aifina_tax::{
+use kernel::ProblemDetails;
+use ports::XsdValidationReport;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tax::{
     adapters::precheck::{ControlFinding, critical_control_refusal, evaluate_controls_and_cel},
     ports::CountryTaxPackRunner,
 };
-use aifina_xml_xsd::Libxml2XsdValidator;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use xml_xsd::Libxml2XsdValidator;
 
 /// WASM procedure code for deterministic `O(N)` `KsRuleAst` evaluation.
 pub const KS_PROCEDURE: &str = "RU_PAYROLL_KS_EVAL";
@@ -102,7 +102,7 @@ pub fn evaluate_ks_and_cel(
     if let Some(obj) = ks_context.as_object() {
         payload.extend(obj.iter().map(|(k, v)| (k.clone(), v.clone())));
     }
-    let snapshot = aifina_core::canonicalize_jcs_string(&Value::Object(payload)).map_err(|e| {
+    let snapshot = kernel::canonicalize_jcs_string(&Value::Object(payload)).map_err(|e| {
         ProblemDetails::from_code("aifina.tax.ks_evaluation_failed", e.to_string()).with_status(422)
     })?;
     let (findings, cel_failed, critical_count) =

@@ -19,9 +19,9 @@
   - *Уровень 2A (бизнес-логика проведения):* WASM-хуки (`contracts/wit/aifina-docs.wit`), компилируемые из **Rust (`wasm32-wasip2`)** или **TypeScript/JS через Javy v9.1.0** (микробандлы 1–16 КБ), исполняются в `Wasmtime =51.0.1` внутри `SAVEPOINT` с лимитами `Fuel <= 10M`, `RAM <= 16 MiB`, `Epoch <= 15 ms`, `0` I/O.
   - *Уровень 2B (внешние интеграции на любом языке):* OpenAPI 3.1 + Standard Webhooks + Outbox + `Idempotency-Key` + `af_cap_` capability tokens.
   - *Уровень 2 UI (5% кастомных виджетов):* изолированный WebView/iframe по протоколу MCP Apps SEP-1865 (`af-app-bridge`).
-- **Живой CLI и Dev-MCP (`crates/aifina-cli` — 1 699 LOC, `[EXISTING]`):**
+- **Живой CLI и Dev-MCP (`crates/cli` — 1 699 LOC, `[EXISTING]`):**
   - Реализованы подкоманды: `init`, `add page|hook`, `dev`, `check [--json]`, `inspect sdk`, `test [--dual-db]`, `replay <doc_id>`, `upgrade <from> <to> --explain`, `pack`, `publish` (пока пишет только локальный `.afpkg` в `dist/`), `studio promote`, `sdk package`, `pack build`.
-  - **Живой stdio-сервер `aifina mcp dev` (`crates/aifina-cli/src/{dev_mcp,tools}.rs`, `[EXISTING]`):** уже реализует **12 инструментов**: `aifina_search_docs`, `aifina_get_schema`, `aifina_inspect_sdk`, `aifina_plan_extension`, `aifina_validate_studio_yaml`, `aifina_validate_ui_schema`, `aifina_validate_wit`, `aifina_check_double_entry`, `aifina_run_tests`, `aifina_replay_hook`, `aifina_explain_error`, `aifina_generate_fixture`.
+  - **Живой stdio-сервер `aifina mcp dev` (`crates/cli/src/{dev_mcp,tools}.rs`, `[EXISTING]`):** уже реализует **12 инструментов**: `aifina_search_docs`, `aifina_get_schema`, `aifina_inspect_sdk`, `aifina_plan_extension`, `aifina_validate_studio_yaml`, `aifina_validate_ui_schema`, `aifina_validate_wit`, `aifina_check_double_entry`, `aifina_run_tests`, `aifina_replay_hook`, `aifina_explain_error`, `aifina_generate_fixture`.
 - **Критичные пробелы в живом коде (`[EXTEND]` / `[NEW/PROPOSED]`):**
   - `docs/llms.txt` (297 байт) и `docs/llms-full.txt` (848 байт) — пока **минимальные заглушки**, недостаточные для реального вайбкодинга!
   - Нет готового, выверенного **Starter Kit репозитория** (`aifina init --template=enterprise-addon`) с `AGENTS.md`, `SKILL.md`, JSON-схемами, примерами золотых расширений и локальной песочницей данных.
@@ -110,7 +110,7 @@
 
 # ЖЁСТКИЕ ТРЕБОВАНИЯ К ФОРМАТУ ОТЧЁТА (СТРОГО ДЛЯ ИИ-АГЕНТА)
 
-1. **Читатель отчёта — следующий ИИ-агент (архитектор/разработчик)**, дорабатывающий `crates/aifina-cli`, `docs/ai-reference/`, `SKILL.md` и шаблон `aifina-extension-starter`.
+1. **Читатель отчёта — следующий ИИ-агент (архитектор/разработчик)**, дорабатывающий `crates/cli`, `docs/ai-reference/`, `SKILL.md` и шаблон `aifina-extension-starter`.
 2. **СТРОГО ТОЛЬКО чистый GitHub-Flavored Markdown (GFM)** + валидный Mermaid (подписи со спецсимволами строго в двойных кавычках, **0 HTML-тегов**).
 3. **АБСОЛЮТНЫЙ ЗАПРЕТ на интерактивную графику:** 0 HTML/JS-виджетов, SVG, Canvas, дашбордов и растровых картинок.
 4. **НОЛЬ ВОДЫ с первой строки:** начинать сразу с `## 1. ...`.

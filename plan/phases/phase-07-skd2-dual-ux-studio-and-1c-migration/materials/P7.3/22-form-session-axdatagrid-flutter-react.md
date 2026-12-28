@@ -12,9 +12,9 @@
 
 | Слой | Файлы из `Locked Write Set` | Ключевые ответственности |
 | --- | --- | --- |
-| **Rust Studio Engine** (`crates/aifina-studio`) | `src/form_session.rs` | `#![forbid(unsafe_code)]`, `0%` бухгалтерии. `FormSession`, SPI `DomainCalculator` + `CelEvaluator`, T0 Sync dirty-cone (Kahn DAG), T1 Async `AbortHandle` + `cascade_gen`, `PasteTsvRange`, 3-way conflict (0 LWW), семантический `Undo/Redo`, `state_token` (`zstd` + `BLAKE3` keyed MAC). |
-| **Rust Native Bridge** (`crates/aifina-client-bridge`) | `src/grid_session.rs`, `src/api.rs`, `src/lib.rs`, `tests/grid_session_100k_window_test.rs` | Явный `crate::frb_generated::RustOpaque<GridSession>` и `RustOpaque<FormSession>` (`#[frb(serialize)]` для `GridWindowDto`/`FormDeltaPatch`), keyset-seek без `OFFSET`, `pinned_footer_rows`, `toggle_tree_node`, `aggregate_selection` на `i128`, `grid_export_memento_json`. |
-| **Rust Cloud/On-Prem API** (`crates/aifina-api`) | `src/routes/analytics.rs` | `POST /api/v1/analytics/grid-window` (OpenAPI 3.1 `utoipa`, RFC 8785 JCS, окно `80–200` строк по `(sort_key, ulid)` без `OFFSET`, `pinned_footer_rows`) + WS `/api/v2/studio/sessions/{session_id}/ws` (`max_message_size = 4 MiB`). |
+| **Rust Studio Engine** (`crates/studio`) | `src/form_session.rs` | `#![forbid(unsafe_code)]`, `0%` бухгалтерии. `FormSession`, SPI `DomainCalculator` + `CelEvaluator`, T0 Sync dirty-cone (Kahn DAG), T1 Async `AbortHandle` + `cascade_gen`, `PasteTsvRange`, 3-way conflict (0 LWW), семантический `Undo/Redo`, `state_token` (`zstd` + `BLAKE3` keyed MAC). |
+| **Rust Native Bridge** (`crates/client-bridge`) | `src/grid_session.rs`, `src/api.rs`, `src/lib.rs`, `tests/grid_session_100k_window_test.rs` | Явный `crate::frb_generated::RustOpaque<GridSession>` и `RustOpaque<FormSession>` (`#[frb(serialize)]` для `GridWindowDto`/`FormDeltaPatch`), keyset-seek без `OFFSET`, `pinned_footer_rows`, `toggle_tree_node`, `aggregate_selection` на `i128`, `grid_export_memento_json`. |
+| **Rust Cloud/On-Prem API** (`crates/api`) | `src/routes/analytics.rs` | `POST /api/v1/analytics/grid-window` (OpenAPI 3.1 `utoipa`, RFC 8785 JCS, окно `80–200` строк по `(sort_key, ulid)` без `OFFSET`, `pinned_footer_rows`) + WS `/api/v2/studio/sessions/{session_id}/ws` (`max_message_size = 4 MiB`). |
 | **Thin Flutter Native** (`apps/aifina-client`) | `pubspec.yaml`, `lib/src/ui_schema/{af_form_renderer,af_money_input}.dart`, `lib/src/grid/{ax_data_grid,editable_sheet_controller,skd_table_view_engine,ax_windowed_grid_source,sticky_totals_and_selection_bar}.dart`, 4 тест-файла в `test/` | `two_dimensional_scrollables: ^0.5.7` (`TableView.builder`, `FixedTableSpanExtent`, `trailingPinnedRowCount: 1`), 3-оконный LRU по `80` строк (`<= 240` DTO ≈ `1.3–1.9 MiB` Dart heap), единый `Focus` узел (0 Tab-ловушек), Epoch-Fenced Echo Suppression (`controller.value = TextEditingValue(...)`). |
 | **Thin React 19 Web** (`apps/aifina-web`) | `package.json`, `src/ui-schema/{AfFormRenderer,AfMoneyInput}.tsx`, `src/grid/{AfDataGrid,AfStickyTotalsBar}.tsx`, `src/grid/useCursorGridSource.ts`, 2 тест-файла в `__tests__/` | `@tanstack/react-table: ^9.3.1` + `@tanstack/react-virtual: ^3.14.31` (100% MIT, `cellSelectionFeature` + `cellSpanningFeature`, CSS scaling `<= 10_000_000 px`), `useLayoutEffect` caret restore, `PasteTsvRange`, строковый `MoneyDto` + `BigInt`. |
 
@@ -28,7 +28,7 @@
 
 ## 2. Готовые контракты, структуры и алгоритмы (Blueprint)
 
-### 2.1 `crates/aifina-studio/src/form_session.rs` — Протокол T0 Sync + T1 Async, SPI, `PasteTsvRange`, 3-Way Conflict, `state_token`
+### 2.1 `crates/studio/src/form_session.rs` — Протокол T0 Sync + T1 Async, SPI, `PasteTsvRange`, 3-Way Conflict, `state_token`
 
 ```rust
 #![forbid(unsafe_code)]
@@ -686,10 +686,10 @@ fn patch_op_path(op: &PatchOperation) -> String {
 }
 ```
 
-### 2.2 `crates/aifina-client-bridge/src/grid_session.rs` — Виртуальный `GridSession` (80 строк, keyset-seek, `i128` selection)
+### 2.2 `crates/client-bridge/src/grid_session.rs` — Виртуальный `GridSession` (80 строк, keyset-seek, `i128` selection)
 
 ```rust
-// crates/aifina-rs/crates/aifina-client-bridge/src/grid_session.rs
+// crates/aifina-rs/crates/client-bridge/src/grid_session.rs
 use std::collections::{BTreeMap, BTreeSet};
 use flutter_rust_bridge::frb;
 use serde::{Deserialize, Serialize};
@@ -1200,8 +1200,8 @@ MANIFEST="$PWD/crates/aifina-rs/Cargo.toml"
 ! grep -rnE 'ag-grid-' apps/aifina-web/package.json apps/aifina-web/src
 ! grep -rnE ':\s*any\b|as\s+any\b|minor[[:space:]]*:[[:space:]]*number' apps/aifina-web/src
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
-cargo clippy --manifest-path "$MANIFEST" -p aifina-studio -p aifina-client-bridge -p aifina-api --all-targets -- -D warnings
-cargo test --manifest-path "$MANIFEST" -p aifina-studio -p aifina-client-bridge
+cargo clippy --manifest-path "$MANIFEST" -p studio -p client-bridge -p api --all-targets -- -D warnings
+cargo test --manifest-path "$MANIFEST" -p studio -p client-bridge
 (cd apps/aifina-client && flutter analyze --fatal-infos --fatal-warnings && flutter test)
 (cd apps/aifina-web && npx tsc --noEmit && npm test)
 ```

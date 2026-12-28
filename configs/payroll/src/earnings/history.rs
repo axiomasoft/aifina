@@ -1,11 +1,11 @@
 //! Economic-period payroll history for the twelve completed calendar months.
 use super::accrual::{Result, invalid};
 use crate::application::earnings::{EarningsMonth, EarningsPart};
-use aifina_core::{BusinessDate, CurrencyCode, DateRange, Money, RationalRate};
-use aifina_ports::ports::payroll::{HrEmploymentRecord, adjustment::CatalogAttributes};
-use aifina_tax::ports::TaxStorePort;
+use kernel::{BusinessDate, CurrencyCode, DateRange, Money, RationalRate};
+use ports::ports::payroll::{HrEmploymentRecord, adjustment::CatalogAttributes};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
+use tax::ports::TaxStorePort;
 
 /// Order evidence for an indexed component or an apportioned premium.
 #[derive(Deserialize)]

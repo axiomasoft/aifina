@@ -6,7 +6,7 @@
 > **Нормативная база ADR:** [DECISIONS.md](../../DECISIONS.md), [01-platform-stack-rust-and-3-contours.md](../../decisions/01-platform-stack-rust-and-3-contours.md) (`ADR-002`, `ADR-007`), [02-tenancy-access-licensing-and-whitelabel.md](../../decisions/02-tenancy-access-licensing-and-whitelabel.md) (`ADR-013`, `ADR-015`), [05-edo-ukep-archive-and-bank-treasury.md](../../decisions/05-edo-ukep-archive-and-bank-treasury.md) (`ADR-033..040`), [08-skd2-ux-and-1c-migration.md](../../decisions/08-skd2-ux-and-1c-migration.md) (`ADR-055`, `ADR-056`).
 > **Инварианты:** `INV-NO-IO-IN-TX`, `Money Execution Ban (ai_forbidden)`, `INV-DOC-01..04`, `INV-EDO-01..02`, `INV-ARC-01`, `INV-MIG-1..6`.
 
-Весь конвейер банковских выписок, эквайринга, ЭДО и миграции 1С исполняется в Unified Rust Core (`crates/aifina-treasury`, `crates/aifina-docs`, `crates/aifina-migration`, `crates/aifina-crypto-gost`, `crates/aifina-xml-xsd`, `crates/aifina-parser-sandbox`, `crates/aifina-render`, `packs/ru/connector`); оба тонких клиента (`apps/aifina-client` Native Flutter Desktop/Mobile и `apps/aifina-web` React 19 Web) только отображают Управляемые формы 2.0 и инициируют локальную ГОСТ УКЭП (`HumanActorProof`, 0 бизнес-логики в UI).
+Весь конвейер банковских выписок, эквайринга, ЭДО и миграции 1С исполняется в Unified Rust Core (`crates/treasury`, `crates/docs`, `crates/migration`, `crates/crypto-gost`, `crates/xml-xsd`, `crates/parser-sandbox`, `crates/render`, `packs/ru/connector`); оба тонких клиента (`apps/aifina-client` Native Flutter Desktop/Mobile и `apps/aifina-web` React 19 Web) только отображают Управляемые формы 2.0 и инициируют локальную ГОСТ УКЭП (`HumanActorProof`, 0 бизнес-логики в UI).
 
 ---
 
@@ -24,10 +24,10 @@ sequenceDiagram
     autonumber
     participant Bank as "OpenAPI Банка + ДБО .txt"
     participant Pxm as "Proxyma (ГОСТ mTLS + OAuth2 Refresh-Fencing)"
-    participant Xsd as "crates/aifina-xml-xsd + aifina-parser-sandbox (encoding_rs)"
-    participant Dedup as "crates/aifina-treasury StatementDedup (L0..L4 + occurrence_seq)"
+    participant Xsd as "crates/xml-xsd + aifina-parser-sandbox (encoding_rs)"
+    participant Dedup as "crates/treasury StatementDedup (L0..L4 + occurrence_seq)"
     participant Rule as "L2RuleEngine + AI Tier 1 (tools = [], taint quarantine)"
-    participant Ldg as "crates/aifina-ledger (RSBU + NU + MGMT) + DailyBalanceReconciler"
+    participant Ldg as "crates/ledger (RSBU + NU + MGMT) + DailyBalanceReconciler"
 
     Bank->>Pxm: "01:15 Webhook Authorization 1500000 коп. (mutable ID)"
     Pxm->>Dedup: "L0: Upsert PENDING_HOLD (intraday_hold_out_minor = 1500000, 0 проводок ГК)"
@@ -87,10 +87,10 @@ sequenceDiagram
 
 ### 3.1. Пошаговый сценарий склейки бумажного скана со склада и входящего ЭДО УПД `5.03`
 
-1. **`2026-04-16` (Складская приёмка по скану через AI-OCR `KnowKit` + `crates/aifina-parser-sandbox`):**
+1. **`2026-04-16` (Складская приёмка по скану через AI-OCR `KnowKit` + `crates/parser-sandbox`):**
    - Кладовщик фотографирует бумажный УПД № `775` от `2026-04-16` на сумму `244 000,00 ₽` (`24400000` коп.: `200 шт.` по `1 000,00 ₽` = `20000000` коп. + НДС `22%` = `4400000` коп.) с синей печатью поверх колонки «Сумма».
-   - До чтения байтов `crates/aifina-authz` замораживает `FrozenPlanBounds { write_scope: [doc_draft_entry:create] }` (`tools = []`). Препроцессор `KnowKit` (`OcrPort`) вырезает невидимые PDF-спаны, удаляет синий оттиск в HSV (`H in [195..265]`) и извлекает строки.
-   - Пост-валидаторы в `crates/aifina-docs` проверяют арифметику `QtyScaled11` (`i128`, `10^11`, `0` коп. невязки), ставку `22%` из `packs/ru` (флаг `LEGACY_VAT_20_IN_2026` чист), сверяют БИК/р/с с прошлыми оплатами `Дт 60.01 Кт 51` (`AntiFraudEngine` BEC OK) и вычисляют `deal_fingerprint = SHA256(org || seller_inn || buyer_inn || '775' || '2026-04-16' || '24400000')`.
+   - До чтения байтов `crates/authz` замораживает `FrozenPlanBounds { write_scope: [doc_draft_entry:create] }` (`tools = []`). Препроцессор `KnowKit` (`OcrPort`) вырезает невидимые PDF-спаны, удаляет синий оттиск в HSV (`H in [195..265]`) и извлекает строки.
+   - Пост-валидаторы в `crates/docs` проверяют арифметику `QtyScaled11` (`i128`, `10^11`, `0` коп. невязки), ставку `22%` из `packs/ru` (флаг `LEGACY_VAT_20_IN_2026` чист), сверяют БИК/р/с с прошлыми оплатами `Дт 60.01 Кт 51` (`AntiFraudEngine` BEC OK) и вычисляют `deal_fingerprint = SHA256(org || seller_inn || buyer_inn || '775' || '2026-04-16' || '24400000')`.
    - Бухгалтер проводит приход на склад с фактической датой оприходования `economic_date = 2026-04-16`: `Дт 41.01 Кт 60.01 = 20000000` (`nu = 20000000`), `Дт 19.03 Кт 60.01 = 4400000` (вычет `68.02 / 19.03` заблокирован до получения оригинала СФ/УПД).
 2. **`2026-04-18` (Приход электронного УПД `5.03` в `packs/ru/connector` `SabyAdapter` / `DiadocAdapter`):**
    - Воркер читает 4-компонентный курсор СБИС, **до сдвига курсора** сохраняет `ON_NSCHFDOPPR_...xml` (`windows-1251`), `.sig` поставщика и `EMCHD_1.xml` в `Vaulter` CAS (`FileCustodyPort`, `INV-EDO-02`).
@@ -99,10 +99,10 @@ sequenceDiagram
    - **Дедупликация `Скан <-> ЭДО` и 4 даты стыка кварталов (`DedupEngine`):** помимо точного `deal_fingerprint`, движок проверяет нечёткое окно `(org_id, seller_inn, normalized_doc_no)` в коридоре **`±3` дня** и **`|Δgross_minor| <= n_lines`** копеек построчного округления (при попадании выставляется жёсткий стоп **`POSSIBLE_DUPLICATE_HARD_BLOCK`** под явный выбор «Прикрепить ЭДО к скану» или «Отдельная поставка», а Книга покупок защищена `UNIQUE (org_id, seller_inn, seller_kpp, sf_number_norm, sf_date)`). При слиянии `AttachEdoOriginalToExistingRecord` **вторая проводка `Дт 41.01 Кт 60.01` не создаётся**, а 4 независимые даты поставки фиксируются раздельно: `title_transfer_date` (`41.ТП` товары в пути на стыке квартала), `physical_receipt_date = 2026-04-16` (`ДатаПрин="16.04.2026"` в `ON_NSCHFDOPPOK`), `sf_received_at = 2026-04-18` (отсечка **правила 25-го числа** по абз. 2 п. 1.1 ст. 172 НК РФ для вычета в закрываемом квартале) и `buyer_consent_at` (дата акцепта УКД для п. 10 ст. 172 НК РФ).
 3. **Подписание титула покупателя по архитектуре `Split CAdES Enhancement` (`Reuse First` `CryptoProvider`, 0 самописного `cades_enhancer.rs`/`gost_verify.rs`):**
    - **Ступень 1 (Клиент `apps/aifina-client` / `apps/aifina-web`):** Главбух (`HumanActorProof`, `ai_forbidden = true`) через `GostSignerPort` / `CryptoProvider` (`cryptoki >= 0.12.1` / КриптоПро `libcades` на Desktop или КриптоПро Browser Plug-in в `apps/aifina-web`; TTL криптографического challenge: **`60 с`** для локального USB-токена Рутокен/JaCarta и **`24 ч`** для асинхронного пуша МП «Госключ») подписывает точные байты `windows-1251` титула `ON_NSCHFDOPPOK` (`КодИтога="1"`) откреплённым `CAdES-BES` (`0` сетевых вызовов с ПК клиента, закрытый ключ не покидает токен).
-   - **Ступень 2 (Сервер `crates/aifina-crypto-gost` + `packs/ru/connector`):** `CryptoProvider::verify_detached` и `CryptoProvider::enhance_cades` (в проде 63-ФЗ — сертифицированные КриптоПро `libcades`/DSS + `cryptoki >= 0.12.1`; парсинг метаданных CMS/X.509 — RustCrypto `cms >= 0.2.3`, `x509-cert >= 0.3.1`, `der >= 0.8.3`, `streebog >= 0.11`; в превью CI — OpenSSL 3.5 + `gost-provider v3.0.5`) через `Proxyma` запрашивают штамп RFC 3161 TSP и ответы OCSP/CRL УЦ ФНС, формируя полный профиль **`CAdES-X Long Type 1`** (без тихой деградации до `CAdES-T`, с обязательным cross-test с `CryptCP 5.0`).
+   - **Ступень 2 (Сервер `crates/crypto-gost` + `packs/ru/connector`):** `CryptoProvider::verify_detached` и `CryptoProvider::enhance_cades` (в проде 63-ФЗ — сертифицированные КриптоПро `libcades`/DSS + `cryptoki >= 0.12.1`; парсинг метаданных CMS/X.509 — RustCrypto `cms >= 0.2.3`, `x509-cert >= 0.3.1`, `der >= 0.8.3`, `streebog >= 0.11`; в превью CI — OpenSSL 3.5 + `gost-provider v3.0.5`) через `Proxyma` запрашивают штамп RFC 3161 TSP и ответы OCSP/CRL УЦ ФНС, формируя полный профиль **`CAdES-X Long Type 1`** (без тихой деградации до `CAdES-T`, с обязательным cross-test с `CryptCP 5.0`).
    - Конверт отправляется оператору ЭДО, а в `RSBU` допроводится только вычет подтверждённого входного НДС: **`Дт 68.02 Кт 19.03 = 4400000` коп.** (Книга покупок Q2, КВО `01`).
 
-*(Для исходящего УПД `5.03` поток симметричен: `crates/aifina-xml-xsd` генерирует и валидирует `ON_NSCHFDOPPR` в `windows-1251` через `libxml2` `<= 200 LOC` в `aifina-parser-sandbox` со строкой `5б`, `crates/aifina-render` на **`Typst 0.15.1`** + ~100 LOC XMP-патчере `lopdf` (`veraPDF` gate) за `< 30 мс` собирает гибридный `PDF/A-3u` со вшитым XML, `GostSignerPort` создаёт `CAdES-BES`, `CryptoProvider::enhance_cades` усиливает до `CAdES-X Long Type 1`, а `EdoProviderPort` отправляет конверт с соблюдением роумингового правила `1 УПД = 1 конверт`).*
+*(Для исходящего УПД `5.03` поток симметричен: `crates/xml-xsd` генерирует и валидирует `ON_NSCHFDOPPR` в `windows-1251` через `libxml2` `<= 200 LOC` в `aifina-parser-sandbox` со строкой `5б`, `crates/render` на **`Typst 0.15.1`** + ~100 LOC XMP-патчере `lopdf` (`veraPDF` gate) за `< 30 мс` собирает гибридный `PDF/A-3u` со вшитым XML, `GostSignerPort` создаёт `CAdES-BES`, `CryptoProvider::enhance_cades` усиливает до `CAdES-X Long Type 1`, а `EdoProviderPort` отправляет конверт с соблюдением роумингового правила `1 УПД = 1 конверт`).*
 
 ---
 
@@ -118,14 +118,14 @@ flowchart LR
 ```
 
 1. **Постановка на WORM Legal Hold (`Vaulter`):** по завершении документооборота `E2E-15` рассчитывается `retention_category = 'INSURANCE_6Y'`, `retention_until = '2032-12-31'`, создаётся `doc_archive_manifest` (`manifest_blake3`), объединяющий складской скан и оба титула `XML + .sig`. Любой запрос `DELETE` или `RestoreFileRevision` поверх защищённого узла в `Vaulter` отклоняется `NodeDeletionGuard` с кодом **`HTTP 423 Locked`**.
-2. **Append-only архивная перештамповка `CAdES-X Long Type 1 -> CAdES-A` (`doc_archive_evidence`):** за 90 дней до истечения сертификата TSP фоновый `ArchivalRestamperJob` вызывает `CryptoProvider::enhance_cades` (`crates/aifina-crypto-gost` / КриптоПро `libcades`/DSS; обязательный cross-test с `CryptCP 5.0`), формирует `ATSHashIndexV3` по Стрибог-256 и **без перезаписи исходного `.sig`** дописывает новую иммутабельную ревизию `.sig.v1`, `.sig.v2`, ... в CAS и таблицу `doc_archive_evidence`, продлевая математическую доказуемость подписи на 5–75 лет (если офлайн-узел Desktop/On-Prem был выключен дольше срока жизни сертификата TSP, выставляется честный флаг разрыва цепи **`ARCHIVE_CHAIN_GAP`** без заднечисловой подделки штампа).
+2. **Append-only архивная перештамповка `CAdES-X Long Type 1 -> CAdES-A` (`doc_archive_evidence`):** за 90 дней до истечения сертификата TSP фоновый `ArchivalRestamperJob` вызывает `CryptoProvider::enhance_cades` (`crates/crypto-gost` / КриптоПро `libcades`/DSS; обязательный cross-test с `CryptCP 5.0`), формирует `ATSHashIndexV3` по Стрибог-256 и **без перезаписи исходного `.sig`** дописывает новую иммутабельную ревизию `.sig.v1`, `.sig.v2`, ... в CAS и таблицу `doc_archive_evidence`, продлевая математическую доказуемость подписи на 5–75 лет (если офлайн-узел Desktop/On-Prem был выключен дольше срока жизни сертификата TSP, выставляется честный флаг разрыва цепи **`ARCHIVE_CHAIN_GAP`** без заднечисловой подделки штампа).
 3. **Коллизия 152-ФЗ и 402-ФЗ:** если подписант-представитель отзывает согласие на обработку ПДн в 2027 году, запись в `pii_vault_subject` переходит в `RESTRICTED_LEGAL_HOLD` (маркетинговые поля стираются мгновенно, но ФИО/СНИЛС в архиве удерживаются по п. 2 ч. 1 ст. 6 152-ФЗ до `2032-12-31`, после чего ключ `DEK_subject` криптографически уничтожается с Актом по Приказу РКН № 179 и `0` изменений в `fin_journal_line`).
 4. **Автоответчик по ст. 93 / ст. 93.1 НК РФ (`TaxDemandResponder`, опись `ON_DOCNPNO 5.03`):**
    - Поступает требование ИФНС о представлении УПД № `775` (ЭДО), УПД № `412` (ранее уже сданного по прошлому требованию) и бумажной ТТН на 180 страниц (сырой скан `95 МБ`). В `tks_demand` запускаются раздельные сторожевые таймеры: **`6` рабочих дней** на квитанцию о приёме (`п. 5.1 ст. 23 НК РФ`, за 48 ч до истечения — критический алерт `ART76_BLOCK_RISK` риска блокировки счёта по ст. 76 НК РФ) и срок исполнения **`10` рабочих дней** по проверке налогоплательщика (**ст. 93 НК РФ**) либо **`5` рабочих дней** по «встречке» (**п. 5 ст. 93.1 НК РФ**).
    - УПД № `412` сверяется с журналом ранее сданных представлений по паре `(doc_id, artifact_sha256)`: при побайтовом совпадении ревизии он автоматически исключается из повторной выгрузки с генерацией формализованного уведомления по **п. 5 ст. 93 НК РФ** (ссылка на ИФНС, номер и дату прежней описи).
    - УПД № `775` берётся из `Vaulter` побайтово в исходном виде `XML windows-1251 + .sig`.
-   - Скан ТТН `95 МБ` нормализуется в `crates/aifina-render` в **8-bit grayscale (`150–300 DPI`)** и автоматически режется на два тома по `<= 60 МБ` (`42 МБ` + `31 МБ`, Приказ ФНС № ММВ-7-6/535@).
-   - Крейт `crates/aifina-xml-xsd` формирует XML-опись **`ON_DOCNPNO` версии `5.03` (`КНД 1165086`)** с привязкой к пунктам требования и упаковывает пакет в ТКС-контейнер **`КНД 1184076`**, прикладывая УКЭП и файл/GUID **МЧД `003`** представителя (коды полномочий ЕСНСИ `03, 21, 22`).
+   - Скан ТТН `95 МБ` нормализуется в `crates/render` в **8-bit grayscale (`150–300 DPI`)** и автоматически режется на два тома по `<= 60 МБ` (`42 МБ` + `31 МБ`, Приказ ФНС № ММВ-7-6/535@).
+   - Крейт `crates/xml-xsd` формирует XML-опись **`ON_DOCNPNO` версии `5.03` (`КНД 1165086`)** с привязкой к пунктам требования и упаковывает пакет в ТКС-контейнер **`КНД 1184076`**, прикладывая УКЭП и файл/GUID **МЧД `003`** представителя (коды полномочий ЕСНСИ `03, 21, 22`).
 
 ### 4.1. Сборка БФО по ФСБУ 4/2023: округление без «копейки баланса» и тождество `1250 === 4500`
 
@@ -133,14 +133,14 @@ flowchart LR
 
 ---
 
-## 5. `E2E-17` — Сквозная миграция из 1С:БП 3.0 / УТ 11: `AiFina_Extractor.epf` -> `.afmig` в `aifina-parser-sandbox` -> двойной счёт `000` -> 7 субкниг -> 3-Gate `INV-MIG-3` (`crates/aifina-migration`)
+## 5. `E2E-17` — Сквозная миграция из 1С:БП 3.0 / УТ 11: `AiFina_Extractor.epf` -> `.afmig` в `aifina-parser-sandbox` -> двойной счёт `000` -> 7 субкниг -> 3-Gate `INV-MIG-3` (`crates/migration`)
 
 ### 5.1. Выгрузка на дату перехода `2026-01-01` (срез на `2025-12-31 23:59:59 Включая`)
 
 1. **Двухфазная экстракция (`AiFina_Extractor.epf`, платформа 1С `>= 8.3.10.2561`):** открытая BSL-обработка (`БезопасныйРежим = Истина`, совместимая с `1С:Фреш`, канонизация ссылок через `ПолучитьHexСтрокуИзДвоичныхДанных()`) работает в 2 фазы:
    - **Фаза 1 (`Preflight <= 15 с` -> `profile.json`):** оценивает объём субкниг, план счетов и публикует честную матрицу `adapter_status` по всем потокам (поток со статусом `stub_blocked_until_implemented` блокирует соответствующую субкнигу кодом `MIG_SUBLEDGER_MISSING`, никогда не подменяясь пустым файлом).
    - **Фаза 2 (`Full Extract` -> `.afmig`):** ключевыми курсорами `ВЫБРАТЬ ПЕРВЫЕ 2000` снимает срез на `2025-12-31 23:59:59 Включая` строго по **листовым проводящим счетам** (`НЕ Сч.ЗапретитьИспользоватьВПроводках` — исключая двойной счёт итогов счетов-групп!), читая `СуммаОстатокДт/Кт` и `СуммаРазвернутыйОстатокДт/Кт` в разрезе `Субконто1..3`, валюты и количества. Открытые ПДн физлиц изолируются в отдельный поток **`pii/06_hr_pii_subjects.jsonl`** (152-ФЗ), а основные потоки `data/*.jsonl` используют только `person_uuid`.
-2. **Потоковый приём и карантин «грязной 1С» (`8 правил`):** архив `.afmig` сохраняется в `Vaulter` CAS и разбирается в памяти `O(1)` строго внутри `crates/aifina-parser-sandbox` (`bwrap`/`sandbox-exec`/`JobObject`, анти-Zip-bomb `<= 50x`) в `imp_batch` и `imp_row`. Валидатор `crates/aifina-migration` применяет **8 правил исторических аномалий 1С**: (1) отрицательные складские остатки `41/10` (`INV_NEGATIVE_STOCK_41`), (2) ненулевые рубли при `cur_balance = 0` на `52/60.21/62.21` (`FX_ZERO_CUR_NONZERO_RUB`), (3) свёрнутое сальдо на `60/62/76` без разбивки на `.01/.02` (`AP_AR_COLLAPSED_SUBACCOUNT`), (4) пустые `Субконто` Договора/Партии (`NULL_SUBKONTO_SYNTHETIC_DOGOVOR`), (5) висящий `76.АВ` без `62.02` (`VAT_ADVANCE_ORPHAN_76AV`), (6) незакрытые `90/91` на `31.12` (`UNREFORMED_YEAR_END_BLOCK`), (7) ручные `ОперацииБух` мимо регистров НДС/КУДиР (`MANUAL_OP_REGISTER_DIVERGENCE`) и (8) дубли контрагентов с битым/пустым ИНН (`COUNTERPARTY_BROKEN_INN_POOL`). Кастомный субсчёт донора `41.01.Маркетплейс` маппится сервисом `AiCoaMapper` (`ToolTier <= 1`) в `45.01` и утверждается Главбухом через `BoundConfirmationToken` (2-TX `Prepare->Approve->Commit` в `crates/aifina-authz` / `crates/aifina-api`).
+2. **Потоковый приём и карантин «грязной 1С» (`8 правил`):** архив `.afmig` сохраняется в `Vaulter` CAS и разбирается в памяти `O(1)` строго внутри `crates/parser-sandbox` (`bwrap`/`sandbox-exec`/`JobObject`, анти-Zip-bomb `<= 50x`) в `imp_batch` и `imp_row`. Валидатор `crates/migration` применяет **8 правил исторических аномалий 1С**: (1) отрицательные складские остатки `41/10` (`INV_NEGATIVE_STOCK_41`), (2) ненулевые рубли при `cur_balance = 0` на `52/60.21/62.21` (`FX_ZERO_CUR_NONZERO_RUB`), (3) свёрнутое сальдо на `60/62/76` без разбивки на `.01/.02` (`AP_AR_COLLAPSED_SUBACCOUNT`), (4) пустые `Субконто` Договора/Партии (`NULL_SUBKONTO_SYNTHETIC_DOGOVOR`), (5) висящий `76.АВ` без `62.02` (`VAT_ADVANCE_ORPHAN_76AV`), (6) незакрытые `90/91` на `31.12` (`UNREFORMED_YEAR_END_BLOCK`), (7) ручные `ОперацииБух` мимо регистров НДС/КУДиР (`MANUAL_OP_REGISTER_DIVERGENCE`) и (8) дубли контрагентов с битым/пустым ИНН (`COUNTERPARTY_BROKEN_INN_POOL`). Кастомный субсчёт донора `41.01.Маркетплейс` маппится сервисом `AiCoaMapper` (`ToolTier <= 1`) в `45.01` и утверждается Главбухом через `BoundConfirmationToken` (2-TX `Prepare->Approve->Commit` в `crates/authz` / `crates/api`).
 
 ### 5.2. Ввод начальных остатков на `2025-12-31` через двойной счёт `000` и сходимость 7 субкниг
 
@@ -157,9 +157,9 @@ flowchart LR
 | **6. Кадры, СДЗ 12 мес. и резерв `96.01`** (`hr_avg_earnings_12m`) | Накопленный резерв отпусков `96.01` (`8000000`) + помесячная база 2025 г. с выделением доли РК/СН для кода `2006` | `Дт 000.BAL Кт 96.01` | `8000000` | `8000000` |
 | **7. Накопители `tax_payer_state` и Капитал** | Сальдо ЕНС `68.90` (`+5000000`), УК `80.09` (`20000000`), нераспределённая прибыль `84.01` (`79750000`) + YTD пороги при переходе внутри года | `Дт 68.90 Кт 000.BAL` (`5000000`); `Дт 000.BAL Кт 80.09` (`20000000`); `Дт 000.BAL Кт 84.01` (`79750000`) | `104750000` (обороты) | `0` |
 
-### 5.3. Верификация 3-Gate `INV-MIG-3` в `crates/aifina-migration` (`mig_3gate_recon.rs`)
+### 5.3. Верификация 3-Gate `INV-MIG-3` в `crates/migration` (`mig_3gate_recon.rs`)
 
-*(В AiFina 2.0 `DuckDB` и `aifina-olap` исключены на M1; 3-Gate сверка `mig_3gate_recon.rs` перенесена в `crates/aifina-migration` поверх PostgreSQL 19 `ROLLUP/CUBE` + `FORCE RLS` и SQLite `STRICT`.)*
+*(В AiFina 2.0 `DuckDB` и `aifina-olap` исключены на M1; 3-Gate сверка `mig_3gate_recon.rs` перенесена в `crates/migration` поверх PostgreSQL 19 `ROLLUP/CUBE` + `FORCE RLS` и SQLite `STRICT`.)*
 
 - **Gate 1 (`Suspense & Unmapped Zero`):**
   - Дебет `000.BAL` (пассивы): `12000000 + 25000000 + 10000000 + 2250000 + 8000000 + 20000000 + 79750000 = 157000000` коп.

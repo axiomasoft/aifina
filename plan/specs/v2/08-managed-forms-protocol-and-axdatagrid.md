@@ -2,17 +2,17 @@
 
 > **Статус:** Нормативная спецификация AiFina 2.0 (синтез Deep Research `#22` и швов `#27`/`#29`; обязательна для `P1.6`, `P7.3`, `P7.4`, `P7.5`, `P8.1..P8.6`).
 > **Иерархия:** Подчиняется [`00-ARCHITECTURE-OVERRIDE.md`](../../00-ARCHITECTURE-OVERRIDE.md), [`v2/01`](./01-rust-erp-sdk-structure-naming-and-pins.md) и [`v2/03`](./03-studio-managed-forms-and-3level-sdk.md).
-> **Запрещённые технологии (жёстко отброшены):** `trina_grid` (мутирует состояние в Dart, ~177–273 МБ RAM), `ag-grid-enterprise` (EULA запрещает встраивание в конструктор Studio), `ag-grid-community` (нет Tree Data/SSRM/clipboard), `cel-interpreter 0.10.0` (устарел), `serde_yaml` / `serde_yml` (депрецированы), `unsafe_code` внутри `crates/aifina-studio`, любая бухгалтерская/налоговая логика внутри `crates/aifina-studio`.
+> **Запрещённые технологии (жёстко отброшены):** `trina_grid` (мутирует состояние в Dart, ~177–273 МБ RAM), `ag-grid-enterprise` (EULA запрещает встраивание в конструктор Studio), `ag-grid-community` (нет Tree Data/SSRM/clipboard), `cel-interpreter 0.10.0` (устарел), `serde_yaml` / `serde_yml` (депрецированы), `unsafe_code` внутри `crates/studio`, любая бухгалтерская/налоговая логика внутри `crates/studio`.
 
 ---
 
 ## 1. Архитектурная чистота каскада `Base Platform ERP SDK → Product SDKs`
 
-1. **`crates/aifina-studio` (`#![forbid(unsafe_code)]`) принадлежит базовому платформенному слою `Base Platform ERP SDK`** и содержит **`0%` бухгалтерского, налогового или ресторанного кода** (0 зависимостей от `aifina-ledger`, `aifina-tax`, `aifina-assets`).
+1. **`crates/studio` (`#![forbid(unsafe_code)]`) принадлежит базовому платформенному слою `Base Platform ERP SDK`** и содержит **`0%` бухгалтерского, налогового или ресторанного кода** (0 зависимостей от `aifina-ledger`, `aifina-tax`, `aifina-assets`).
 2. **Встраивание доменной логики строго через SPI-трейты в `aifina-studio`:**
    - `pub trait DomainCalculator: Send + Sync` — вызывается из `FormSession` на синхронном шаге T0 для доменных пересчётов (например, `aifina-docs` + `aifina-tax` регистрируют реализацию пересчёта НДС/итогов строк, а `AiResto` — расчёт ТТК и фудкоста).
    - `pub trait PublishGateValidator: Send + Sync` — вызывается на 7-стадийном гейте публикации Studio; продуктовый пакет `aifina-ledger` регистрирует `GlBalancePublishValidator`, проверяющий баланс счетов и маппинг проводок до публикации формы.
-3. **Изоляция `unsafe` FRB:** `crates/aifina-studio` не содержит C-FFI; единственным владельцем `frb_generated.rs` является [`crates/aifina-client-bridge`](./07-wasm-javy-sep1865-bridge-and-flutter-frb.md).
+3. **Изоляция `unsafe` FRB:** `crates/studio` не содержит C-FFI; единственным владельцем `frb_generated.rs` является [`crates/client-bridge`](./07-wasm-javy-sep1865-bridge-and-flutter-frb.md).
 
 ---
 

@@ -71,10 +71,10 @@ MANIFEST="$REPO_DIR/crates/aifina-rs/Cargo.toml"
 
 # 1. Wave 0 + запрещённые технологии отсутствуют
 for banned in \
-  crates/aifina-rs/crates/aifina-crypto-gost/src/gost_verify.rs \
-  crates/aifina-rs/crates/aifina-crypto-gost/src/cades_enhancer.rs \
-  crates/aifina-rs/crates/aifina-xml-xsd/src/xsd_offline_validator.rs \
-  crates/aifina-rs/crates/aifina-render/src/xlsx_zip64_stream.rs; do
+  crates/aifina-rs/crates/crypto-gost/src/gost_verify.rs \
+  crates/aifina-rs/crates/crypto-gost/src/cades_enhancer.rs \
+  crates/aifina-rs/crates/xml-xsd/src/xsd_offline_validator.rs \
+  crates/aifina-rs/crates/render/src/xlsx_zip64_stream.rs; do
   [ ! -e "$REPO_DIR/$banned" ] || { echo "BANNED FILE EXISTS: $banned" >&2; exit 1; }
 done
 ! grep -E '^\s*(serde_jcs|duckdb|gost3410)\s*=' "$MANIFEST"

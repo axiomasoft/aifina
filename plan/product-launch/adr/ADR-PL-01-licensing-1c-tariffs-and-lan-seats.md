@@ -9,7 +9,7 @@
 
 ## 1. Контекст и принятый вердикт
 
-Ядро `aifina-licensing` / `axioma-licensing` уже реализует верификатор `.axlic` (Ed25519 + RFC 8785 JCS), 3 плоскости (`Plane A/B/C`), `hwBinding 3/5` и этический автомат `INV-BILL-2`, но не имеет коммерческой матрицы 1С-класса, механизма контроля конкурентных мест в локальной сети (LAN) и анти-клонирования; в живом коде `PgEntitlementStore::check_quota_for_org` (`crates/aifina-store-pg/src/licensing/credits_types.rs:80-94`) содержит заглушку `allowed: true, limit: i64::MAX` для `max_concurrent_seats` и хардкодит `used: 0` для `max_active_orgs`.
+Ядро `aifina-licensing` / `axioma-licensing` уже реализует верификатор `.axlic` (Ed25519 + RFC 8785 JCS), 3 плоскости (`Plane A/B/C`), `hwBinding 3/5` и этический автомат `INV-BILL-2`, но не имеет коммерческой матрицы 1С-класса, механизма контроля конкурентных мест в локальной сети (LAN) и анти-клонирования; в живом коде `PgEntitlementStore::check_quota_for_org` (`crates/store-pg/src/licensing/credits_types.rs:80-94`) содержит заглушку `allowed: true, limit: i64::MAX` для `max_concurrent_seats` и хардкодит `used: 0` для `max_active_orgs`.
 
 ### Принятые решения
 1. **Товарно-тарифная матрица и модель входа (`DF-01`):**
@@ -34,7 +34,7 @@
    - **Единица списания:** **`Per-Client-Slot` = `(principal_id, execution_context_id)`**, `slot_key = hex(HMAC-SHA256(tenant_seat_salt, "{tenant_id}:{principal_id}:{execution_context_id}"))`. В браузере — `browser_profile_id` в IndexedDB + `navigator.locks`/`BroadcastChannel` (10 вкладок = 1 место); в Windows RDP — `ProcessIdToSessionId` + хэш UserSID (25 бухгалтеров = 25 мест); 30 ПК на 1 логине = 30 мест.
    - **Жёсткий инвариант (арбитраж консилиума):** `count(write_admitted_slots) <= effective_seat_cap`. Статус `soft_evict_pending` разрешает только автосохранение черновика и чтение; право на новые бизнес-команды обрывается атомарно в момент выдачи замещающего места. Проверка аренды (`lease_id`, `fencing_seq`, `pool_epoch`, актуальный `placement_epoch`) входит в **транзакционный допуск `CommandBus`**, а не только в HTTP middleware. Bypass `INV-BILL-2` проверяется строго по идентичности маршрута (`MatchedPath` / enum `RouteId`), а не по сырой URL-строке!
    - **Согласованные таймеры (фикс формулы от Astra xH):** `heartbeat_interval_sec = 35 ± 5s` (макс. `40s`), `lease_ttl_sec = 150s` (`150 >= 3 * 40 + 15 = 135s` ✓!), `client_grace_window_sec = 900s` (только локальный read + draft outbox, коммиты без живой аренды запрещены!). Протухшие аренды отсекаются лениво по DB `now()` (`expires_at > now()`). `FOR UPDATE` на `lic_seat_pools` берётся только на `acquire`/`release`, а `heartbeat` обновляет 1 строку аренды без блокировки пула. Защита от флаппинга (клон клиентской ВМ): `> 3` takeover за 60с → `SLOT_CONTESTED`.
-   - **Канонический Live-Code Alignment:** в `crates/aifina-store-pg/src/licensing/credits_types.rs` удаляется заглушка `i64::MAX` и чинится реальный подсчёт активных орг для `max_active_orgs` (в той же транзакции); в `diagnostics.rs` пробрасывается `max_concurrent_seats`; все PK — **Prefixed ULID `TEXT`** (`lse_`, `nod_`, `sau_`, `ten_`, `act_`, 0 `UUID`/`IDENTITY`); RLS GUC — живой **`axioma.tenant_id`**; enum `ClientKind` строго продукт- и фреймворк-агностичный (`FlutterDesktop | FlutterMobile | WebBrowser | KioskPos` — 0 `WebVue`/`AirestoPos` в ядре!).
+   - **Канонический Live-Code Alignment:** в `crates/store-pg/src/licensing/credits_types.rs` удаляется заглушка `i64::MAX` и чинится реальный подсчёт активных орг для `max_active_orgs` (в той же транзакции); в `diagnostics.rs` пробрасывается `max_concurrent_seats`; все PK — **Prefixed ULID `TEXT`** (`lse_`, `nod_`, `sau_`, `ten_`, `act_`, 0 `UUID`/`IDENTITY`); RLS GUC — живой **`axioma.tenant_id`**; enum `ClientKind` строго продукт- и фреймворк-агностичный (`FlutterDesktop | FlutterMobile | WebBrowser | KioskPos` — 0 `WebVue`/`AirestoPos` в ядре!).
 
 4. **Анти-клонирование, LAN TLS и идентификаторы (`DF-03`):**
    - **Канонические префиксы (`P0-01`):** `.axlic.accountId` = **`ten_01J...`** (`TenantId`, совпадает с живым `state_cp.rs:339` и `authority.rs:288`); бухгалтерский счёт = `acc_01J...`; коммерческий аккаунт портала = `pac_01J...`; инстанс = `inst_01J...`.
@@ -134,7 +134,7 @@ CREATE TABLE lic_seat_audit_log (
 -- Paired FORCE RLS с InitPlan: tenant_id = (SELECT NULLIF(current_setting('axioma.tenant_id', true), ''))
 ```
 
-### 2.2. Object-Safe Rust Port (`crates/aifina-ports/src/licensing/seat_lease.rs`, 0 `sqlx`/`tokio`/`axum`)
+### 2.2. Object-Safe Rust Port (`crates/ports/src/licensing/seat_lease.rs`, 0 `sqlx`/`tokio`/`axum`)
 ```rust
 pub trait SeatLeasePort: Send + Sync {
     fn acquire_seat(&self, req: AcquireSeatRequest) -> BoxFuture<'_, Result<SeatLeaseGrant, SeatLeaseError>>;

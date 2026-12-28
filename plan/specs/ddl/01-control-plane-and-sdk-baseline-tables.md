@@ -5,9 +5,9 @@
 
 ---
 
-## 1. Физическая схема `aifina_cp` (Cloud SaaS Control Plane, PostgreSQL 19.0, `crates/aifina-store-pg` на `sqlx 0.9`)
+## 1. Физическая схема `aifina_cp` (Cloud SaaS Control Plane, PostgreSQL 19.0, `crates/store-pg` на `sqlx 0.9`)
 
-Кластер `aifina_cp` развёрнут на выделенной HA-паре PostgreSQL 19.0 и физически отделён как от подов Data Plane (`aifina_pod_0001..N` / `aifina_acc_<hex>`), так и от кластера `FlexCRM` (`0` кросс-базовых SQL-запросов, `ADR-009`). В контурах **Local Server On-Prem** и **Standalone Desktop & Mobile** (`crates/aifina-store-sqlite`: `rusqlite` + `sqlite3mc 2.7.1`, SQLite `>= 3.54`, резерв `sqlcipher-src v421`) схема `aifina_cp` не разворачивается: её функции исполняют локальные таблицы `lic_state`, `sys_runtime_lineage` + анкер `seal.jcs` в сейфе ОС (`ADR-014`, `ADR-015`). Все внутренние идентификаторы — **Префиксные ULID** (`ten_`, `org_`, `usr_`, `cmd_`, `30–31` симв., `^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$`, `TEXT COLLATE "C"`).
+Кластер `aifina_cp` развёрнут на выделенной HA-паре PostgreSQL 19.0 и физически отделён как от подов Data Plane (`aifina_pod_0001..N` / `aifina_acc_<hex>`), так и от кластера `FlexCRM` (`0` кросс-базовых SQL-запросов, `ADR-009`). В контурах **Local Server On-Prem** и **Standalone Desktop & Mobile** (`crates/store-sqlite`: `rusqlite` + `sqlite3mc 2.7.1`, SQLite `>= 3.54`, резерв `sqlcipher-src v421`) схема `aifina_cp` не разворачивается: её функции исполняют локальные таблицы `lic_state`, `sys_runtime_lineage` + анкер `seal.jcs` в сейфе ОС (`ADR-014`, `ADR-015`). Все внутренние идентификаторы — **Префиксные ULID** (`ten_`, `org_`, `usr_`, `cmd_`, `30–31` симв., `^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$`, `TEXT COLLATE "C"`).
 
 ```mermaid
 erDiagram
@@ -313,22 +313,22 @@ REVOKE UPDATE ON aifina_cp.cp_runtime_authority_ledger, aifina_cp.cp_account_ent
 
 ### 2.1 Архитектурная граница крейтов Rust ERP SDK (`v2/01 §1, §3` — Zero Dart Server, Zero Drift)
 
-В соответствии с [`00-ARCHITECTURE-OVERRIDE.md`](../../00-ARCHITECTURE-OVERRIDE.md) и [`v2/01 §3`](../v2/01-rust-erp-sdk-structure-naming-and-pins.md) архивный набор Dart-пакетов `../packages/erp-sdk` **не подключается** в runtime AiFina 2.0 (0% Dart-сервера, 0 `Drift`/`drift_postgres`); его табличная модель перенесена начисто в единый Rust Cargo Workspace (`crates/aifina-rs`, Edition 2024, `rustc >= 1.99.1`) с Dual-DB хранилищами **`crates/aifina-store-pg` (`sqlx 0.9`)** и **`crates/aifina-store-sqlite` (`rusqlite` + `sqlite3mc 2.7.1`, SQLite `>= 3.54`)**:
-1. **`crates/aifina-store-pg` + `crates/aifina-store-sqlite`** — владеют исполнением DDL/миграций, системными таблицами (`sys_*`, `org_setting`, `cmd_receipt`, `mode_migration_run`, `sync_*`, `imp_*`, `ext_*`, `ref_*`), Paired `FORCE RLS`, `TenantTx` (1-RTT 8-GUC + shared org lock) и `StorageSafetyGate` + 3 барьерами `sqlite3mc 2.7.1`.
-2. **`crates/aifina-authz`** — владеет `12` таблицами `authz_*`, 8 персонами, PDP, Adaptive SoD, FLS и `Boundary-Free Payload Law`.
-3. **`crates/aifina-org` + выделенный `crates/aifina-parties`** — владеют `core_*`, `ref_direction`, `ref_article`, `party_*` (`PartyId` `pty_...`) и 6-табличным `pii_vault_*` (выделение `aifina-parties` гарантирует строгую ацикличность DAG).
-4. **`crates/aifina-ledger`** — владеет `fin_account`, `fin_account_version`, `fin_journal_entry`, `fin_journal_line`, `fin_entry_seal`, `fin_journal_corr_pair`, `fin_storno_ceiling`, `fin_posting_group`, `fin_period_close`, `fin_period_lock`.
-5. **`crates/aifina-tax` + `packs/ru`** — legacy таблицы `#63..#72` (`tax_*`) заменены **10 универсальными таблицами `crates/aifina-tax`** ([`v2/02 §2`](../v2/02-universal-tax-engine-and-packs.md), `ddl/03 §0`: `0%` страновых колонок, рациональные `(rate_num, rate_den)`, обязательный `rounding_mode` **без `DEFAULT`**, `pack_sha256` и `rule_snapshot_hash`, Google CEL, `.atcp` v2 `regc_*`) + прикладными регистрами `packs/ru` (`ddl/03 §1`).
-6. **`crates/aifina-stock` (`P10.1`)** — выделенный Core SDK крейт количественно-партионного склада (`inv_*`, `ddl/04 §4`), избавляющий `configs/construction` от зависимости от `configs/trade`.
-7. **`crates/aifina-docs` + `crates/aifina-analytics` + `crates/aifina-studio` + `crates/aifina-licensing`** — владеют `doc_*`, `rpt_*` (PG 19 `ROLLUP/CUBE`, 0 `DuckDB` на M1), `cst_*` (`cst_record` + `cst_module_link`), `lic_state` и `plg_module_epoch`.
-8. **AI / MCP L3 (`crates/aifina-api` `rmcp >= 3.12.1` + `crates/aifina-authz`):** устаревшие очереди `ai_pending_action*` удалены (`ADR-062`) и заменены таблицами `agt_*` (`ddl/04 §2`).
+В соответствии с [`00-ARCHITECTURE-OVERRIDE.md`](../../00-ARCHITECTURE-OVERRIDE.md) и [`v2/01 §3`](../v2/01-rust-erp-sdk-structure-naming-and-pins.md) архивный набор Dart-пакетов `../packages/erp-sdk` **не подключается** в runtime AiFina 2.0 (0% Dart-сервера, 0 `Drift`/`drift_postgres`); его табличная модель перенесена начисто в единый Rust Cargo Workspace (`crates/aifina-rs`, Edition 2024, `rustc >= 1.99.1`) с Dual-DB хранилищами **`crates/store-pg` (`sqlx 0.9`)** и **`crates/store-sqlite` (`rusqlite` + `sqlite3mc 2.7.1`, SQLite `>= 3.54`)**:
+1. **`crates/store-pg` + `crates/store-sqlite`** — владеют исполнением DDL/миграций, системными таблицами (`sys_*`, `org_setting`, `cmd_receipt`, `mode_migration_run`, `sync_*`, `imp_*`, `ext_*`, `ref_*`), Paired `FORCE RLS`, `TenantTx` (1-RTT 8-GUC + shared org lock) и `StorageSafetyGate` + 3 барьерами `sqlite3mc 2.7.1`.
+2. **`crates/authz`** — владеет `12` таблицами `authz_*`, 8 персонами, PDP, Adaptive SoD, FLS и `Boundary-Free Payload Law`.
+3. **`crates/org` + выделенный `crates/parties`** — владеют `core_*`, `ref_direction`, `ref_article`, `party_*` (`PartyId` `pty_...`) и 6-табличным `pii_vault_*` (выделение `aifina-parties` гарантирует строгую ацикличность DAG).
+4. **`crates/ledger`** — владеет `fin_account`, `fin_account_version`, `fin_journal_entry`, `fin_journal_line`, `fin_entry_seal`, `fin_journal_corr_pair`, `fin_storno_ceiling`, `fin_posting_group`, `fin_period_close`, `fin_period_lock`.
+5. **`crates/tax` + `packs/ru`** — legacy таблицы `#63..#72` (`tax_*`) заменены **10 универсальными таблицами `crates/tax`** ([`v2/02 §2`](../v2/02-universal-tax-engine-and-packs.md), `ddl/03 §0`: `0%` страновых колонок, рациональные `(rate_num, rate_den)`, обязательный `rounding_mode` **без `DEFAULT`**, `pack_sha256` и `rule_snapshot_hash`, Google CEL, `.atcp` v2 `regc_*`) + прикладными регистрами `packs/ru` (`ddl/03 §1`).
+6. **`crates/stock` (`P10.1`)** — выделенный Core SDK крейт количественно-партионного склада (`inv_*`, `ddl/04 §4`), избавляющий `configs/construction` от зависимости от `configs/trade`.
+7. **`crates/docs` + `crates/analytics` + `crates/studio` + `crates/licensing`** — владеют `doc_*`, `rpt_*` (PG 19 `ROLLUP/CUBE`, 0 `DuckDB` на M1), `cst_*` (`cst_record` + `cst_module_link`), `lic_state` и `plg_module_epoch`.
+8. **AI / MCP L3 (`crates/api` `rmcp >= 3.12.1` + `crates/authz`):** устаревшие очереди `ai_pending_action*` удалены (`ADR-062`) и заменены таблицами `agt_*` (`ddl/04 §2`).
 
 ---
 
 ### 2.2 Реестр baseline-таблиц (`#01..#72`) и маппинг на Rust ERP SDK
 
 > **Канон темпоральных колонок и Prefixed ULID (`v2/01 §2.2`, `OPUS-Z1-10..12`, `OPUS-Z3-18`):** все первичные и внешние ключи `id` / `*_id` используют **Префиксный ULID** (`30–31` симв., `^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$` в PG 19 `TEXT COLLATE "C"`, `length(id) BETWEEN 30 AND 31` в SQLite `STRICT`). Во всех темпоральных таблицах (`#21 party_identifier`, `#23 party_status`, `#24 party_registration`, `#29 ext_field_def`, `#55 fin_account_version`, `#56..#62 ref_*`, `F06..F09 rpt_*`) присутствует пара **`superseded_at:int64?`** + `superseded_by_id:text?` (`CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL))`), составной отложенный FK `FOREIGN KEY (org_id, superseded_by_id) REFERENCES <table> (org_id, id) DEFERRABLE INITIALLY DEFERRED`, без-сентинельный `EXCLUDE USING gist` в PG 19 и полноколонный `IS NOT` триггер `*_supersede_only` + `(valid_to IS NULL OR ...)` в SQLite `STRICT`.
-> **Примечание по `#63..#72` (`tax_*`):** исторические таблицы `#63..#72` ниже сохранены для трассируемости; нормативный DDL ядра **`crates/aifina-tax`** зафиксирован в [`v2/02 §2`](../v2/02-universal-tax-engine-and-packs.md) и [`ddl/03 §0`](./03-tax-fsbu-ens-bank-and-edo-tables.md) (10 универсальных таблиц с `(rate_num, rate_den)` и явным `rounding_mode` без `DEFAULT`).
+> **Примечание по `#63..#72` (`tax_*`):** исторические таблицы `#63..#72` ниже сохранены для трассируемости; нормативный DDL ядра **`crates/tax`** зафиксирован в [`v2/02 §2`](../v2/02-universal-tax-engine-and-packs.md) и [`ddl/03 §0`](./03-tax-fsbu-ens-bank-and-edo-tables.md) (10 универсальных таблиц с `(rate_num, rate_den)` и явным `rounding_mode` без `DEFAULT`).
 
 В таблице ниже перечислены все 72 baseline-сущности (`#01..#72`) с указанием целевого Rust-крейта AiFina 2.0 (позиции `#56..#62` — активные темпоральные версии для `#35, #37, #44..#48`):
 
@@ -411,7 +411,7 @@ REVOKE UPDATE ON aifina_cp.cp_runtime_authority_ledger, aifina_cp.cp_account_ent
 
 ### 2.3 Сопутствующий реестр 29 базовых таблиц журналов, отчётности, очередей и контента (`F01..F29`)
 
-Помимо 72 сущностей §2.2, в базовую схему Data Plane (`crates/aifina-ledger`, `crates/aifina-analytics`, `crates/aifina-store-*`, `crates/aifina-tax`, `packs/ru`) входят 27 активных таблиц `F01..F27` (позиции `F28..F29` удалены по `ADR-062`):
+Помимо 72 сущностей §2.2, в базовую схему Data Plane (`crates/ledger`, `crates/analytics`, `crates/aifina-store-*`, `crates/tax`, `packs/ru`) входят 27 активных таблиц `F01..F27` (позиции `F28..F29` удалены по `ADR-062`):
 
 | № | Каноническое имя таблицы | Целевой крейт AiFina 2.0 (legacy прототип) | `tenant` (PG RLS) | Базовые колонки | Статус и расширения AiFina 2.0 |
 |---|---|---|---|---|---|
@@ -442,10 +442,10 @@ REVOKE UPDATE ON aifina_cp.cp_runtime_authority_ledger, aifina_cp.cp_account_ent
 | F25 | `fiscal_journal` | `axioma_fiscal` (`FiscalSchemaModule`) | `true` (`FORCE RLS` + `WORM`) | `id:text, org_id:text, job_id:text, sequence:int64, state:text, payload:text, correlation_id:text, recorded_at:int64` | Без изменений схемы |
 | F26 | `receipt_print_job` | `axioma_receipt` (`ReceiptSchemaModule`) | `true` (`FORCE RLS`) | Идентично шаблону `durableQueueTables` (`DurableQueueKind.receipt`) | Без изменений схемы |
 | F27 | `receipt_print_journal` | `axioma_receipt` (`ReceiptSchemaModule`) | `true` (`FORCE RLS` + `WORM`) | Идентично шаблону `durableQueueTables` (`DurableQueueKind.receipt`) | Без изменений схемы |
-| F28 | `ai_pending_action` | `axioma_assistant` *(удалена)* | `true` | Идентично шаблону `durableQueueTables` (`DurableQueueKind.assistant`) | **УДАЛЕНА (`ADR-062`):** заменена L3-таблицами `agt_*` в `crates/aifina-api` / `crates/aifina-authz` (`ddl/04`) |
+| F28 | `ai_pending_action` | `axioma_assistant` *(удалена)* | `true` | Идентично шаблону `durableQueueTables` (`DurableQueueKind.assistant`) | **УДАЛЕНА (`ADR-062`):** заменена L3-таблицами `agt_*` в `crates/api` / `crates/authz` (`ddl/04`) |
 | F29 | `ai_pending_action_journal` | `axioma_assistant` *(удалена)* | `true` | Идентично шаблону `durableQueueTables` (`DurableQueueKind.assistant`) | **УДАЛЕНА (`ADR-062`):** заменена `agt_events` / `agt_confirmation_tokens` (`ddl/04`) |
 
-*(Примечание: кольцевой буфер локальной телеметрии `RingBuffer` в `crates/aifina-core` / `crates/aifina-store-sqlite` дополнительно использует две служебные таблицы `obs_event` и `obs_owner` без бизнес-данных.)*
+*(Примечание: кольцевой буфер локальной телеметрии `RingBuffer` в `crates/kernel` / `crates/store-sqlite` дополнительно использует две служебные таблицы `obs_event` и `obs_owner` без бизнес-данных.)*
 
 ---
 

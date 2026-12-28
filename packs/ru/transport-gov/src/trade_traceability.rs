@@ -3,13 +3,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use aifina_authz::{HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence};
 use aifina_config_trade::{gs1::parse_kiz, marking::Channel};
-use aifina_core::*;
 use aifina_pack_ru_wasm::rnpt_tax_router::route;
-use aifina_ports::HumanActorProof;
+use authz::{HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence};
 use axioma_submission::approval::forbidden;
 use ed25519_dalek::{Signature, VerifyingKey};
+use kernel::*;
+use ports::HumanActorProof;
 use serde::{Deserialize, Serialize};
 
 use crate::invalid;
@@ -233,7 +233,7 @@ impl WithdrawalTask {
 #[must_use]
 pub fn scan_required() -> ProblemDetails {
     let code = "aifina.marking.fbs_kiz_scan_required";
-    aifina_core::problem_from_code(code, "full accepted unit scan required").with_status(422)
+    kernel::problem_from_code(code, "full accepted unit scan required").with_status(422)
 }
 
 /// Match distinct GS1 identities to a warehouse quantity.

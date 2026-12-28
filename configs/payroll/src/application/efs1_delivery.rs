@@ -6,8 +6,8 @@ use super::egress_verify::{
 };
 use super::hr::{HrVaultKeys, SubmitSignedEfs1Command};
 use crate::domain::payroll_err;
-use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use aifina_ports::{
+use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use ports::{
     EgressHttpMethod, EgressPort, EgressRequest,
     ports::payroll::{Efs1DeliveryClaim, Efs1DeliveryClaims, Efs1DeliveryConfirmation},
 };

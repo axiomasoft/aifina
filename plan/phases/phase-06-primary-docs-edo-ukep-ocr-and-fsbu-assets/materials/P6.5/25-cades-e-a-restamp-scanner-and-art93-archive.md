@@ -11,12 +11,12 @@
 ### 1.1. Соответствие `§2 Locked Write Set` карточки `P6.5`
 | Файл | Назначение | Инвариант / пин |
 |---|---|---|
-| `crates/aifina-rs/crates/aifina-ports/src/custody.rs` | Расширение `FileCustodyPort`: `apply_retention_hold`, `extend_retention_hold`, `verify_custody_integrity`, guarded `delete_blob`/`commit_new_version`/`restore_revision` -> `HTTP 423 Locked` | `#![forbid(unsafe_code)]`; `0` `axum`/`sqlx`/`rusqlite`/`tokio` |
-| `crates/aifina-rs/crates/aifina-crypto-gost/src/cades_a_ats_v3.rs` | `CAdES-E-A` (`0xdd`, `archive-time-stamp-v3` OID `0.4.0.1733.2.4` + `ATSHashIndexV3` OID `0.4.0.19122.1.5`) через DSS 2.0 `>= 2.0.5153` + SVS либо `CryptCP 5.0 >= 5.0.13600` (`std::process::Command` с массивом аргументов, `0` shell, TSA URL из allowlist конфигурации; low-level `CadesMsgEnhanceSignature` потребовал бы расширения `libcades_ffi.rs` из `P6.3` — вне write set `P6.5`); оригинальный документ передаётся **обязательно**; **рекурсивный сканер сроков TSA последнего штампа** на RustCrypto (`cms >= 0.2.3`, `x509-cert >= 0.3.1`, `der >= 0.8.3`, `streebog >= 0.11`) | `#![forbid(unsafe_code)]`; строгий `Detached ONLY`; монотонность `new_gen_time > prev_gen_time` |
-| `crates/aifina-rs/crates/aifina-crypto-gost/tests/cryptcp_cades_crosstest.rs` | Обязательный живой cross-test `XLT1 -> CAdES-A -> CAdES-A v2` с `CryptCP 5.0` и SVS | Проверка канонической пересортировки DER `UnsignedAttributes SET` |
+| `crates/aifina-rs/crates/ports/src/custody.rs` | Расширение `FileCustodyPort`: `apply_retention_hold`, `extend_retention_hold`, `verify_custody_integrity`, guarded `delete_blob`/`commit_new_version`/`restore_revision` -> `HTTP 423 Locked` | `#![forbid(unsafe_code)]`; `0` `axum`/`sqlx`/`rusqlite`/`tokio` |
+| `crates/aifina-rs/crates/crypto-gost/src/cades_a_ats_v3.rs` | `CAdES-E-A` (`0xdd`, `archive-time-stamp-v3` OID `0.4.0.1733.2.4` + `ATSHashIndexV3` OID `0.4.0.19122.1.5`) через DSS 2.0 `>= 2.0.5153` + SVS либо `CryptCP 5.0 >= 5.0.13600` (`std::process::Command` с массивом аргументов, `0` shell, TSA URL из allowlist конфигурации; low-level `CadesMsgEnhanceSignature` потребовал бы расширения `libcades_ffi.rs` из `P6.3` — вне write set `P6.5`); оригинальный документ передаётся **обязательно**; **рекурсивный сканер сроков TSA последнего штампа** на RustCrypto (`cms >= 0.2.3`, `x509-cert >= 0.3.1`, `der >= 0.8.3`, `streebog >= 0.11`) | `#![forbid(unsafe_code)]`; строгий `Detached ONLY`; монотонность `new_gen_time > prev_gen_time` |
+| `crates/aifina-rs/crates/crypto-gost/tests/cryptcp_cades_crosstest.rs` | Обязательный живой cross-test `XLT1 -> CAdES-A -> CAdES-A v2` с `CryptCP 5.0` и SVS | Проверка канонической пересортировки DER `UnsignedAttributes SET` |
 | `packs/ru/connector/src/archival_restamper_job.rs` | Ежедневный идемпотентный воркер по индексу `doc_ukep_restamp_due_idx` (`tsp_cert_expires_at_ms <= now + 90d`, пачки `<= 100`, `FOR UPDATE SKIP LOCKED`) | Добавляет `.sig.v{N+1}` в `doc_archive_evidence` (`UNIQUE (org_id, cades_signature_id, evidence_seq)` + CAS по `tsp_cert_expires_at_ms`, см. §2.3), никогда не перезаписывает `.sig.vN` |
 | `packs/ru/connector/src/on_docnpno_503_knd1184076.rs` | Сериализатор `ON_DOCNPNO 5.03` (КНД `1165086`, `windows-1251`) + транспортный контейнер `КНД 1184076` (`<= 10 GiB` / файл `<= 8 GiB`) + валидация `libxml2 2.15.4` sandbox (+ shadow `uppsala =0.12.1`) | `quick-xml = "0.41.0"`, `encoding_rs = "0.8"`; запрет `16@`/`263@` |
-| `crates/aifina-rs/crates/aifina-render/src/art93_scan_normalizer.rs` | Приведение сканов к 8-bit grayscale `150–300 DPI`, имя `<= 100` симв., нарезка по границам страниц `<= 60 MiB` (`vol_001..vol_NNN`) | Приказ ФНС № ММВ-7-6/535@ |
+| `crates/aifina-rs/crates/render/src/art93_scan_normalizer.rs` | Приведение сканов к 8-bit grayscale `150–300 DPI`, имя `<= 100` симв., нарезка по границам страниц `<= 60 MiB` (`vol_001..vol_NNN`) | Приказ ФНС № ММВ-7-6/535@ |
 
 ---
 
@@ -61,7 +61,7 @@ flowchart LR
 ### 2.3. Рекурсивный сканер сроков TSA и проверка монотонности `CAdES-E-A` (`cades_a_ats_v3.rs`)
 **Семантика срока:** перештамповка нужна, когда истекает TSA-сертификат **самого позднего по `genTime`** штампа (он покрывает все предыдущие слои). `min(NotAfter)` по всему дереву (включая сертификат подписанта и TSA `v1..vN-1`) запрещён: после первой же перештамповки истёкший TSA `v1` навсегда оставлял бы `needs_restamp_now == true` и зацикливал ежедневный job. Все ошибки разбора вложенных токенов — **fail-closed** (молча пропущенный токен выбрасывает свой TSA из расчёта срока).
 ```rust
-// crates/aifina-rs/crates/aifina-crypto-gost/src/cades_a_ats_v3.rs (#![forbid(unsafe_code)])
+// crates/aifina-rs/crates/crypto-gost/src/cades_a_ats_v3.rs (#![forbid(unsafe_code)])
 use aifina_core::Failure;
 use cms::cert::CertificateChoices;
 use cms::content_info::ContentInfo;
@@ -246,7 +246,7 @@ fn parse_generalized_time_ms(b: &[u8]) -> Option<i64> {
 
 ### 2.4. Контракт `FileCustodyPort` `HTTP 423 Locked` и WORM-триггер SQL
 ```sql
--- crates/aifina-rs/crates/aifina-store-pg/migrations/0065_doc_archive_93nk_schema.sql
+-- crates/aifina-rs/crates/store-pg/migrations/0065_doc_archive_93nk_schema.sql
 CREATE OR REPLACE FUNCTION trg_doc_archive_worm_guard() RETURNS trigger AS $$
 BEGIN
     IF TG_OP = 'DELETE' THEN
@@ -275,7 +275,7 @@ END;
 $$ LANGUAGE plpgsql;
 ```
 ```sql
--- crates/aifina-rs/crates/aifina-store-sqlite/migrations/0065_doc_archive_93nk_schema.sql (паритет SQLite 3.54+ STRICT)
+-- crates/aifina-rs/crates/store-sqlite/migrations/0065_doc_archive_93nk_schema.sql (паритет SQLite 3.54+ STRICT)
 CREATE TRIGGER doc_archive_manifest_no_delete BEFORE DELETE ON doc_archive_manifest
 BEGIN SELECT RAISE(ABORT, 'ERR_LEGAL_HOLD: WORM archive row cannot be deleted (402-FZ)'); END;
 CREATE TRIGGER doc_archive_manifest_worm BEFORE UPDATE ON doc_archive_manifest
@@ -324,8 +324,8 @@ BEGIN SELECT RAISE(ABORT, 'ERR_LEGAL_HOLD: sealed manifest immutable / retention
 # Команды верификации P6.5
 MANIFEST="crates/aifina-rs/Cargo.toml"
 if rg -n 'ММВ-7-6/16@|ЕД-7-26/263@' crates/aifina-rs packs/ru; then exit 1; fi  # `! cmd` не роняет `set -e`
-cargo test --manifest-path "$MANIFEST" -p aifina-crypto-gost cryptcp_cades_crosstest
-cargo test --manifest-path "$MANIFEST" -p aifina-render art93_scan_normalizer
+cargo test --manifest-path "$MANIFEST" -p crypto-gost cryptcp_cades_crosstest
+cargo test --manifest-path "$MANIFEST" -p render art93_scan_normalizer
 cargo test --manifest-path "$MANIFEST" -p aifina-pack-ru-connector on_docnpno_503
-cargo test --manifest-path "$MANIFEST" -p aifina-xml-xsd xsd_shadow_uppsala
+cargo test --manifest-path "$MANIFEST" -p xml-xsd xsd_shadow_uppsala
 ```

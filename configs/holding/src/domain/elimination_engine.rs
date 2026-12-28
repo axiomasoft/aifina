@@ -2,17 +2,17 @@
 
 use std::collections::BTreeMap;
 
-use aifina_assets::lease::{LeaseBalances, LeaseKey, LeasePeriod};
-use aifina_core::{
+use assets::lease::{LeaseBalances, LeaseKey, LeasePeriod};
+use kernel::{
     BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid, ProblemDetails, RationalRate,
     RoundingMode, apply_rational_rate, jcs_sha256_hex,
 };
-use aifina_ledger::domain::{
+use ledger::domain::{
     coa::{BookScope, LegSide},
     journal::ReconBridgeCode,
 };
-use aifina_stock::Custody;
 use serde::{Deserialize, Serialize};
+use stock::Custody;
 
 use super::{
     EliminationTarget, HoldingAccountMap, TransferDirection, VgoClass, bad_input,

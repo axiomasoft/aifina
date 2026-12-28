@@ -1,6 +1,6 @@
 # 04. AI-Native Бухгалтерия, СКД 2.0, Двуликий UX и Конструктор «Управляемые формы 2.0»
 
-> **Статус:** `Finalized Architecture (AiFina 2.0 Synchronized — Locked in ADR-052..ADR-070 + specs/v2/03)` — фиксирует замороженную архитектуру протокола **Stateless HTTP MCP `2026-07-28`** (`rmcp >= 3.12.1` без `chrono` в `crates/aifina-api`), 5 автономных AI-агентов учёта с защитой `crates/aifina-authz` и `HumanActorProof`, аналитического движка СКД 2.0 (`crates/aifina-analytics` на PG 19 `ROLLUP/CUBE` + `FORCE RLS`, 0 `DuckDB` на M1), **двух ультра-тонких UI-рендереров (`apps/aifina-client` Flutter Native и `apps/aifina-web` React 19)**, Конструктора **«Управляемые формы 2.0» (`crates/aifina-studio`)** + 3-уровневого Rust ERP SDK (`specs/v2/03`), а также экосистемных мостов (`crates/aifina-bridges`) и маркетплейса `RegHub`.
+> **Статус:** `Finalized Architecture (AiFina 2.0 Synchronized — Locked in ADR-052..ADR-070 + specs/v2/03)` — фиксирует замороженную архитектуру протокола **Stateless HTTP MCP `2026-07-28`** (`rmcp >= 3.12.1` без `chrono` в `crates/api`), 5 автономных AI-агентов учёта с защитой `crates/authz` и `HumanActorProof`, аналитического движка СКД 2.0 (`crates/analytics` на PG 19 `ROLLUP/CUBE` + `FORCE RLS`, 0 `DuckDB` на M1), **двух ультра-тонких UI-рендереров (`apps/aifina-client` Flutter Native и `apps/aifina-web` React 19)**, Конструктора **«Управляемые формы 2.0» (`crates/studio`)** + 3-уровневого Rust ERP SDK (`specs/v2/03`), а также экосистемных мостов (`crates/bridges`) и маркетплейса `RegHub`.
 >
 > **Детальные нормативные спецификации и ADR:**
 > - [`00-ARCHITECTURE-OVERRIDE.md`](00-ARCHITECTURE-OVERRIDE.md) · [`specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md`](specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md) · [`specs/v2/03-studio-managed-forms-and-3level-sdk.md`](specs/v2/03-studio-managed-forms-and-3level-sdk.md)
@@ -10,9 +10,9 @@
 
 ---
 
-## 1. Stateless HTTP MCP `2026-07-28` (`rmcp >= 3.12.1`), `crates/aifina-authz` и 5 автономных AI-агентов учёта (`ADR-062..ADR-065`)
+## 1. Stateless HTTP MCP `2026-07-28` (`rmcp >= 3.12.1`), `crates/authz` и 5 автономных AI-агентов учёта (`ADR-062..ADR-065`)
 
-Главная ошибка существующих «AI-обёрток над ERP» — попытка заставить LLM генерировать сырой SQL или складывать налоги в тексте ответа. В AiFina 2.0 вероятностные модели отделены от детерминированного Rust-ядра (`Money` `i64` + wire `{"currency":"RUB","minor":"..."}`, `aifina-tax` + `.atcp` v2, `CommandBus`) единым протокольным слоем в **`crates/aifina-api` (`rmcp >= 3.12.1`, `default-features = false`, без `chrono` — обход RUSTSEC-2026-0543)** и **`crates/aifina-authz`** поверх `aifina-store-pg` (PG 19 `FORCE RLS`) и `aifina-store-sqlite` (SQLite 3.54+ `STRICT`):
+Главная ошибка существующих «AI-обёрток над ERP» — попытка заставить LLM генерировать сырой SQL или складывать налоги в тексте ответа. В AiFina 2.0 вероятностные модели отделены от детерминированного Rust-ядра (`Money` `i64` + wire `{"currency":"RUB","minor":"..."}`, `aifina-tax` + `.atcp` v2, `CommandBus`) единым протокольным слоем в **`crates/api` (`rmcp >= 3.12.1`, `default-features = false`, без `chrono` — обход RUSTSEC-2026-0543)** и **`crates/authz`** поверх `aifina-store-pg` (PG 19 `FORCE RLS`) и `aifina-store-sqlite` (SQLite 3.54+ `STRICT`):
 
 - **Двухтранзакционный цикл `Prepare → Edit → Approve → Commit` (`ADR-062`):** сцепка ИИ-инструментов с `CommandBus` (`cmd_receipt`) работает по двухтранзакционной схеме **`TX1 Lease Claim` (`INSERT ... ON CONFLICT DO SELECT FOR UPDATE` в PG 19) + `TX2 Atomic Co-Commit`** со строгим бездедлоковым порядком блокировок (`1. period FOR SHARE -> 2. placement/engagement epoch & grant FOR SHARE -> 3. limit CAS -> 4. token & lease_token CAS`). Все внешние юридические и банковские действия (`submit_signed_container`, `push_payment_order_draft`, `send_signed_upd`, `revoke_mchd`) требуют **`HumanActorProof`** (`ai_forbidden = true`, `0` авто-списаний).
 - **Протокол Stateless HTTP MCP `2026-07-28` и Progressive Tool Disclosure (`ADR-063`):** эндпоинт `POST /mcp/v1` (`405` на `GET`/`DELETE`) работает без серверных сессий и `initialize`, поддерживает `server/discover`, блокирует рассинхрон заголовков (`-32020 HeaderMismatch`), применяет **Zero-Trust Context Injection** (`Boundary-Free Payload Law`: `tenant_id`, `org_id`, `actor_id` никогда не принимаются от LLM-агента, `forbiddenContextArgName`), требует маркировку происхождения **`x-provenance`** и возвращает ошибки в едином формате **RFC 9457 (`application/problem+json`) с полем `hint`**. Трёхступенчатый роутер сужает каталог из **128 инструментов до 8–15 схем на ход** и соблюдает бюджеты `256 KiB / 1 MiB / 2 MiB`.
@@ -35,13 +35,13 @@
 
 ---
 
-## 2. СКД 2.0 (`crates/aifina-analytics`) и Двуликий UX на двух ультра-тонких клиентах (`ADR-052..ADR-054`, `specs/v2/03`)
+## 2. СКД 2.0 (`crates/analytics`) и Двуликий UX на двух ультра-тонких клиентах (`ADR-052..ADR-054`, `specs/v2/03`)
 
-1. **Аналитическое сердце СКД 2.0 (`crates/aifina-analytics`, `ADR-052`):**
+1. **Аналитическое сердце СКД 2.0 (`crates/analytics`, `ADR-052`):**
    - Единый Rust-контракт `SemanticQuery {describe, validate, run}` обслуживает как управленческие отчёты (ДДС прямой и косвенный, P&L с факторным разложением, Управленческий баланс, Бюджеты, Aging ДЗ/КЗ), так и полный комплект регламентированных ведомостей (ОСВ общая и по счёту с произвольной глубиной субконто, Карточка счёта, Шахматка, Книги продаж и покупок, КУДиР, БФО по ФСБУ 4/2023).
    - На **M1** вся многомерная аналитика исполняется на **PostgreSQL 19 `ROLLUP/CUBE` + Paired `FORCE RLS`** и инкрементальных таблицах `rpt_rollup` / SQLite 3.54+ (**0 `DuckDB` на M1** — внешний колоночный OLAP отложен до Фазы 3+ по триггеру `> 10–50M` строк), при строгом соблюдении `INV-DRILL-1` (`Цифра → Проводка → Документ doc_01J... → Скан/XML в Vaulter`) и `INV-SEM-2` (запрет тихого усечения итогов компании при ограниченных правах на ЦФО).
 2. **Два ультра-тонких UI-рендерера поверх единых схем Управляемых форм 2.0 (`0%` бизнес-логики, `0%` прямых БД, `0%` Flutter Web):**
-   - Оба клиента рендерят один и тот же декларативный JSON-контракт из `crates/aifina-studio` с жёстким 2D-бюджетом `AXF v1` (`<= 7±2` разделов, глубина `<= 2`, `0` модального стекинга, двухуровневая валидация `allowedParents` / `allowedChildren`) и мгновенным переключением активной персоны (`|active_persona| = 1`):
+   - Оба клиента рендерят один и тот же декларативный JSON-контракт из `crates/studio` с жёстким 2D-бюджетом `AXF v1` (`<= 7±2` разделов, глубина `<= 2`, `0` модального стекинга, двухуровневая валидация `allowedParents` / `allowedChildren`) и мгновенным переключением активной персоны (`|active_persona| = 1`):
 
 | Измерение UX | Персона «Собственник / СЕО» (`comfortable / touch`) | Персона «Главбух / Аутсорсер» (`dense / keyboard-first`) |
 |---|---|---|
@@ -51,7 +51,7 @@
 
 ---
 
-## 3. Конструктор решений «Управляемые формы 2.0» (`crates/aifina-studio`) и 3-уровневый Rust ERP SDK (`specs/v2/03`)
+## 3. Конструктор решений «Управляемые формы 2.0» (`crates/studio`) и 3-уровневый Rust ERP SDK (`specs/v2/03`)
 
 Три нерушимых запрета расширяемости (защита от судьбы 1С / Odoo / Frappe): **0 monkey-patching ядра** (`&Вместо`, `_inherit`, `ALTER TABLE` системных таблиц), **0 XPath-патчинга форм** (только именованные семантические слоты `doc.<type>.header.right`, `tabs`, `footer.summary`, `nav.sidebar.after`, `dashboard.top`) и **0 `last writer wins`** (детерминированный порядок `(priority ASC, extension_id ASC)` с композируемыми `PostingDelta`).
 
@@ -67,7 +67,7 @@ flowchart LR
     L2A & L2B --> L3
 ```
 
-1. **Уровень 1 — Управляемые формы 2.0 (`crates/aifina-studio`, ~85–90% экранов):**
+1. **Уровень 1 — Управляемые формы 2.0 (`crates/studio`, ~85–90% экранов):**
    - Единый Rust Builder API (`FormSchema::new(...)`) и декларативный YAML (`studio/*.aifina.yaml`) генерируют версионированный JSON-каталог `UiSchemaV2` (`AfPage`, `AfForm`, `AfField`, `AfDataGrid`, `AfReportSkd`, `AfWebViewSlot`) с проверкой `allowedParents`/`allowedChildren`, рендерящийся синхронно в `apps/aifina-client` (Flutter Native) и `apps/aifina-web` (React 19).
    - **Zero-DDL хранение (`cst_record` + `cst_module_link`):** пользовательские сущности (`cst_01J...`) живут в `cst_record` с Paired `FORCE RLS` (`GIN jsonb_path_ops` в PG 19 + частичные индексы `json_extract` в SQLite `STRICT`); расширения системных документов привязываются через `cst_module_link` (**0 `ALTER TABLE` на таблицах ядра**!) и при росте переводятся в физические таблицы `plg_<short>_<uid8>` через 3-фазный онлайн-промоушен `dual_write_promoting`.
 2. **Уровень 2 — Изолированный код рядом с ядром:**
@@ -76,11 +76,11 @@ flowchart LR
    - **Трек 2 UI (Escape Hatch, 5% экранов):** в `apps/aifina-client` — разделяемый пул `CoreWebView2` (`TrySuspendAsync`) / `WKWebView` / WPE Texture по схеме `aifina-ext://` с мостом `af-app-bridge` (MCP Apps SEP-1865 `ui://` + возврат `Tab`); в `apps/aifina-web` — все 3rd-party виджеты `RegHub` строго в **`<iframe sandbox>`** (SEP-1865), а `Module Federation 2.0` разрешён **только** для 1st-party `configs/*`.
 3. **Уровень 3 — Headless OEM SDK и AI-First AX-гейт:**
    - **OEM:** прямое подключение Rust-крейтов (`aifina-core`, `org`, `parties`, `ledger`, `tax`, `stock`, `packs/ru`) с общим `UnitOfWork`, нативные полиглотные биндинги через **Mozilla `UniFFI`** и HTTP SDK через **Microsoft `Kiota`** / `openapi-generator >= 7.25.0`.
-   - **AI-First AX (`crates/aifina-cli` + `aifina-dev-mcp`):** `llms.txt` (`<= 50k` симв.), `llms-full.txt`, `/.well-known/api-catalog` (RFC 9727), `SKILL.md`, единый CLI `aifina` (`init`, `add page/hook`, `dev`, `check --json <= 2s`, `test`, `replay <doc_id>`, `inspect sdk`, `pack`, `publish`, `upgrade`, `mcp dev`), локальный stdio-сервер **`aifina-dev-mcp` ровно на 12 компактных тулов (`< 20`)** и эталонный бенчмарк **`AiFina AgentBench`**.
+   - **AI-First AX (`crates/cli` + `aifina-dev-mcp`):** `llms.txt` (`<= 50k` симв.), `llms-full.txt`, `/.well-known/api-catalog` (RFC 9727), `SKILL.md`, единый CLI `aifina` (`init`, `add page/hook`, `dev`, `check --json <= 2s`, `test`, `replay <doc_id>`, `inspect sdk`, `pack`, `publish`, `upgrade`, `mcp dev`), локальный stdio-сервер **`aifina-dev-mcp` ровно на 12 компактных тулов (`< 20`)** и эталонный бенчмарк **`AiFina AgentBench`**.
 
 ---
 
-## 4. Экосистемные мосты (`crates/aifina-bridges`: `Billium`, `FlexCRM`, `AiResto`, `Agelto`) и Маркетплейс `RegHub` (`ADR-066..ADR-070`)
+## 4. Экосистемные мосты (`crates/bridges`: `Billium`, `FlexCRM`, `AiResto`, `Agelto`) и Маркетплейс `RegHub` (`ADR-066..ADR-070`)
 
 1. **`Billium ↔ AiFina` (`FinBridge`, `ADR-066`):** приём всех **10 видов фактов `billium.accounting.fact.v1`** (строгий UTC-суффикс **`Z`** в `occurredAt`, нормализованный `economicContentSha256`, массив `settledAdvanceRefs` -> строка `5б` УПД `5.03` / гр. `11а`), разделение `62.02` и `62.01`, `VatLotTracker` (`76.АВ`), подписки через **`98.01`**, карантин `QuarantinedFactRecord` и сверка счёта `62` (`Δ === 0`).
 2. **`FlexCRM ↔ AiFina` и конфигурация `configs/construction` (`ADR-067`, `ADR-068`):** двухрежимное браузерное монтирование из **`apps/aifina-web` (Thin React 19 / TS)** под защитой **`X-Flex-Sibling-Token`** (нативный Shadow DOM Web Component **`<aifina-deal-invoices>`** `<= 25 KiB / 100 ms` во вкладке сделки + полноэкранный React 19 раздел бухгалтерии; **0 Flutter Web**), раздельные `crm_policy_epoch` и `aifina_epoch_min`, кластерная таблица **`auth_jti_seen`**, `ext_identity_alias` на `party.merged.v1`, снапшоты У.Е. `ADVANCE_LOCK`, приём ЗП из `Attendance` и строительный учёт **ПБУ 2/2008** (темпоральный `con_contract`, резерв остаточного убытка п. 22 через `CumulativeTargetPoster`, развёрнутые `46.02` vs `62.02` без междоговорного зачёта, момент НДС по приёмке КС-2/КС-3 + списание НЗП НУ `20.01`, статусы `62.ГУ` и давальческое сырьё `003` поверх `aifina-stock`).

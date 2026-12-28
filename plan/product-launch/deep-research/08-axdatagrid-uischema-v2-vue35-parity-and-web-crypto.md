@@ -15,7 +15,7 @@
 
 > **Важно:** У тебя нет доступа к нашему локальному репозиторию, ADR и коду. Ниже приведена полная фактическая картина нашей системы на **2026-12-14**.
 
-## 1. Единый серверный UI-контракт из Rust (`crates/aifina-studio`, `[EXISTING]`)
+## 1. Единый серверный UI-контракт из Rust (`crates/studio`, `[EXISTING]`)
 - **Закрытый каталог `UiSchemaV2` (ровно 12 компонентов, `31` разрешённое ребро `CatalogGuard`):**
   1. `AfPage` (бюджет `AXF v1`: `<= 9` секций, глубина `<= 2`, `<= 1` кнопка `primary`, `0` modal-on-modal);
   2. `AfSection`;
@@ -42,7 +42,7 @@
 - **Vue 3.5 Web (`apps/aifina-web`, `[NEW/PROPOSED]` замена тонкого React-скелета 2.4k LOC):**
   - **Стек уже зафиксирован** (подтверждено 2 независимыми исследованиями 13.12.2026 в экосистеме): **Vue 3.5 + TypeScript (`strict`, 0 `any`, 0 `number` для денег) + Vite + Vue Router 5 + Pinia 4 + TanStack Vue Query v5 + Nuxt UI v4 (`@nuxt/ui/vite`, поверх Reka UI + Tailwind CSS v4) + `@themeply/vue` + `@tanstack/vue-table` + `@tanstack/vue-virtual`**. (`AG Grid Enterprise` **запрещён** из-за EULA для Studio!)
   - Обязан сохранять отдельную сборку `vite.embed.config.ts` → нативный Shadow DOM Custom Element **`<aifina-deal-invoices>`** (`<= 25 KiB`, `X-Sibling-Token`, без зависимости от React/Vue runtime у хоста `FlexCRM`!).
-  - **Известный баг сборки:** `App.tsx` ранее импортировал `../../../crates/aifina-studio/src/adapters/account_card.json` вне Docker-контекста `Containerfile.aifina-web` — нужно устранить.
+  - **Известный баг сборки:** `App.tsx` ранее импортировал `../../../crates/studio/src/adapters/account_card.json` вне Docker-контекста `Containerfile.aifina-web` — нужно устранить.
 
 ## 3. Незыблемые законы (L0)
 1. **0% бизнес-логики и 0 `number`/`double` для денег в UI:** вся арифметика (даже `qty * price`) строго в Rust; на вводе и выводе `MoneyDto { minor: string, currency: string }`, выдерживающий `9007199254740993` (`> 2^53 - 1`) без потери точности.
@@ -93,7 +93,7 @@
 - Спроектировать чистую структуру нового **`apps/aifina-web`** (Vue 3.5 + TS `strict` + Vite + Pinia + TanStack Vue Query + Nuxt UI v4 + `@themeply/vue` + `openapi-typescript`/`openapi-fetch`):
   - Разделение `src/` (transport, `FormSession` WS client с `state_token` recovery, `UiSchemaV2` renderer, `AxDataGrid`, shell 8 персон, AI chat slot, `SigningBridgePort`).
   - Отдельный независимый entry **`src/embed/dealInvoices.ts`** (чистый Vanilla TS Shadow DOM Custom Element `<= 25 KiB`, 0 Vue runtime внутри, 100% сохранение контракта `X-Sibling-Token` и событий `aifina:*` для будущего подключения во `FlexCRM`!).
-  - Исправление `Containerfile.aifina-web` (отвязка от `../../../crates/aifina-studio/...` вне контекста сборки) + пошаговый план безболезненной замены ~2.4k LOC React на Vue 3.5 в `W1-M5`.
+  - Исправление `Containerfile.aifina-web` (отвязка от `../../../crates/studio/...` вне контекста сборки) + пошаговый план безболезненной замены ~2.4k LOC React на Vue 3.5 в `W1-M5`.
 - **Обязательный артефакт:** Дерево каталогов нового `apps/aifina-web/` + план миграции React → Vue 3.5 с сохранением всех текущих тестовых сценариев (`dualPersonaParity`, `studioRollback`, `dealInvoices`, `AfIframeSandboxHost`).
 
 ## Блок 4. Браузерный крипто-мост УКЭП (`SigningBridgePort` + Chrome 2026 LNA) (`OQ-03`)

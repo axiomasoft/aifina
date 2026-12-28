@@ -1,0 +1,65 @@
+[package]
+name = "xml-xsd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+default = ["libxml2-sandboxed"]
+libxml2-sandboxed = []
+ci-shadow-uppsala = ["dep:uppsala"]
+legacy-spreadsheet-reader = []
+
+[build-dependencies]
+cc = "1"
+sha2.workspace = true
+
+[dev-dependencies]
+rust_xlsxwriter.workspace = true
+tempfile = { workspace = true }
+[dependencies]
+csv = "=1.4.0"
+jiff.workspace = true
+kernel = { workspace = true }
+ports = { workspace = true }
+axioma-xml-xsd = { workspace = true }
+zip = { workspace = true }
+encoding_rs = { workspace = true }
+quick-xml = { workspace = true }
+calamine = { workspace = true }
+uppsala = { workspace = true, optional = true }
+rust_decimal = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+blake3 = { workspace = true }
+hex = { workspace = true }
+thiserror = { workspace = true }
+
+# Copy of `[workspace.lints]`: `unsafe_code` is relaxed from `forbid` to `deny` for the
+# audited FFI/OS modules, and Cargo cannot override a single inherited lint. Keep in sync.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unreachable_pub = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }
+
+[lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "deny", priority = -1 }
+complexity = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+float_arithmetic = "deny"
+lossy_float_literal = "deny"
+result_large_err = "allow"
+todo = "warn"
+undocumented_unsafe_blocks = "deny"

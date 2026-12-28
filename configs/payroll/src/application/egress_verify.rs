@@ -3,11 +3,11 @@
 
 use std::collections::BTreeMap;
 
-use aifina_authz::{HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence};
-use aifina_core::{ActorKind, BusinessDate, Money, OrgId, PrefixedUlid, ProblemDetails, TenantCtx};
-use aifina_org::pii_vault::BlindIndexFieldKind;
-use aifina_ports::{EgressHttpMethod, EgressPort, EgressRequest, HumanActorProof};
+use authz::{HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence};
 use hmac::{Hmac, Mac};
+use kernel::{ActorKind, BusinessDate, Money, OrgId, PrefixedUlid, ProblemDetails, TenantCtx};
+use org::pii_vault::BlindIndexFieldKind;
+use ports::{EgressHttpMethod, EgressPort, EgressRequest, HumanActorProof};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -50,7 +50,7 @@ pub struct ConfirmNpdReceiptReceipt {
 }
 
 pub use super::efs1_delivery::deliver_efs1_via_egress;
-pub use aifina_ports::ports::payroll::Efs1DeliveryConfirmation;
+pub use ports::ports::payroll::Efs1DeliveryConfirmation;
 
 /// Internal prepared payload passed from `pre_tx_prepare` into TX for `hr.efs1.submit_signed`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,7 +73,7 @@ struct FnsNpdVerifyResponse {
 }
 
 fn hmac_jcs<T: Serialize>(secret: &[u8; 32], fields: &T) -> Result<String, ProblemDetails> {
-    let bytes = aifina_core::canonicalize_jcs_bytes(fields)
+    let bytes = kernel::canonicalize_jcs_bytes(fields)
         .map_err(|e| payroll_err("aifina.payroll.serialize_failed", e.to_string(), 500))?;
     let mut mac = HmacSha256::new_from_slice(secret)
         .map_err(|e| payroll_err("aifina.payroll.crypto_error", e.to_string(), 500))?;

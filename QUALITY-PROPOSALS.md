@@ -12,7 +12,7 @@
 
 ## 2. `PgCommandUnitOfWork` дублирует пролог `TenantTx`
 
-`crates/aifina-rs/crates/aifina-store-pg/src/outbox/unit_of_work.rs`, `begin_write`. Пролог выполняется за четыре обращения к БД вместо одного. Кроме того, не выставляется `axioma.authz_valid_until`, поэтому отложенный триггер `fn_guard_authz_valid_until` для записей через этот путь (`sys_outbox`, `cmd_receipt`) ничего не проверяет.
+`crates/aifina-rs/crates/store-pg/src/outbox/unit_of_work.rs`, `begin_write`. Пролог выполняется за четыре обращения к БД вместо одного. Кроме того, не выставляется `axioma.authz_valid_until`, поэтому отложенный триггер `fn_guard_authz_valid_until` для записей через этот путь (`sys_outbox`, `cmd_receipt`) ничего не проверяет.
 
 Предложение: вызывать общий `apply_1rtt_8guc_prologue` из `tenant_tx.rs`. Это меняет поведение: единица работы дольше 15 с начнёт падать при `COMMIT`, как и обычный `TenantTx`. Поэтому решение за владельцем.
 
@@ -22,11 +22,11 @@
 
 ## 3. Проводные шлюзы привязаны к `default_org_id`
 
-`crates/aifina-rs/crates/aifina-api/src/middleware/authentication.rs`, путь A. Любой запрос с верной `X-Axioma-Wire-Signature` получает контекст организации по умолчанию, а `kid` ключа не связан с организацией. Для облачного многоарендного контура это нужно заменить реестром `kid → (tenant_id, org_id)` до включения шлюзов.
+`crates/aifina-rs/crates/api/src/middleware/authentication.rs`, путь A. Любой запрос с верной `X-Axioma-Wire-Signature` получает контекст организации по умолчанию, а `kid` ключа не связан с организацией. Для облачного многоарендного контура это нужно заменить реестром `kid → (tenant_id, org_id)` до включения шлюзов.
 
 ## 4. `RoundingMode::WholeUnitHalfUp` в ядре знает только экспоненту 2
 
-`crates/aifina-rs/crates/aifina-core/src/money/rate.rs`, `div_rounded`. Режим делит на `den * 100`. Для валют с экспонентой 0 или 3 (JPY, KWD) результат неверен. Сейчас вызывающие стороны обходят это сами: `aifina-tax/src/domain/calculator.rs` считает масштаб отдельно, `aifina-docs/src/scaled_qty_price.rs` отклоняет экспоненту не 2.
+`crates/aifina-rs/crates/kernel/src/money/rate.rs`, `div_rounded`. Режим делит на `den * 100`. Для валют с экспонентой 0 или 3 (JPY, KWD) результат неверен. Сейчас вызывающие стороны обходят это сами: `aifina-tax/src/domain/calculator.rs` считает масштаб отдельно, `aifina-docs/src/scaled_qty_price.rs` отклоняет экспоненту не 2.
 
 Предложение: добавить `div_rounded` параметр экспоненты валюты или убрать этот режим из общего API, чтобы новый вызов не получил тихую ошибку округления.
 
@@ -34,7 +34,7 @@
 
 **Реализовано** в `cc43999`. Префиксы типизированных ID проверяются на этапе компиляции, заглушки удалены, `PdpDecision::to_canonical_trace` использует `DecisionRefId`, а создание делегирования возвращает ошибку. Ниже оставлено исходное описание.
 
-`crates/aifina-rs/crates/aifina-core/src/ulid.rs`, макрос `define_typed_id`. При ошибке возвращается `<prefix>_00000000000000000000000000`. Это одинаковый ID для всех вызовов, то есть гарантированная коллизия PK. Ошибка недостижима только потому, что префиксы задаются литералами. Так же устроен `PdpDecision::to_canonical_trace` в `aifina-authz/src/pdp.rs`.
+`crates/aifina-rs/crates/kernel/src/ulid.rs`, макрос `define_typed_id`. При ошибке возвращается `<prefix>_00000000000000000000000000`. Это одинаковый ID для всех вызовов, то есть гарантированная коллизия PK. Ошибка недостижима только потому, что префиксы задаются литералами. Так же устроен `PdpDecision::to_canonical_trace` в `aifina-authz/src/pdp.rs`.
 
 Предложение: проверять префикс на этапе компиляции (`const fn`) и сделать генерацию безошибочной без заглушки.
 
@@ -48,7 +48,7 @@
 
 ## 7. Хранилище Bearer-сессий
 
-`crates/aifina-rs/crates/aifina-api/src/router/sessions.rs`. Токены хранятся в памяти открытым текстом и без срока жизни. Сейчас сессии регистрируются только в smoke-сценариях, поэтому это не уязвимость. При реализации выдачи сессий нужно хранить хэш токена со сроком действия и сравнивать без утечки по времени.
+`crates/aifina-rs/crates/api/src/router/sessions.rs`. Токены хранятся в памяти открытым текстом и без срока жизни. Сейчас сессии регистрируются только в smoke-сценариях, поэтому это не уязвимость. При реализации выдачи сессий нужно хранить хэш токена со сроком действия и сравнивать без утечки по времени.
 
 ## 8. OpenAPI-контракт без схем безопасности и с повторяющимися `operationId`
 
@@ -161,7 +161,7 @@
 
 **Реализовано** в `1b702df`. Семантика в двух СУБД на деле уже совпадала: в PostgreSQL кроме построчного фильтра `direction_id` действует RLS-политика `journal_group_directions`, которая скрывает всю группу, если хотя бы одна её строка вне доступа. SQLite теперь проверяет то же правило по хранимому столбцу `fin_journal_line.direction_id` (триггер печати гарантирует его равенство `hotSlots.directionId`) через индексы `fin_entry_group_book_uq` и `fin_line_number_uq`, без `json_each` по всем группам. Общий контракт `aifina-testkit::journal_visibility` даёт одинаковые эталонные итоги для пяти наборов направлений на SQLite и на PG 19. Отчёт о прибыли этим контрактом с ограниченным доступом пока не покрыт. Ниже оставлено исходное описание.
 
-`crates/aifina-rs/crates/aifina-store-sqlite/sql/universal_journal/queries/turnovers.sql`, `profit.sql`, `turnover_contour.sql`. Для пользователя с ограниченным набором направлений каждый запрос оборотов проходит `json_each` по `payload` всех групп проводок организации. Стоимость растёт как «все проводки × все строки» и не зависит от запрошенного периода. PostgreSQL-версия `turnovers.sql` фильтрует строки свёрток по столбцу `direction_id` и JSON не читает. Поэтому правила видимости в двух СУБД сейчас разные: SQLite скрывает всю проводку, если хотя бы одна строка группы вне доступа, а PostgreSQL отбрасывает только строки свёртки чужого направления.
+`crates/aifina-rs/crates/store-sqlite/sql/universal_journal/queries/turnovers.sql`, `profit.sql`, `turnover_contour.sql`. Для пользователя с ограниченным набором направлений каждый запрос оборотов проходит `json_each` по `payload` всех групп проводок организации. Стоимость растёт как «все проводки × все строки» и не зависит от запрошенного периода. PostgreSQL-версия `turnovers.sql` фильтрует строки свёрток по столбцу `direction_id` и JSON не читает. Поэтому правила видимости в двух СУБД сейчас разные: SQLite скрывает всю проводку, если хотя бы одна строка группы вне доступа, а PostgreSQL отбрасывает только строки свёртки чужого направления.
 
 Предложение: выбрать одну семантику. Если нужна групповая, хранить направления группы в отдельной таблице `(org_id, posting_group_id, direction_id)`, заполнять её в `seal_group` и проверять через индекс. Если достаточно построчной, перевести SQLite на столбец `direction_id`, как в PostgreSQL. Это меняет правило доступа, поэтому решение за владельцем.
 
@@ -169,7 +169,7 @@
 
 **Реализовано** в `4c08b22` и `2a53cb0`. Фильтры принимают необязательные `pageSize` (1..=1000) и `cursor`, курсор типизирован (`OpenItemCursor`, `CreatedCursor`, `AccountCursor`), `QueryPage.next_cursor` заполняется в обеих СУБД. Фильтр выбирает типизированный путь доступа (`OpenItemsAccess` и др.), а он один из статических запросов, где ведущий фильтр записан простым равенством. Добавлены индексы `fin_open_item_party_date_idx`, `fin_open_item_org_date_idx`, `fin_settlement_batch_org_created_idx`. На PG 19 (300 тыс. открытых позиций, 100 тыс. пакетов): весь список позиций 956 мс против 0,16 мс на страницу из 50, пакеты по позиции 11,2 мс против 0,15 мс. Без `pageSize` поведение прежнее. Балансы тоже переведены на типизированные запросы (`BalancesAccess`: по контрагенту, по периоду, вся книга) и частичный индекс `fin_journal_line_party_contract_idx` по `(org_id, party_id, contract_id, entry_id)` для строк с контрагентом. Баланс одного контрагента на 1,2 млн строк в PG 19: 51 мс против 0,14 мс, в SQLite на 600 тыс. строк: 362 мс против 0,3 мс (запрос по одному договору без контрагента индекса не использует и читает книгу целиком). Локальный FFI `read_metadata` отдаёт курсор любого списка через суффикс ключа `#page` (`{"data": …, "nextCursor": …}`), ключ без суффикса отвечает как раньше. Осталось только обновить Dart-клиент: сгенерированный мост здесь пересобрать нельзя. Ниже оставлено исходное описание.
 
-`crates/aifina-rs/crates/aifina-store-pg/sql/settlement/queries/select_open_items_query.sql`, `select_batches_query.sql`, `select_allocations_view.sql` (и такие же в SQLite). Запросы возвращают все строки организации без `LIMIT`, а фильтры записаны как `($n::TEXT IS NULL OR col = $n)`. sqlx готовит запросы на сервере, и после пяти вызовов PostgreSQL может перейти на общий план, который для таких условий не использует индексы, то есть читает всю таблицу. `select_settlement_balances.sql` (теперь `balances_*.sql`) был устроен так же и при фильтре по контрагенту проходил все проводки книги.
+`crates/aifina-rs/crates/store-pg/sql/settlement/queries/select_open_items_query.sql`, `select_batches_query.sql`, `select_allocations_view.sql` (и такие же в SQLite). Запросы возвращают все строки организации без `LIMIT`, а фильтры записаны как `($n::TEXT IS NULL OR col = $n)`. sqlx готовит запросы на сервере, и после пяти вызовов PostgreSQL может перейти на общий план, который для таких условий не использует индексы, то есть читает всю таблицу. `select_settlement_balances.sql` (теперь `balances_*.sql`) был устроен так же и при фильтре по контрагенту проходил все проводки книги.
 
 Предложение: добавить keyset-пагинацию через уже существующий `QueryPage.next_cursor` (ключ `economic_date, id` или `created_at, id`) и собирать текст запроса только из заданных фильтров, либо держать отдельные запросы для частых сочетаний. Меняется контракт `SettlementQuery`, поэтому это отдельная карточка.
 
@@ -177,7 +177,7 @@
 
 **Реализовано** в `9932595`. Проверка `SELECT now() = statement_timestamp()` перенесена в `after_release` и выполняется в фоновой задаче возврата, а не на пути запроса. Собственный ping sqlx при возврате незакрытую транзакцию после отменённого `begin_with` не обнаруживает, поэтому проверка оставлена. Тест `connection_cancellation` на PG 19 проходит. Нагрузочный тест с отменами не проводился. Ниже оставлено исходное описание.
 
-`crates/aifina-rs/crates/aifina-store-pg/src/pool_factory.rs`, `before_acquire`. Перед каждой выдачей соединения выполняется `SELECT now() = statement_timestamp()`, чтобы отбросить соединение с незакрытой транзакцией (гонка отмены sqlx #4423). Это ещё одно обращение к серверу на каждый запрос HTTP.
+`crates/aifina-rs/crates/store-pg/src/pool_factory.rs`, `before_acquire`. Перед каждой выдачей соединения выполняется `SELECT now() = statement_timestamp()`, чтобы отбросить соединение с незакрытой транзакцией (гонка отмены sqlx #4423). Это ещё одно обращение к серверу на каждый запрос HTTP.
 
 Предложение: перенести ту же проверку в `after_release`. Тогда соединение проверяется при возврате в пул, вне пути запроса. Простаивающее соединение не может открыть транзакцию само, так что защита сохраняется. Это настройка защиты от известной гонки, поэтому её стоит проверить нагрузочным тестом с отменой запросов и согласовать.
 
@@ -206,7 +206,7 @@ cargo +1.99.1 build --manifest-path crates/aifina-rs/Cargo.toml --locked \
 
 ## 22. Плавающая точка в публичном контракте `OklchColor`
 
-`crates/aifina-rs/crates/aifina-partners/src/oklch_brand_compiler.rs`. Расчёт OKLab/OKLCH требует кубических корней и степеней гаммы sRGB, точного целочисленного аналога у них нет. Поэтому для этого файла в `aifina-ci` (L01) сделано узкое исключение по одному пути, закреплённое тестом. Но `OklchColor { l, c, h: f64 }` и константы `f64` публичны и уходят в сериализацию. По `P7.4` в контракте должно быть 0 float.
+`crates/aifina-rs/crates/partners/src/oklch_brand_compiler.rs`. Расчёт OKLab/OKLCH требует кубических корней и степеней гаммы sRGB, точного целочисленного аналога у них нет. Поэтому для этого файла в `aifina-ci` (L01) сделано узкое исключение по одному пути, закреплённое тестом. Но `OklchColor { l, c, h: f64 }` и константы `f64` публичны и уходят в сериализацию. По `P7.4` в контракте должно быть 0 float.
 
 Предложение: держать `f64` только внутри модуля. Наружу отдавать десятичные строки фиксированной точности (как в DTCG `oklch(0.550 0.220 27.0)`) или целые доли (`l` и `c` в 1/10000, `h` в 1/100 градуса). После этого исключение L01 можно сузить до приватных функций или убрать.
 
@@ -236,7 +236,7 @@ cargo +1.99.1 build --manifest-path crates/aifina-rs/Cargo.toml --locked \
 
 ## 27. Набор инструментов Rust
 
-В репозитории закреплён `1.99.1`, последняя стабильная версия `1.100.1`. CI берёт версию из `crates/aifina-rs/rust-toolchain.toml`, поэтому переход сводится к правке одного файла и `rust-version` в `[workspace.package]` и `aifina-libsqlite3-sys`, после чего нужен полный прогон clippy. Clippy из `1.100` уже находит два случая `needless_range_loop` в методах `to_be33` и `to_be32` файла `crates/aifina-rs/crates/aifina-licensing/src/gf256_297.rs`, их нужно исправить в той же правке.
+В репозитории закреплён `1.99.1`, последняя стабильная версия `1.100.1`. CI берёт версию из `crates/aifina-rs/rust-toolchain.toml`, поэтому переход сводится к правке одного файла и `rust-version` в `[workspace.package]` и `aifina-libsqlite3-sys`, после чего нужен полный прогон clippy. Clippy из `1.100` уже находит два случая `needless_range_loop` в методах `to_be33` и `to_be32` файла `crates/aifina-rs/crates/licensing/src/gf256_297.rs`, их нужно исправить в той же правке.
 
 ## 28. `aifina-client-bridge` зависит от HTTP-сервера `aifina-api`
 
@@ -277,7 +277,7 @@ cargo +1.99.1 build --manifest-path crates/aifina-rs/Cargo.toml --locked \
 
 Автор ветки зафиксировал в push-запуске `main` `48323637148` падение `aifina-client-bridge::core::tks_smoke::tks_smoke_signed_queue_replays_one_receipt` с `aifina.tax.component_failed` (422) и деталью `wasm trap: interrupt`.
 
-`TaxPackHost` задаёт лимит 15 мс перед вызовом экспорта в функции `arm` (`crates/aifina-rs/crates/aifina-wasm-host/src/tax_pack_host.rs`). Функция `component_failed` преобразует ошибки выполнения, включая истечение дедлайна, в HTTP 422. По `plan/decisions/01-platform-stack-rust-and-3-contours.md` истечение дедлайна требует отката и ответа `INFRA_RETRYABLE` (503).
+`TaxPackHost` задаёт лимит 15 мс перед вызовом экспорта в функции `arm` (`crates/aifina-rs/crates/wasm-host/src/tax_pack_host.rs`). Функция `component_failed` преобразует ошибки выполнения, включая истечение дедлайна, в HTTP 422. По `plan/decisions/01-platform-stack-rust-and-3-contours.md` истечение дедлайна требует отката и ответа `INFRA_RETRYABLE` (503).
 
 Предлагается сохранить лимит 15 мс и различать причины `Trap::Interrupt`. Повтор разрешён при истечении дедлайна после отката, с тем же ключом идемпотентности и ограничением числа попыток. Для прерывания по отзыву пакета повтор запрещён. Ошибки гостевого кода сохраняют статус 422.
 
@@ -394,7 +394,7 @@ R8 на `main` сообщает о пяти новых выходах `#[path]` 
 Squawk в джобе `test (pg19 migrations)` нашёл в миграциях, которые выпускает `aifina-schema-gen`, три вида проблем. Сейчас они записаны в `tools/ci/squawk-migrations.allow`. Список только сокращается, поэтому новые находки валят CI.
 
 - Ни один файл не задаёт `SET lock_timeout` и `SET statement_timeout` перед DDL. Повторный деплой выполняет `DROP TRIGGER`/`CREATE TRIGGER` для каждой таблицы. Если в это время идёт долгая транзакция, деплой встаёт в очередь за `ACCESS EXCLUSIVE`, а следом за ним встают все запросы к таблице.
-- Хвост `0003` (из `crates/aifina-store-pg/sql/metadata/catalogs.sql`) на каждом применении удаляет и заново добавляет три ограничения (`chk_party_person_privacy`, `ext_identity_active_range`, `article_classification`) и удаляет индекс `ext_identity_link_uq`. Каждый раз это `ACCESS EXCLUSIVE` и полная перепроверка таблиц.
+- Хвост `0003` (из `crates/store-pg/sql/metadata/catalogs.sql`) на каждом применении удаляет и заново добавляет три ограничения (`chk_party_person_privacy`, `ext_identity_active_range`, `article_classification`) и удаляет индекс `ext_identity_link_uq`. Каждый раз это `ACCESS EXCLUSIVE` и полная перепроверка таблиц.
 - В файлах `migrations/pg/0014`–`0017` нет `BEGIN`/`COMMIT`, поэтому Squawk не видит, что индекс строится на только что созданной таблице.
 
 Предлагается, чтобы генератор открывал каждый файл строками `SET lock_timeout = '5s'; SET statement_timeout = ...;` (значения решает владелец), оборачивал файлы `0014`–`0017` в транзакцию, как `0002`/`0003`, и добавлял ограничения из хвоста только при их отсутствии (через `pg_constraint`) или как `NOT VALID` с отдельным `VALIDATE`. После регенерации строки исчезнут из списка исключений.
@@ -431,4 +431,4 @@ PG-бутстрап `0002` получил колонки `core_organization`, а
 
 ## 58. После DR-клейма организация остаётся под забором 423
 
-`pitr_dr_promotion::pitr_restore_seq2_after_5_sends_zero_split_brain_and_409_superseded` (`aifina-api`) падает на шаге после `ClaimDisasterRecoveryWriterCommand`: обычная мутация получает `423 aifina.sys.fenced_reconciliation`. Клейм возвращает 200, но в `handle_claim_dr_writer` (`crates/aifina-api/src/cas_sync_routes.rs`) при включённом `placement_router` забор снимается только если повторная `verify_authority_boot_admission` прошла, а она после PITR снова не проходит и оставляет организацию под забором. Нужно решение: какой признак после успешного клейма разрешает запись (новая линия, clearance) и кто снимает забор. Тест не ослаблялся.
+`pitr_dr_promotion::pitr_restore_seq2_after_5_sends_zero_split_brain_and_409_superseded` (`aifina-api`) падает на шаге после `ClaimDisasterRecoveryWriterCommand`: обычная мутация получает `423 aifina.sys.fenced_reconciliation`. Клейм возвращает 200, но в `handle_claim_dr_writer` (`crates/api/src/cas_sync_routes.rs`) при включённом `placement_router` забор снимается только если повторная `verify_authority_boot_admission` прошла, а она после PITR снова не проходит и оставляет организацию под забором. Нужно решение: какой признак после успешного клейма разрешает запись (новая линия, clearance) и кто снимает забор. Тест не ослаблялся.

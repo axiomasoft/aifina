@@ -8,9 +8,9 @@ use aifina_config_marketplaces::{
     invalid,
     report::ReportLine,
 };
-use aifina_core::{BusinessDate, ProblemDetails, RationalRate, RoundingMode};
-use aifina_tax::domain::pack::{Archive, PackData};
+use kernel::{BusinessDate, ProblemDetails, RationalRate, RoundingMode};
 use std::collections::{BTreeMap, BTreeSet};
+use tax::domain::pack::{Archive, PackData};
 
 /// Canonical RFC 9457 error code when TN VED (10-digit) or positive gross weight is absent.
 pub const MISSING_TNVED_OR_WEIGHT_CODE: &str = "aifina.eaeu.missing_tnved_or_weight";

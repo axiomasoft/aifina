@@ -1,7 +1,7 @@
 //! NSPK (SBP) dynamic QR registration ticket verification (`https://qr.nspk.ru/...`).
 
-use aifina_core::Money;
 use axioma_banking::{BankDataError, DynamicQrTicket};
+use kernel::Money;
 use serde::Deserialize;
 
 /// Required HTTPS origin prefix for NSPK dynamic QR payloads.

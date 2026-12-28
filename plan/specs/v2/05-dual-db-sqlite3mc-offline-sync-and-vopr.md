@@ -56,7 +56,7 @@
 
 ### 2.1. Матрица `OsSecretStorePort` на 5 целевых ОС
 
-Порт `OsSecretStorePort` (объявлен в `crates/aifina-ports`, реализован в `crates/aifina-store-sqlite` / `crates/aifina-client-bridge`) хранит 32-байтный KEK для разблокировки слота `SLOT_1_OS_VAULT` файла `.aifina.keystore`:
+Порт `OsSecretStorePort` (объявлен в `crates/ports`, реализован в `crates/store-sqlite` / `crates/client-bridge`) хранит 32-байтный KEK для разблокировки слота `SLOT_1_OS_VAULT` файла `.aifina.keystore`:
 
 | ОС | Зафиксированный Rust-стек | Механизм и флаги безопасности | Откат при недоступности |
 | --- | --- | --- | --- |
@@ -80,15 +80,15 @@
 
 ## 3. Single-Source Schema Compiler (`aifina-schema-gen`) и Dual-DB Repository Pattern
 
-1. **Единственный источник истины по схеме (`crates/aifina-schema-gen`):**
-   - Таблицы, колонки, `CHECK`, `UNIQUE`, индексы, `fin_entry_seal` и парные политики `FORCE RLS` описываются декларативно на Rust в `crates/aifina-schema-gen` (0 ORM вроде SeaORM).
+1. **Единственный источник истины по схеме (`crates/schema-gen`):**
+   - Таблицы, колонки, `CHECK`, `UNIQUE`, индексы, `fin_entry_seal` и парные политики `FORCE RLS` описываются декларативно на Rust в `crates/schema-gen` (0 ORM вроде SeaORM).
    - Генератор детерминированно компилирует два набора миграций: `migrations/pg/*.sql` (PostgreSQL 19) и `migrations/sqlite/*.sql` (SQLite 3.54 `STRICT`), проверяемые в CI гейтом `git diff --exit-code migrations/`.
    - **Строгое соответствие [`ddl/00`](../ddl/00-conventions-types-triggers-and-rls-templates.md):**
      - Идентификаторы: `PrefixedUlid` (`TEXT COLLATE "C"` в PG 19, `TEXT COLLATE BINARY` в SQLite); даты: `BusinessDate` (`TEXT COLLATE "C"`, `YYYY-MM-DD`); деньги: `BIGINT` / `INTEGER` (`i64` minor units); подписанные JCS-поля: `TEXT COLLATE "C"`.
      - В PG 19: владелец таблиц `aifina_owner`, прикладные роли `axioma_app` и `axioma_ledger_guard` (`NOBYPASSRLS`), 8-GUC пролог `axioma.{org_id,user_id,book_ids,dept_scope,role_mask,sensitivity_clearance,policy_epoch,purpose_code}`, установка RLS строго через `axioma.install_paired_force_rls(...)`.
      - В SQLite 3.54: паритетные триггеры `T01..T14`, `fin_entry_seal` + `DEFERRABLE INITIALLY DEFERRED` FK (SQLite не поддерживает `DEFERRABLE` constraint-триггеры!).
 2. **Слой доступа (`aifina-store-pg` + `aifina-store-sqlite`):**
-   - Репозитории реализуют доменные трейты из `crates/aifina-ports` поверх `UnitOfWork` (`TenantTx` для PG 19 через `sqlx = "0.9"` **БЕЗ фичи `chrono`**, `LocalImmediateTx` для SQLite через `rusqlite = "=0.43.0"`).
+   - Репозитории реализуют доменные трейты из `crates/ports` поверх `UnitOfWork` (`TenantTx` для PG 19 через `sqlx = "0.9"` **БЕЗ фичи `chrono`**, `LocalImmediateTx` для SQLite через `rusqlite = "=0.43.0"`).
    - Горячие пути (`ledger`, `tax`, `stock`, `docs`) — типизированный параметризованный SQL; динамические фильтры и чанкование `t07_safe_chunk_rows(cols)` (`<= 500` строк / `<= 16_000` параметров) строятся через **`sea-query = "1.0.2"`**.
    - **Защита `sqlx 0.9` cancellation race (#4423):** `PgPoolOptions::before_acquire` закрывает соединение при обнаружении незавершённого состояния/грязного буфера; на стороне **Yandex Odyssey 1.3+** обязательно `maintain_params = no`, `pool_smart_discard = yes`, `pool_reserve_prepared_statement = yes`.
 
@@ -156,7 +156,7 @@
 
 ### 6.1. Архитектура DST (`<= 1 500 LOC`) и 6 правил детерминизма
 
-1. Однопоточный детерминированный симулятор в `crates/aifina-vopr` + `crates/aifina-chaos` как чистая функция от `(u64_seed, git_commit_sha)`:
+1. Однопоточный детерминированный симулятор в `crates/vopr` + `crates/chaos` как чистая функция от `(u64_seed, git_commit_sha)`:
    - Запрет системных часов (`SimClock` с управляемым `skew_ms` `±30_000 ms`).
    - Единый `ChaCha8Rng` с 3 изолированными потоками (`set_stream(0)` — нагрузка, `1` — планировщик, `2` — инъектор отказов; включение логов не сдвигает ГСЧ).
    - Очередь событий `BinaryHeap<Reverse<ScheduledEvent>>` с tie-breaker `seq: u64`; полный запрет `HashMap`/`HashSet` (только `BTreeMap`/`BTreeSet`).

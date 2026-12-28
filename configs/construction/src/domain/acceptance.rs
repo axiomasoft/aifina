@@ -1,7 +1,7 @@
 //! Stage acceptance acts, disputed remainder isolation, proportional tax WIP release,
 //! VAT rate transition delta, and general-contractor fee netting guard.
 
-use aifina_core::{
+use kernel::{
     CurrencyCode, Money, MoneyAllocation, ProblemDetails, RationalRate, RoundingMode,
     apply_rational_rate,
 };

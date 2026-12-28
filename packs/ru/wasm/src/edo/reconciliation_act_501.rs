@@ -156,7 +156,7 @@ pub fn render_cp1251(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aifina_xml_xsd::transcode_cp1251_xml;
+    use xml_xsd::transcode_cp1251_xml;
 
     #[test]
     fn reconciliation_act_computes_opening_and_closing_balances() {

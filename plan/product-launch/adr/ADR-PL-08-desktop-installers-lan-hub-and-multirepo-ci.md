@@ -38,7 +38,7 @@
      - **Rust:** pinned Git tags/40-char revs + `Cargo.lock` + Cargo `1.93+` `config-include` (`.cargo/config.local.toml` в `.gitignore`, `just dev-link-sdk` / `just dev-lock-sync`); CI-гейт `< 10s` `ci/check-no-relative-deps.sh` + `cargo metadata --locked` + запрет `[[patch.unused]]`.
      - **PHP:** статический Packman/Satis `packages.json` + `COMPOSER=composer.local.json` в `.gitignore`.
      - **TS:** GitHub Packages / private npm + локальный override только при `CI !== 'true'` (единый пакетный менеджер `pnpm` при переходе `apps/aifina-web` на Vue 3.5 в `W1-M5`).
-   - **Сохранение hardening живого `Containerfile.aifina-server` (`F2`):** сохранить `rust:1.99.1-slim-bookworm`, `cargo auditable build`, `COPY configs/ packs/`, `gcr.io/distroless/cc-debian12:nonroot` (`USER 65532:65532`); исправить `ENV AIFINA_BIND_ADDR="0.0.0.0:8080"`; добавить `--healthcheck` в `crates/aifina-server/src/main.rs`; подключить `cargo-chef` + BuildKit `--mount=type=secret` (`git_credentials` и `axioma_cargo_token` сразу как шов для Forgejo!).
+   - **Сохранение hardening живого `Containerfile.aifina-server` (`F2`):** сохранить `rust:1.99.1-slim-bookworm`, `cargo auditable build`, `COPY configs/ packs/`, `gcr.io/distroless/cc-debian12:nonroot` (`USER 65532:65532`); исправить `ENV AIFINA_BIND_ADDR="0.0.0.0:8080"`; добавить `--healthcheck` в `crates/server/src/main.rs`; подключить `cargo-chef` + BuildKit `--mount=type=secret` (`git_credentials` и `axioma_cargo_token` сразу как шов для Forgejo!).
    - **Волна 2 (`W2-09`):** суверенный self-hosted **Forgejo** (`>= 16.0.4`, единый Cargo sparse + Composer + npm + OCI) + `cargo vendor --locked` Air-Gap bundles.
 
 ### Отвергнутые альтернативы

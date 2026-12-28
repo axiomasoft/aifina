@@ -6,17 +6,17 @@ mod prefetch_forms;
 
 use std::collections::BTreeSet;
 
-use aifina_core::{
+use kernel::{
     ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex, scan_json_strict,
-};
-use aifina_tax::{
-    adapters::dispatch::{PackHost, verify_org},
-    domain::pack::{Manifest, PackData},
-    ports::{CountryTaxPackRunner, Param, TaxStorePort},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tax::{
+    adapters::dispatch::{PackHost, verify_org},
+    domain::pack::{Manifest, PackData},
+    ports::{CountryTaxPackRunner, Param, TaxStorePort},
+};
 
 use crate::support::{invalid, one};
 
@@ -259,7 +259,7 @@ pub async fn compile(
 pub fn check_receipt(raw: &str) -> Result<(), ProblemDetails> {
     let v: Value = serde_json::from_str(raw).map_err(invalid)?;
     if v.get("outcome").and_then(Value::as_str) == Some("CriticalRefused") {
-        return Err(aifina_core::problem_from_code(
+        return Err(kernel::problem_from_code(
             "aifina.tax.ks_critical_refusal",
             "critical statutory control ratio refusal recorded",
         )

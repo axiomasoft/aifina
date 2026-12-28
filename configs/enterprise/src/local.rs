@@ -1,14 +1,12 @@
 //! Native configuration host. The PG adapter uses the existing transactional receipt dispatcher.
 use super::*;
-use aifina_core::{CommandReceiptId, canonicalize_jcs_string, jcs_sha256_hex};
-use aifina_ledger::adapters::queries::MetadataQuery;
-use aifina_ports::{
+use kernel::{CommandReceiptId, canonicalize_jcs_string, jcs_sha256_hex};
+use ledger::adapters::queries::MetadataQuery;
+use ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery,
 };
-use aifina_store_sqlite::{
-    adapters::metadata::query_metadata, standalone_db_opener::SqliteLifecycleHost,
-};
 use std::sync::Arc;
+use store_sqlite::{adapters::metadata::query_metadata, standalone_db_opener::SqliteLifecycleHost};
 
 /// Offline composition using the encrypted lifecycle host and an injected clock.
 pub struct LocalEnterprise(pub Arc<SqliteLifecycleHost>, pub fn() -> i64);
@@ -25,7 +23,7 @@ impl CommandBus for LocalEnterprise {
     ) -> BoxFuture<'a, Result<CommandReceipt>> {
         Box::pin(async move {
             let command = cmd.command_key.as_str();
-            aifina_tax::adapters::dispatch::authorize(ctx, command_ability(command), true)?;
+            tax::adapters::dispatch::authorize(ctx, command_ability(command), true)?;
             let mut tx = self.0.begin_immediate_write().await.map_err(unavailable)?;
             tx.verify_org(ctx).await?;
             let org = ctx.org_id.as_str();

@@ -11,16 +11,16 @@
 ### 1.1. Синхронизация с `§2 Locked Write Set` (`P12.3`)
 | Операция | Путь файла | Роль модуля |
 |---|---|---|
-| Create | `crates/aifina-rs/crates/aifina-studio/src/promote/{mod,promote_service,physical_package_emitter,dual_write_router,backfill_worker,cutover_verifier}.rs` | 3-фазный онлайн `PromoteToModuleService` (`zero_ddl_cst → dual_write_promoting → plugin_physical`), таблицы `plg_<short>_<uid8>` (`<= 63 B`), `RlsCompiler` `FORCE RLS`, O(1) `XOR-SHA256` сверка, откат `< 10 ms` |
-| Create | `crates/aifina-rs/crates/aifina-oem-uniffi/{Cargo.toml,build.rs,uniffi.toml,src/lib.rs,src/facade.rs}` | Level 3 Headless OEM FFI на **`uniffi = "=0.31.0"`** (строго **БЕЗ `uniffi/tokio`**!), 6 языков из одного `cdylib` |
-| Create | `crates/aifina-rs/crates/aifina-cli/src/commands/{studio_promote,sdk_package}.rs` | Команды `aifina studio promote` и `aifina sdk package` (Rust Local API + UniFFI 0.31.0 + Kiota `>= 1.36.1` + `openapi-generator 7.28.0` + канарейка `"9007199254740993"`) |
+| Create | `crates/aifina-rs/crates/studio/src/promote/{mod,promote_service,physical_package_emitter,dual_write_router,backfill_worker,cutover_verifier}.rs` | 3-фазный онлайн `PromoteToModuleService` (`zero_ddl_cst → dual_write_promoting → plugin_physical`), таблицы `plg_<short>_<uid8>` (`<= 63 B`), `RlsCompiler` `FORCE RLS`, O(1) `XOR-SHA256` сверка, откат `< 10 ms` |
+| Create | `crates/aifina-rs/crates/oem-uniffi/{Cargo.toml,build.rs,uniffi.toml,src/lib.rs,src/facade.rs}` | Level 3 Headless OEM FFI на **`uniffi = "=0.31.0"`** (строго **БЕЗ `uniffi/tokio`**!), 6 языков из одного `cdylib` |
+| Create | `crates/aifina-rs/crates/cli/src/commands/{studio_promote,sdk_package}.rs` | Команды `aifina studio promote` и `aifina sdk package` (Rust Local API + UniFFI 0.31.0 + Kiota `>= 1.36.1` + `openapi-generator 7.28.0` + канарейка `"9007199254740993"`) |
 | Create | `contracts/sdk/{kiota-lock.json,openapi-generator-config.json}` | Детерминированные конфиги генерации HTTP OEM SDK (air-gap совместимые) |
-| Create | `crates/aifina-rs/crates/aifina-studio/tests/{promote_3phase_online_ulid_and_rls_dual_db,promote_concurrent_writes_and_rollback_property}.rs`, `crates/aifina-rs/crates/aifina-oem-uniffi/tests/headless_oem_local_api_and_uniffi_kiota.rs` | Dual-DB + property-тесты 3-фазного Promote и сквозные тесты Headless OEM (Local API + UniFFI + Kiota/OpenAPI-Gen) |
+| Create | `crates/aifina-rs/crates/studio/tests/{promote_3phase_online_ulid_and_rls_dual_db,promote_concurrent_writes_and_rollback_property}.rs`, `crates/aifina-rs/crates/oem-uniffi/tests/headless_oem_local_api_and_uniffi_kiota.rs` | Dual-DB + property-тесты 3-фазного Promote и сквозные тесты Headless OEM (Local API + UniFFI + Kiota/OpenAPI-Gen) |
 | Modify | `crates/aifina-rs/{Cargo.toml,Cargo.lock}`, `aifina-studio/src/{schema,lib,runtime/zero_ddl_repository,query/custom_report_compiler}.rs`, `aifina-cli/src/main.rs`, `aifina-store-pg/src/rls/manifest_registry.rs` | Регистрация `aifina-oem-uniffi`, `studio_promote_run`, `ext_physical_name_map`, прозрачная маршрутизация `storage_tier` |
 
 ### 1.2. Единая матрица пинов Headless OEM SDK (`v2/03 §4`, `Cargo.workspace.toml`)
 ```toml
-# crates/aifina-rs/crates/aifina-oem-uniffi/Cargo.toml
+# crates/aifina-rs/crates/oem-uniffi/Cargo.toml
 [package]
 name = "aifina-oem-uniffi"
 version.workspace = true
@@ -62,7 +62,7 @@ jiff = { workspace = true }  # 0 chrono
 
 ## 2. Готовые контракты, структуры и алгоритмы (Blueprint)
 
-### 2.1. Фасад `crates/aifina-oem-uniffi` (`uniffi = "=0.31.0"`, БЕЗ `uniffi/tokio`, 30s TTL Watchdog)
+### 2.1. Фасад `crates/oem-uniffi` (`uniffi = "=0.31.0"`, БЕЗ `uniffi/tokio`, 30s TTL Watchdog)
 Четыре железных правила FFI-фасада (W27 Neon + `v2/03 §4`):
 1. **0 `uniffi/tokio`:** `EngineHandle` владеет собственным multi-thread `tokio::runtime::Runtime`; каждый `pub async fn` вызывает `self.runtime.spawn(fut).await` (исключает однопоточный deadlock `async-compat`, нативно опрашивается Python `asyncio`, Swift `CheckedContinuation`, Kotlin `Coroutines`, C# `Task`, Node `Promise`).
 2. **Синхронный первичный конструктор:** `#[uniffi::constructor] pub fn open(...)` строго синхронный (async primary constructors ломают Python/Kotlin генераторы UniFFI).
@@ -70,7 +70,7 @@ jiff = { workspace = true }  # 0 chrono
 4. **Типобезопасные деньги, ставки и ID:** `MoneyWire { minor: String, currency: CurrencyCode }` (и/или `Money { minor: i64, currency: CurrencyCode }` без `f32`/`f64`), `RationalRateWire { num: i64, den: i64 }` + явный `RoundingModeWire` (без `Default`!), `PrefixedUlid` через `uniffi::custom_type!` (все методы с `PrefixedUlid` возвращают `Result<_, AifinaFfiError>`, чтобы `try_lift` не вызывал `panic!`).
 
 ```rust
-// crates/aifina-rs/crates/aifina-oem-uniffi/src/lib.rs
+// crates/aifina-rs/crates/oem-uniffi/src/lib.rs
 #![forbid(unsafe_code)]
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
@@ -389,7 +389,7 @@ impl UnitOfWorkHandle {
 
 ### 2.2. Канонический OpenAPI 3.1 (`utoipa 6.0`) и генераторы `Kiota >= 1.36.1` + `openapi-generator = 7.28.0`
 ```rust
-// crates/aifina-rs/crates/aifina-api/src/openapi_contract.rs (строго БЕЗ атрибута `format` на minor!)
+// crates/aifina-rs/crates/api/src/openapi_contract.rs (строго БЕЗ атрибута `format` на minor!)
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 #[schema(description = "Exact monetary amount in ISO 4217 minor units. NEVER float.")]
@@ -409,9 +409,9 @@ pub struct MoneyDto {
 - **Фиксированный порядок middleware в Kiota:** `[AiFinaVersionHandler("2026-10-01"), IdempotencyKeyHandler(uuid7), RetryHandler(429, 503, 504), RedirectHandler(scrub_auth_on_origin_change)]` — `IdempotencyKeyHandler` стоит **строго ДО** `RetryHandler`, поэтому повтор после `503` несёт тот же `Idempotency-Key`, а `AiFina-Version` не теряется на страницах `PageIterator`.
 - **Генерация 6 нативных биндингов UniFFI (`aifina sdk package`):**
 ```bash
-cargo build --release -p aifina-oem-uniffi
+cargo build --release -p oem-uniffi
 LIB="target/release/libaifina_oem_uniffi.so"
-CFG="crates/aifina-rs/crates/aifina-oem-uniffi/uniffi.toml"
+CFG="crates/aifina-rs/crates/oem-uniffi/uniffi.toml"
 for lang in python swift kotlin; do
   uniffi-bindgen generate --library "$LIB" --language "$lang" --config "$CFG" --out-dir "build/sdk/oem/$lang"
 done
@@ -433,7 +433,7 @@ stateDiagram-v2
 ```
 
 ```rust
-// crates/aifina-rs/crates/aifina-studio/src/promote/cutover_verifier.rs
+// crates/aifina-rs/crates/studio/src/promote/cutover_verifier.rs
 #![forbid(unsafe_code)]
 
 use sha2::{Digest, Sha256};
@@ -520,12 +520,12 @@ pub fn verify_cutover_parity(cst: &CutoverSnapshot, plg: &CutoverSnapshot) -> Re
 ```bash
 MANIFEST="crates/aifina-rs/Cargo.toml"
 ! rg -n '\b(f32|f64)\b' crates/aifina-rs/crates/{aifina-studio/src/promote,aifina-oem-uniffi/src}
-! rg -n 'ALTER\s+TABLE\s+"?(public\.)?(doc_|fin_|cst_|core_|tax_|stk_)' crates/aifina-rs/crates/aifina-studio/src/promote
-! rg -n '(?i)\b(stainless|fern|speakeasy)\b' crates/aifina-rs/crates/aifina-cli/src/commands/sdk_package.rs contracts/sdk
-! cargo tree --manifest-path "$MANIFEST" -p aifina-oem-uniffi -e features | grep -q 'uniffi.*tokio'
+! rg -n 'ALTER\s+TABLE\s+"?(public\.)?(doc_|fin_|cst_|core_|tax_|stk_)' crates/aifina-rs/crates/studio/src/promote
+! rg -n '(?i)\b(stainless|fern|speakeasy)\b' crates/aifina-rs/crates/cli/src/commands/sdk_package.rs contracts/sdk
+! cargo tree --manifest-path "$MANIFEST" -p oem-uniffi -e features | grep -q 'uniffi.*tokio'
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
-cargo clippy --manifest-path "$MANIFEST" -p aifina-studio -p aifina-oem-uniffi -p aifina-cli -p aifina-store-pg --all-targets -- -D warnings
-cargo test --manifest-path "$MANIFEST" -p aifina-studio -p aifina-oem-uniffi -p aifina-cli --all-targets
-cargo run --manifest-path "$MANIFEST" -p aifina-cli -- sdk package --openapi contracts/openapi/aifina-v1.openapi.json --verify-only
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- rls-mutation-suite --expect-killed 14
+cargo clippy --manifest-path "$MANIFEST" -p studio -p oem-uniffi -p cli -p store-pg --all-targets -- -D warnings
+cargo test --manifest-path "$MANIFEST" -p studio -p oem-uniffi -p cli --all-targets
+cargo run --manifest-path "$MANIFEST" -p cli -- sdk package --openapi contracts/openapi/aifina-v1.openapi.json --verify-only
+cargo run --manifest-path "$MANIFEST" -p ci -- rls-mutation-suite --expect-killed 14
 ```

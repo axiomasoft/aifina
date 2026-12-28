@@ -12,11 +12,11 @@
 | Файл | Назначение | Инвариант / пин |
 |---|---|---|
 | `tools/1c-extractor/AiFina_Extractor/Ext/ObjectModule.bsl` | Открытая read-only BSL-обработка (`1С >= 8.3.10`, `БезопасныйРежим = Истина`): Фаза 0 `profile.json` (`<= 15 s`), курсоры `ПЕРВЫЕ 2000`, срез `23:59:59 Включая`, листовые счета `НЕ Сч.ЗапретитьИспользоватьВПроводках`, нативный `ПолучитьHexСтрокуИзДвоичныхДанных`, вынос ПДн в `pii/06_hr_pii_subjects.jsonl` | `0` `Выполнить(`, `Вычислить(`, `COMОбъект`, `ЗапуститьПриложение`, `HTTPСоединение` |
-| `crates/aifina-rs/crates/aifina-xml-xsd/src/afmig_unpacker.rs` | Потоковый распаковщик `.afmig` (`O(1)` `<= 16 MiB` RAM): поддержка 16-байтного фреймированного `.afmig` v1 (`AFMG` + Zstd/NDJSON + `BLAKE3`) и ZIP-контейнера (`manifest.jcs.json` Ed25519/SHA-256 + `extraction-manifest.v1.schema.json`), анти-Zip-Slip и анти-Zip-Bomb (`<= 50x`, `<= 4 GiB`) | `#![forbid(unsafe_code)]`; `blake3 = "1.5"`, `ed25519-dalek = "2.1"`, `jsonschema = "0.28"` |
-| `crates/aifina-rs/crates/aifina-xml-xsd/src/enterprise_data_stream.rs` | Потоковый pull-парсер `EnterpriseData 1.5..1.20` (`1.18+`/`1.19` со ставками УСН `5%`/`7%`) и `CommerceML` с конечным автоматом автодетекта ложной `UTF-8`/`WINDOWS_1251` и санитайзером управляющих байтов XML 1.0 | `quick-xml = "0.41.0"` (RUSTSEC-2026-0194), `encoding_rs = "0.8"`, `O(1)` RAM |
-| `crates/aifina-rs/crates/aifina-xml-xsd/src/onec_osv_xlsx_normalizer.rs` | Парсер Excel-ОСВ 1С на **`calamine >= 0.39.0`** (RUSTSEC-2026-0628) с раскрытием `merge_cells()` и переводом в `i64` копейки через `rust_decimal` (`<= 128 MiB`) | `0` `f32`/`f64` |
-| `crates/aifina-rs/crates/aifina-parser-sandbox/src/worker.rs` | OS-изоляция всех 3 парсеров (`bwrap --die-with-parent --new-session --unshare-all --unshare-net --cap-drop ALL --tmpfs /tmp --tmpfs /run`, Seatbelt `(deny default)`, Win AppContainer+JobObject) | `1 doc = 1 fresh worker` |
-| `crates/aifina-rs/crates/aifina-migration/src/ingest/{source_adapter,afmig_adapter,enterprise_data_adapter,zero_epf_bundle_adapter,operational_first_synthesizer}.rs` | Трёхканальный приёмник (`Afmig`, `EnterpriseData`, `ZeroEpf`), архивация оригинала в `FileCustodyPort` (`Vaulter`) ДО парсинга, батчи `<= 500` строк по `T07`, дедуп `(org_id, dedup_hash)` | `#![forbid(unsafe_code)]`; `0` открытых ПДн в `imp_row` |
+| `crates/aifina-rs/crates/xml-xsd/src/afmig_unpacker.rs` | Потоковый распаковщик `.afmig` (`O(1)` `<= 16 MiB` RAM): поддержка 16-байтного фреймированного `.afmig` v1 (`AFMG` + Zstd/NDJSON + `BLAKE3`) и ZIP-контейнера (`manifest.jcs.json` Ed25519/SHA-256 + `extraction-manifest.v1.schema.json`), анти-Zip-Slip и анти-Zip-Bomb (`<= 50x`, `<= 4 GiB`) | `#![forbid(unsafe_code)]`; `blake3 = "1.5"`, `ed25519-dalek = "2.1"`, `jsonschema = "0.28"` |
+| `crates/aifina-rs/crates/xml-xsd/src/enterprise_data_stream.rs` | Потоковый pull-парсер `EnterpriseData 1.5..1.20` (`1.18+`/`1.19` со ставками УСН `5%`/`7%`) и `CommerceML` с конечным автоматом автодетекта ложной `UTF-8`/`WINDOWS_1251` и санитайзером управляющих байтов XML 1.0 | `quick-xml = "0.41.0"` (RUSTSEC-2026-0194), `encoding_rs = "0.8"`, `O(1)` RAM |
+| `crates/aifina-rs/crates/xml-xsd/src/onec_osv_xlsx_normalizer.rs` | Парсер Excel-ОСВ 1С на **`calamine >= 0.39.0`** (RUSTSEC-2026-0628) с раскрытием `merge_cells()` и переводом в `i64` копейки через `rust_decimal` (`<= 128 MiB`) | `0` `f32`/`f64` |
+| `crates/aifina-rs/crates/parser-sandbox/src/worker.rs` | OS-изоляция всех 3 парсеров (`bwrap --die-with-parent --new-session --unshare-all --unshare-net --cap-drop ALL --tmpfs /tmp --tmpfs /run`, Seatbelt `(deny default)`, Win AppContainer+JobObject) | `1 doc = 1 fresh worker` |
+| `crates/aifina-rs/crates/migration/src/ingest/{source_adapter,afmig_adapter,enterprise_data_adapter,zero_epf_bundle_adapter,operational_first_synthesizer}.rs` | Трёхканальный приёмник (`Afmig`, `EnterpriseData`, `ZeroEpf`), архивация оригинала в `FileCustodyPort` (`Vaulter`) ДО парсинга, батчи `<= 500` строк по `T07`, дедуп `(org_id, dedup_hash)` | `#![forbid(unsafe_code)]`; `0` открытых ПДн в `imp_row` |
 
 ---
 
@@ -26,7 +26,7 @@
 Почему `.epf -> .afmig` является основным каналом миграции (10–15 минут на 500k строк): штатный `EnterpriseData 1.17–1.20` передаёт первичку, но **не выгружает** движения регистра бухгалтерии `Хозрасчетный` (вкл. НУ/ПР/ВР по ПБУ 18/02), начальные остатки, ручные `ОперацияБух`, параметры ФСБУ 6/2020 и налоговые регистры (`76.АВ`, КУДиР, ЕНС). Поэтому `.epf -> .afmig` — Канал 1 (основной), `EnterpriseData` — Канал 2 (справочники и регулярная первичка УТ/УНФ), `Zero-EPF` (`EnterpriseData` + `.xlsx` ОСВ через `calamine`) — Канал 3 для `1С:Фреш Базовый`.
 
 ```rust
-// crates/aifina-rs/crates/aifina-xml-xsd/src/afmig_unpacker.rs (#![forbid(unsafe_code)])
+// crates/aifina-rs/crates/xml-xsd/src/afmig_unpacker.rs (#![forbid(unsafe_code)])
 use std::io::{self, Read};
 use aifina_core::Failure;
 use blake3::Hasher as Blake3;
@@ -156,7 +156,7 @@ fn sec_err(msg: &str) -> Failure {
 
 ### 2.2. Потоковый pull-парсер `EnterpriseData 1.5..1.20` (`quick-xml >= 0.41.0` + CP1251 FSM + `i64`/`i128` десятичные строки)
 ```rust
-// crates/aifina-rs/crates/aifina-xml-xsd/src/enterprise_data_stream.rs (#![forbid(unsafe_code)])
+// crates/aifina-rs/crates/xml-xsd/src/enterprise_data_stream.rs (#![forbid(unsafe_code)])
 use aifina_core::{Failure, Money, QtyScaled11};
 use encoding_rs::WINDOWS_1251;
 use rust_decimal::Decimal;
@@ -277,7 +277,7 @@ pub fn parse_decimal_qty_scaled11(raw: &str) -> Result<QtyScaled11, Failure> {
 ```bash
 # Команды верификации P7.7
 MANIFEST="crates/aifina-rs/Cargo.toml"
-cargo clippy --manifest-path "$MANIFEST" -p aifina-xml-xsd -p aifina-parser-sandbox -p aifina-migration --all-targets -- -D warnings
-cargo test --manifest-path "$MANIFEST" -p aifina-xml-xsd -p aifina-parser-sandbox
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- zero-skip -- -p aifina-migration
+cargo clippy --manifest-path "$MANIFEST" -p xml-xsd -p parser-sandbox -p migration --all-targets -- -D warnings
+cargo test --manifest-path "$MANIFEST" -p xml-xsd -p parser-sandbox
+cargo run --manifest-path "$MANIFEST" -p ci -- zero-skip -- -p migration
 ```

@@ -17,15 +17,15 @@ pub(crate) fn invalid(detail: impl ToString) -> ProblemDetails {
 
 use std::collections::BTreeMap;
 
-use aifina_authz::{PayrollAccrualInput, PayrollPostingBucket, StickyPayrollRouter};
-use aifina_core::{
+use authz::{PayrollAccrualInput, PayrollPostingBucket, StickyPayrollRouter};
+use kernel::{
     BusinessDate, CurrencyCode, Money, OrgId, OrgTimeZone, PrefixedUlid, ProblemDetails,
     RationalRate, RoundingMode, apply_rational_rate,
 };
-use aifina_org::pii_vault::{
+use org::pii_vault::{
     AadContextParts, BlindIndexFieldKind, PiiEnvelopeCrypto, compute_blind_index_hmac,
 };
-use aifina_ports::ports::payroll::{FiscalYearPayrollRow, HrEmploymentRecord};
+use ports::ports::payroll::{FiscalYearPayrollRow, HrEmploymentRecord};
 use serde::{Deserialize, Serialize};
 
 use crate::ports::VerifiedNpdReceiptRecord;

@@ -8,7 +8,7 @@
 
 ## 1. Организации, Справочники НСИ, `ext_identity_link`, 6-табличный `pii_vault_*` и Нумератор
 
-Все тенантные таблицы этого модуля исполняются единым Rust-ядром через `crates/aifina-rs/crates/aifina-store-pg` (`sqlx 0.9`, PostgreSQL 19.0, 8-параметрический установщик `axioma.install_paired_force_rls(...)`: `axg_tenant + axg_scope_*` для `axioma_app` и `axg_guard_tenant + axg_guard_scope FOR ALL` для `axioma_ledger_guard`, см. [DDL 00 §4](./00-conventions-types-triggers-and-rls-templates.md)) и `crates/aifina-rs/crates/aifina-store-sqlite` (`rusqlite` + `sqlite3mc 2.7.1`, SQLite `>= 3.54`, суффикс `STRICT`, `length(id) BETWEEN 30 AND 31`, композитные внешние ключи `(org_id, <fk_id>) ON DELETE RESTRICT`). Все внутренние ключи `id` — **Префиксные ULID** (`org_`, `pty_`, `acc_`, `jrn_`, `doc_`, `tax_`, `^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$`, `TEXT COLLATE "C"`).
+Все тенантные таблицы этого модуля исполняются единым Rust-ядром через `crates/aifina-rs/crates/store-pg` (`sqlx 0.9`, PostgreSQL 19.0, 8-параметрический установщик `axioma.install_paired_force_rls(...)`: `axg_tenant + axg_scope_*` для `axioma_app` и `axg_guard_tenant + axg_guard_scope FOR ALL` для `axioma_ledger_guard`, см. [DDL 00 §4](./00-conventions-types-triggers-and-rls-templates.md)) и `crates/aifina-rs/crates/store-sqlite` (`rusqlite` + `sqlite3mc 2.7.1`, SQLite `>= 3.54`, суффикс `STRICT`, `length(id) BETWEEN 30 AND 31`, композитные внешние ключи `(org_id, <fk_id>) ON DELETE RESTRICT`). Все внутренние ключи `id` — **Префиксные ULID** (`org_`, `pty_`, `acc_`, `jrn_`, `doc_`, `tax_`, `^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$`, `TEXT COLLATE "C"`).
 
 ```mermaid
 erDiagram
@@ -536,7 +536,7 @@ CREATE TABLE fin_journal_entry (
     vat_period              TEXT COLLATE "C",
     vat_sheet_kind          TEXT COLLATE "C"
         CHECK (vat_sheet_kind IS NULL OR vat_sheet_kind IN ('main', 'additional_sheet')),
-    -- Обязательные поля журнала crates/aifina-rs/crates/aifina-ledger:
+    -- Обязательные поля журнала crates/aifina-rs/crates/ledger:
     posted_at               BIGINT           NOT NULL,
     posted_by               TEXT COLLATE "C" NOT NULL,
     origin                  TEXT COLLATE "C" NOT NULL,

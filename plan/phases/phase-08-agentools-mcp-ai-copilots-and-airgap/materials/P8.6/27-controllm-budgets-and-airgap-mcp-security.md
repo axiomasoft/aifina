@@ -11,11 +11,11 @@
 ### 1.1. Синхронизация с `§2 Locked Write Set` (`P8.6`)
 | Операция | Путь файла | Роль модуля |
 |---|---|---|
-| Create | `crates/aifina-rs/crates/aifina-api/src/copilots/privacy/{mod,streaming_pii_scrubber,ru_pii_checksum_validators}.rs` | Потоковый маскировщик ПДн (`aho-corasick` + валидаторы ИНН-12/СНИЛС/Луна/счета `40817/40802/423*`, `< 400 мкс` на `4 KiB`) + сейф суррогатов `XChaCha20-Poly1305` |
-| Create | `crates/aifina-rs/crates/aifina-api/src/copilots/metering/{mod,controllm_2round_window_transport,assistant_recovery_reconciler}.rs` | Crash-safe автомат `Reserve -> Settle \| ExpireRelease` (окно `W = 2` раунда, `UUIDv5`, жёсткий circuit-breaker квот тенанта, `0` float) и воркер сверки после `SIGKILL` |
-| Create | `crates/aifina-rs/crates/aifina-api/src/copilots/airgap/{mod,shamir_gf256_297_lease_verifier,unix_peercred_local_ai_transport}.rs` | Верификация `AxiomaOfflineLeaseToken` (`Ed25519` + JCS), Шамир `3-из-5` над `GF(2^256 + 297)`, транспорт `tokio::net::UnixStream::peer_cred()` (`0` C11 FFI) |
-| Create | `crates/aifina-rs/crates/aifina-licensing/src/monotonic_clock_and_ethical_degradation.rs` | `MonotonicClockGuard` (`envelopeSeq`), горизонт `paidThroughPeriod` / `slotPaidThrough` (`LEGACY_STATUTORY_COMPLETION`), вечное чтение `INV-BILL-2` |
-| Create | `crates/aifina-rs/crates/aifina-crypto-gost/src/mlock_rag_dek.rs` | RAII `MlockedRagDek` (`libc::mlock` + `MADV_DONTDUMP` + `Zeroize` + `munlock` на `Drop`, постраничная `4 KiB` расшифровка `XChaCha20-Poly1305`) |
+| Create | `crates/aifina-rs/crates/api/src/copilots/privacy/{mod,streaming_pii_scrubber,ru_pii_checksum_validators}.rs` | Потоковый маскировщик ПДн (`aho-corasick` + валидаторы ИНН-12/СНИЛС/Луна/счета `40817/40802/423*`, `< 400 мкс` на `4 KiB`) + сейф суррогатов `XChaCha20-Poly1305` |
+| Create | `crates/aifina-rs/crates/api/src/copilots/metering/{mod,controllm_2round_window_transport,assistant_recovery_reconciler}.rs` | Crash-safe автомат `Reserve -> Settle \| ExpireRelease` (окно `W = 2` раунда, `UUIDv5`, жёсткий circuit-breaker квот тенанта, `0` float) и воркер сверки после `SIGKILL` |
+| Create | `crates/aifina-rs/crates/api/src/copilots/airgap/{mod,shamir_gf256_297_lease_verifier,unix_peercred_local_ai_transport}.rs` | Верификация `AxiomaOfflineLeaseToken` (`Ed25519` + JCS), Шамир `3-из-5` над `GF(2^256 + 297)`, транспорт `tokio::net::UnixStream::peer_cred()` (`0` C11 FFI) |
+| Create | `crates/aifina-rs/crates/licensing/src/monotonic_clock_and_ethical_degradation.rs` | `MonotonicClockGuard` (`envelopeSeq`), горизонт `paidThroughPeriod` / `slotPaidThrough` (`LEGACY_STATUTORY_COMPLETION`), вечное чтение `INV-BILL-2` |
+| Create | `crates/aifina-rs/crates/crypto-gost/src/mlock_rag_dek.rs` | RAII `MlockedRagDek` (`libc::mlock` + `MADV_DONTDUMP` + `Zeroize` + `munlock` на `Drop`, постраничная `4 KiB` расшифровка `XChaCha20-Poly1305`) |
 | Create | `deploy/airgap-ai-pack/{manifest.tuf.template.json,systemd/aifina-airgap-ai.service,profiles/hardware-profiles-qwen3-loqum-docling.yaml}` | Профили `cpu-4b`/`gpu-9b`/`gpu-35b-a3b` (`Qwen3.5` + `Loqum` + `Docling`) и systemd-юнит с `PrivateNetwork=yes` |
 | Modify | `aifina-crypto-gost/src/lib.rs`, `aifina-licensing/src/lib.rs`, `aifina-store-pg/src/rls_manifest.rs`, `aifina-api/src/{copilots/mod,router}.rs` | Экспорт `MlockedRagDek`, `MonotonicClockGuard`, `FORCE RLS` на `cllm_metering_records`, маршрутизатор `AssistantRoute { Cloud, Local, Deterministic }` |
 
@@ -31,7 +31,7 @@
 Все стоимости, токены и лимиты считаются строго в целых микро-кредитах (`i64`, `1 кредит = 1_000_000` микро-единиц, `0` `f32`/`f64`).
 
 ```rust
-// crates/aifina-rs/crates/aifina-api/src/copilots/metering/controllm_2round_window_transport.rs
+// crates/aifina-rs/crates/api/src/copilots/metering/controllm_2round_window_transport.rs
 #![forbid(unsafe_code)]
 
 use serde::{Deserialize, Serialize};
@@ -172,7 +172,7 @@ WantedBy=multi-user.target
 ```
 
 ```rust
-// crates/aifina-rs/crates/aifina-api/src/copilots/airgap/unix_peercred_local_ai_transport.rs
+// crates/aifina-rs/crates/api/src/copilots/airgap/unix_peercred_local_ai_transport.rs
 #![forbid(unsafe_code)]
 
 #[cfg(unix)]
@@ -205,7 +205,7 @@ pub async fn connect_verified_airgap_socket(
 ```
 
 ```rust
-// crates/aifina-rs/crates/aifina-crypto-gost/src/mlock_rag_dek.rs
+// crates/aifina-rs/crates/crypto-gost/src/mlock_rag_dek.rs
 // Единственный точечный unsafe-адаптер поверх libc::mlock/madvise/munlock с `// SAFETY:`.
 #![deny(unsafe_code)]
 
@@ -290,10 +290,10 @@ impl Drop for MlockedRagDek {
 ```bash
 MANIFEST="crates/aifina-rs/Cargo.toml"
 ! grep -rnE 'RS256|jsonwebtoken' crates/aifina-rs/crates/{aifina-api/src/copilots,aifina-licensing/src} deploy/airgap-ai-pack
-! grep -rnE '(^|[^[:alnum:]_])(f32|f64)([^[:alnum:]_]|$)' crates/aifina-rs/crates/aifina-api/src/copilots/{metering,airgap}
+! grep -rnE '(^|[^[:alnum:]_])(f32|f64)([^[:alnum:]_]|$)' crates/aifina-rs/crates/api/src/copilots/{metering,airgap}
 grep -q '^PrivateNetwork=yes$' deploy/airgap-ai-pack/systemd/aifina-airgap-ai.service
 grep -q '^RestrictAddressFamilies=AF_UNIX$' deploy/airgap-ai-pack/systemd/aifina-airgap-ai.service
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
-cargo clippy --manifest-path "$MANIFEST" -p aifina-crypto-gost -p aifina-licensing -p aifina-api -p aifina-store-pg --all-targets -- -D warnings
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- zero-skip --package aifina-crypto-gost --package aifina-licensing --package aifina-api --test pii_scrubber_sub_0_4ms_and_roundtrip --test controllm_2round_window_and_crash_reconciler --test shamir_3of5_gf256_mlock_and_ethical_degradation
+cargo clippy --manifest-path "$MANIFEST" -p crypto-gost -p licensing -p api -p store-pg --all-targets -- -D warnings
+cargo run --manifest-path "$MANIFEST" -p ci -- zero-skip --package crypto-gost --package licensing --package api --test pii_scrubber_sub_0_4ms_and_roundtrip --test controllm_2round_window_and_crash_reconciler --test shamir_3of5_gf256_mlock_and_ethical_degradation
 ```

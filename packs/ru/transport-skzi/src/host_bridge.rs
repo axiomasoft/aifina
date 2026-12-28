@@ -1,5 +1,5 @@
 //! 3-driver Host Crypto/TLS Bridge interface (`PKCS#11`, `GOST TLS Proxy`, `Local WS Relay`)
-//! isolated behind [`aifina_parser_sandbox::OsSandboxRunner`].
+//! isolated behind [`parser_sandbox::OsSandboxRunner`].
 //!
 //! Enforces:
 //! - Mandatory [`OsSandboxRunner::verify_policy`] before any driver invocation
@@ -12,9 +12,9 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use aifina_core::{ProblemDetails, canonicalize_jcs_bytes};
-use aifina_parser_sandbox::{OsSandboxPolicy, OsSandboxRunner, WorkerRequest};
-use aifina_ports::SigningIntentEnvelope;
+use kernel::{ProblemDetails, canonicalize_jcs_bytes};
+use parser_sandbox::{OsSandboxPolicy, OsSandboxRunner, WorkerRequest};
+use ports::SigningIntentEnvelope;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 

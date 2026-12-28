@@ -1,15 +1,15 @@
-# P1.5 · Материал #24 — `crates/aifina-wasm-host`: Wasmtime `=51.0.1` (`p2` ONLY), два изолированных `Engine`, AOT `.cwasm`, `wasmparser` 0-Float CI-сканер и `spawn_blocking`
+# P1.5 · Материал #24 — `crates/wasm-host`: Wasmtime `=51.0.1` (`p2` ONLY), два изолированных `Engine`, AOT `.cwasm`, `wasmparser` 0-Float CI-сканер и `spawn_blocking`
 
 > **Карточка задачи:** [`P1.5-relic-server-host-wire-jcs-idempotency-and-ws.md`](../../P1.5-relic-server-host-wire-jcs-idempotency-and-ws.md)
 > **Нормативные спеки:** [`00-ARCHITECTURE-OVERRIDE.md`](../../../../00-ARCHITECTURE-OVERRIDE.md) · [`Spec v2/01`](../../../../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md) · [`Spec v2/07 §1`](../../../../specs/v2/07-wasm-javy-sep1865-bridge-and-flutter-frb.md) · [`Cargo.workspace.toml`](../../../../examples/rust/Cargo.workspace.toml)
 > **WIT-контракты:** [`aifina-docs.wit`](../../../../examples/wit/aifina-docs.wit) · [`aifina-tax.wit`](../../../../examples/wit/aifina-tax.wit)
-> **Статус:** Готовый механический чертёж (Wave 0 + каркас `crates/aifina-wasm-host` для `P1.5`, расширяемый в `P7.6` и `P12.4`). Все версии, флаги и коды RFC 9457 синхронизированы со `Spec v2/01` и `v2/07`.
+> **Статус:** Готовый механический чертёж (Wave 0 + каркас `crates/wasm-host` для `P1.5`, расширяемый в `P7.6` и `P12.4`). Все версии, флаги и коды RFC 9457 синхронизированы со `Spec v2/01` и `v2/07`.
 
 ---
 
 ## 1. Карта файлов, крейтов и точных пинов
 
-### 1.1. Карта модулей `crates/aifina-wasm-host` (синхронизировано с `P1.5 §2`, `P7.6 §2`, `P12.4 §2`)
+### 1.1. Карта модулей `crates/wasm-host` (синхронизировано с `P1.5 §2`, `P7.6 §2`, `P12.4 §2`)
 
 ```text
 crates/aifina-rs/
@@ -31,7 +31,7 @@ crates/aifina-rs/
             └── spawn_blocking_and_dual_engine_test.rs# Изоляция слотов HookEngine/BatchEngine, стек >= 4 MiB, release_idle_pool_memory()
 ```
 
-### 1.2. Точные пины зависимостей (`crates/aifina-wasm-host/Cargo.toml`)
+### 1.2. Точные пины зависимостей (`crates/wasm-host/Cargo.toml`)
 
 ```toml
 [package]
@@ -1362,7 +1362,7 @@ pub fn map_trap_to_rfc9457(
 
 ## 4. Матрица верификации и тестов
 
-### 4.1. Обязательные тесты `crates/aifina-wasm-host/tests/`
+### 4.1. Обязательные тесты `crates/wasm-host/tests/`
 
 | Тест-функция | Входной вектор / Сценарий | Ожидаемый инвариант / Ассерт |
 |---|---|---|
@@ -1387,13 +1387,13 @@ MANIFEST="crates/aifina-rs/Cargo.toml"
 grep -E 'wasmtime\s*=\s*\{[^}]*version\s*=\s*"=51\.0\.1"' "$MANIFEST"
 grep -E 'wasmtime-wasi\s*=\s*\{[^}]*version\s*=\s*"=51\.0\.1"[^}]*features\s*=\s*\["p2"\]' "$MANIFEST"
 ! grep -E 'wasmtime-wasi-http|"p0"|"p1"|"p3"|component-model-async' "$MANIFEST" || exit 1
-! grep -nE 'WasiImpl|DefaultHasher' crates/aifina-rs/crates/aifina-wasm-host/src/*.rs || exit 1
+! grep -nE 'WasiImpl|DefaultHasher' crates/aifina-rs/crates/wasm-host/src/*.rs || exit 1
 
 # 2. Форматирование, Clippy (-D warnings) и прогон всех тестов aifina-wasm-host
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
-cargo clippy --manifest-path "$MANIFEST" -p aifina-wasm-host --all-targets -- -D warnings
-cargo test --manifest-path "$MANIFEST" -p aifina-wasm-host --all-targets
+cargo clippy --manifest-path "$MANIFEST" -p wasm-host --all-targets -- -D warnings
+cargo test --manifest-path "$MANIFEST" -p wasm-host --all-targets
 
 # 3. Аудит зависимостей (0 CVE Wasmtime / 0 chrono / 0 rquickjs)
-cargo tree --manifest-path "$MANIFEST" -p aifina-wasm-host | (! grep -E '\b(chrono|rquickjs|wasmtime-wasi-http)\b')
+cargo tree --manifest-path "$MANIFEST" -p wasm-host | (! grep -E '\b(chrono|rquickjs|wasmtime-wasi-http)\b')
 ```

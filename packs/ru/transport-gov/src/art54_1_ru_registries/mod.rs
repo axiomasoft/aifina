@@ -2,11 +2,11 @@
 
 use std::time::Duration;
 
-use aifina_core::{
+use kernel::{
     BusinessDate, Money, OrgId, PartyId, ProblemDetails, WireMoney, canonicalize_jcs_bytes,
 };
-use aifina_parties::{domain::radar::*, ports::DueDiligenceRegistryPort};
-use aifina_ports::{BoxFuture, EgressHttpMethod, EgressPort, EgressRequest, FileCustodyPort};
+use parties::{domain::radar::*, ports::DueDiligenceRegistryPort};
+use ports::{BoxFuture, EgressHttpMethod, EgressPort, EgressRequest, FileCustodyPort};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -127,7 +127,7 @@ impl DueDiligenceRegistryPort for Registry<'_> {
             if reply.status_code != 200 || reply.body_bytes.len() > 256 * 1024 {
                 return Err(unavailable());
             }
-            aifina_core::scan_json_strict(&reply.body_bytes).map_err(invalid)?;
+            kernel::scan_json_strict(&reply.body_bytes).map_err(invalid)?;
             let x: Extract = serde_json::from_slice(&reply.body_bytes).map_err(invalid)?;
             if &x.org != org || &x.party != party || x.observed_on > x.fresh_through {
                 return Err(unavailable());

@@ -11,11 +11,11 @@
 ### 1.1. Синхронизация с `§2 Locked Write Set` (`P8.7`)
 | Операция | Путь файла | Роль модуля |
 |---|---|---|
-| Create | `crates/aifina-rs/crates/aifina-ci/src/agent_bench/mod.rs` | **`AiFina AgentBench`**: 24 задачи (`AB-L1..L3`), 6-стадийный детерминированный грейдер, целочисленный 95% ДИ Уилсона (`0` float), адаптивный гейт `K=3→5`, экспорт `agent-bench-report.jcs.json` |
-| Create | `crates/aifina-rs/crates/aifina-ci/src/m1_qualification/{mod,three_contour_e2e_scenario,contour_runners_sqlite_onprem_cloud_pg19,agentools_l3_213_and_51mutants_verifier,m1_release_sbom_and_evidence_bundler,verify_double_review_preconditions}.rs` | 3-контурный побайтовый паритет (`SQLite === On-Prem === Cloud PG 19 + Odyssey`), `213/213 L3` + `51/51` мутантов, SBOM CycloneDX 1.6, `evidence_digest`, проверка Mandatory Double Review (`EXIT 64 D6-4`) |
-| Create | `crates/aifina-rs/crates/aifina-ci/tests/{three_contour_bit_exact_parity,agent_bench_l1_l2_l3_harness,m1_evidence_manifest_jcs_signature}.rs` | Интеграционные и property-тесты квалификации M1 Core |
+| Create | `crates/aifina-rs/crates/ci/src/agent_bench/mod.rs` | **`AiFina AgentBench`**: 24 задачи (`AB-L1..L3`), 6-стадийный детерминированный грейдер, целочисленный 95% ДИ Уилсона (`0` float), адаптивный гейт `K=3→5`, экспорт `agent-bench-report.jcs.json` |
+| Create | `crates/aifina-rs/crates/ci/src/m1_qualification/{mod,three_contour_e2e_scenario,contour_runners_sqlite_onprem_cloud_pg19,agentools_l3_213_and_51mutants_verifier,m1_release_sbom_and_evidence_bundler,verify_double_review_preconditions}.rs` | 3-контурный побайтовый паритет (`SQLite === On-Prem === Cloud PG 19 + Odyssey`), `213/213 L3` + `51/51` мутантов, SBOM CycloneDX 1.6, `evidence_digest`, проверка Mandatory Double Review (`EXIT 64 D6-4`) |
+| Create | `crates/aifina-rs/crates/ci/tests/{three_contour_bit_exact_parity,agent_bench_l1_l2_l3_harness,m1_evidence_manifest_jcs_signature}.rs` | Интеграционные и property-тесты квалификации M1 Core |
 | Create | `deploy/m1-release/build-m1-core-artifacts.sh` | Воспроизводимая сборка Rust-бинарников, `packs/ru.wasm`, Thin Flutter Native (`0` Web) и Thin React 19 SPA |
-| Modify | `crates/aifina-rs/crates/aifina-ci/src/{main,lib}.rs`, `tools/bin/aifina-gate.sh` | Подкоманды `m1-qualify`, `agent-bench`, `verify-double-review` и флаг `--profile=m1-core` |
+| Modify | `crates/aifina-rs/crates/ci/src/{main,lib}.rs`, `tools/bin/aifina-gate.sh` | Подкоманды `m1-qualify`, `agent-bench`, `verify-double-review` и флаг `--profile=m1-core` |
 
 ### 1.2. Ключевые пины (`Cargo.workspace.toml`)
 - `wasmtime = "=51.0.1"`, `wasmtime-wasi = "=51.0.1"` (`p2` ONLY), `wasmparser = "0.228"` (`WasmFeatures::FLOATS = false`), `cel = "=0.16.1"` (`default-features = false`), `serde_json_canonicalizer = "=0.4.1"`, `sha2 = "0.10"`, `jiff = "0.2"`.
@@ -86,7 +86,7 @@
 
 ### 2.3. Целочисленный Rust-код 95% ДИ Уилсона, гейта `K=3→5` и Wasmtime Fuel (`0` float!)
 ```rust
-// crates/aifina-rs/crates/aifina-ci/src/agent_bench/mod.rs
+// crates/aifina-rs/crates/ci/src/agent_bench/mod.rs
 #![forbid(unsafe_code)]
 
 use serde::{Deserialize, Serialize};
@@ -299,11 +299,11 @@ pub fn meter_wasm_instruction_count(
 ### Исполняемые команды проверки
 ```bash
 MANIFEST="crates/aifina-rs/Cargo.toml"
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- canary --expect-file tools/ci_canary_fixtures/expected_canary_hits.json
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- verify-corpus-lock --manifest tools/statutory_harness/vectors.lock.json --expect-total 324
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- zero-skip --workspace
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- agent-bench --emit-report build/m1-qualification/agent-bench-report.jcs.json
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- m1-qualify --suite all-3-contours --emit-evidence build/m1-qualification/evidence-report.jcs.json
+cargo run --manifest-path "$MANIFEST" -p ci -- canary --expect-file tools/ci_canary_fixtures/expected_canary_hits.json
+cargo run --manifest-path "$MANIFEST" -p ci -- verify-corpus-lock --manifest tools/statutory_harness/vectors.lock.json --expect-total 324
+cargo run --manifest-path "$MANIFEST" -p ci -- zero-skip --workspace
+cargo run --manifest-path "$MANIFEST" -p ci -- agent-bench --emit-report build/m1-qualification/agent-bench-report.jcs.json
+cargo run --manifest-path "$MANIFEST" -p ci -- m1-qualify --suite all-3-contours --emit-evidence build/m1-qualification/evidence-report.jcs.json
 test ! -d apps/aifina-client/web
 (cd apps/aifina-client && flutter analyze --fatal-infos --fatal-warnings && flutter test)
 (cd apps/aifina-web && npx tsc --noEmit && npm run build && npm test)

@@ -12,13 +12,13 @@
 
 ### Цель фазы
 Развернуть поверх толстого Rust Core и антидеградационного шасси `Phase 01` непробиваемый фундамент владения данными, криптографической изоляции и коммерциализации `AiFina 2.0` сразу для всех трёх контуров (`Cloud SaaS`, `Local Server On-Prem`, `Standalone Desktop`):
-1. Двухъярусный облачный Data Plane `Tiered PostgreSQL 19.0` (`Shared Pods` на `2 500–4 000` ЮЛ/ИП и `Dedicated DBs` для холдингов) за транзакционным пулером `Yandex Odyssey 1.3+`, отделённый от 11-табличного Control Plane `aifina_cp` с бесправными ролями `NOBYPASSRLS` и защитой от шумного соседа (`Noisy Neighbor Shield`) в `crates/aifina-rs/crates/aifina-store-pg` (`sqlx 0.9`), плюс зачистка устаревших Dart-заглушек (`modules/*`, `packages/aifina_*`, корневой `pubspec.yaml`).
+1. Двухъярусный облачный Data Plane `Tiered PostgreSQL 19.0` (`Shared Pods` на `2 500–4 000` ЮЛ/ИП и `Dedicated DBs` для холдингов) за транзакционным пулером `Yandex Odyssey 1.3+`, отделённый от 11-табличного Control Plane `aifina_cp` с бесправными ролями `NOBYPASSRLS` и защитой от шумного соседа (`Noisy Neighbor Shield`) в `crates/aifina-rs/crates/store-pg` (`sqlx 0.9`), плюс зачистка устаревших Dart-заглушек (`modules/*`, `packages/aifina_*`, корневой `pubspec.yaml`).
 2. 100% кодогенерируемую парную защиту `ENABLE + FORCE ROW LEVEL SECURITY` (`axg_tenant AS RESTRICTIVE` + `axg_scope_{select,insert,update,delete} AS PERMISSIVE` + `axioma_ledger_guard`), атомарный 1-RTT пролог `TenantTx` из 8 локальных GUC (`set_config(..., true)` + `pg_advisory_xact_lock_shared` + `SET LOCAL statement_timeout`), Dual-DB генератор паритета DDL (`PG 19 <-> SQLite 3 STRICT`), `Outbox`/`cmd_receipt`, мутационный Rust-гейт `aifina-ci rls-mutation-suite` (`M01..M14`) и налоговую гигиену ст. 86 НК РФ.
 3. Бесшовный переезд организаций между контурами и подами `Online ModeMigration` (`aifina-store-sqlite <-> aifina-store-pg`) с окном заморозки записи `1.5–4.0 с` (`0` простоя чтения ОСВ) и внешний крипто-анкер `RuntimeAuthority` против двойной отправки платёжек/чеков после PITR-отката или клонирования `.aifina` файла.
-4. Крейт `crates/aifina-rs/crates/aifina-authz` (Уровень 1 DAG, `#![forbid(unsafe_code)]`): закон единственной активной персоны сессии (`|active_persona| == 1`, переключение `< 50 мс` по 8 каноническим бизнес-персонам), `PDP`, `Boundary-Free Payload Law`, адаптивную матрицу разделения полномочий `SOD-01..SOD-10` (`SOLO_FASTTRACK` vs `CONTROLLED_MATRIX` + 3-барьерный `ai_forbidden = true` для 9 критических привилегий) и двухногую защиту зарплатной/коммерческой тайны (`is_sensitive`, `k >= 3`, синхронный `AuditReadObligation`).
-5. Шеститабличный контур `PII Vault` 152-ФЗ в `crates/aifina-rs/crates/aifina-org` (`XChaCha20-Poly1305` per-subject DEK + `ExternalRetentionKeyringPort`, событийный реестр `pii_vault_retention_hold`, слепые индексы `HMAC-SHA256`, замок `RESTRICTED_LEGAL_HOLD` под 402-ФЗ/НК РФ/125-ФЗ и неизменяемый WORM Акт об уничтожении ПДн по Приказу РКН № 179 в `PDF/A` через `Typst 0.15.1` при `0` сырых ПДн в проводках и аудите).
-6. Крейт `crates/aifina-rs/crates/aifina-licensing`: единый 3-плоскостной конверт лицензий `AxiomaEntitlementEnvelope v1` (`.axlic`, `PureEdDSA Ed25519` + RFC 8785 JCS, аппаратный кворум `K = 3 из N = 5`, слоты `Tariffler`, 5 состояний `EntitlementPort`, этика `ACTIVE -> GRACE_FULL -> LEGACY_STATUTORY_COMPLETION -> EXPIRED_READ_EXPORT_ONLY` с вечным чтением и экспортом по `INV-BILL-2`).
-7. Крейт `crates/aifina-rs/crates/aifina-partners`: кабинет B2B2C бухфирмы-аутсорсера (`L0 Partner Firm`), межбазовый «Радар 500 клиентов» (`p95 < 80 мс` без fan-out по подам), 4 ролевых конвейера, отзыв уволенного бухгалтера за `< 1 с` с транзитивным гашением `authz_delegation` (`0` SQL к подам), 1-клик `Client Handover` (`14d GRACE_RW`) и компилятор White-Label палитры `DTCG 2025.10 oklch`, потребляемый обоими тонкими UI-рендерерами (`apps/aifina-client` Flutter Native и `apps/aifina-web` React 19).
+4. Крейт `crates/aifina-rs/crates/authz` (Уровень 1 DAG, `#![forbid(unsafe_code)]`): закон единственной активной персоны сессии (`|active_persona| == 1`, переключение `< 50 мс` по 8 каноническим бизнес-персонам), `PDP`, `Boundary-Free Payload Law`, адаптивную матрицу разделения полномочий `SOD-01..SOD-10` (`SOLO_FASTTRACK` vs `CONTROLLED_MATRIX` + 3-барьерный `ai_forbidden = true` для 9 критических привилегий) и двухногую защиту зарплатной/коммерческой тайны (`is_sensitive`, `k >= 3`, синхронный `AuditReadObligation`).
+5. Шеститабличный контур `PII Vault` 152-ФЗ в `crates/aifina-rs/crates/org` (`XChaCha20-Poly1305` per-subject DEK + `ExternalRetentionKeyringPort`, событийный реестр `pii_vault_retention_hold`, слепые индексы `HMAC-SHA256`, замок `RESTRICTED_LEGAL_HOLD` под 402-ФЗ/НК РФ/125-ФЗ и неизменяемый WORM Акт об уничтожении ПДн по Приказу РКН № 179 в `PDF/A` через `Typst 0.15.1` при `0` сырых ПДн в проводках и аудите).
+6. Крейт `crates/aifina-rs/crates/licensing`: единый 3-плоскостной конверт лицензий `AxiomaEntitlementEnvelope v1` (`.axlic`, `PureEdDSA Ed25519` + RFC 8785 JCS, аппаратный кворум `K = 3 из N = 5`, слоты `Tariffler`, 5 состояний `EntitlementPort`, этика `ACTIVE -> GRACE_FULL -> LEGACY_STATUTORY_COMPLETION -> EXPIRED_READ_EXPORT_ONLY` с вечным чтением и экспортом по `INV-BILL-2`).
+7. Крейт `crates/aifina-rs/crates/partners`: кабинет B2B2C бухфирмы-аутсорсера (`L0 Partner Firm`), межбазовый «Радар 500 клиентов» (`p95 < 80 мс` без fan-out по подам), 4 ролевых конвейера, отзыв уволенного бухгалтера за `< 1 с` с транзитивным гашением `authz_delegation` (`0` SQL к подам), 1-клик `Client Handover` (`14d GRACE_RW`) и компилятор White-Label палитры `DTCG 2025.10 oklch`, потребляемый обоими тонкими UI-рендерерами (`apps/aifina-client` Flutter Native и `apps/aifina-web` React 19).
 
 ### Входные инварианты (Entry Criteria)
 1. `Phase 01 GREEN Auditor` выдал подписанный вердикт `GREEN` на карточки `P1.1..P1.7`: Wave 0 завершена, Слой 0 (`aifina-core`, `aifina-ports`) и Слой 1 (`aifina-api`, `aifina-server`, `aifina-store-sqlite`, `aifina-launcher`, `aifina-client-bridge`, `aifina-ci`, `aifina-ctx`) проходят все тесты, `aifina-ci canary` зелёный за `< 10 с`, `aifina-ctx verify-freshness` актуален, `tools/bin/aifina-gate.sh fast` возвращает `EXIT 0`.
@@ -122,7 +122,7 @@ for legacy_path in modules packages/aifina_ports packages/aifina_rust_bridge pub
 done
 
 # 2. Запрет рукописного CREATE POLICY вне генератора RLS, запрет BYPASSRLS / RS256 JWT / serde_jcs 0.1
-assert_no_matches "$REPO_DIR" 'CREATE[[:space:]]+POLICY' crates/aifina-rs/crates/aifina-org crates/aifina-rs/crates/aifina-authz crates/aifina-rs/crates/aifina-licensing crates/aifina-rs/crates/aifina-partners crates/aifina-rs/crates/aifina-api apps
+assert_no_matches "$REPO_DIR" 'CREATE[[:space:]]+POLICY' crates/aifina-rs/crates/org crates/aifina-rs/crates/authz crates/aifina-rs/crates/licensing crates/aifina-rs/crates/partners crates/aifina-rs/crates/api apps
 assert_no_matches "$REPO_DIR" '\bBYPASSRLS\b' infra crates/aifina-rs/crates
 assert_no_matches "$REPO_DIR" '\bRS256\b' crates/aifina-rs/crates apps
 
@@ -132,16 +132,16 @@ cargo clippy --manifest-path "$MANIFEST" --workspace --all-targets -- -D warning
 cargo test --manifest-path "$MANIFEST" --workspace
 
 # 4. Мутационный гейт парного FORCE RLS (M01..M14), гейт нулевого PII в леджере и pooler_tx_lint
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- rls-mutation-suite --mutations=M01..M14 --expect-killed=14
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- pii-ledger-leak-gate
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- pooler-tx-lint
+cargo run --manifest-path "$MANIFEST" -p ci -- rls-mutation-suite --mutations=M01..M14 --expect-killed=14
+cargo run --manifest-path "$MANIFEST" -p ci -- pii-ledger-leak-gate
+cargo run --manifest-path "$MANIFEST" -p ci -- pooler-tx-lint
 
 # 5. Тонкие UI-клиенты (Native Flutter + React 19 / TS)
 (cd "$REPO_DIR/apps/aifina-client" && flutter analyze --fatal-infos --fatal-warnings && flutter test)
 (cd "$REPO_DIR/apps/aifina-web" && npx tsc --noEmit)
 
 # 6. Актуальность AST-слайсера aifina-ctx и сквозной прогон единого гейта монорепозитория
-cargo run --manifest-path "$MANIFEST" -p aifina-ctx -- verify-freshness
+cargo run --manifest-path "$MANIFEST" -p ctx -- verify-freshness
 "$REPO_DIR/tools/bin/aifina-gate.sh" fast
 ```
 

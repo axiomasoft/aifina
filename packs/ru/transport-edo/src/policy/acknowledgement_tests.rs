@@ -1,7 +1,7 @@
 //! Exercise the plugin encoder against independent operator wire literals.
 use super::*;
 use TechAckKind::*;
-use aifina_ports::XsdValidationReport;
+use ports::XsdValidationReport;
 
 const SCHEMA: &str = "ON_UNIVSOOB_1_997_00_05_01_01";
 struct Report(&'static str, bool);

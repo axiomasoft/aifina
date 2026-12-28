@@ -8,27 +8,27 @@
 ## 1. Карта файлов, крейтов и точных пинов
 
 ### 1.1 Locked Write Set и границы слоёв DAG
-`crates/aifina-tax` расположен на **Уровне 3 DAG** (`#![forbid(unsafe_code)]`, `0` зависимостей от `axum`/`sqlx`/`rusqlite`/`tokio`, `0` страновых токенов, `0` типов `f32`/`f64`).
+`crates/tax` расположен на **Уровне 3 DAG** (`#![forbid(unsafe_code)]`, `0` зависимостей от `axum`/`sqlx`/`rusqlite`/`tokio`, `0` страновых токенов, `0` типов `f32`/`f64`).
 
 | Путь файла | Ответственность |
 |---|---|
 | `contracts/wit/aifina-tax.wit` | Канонический контракт `package aifina:tax@1.0.0;` (`types`, `streaming::stream-compiler`, `world country-tax-pack`), WASI 0.2 sync, 0 host-импортов |
-| `crates/aifina-rs/Cargo.toml` | Регистрация `crates/aifina-tax` и workspace-пины `cel = "=0.16.1"`, `wasmtime = "=51.0.1"`, `wasmtime-wasi = "=51.0.1"`, `wasmparser = "0.228"`, `tough = "0.24.0"` |
-| `crates/aifina-rs/crates/aifina-tax/Cargo.toml` | Уровень 3 DAG: только `aifina-core`, `aifina-ports`, `aifina-authz`, `aifina-org`, `aifina-parties`, `cel`, `ed25519-dalek`, `sha2`, `serde_json_canonicalizer`, `jsonschema`, `zip` (no-default-features, deflate) |
-| `crates/aifina-rs/crates/aifina-tax/src/cel_evaluator.rs` | 3-слойный Zero-Float Google CEL (`scan_forbidden_float_tokens`, `validate_zero_float_ast`, `Env::default()` + non-float overloads + integer-only host/KS functions, `VariableResolver` + `DualDeterministicGuard` + output float trap) |
-| `crates/aifina-rs/crates/aifina-tax/src/calculator.rs` | Чистый `i128`-калькулятор `RationalRate` (`den > 0`), `min_amount_minor`/`max_amount_minor`, 5 канонических `RoundingMode` (без `Default`) |
-| `crates/aifina-rs/crates/aifina-tax/src/atcp/archive_guard.rs` | Потоковый `BoundedZipReader`, `ParserLimits`, закон `P9`, JCS RFC 8785 верификация манифеста и per-file SHA-256 |
-| `crates/aifina-rs/crates/aifina-tax/src/atcp/tuf_verifier.rs` | 4-ролевой TUF PureEdDSA Ed25519 (`root`/`targets`/`snapshot`/`timestamp`), `TrustedImportClock`, 90d Air-Gap окно, `INV-REGC-9` |
-| `crates/aifina-rs/crates/aifina-tax/src/atcp/overlay_composer.rs` | Композиция `federal_base` + `regional_overlay`, `parent_base_version_range`, whitelist `extension_slots`, `TerritoryCoverageState` |
-| `crates/aifina-rs/crates/aifina-tax/src/atcp/savepoint_installer.rs` | 4-case матрица версий + `SAVEPOINT sp_atcp_golden` (`F05`) + битемпоральный insert-only накат |
-| `crates/aifina-rs/crates/aifina-tax/src/engine.rs` | Трейт `TaxEngine` (строго 7 методов) + `UniversalTaxEngine` |
-| `crates/aifina-rs/crates/aifina-tax/src/store_port.rs` | Чистый `TaxStorePort` (10 таблиц + `tax_return_snapshot`, `tax_return_file`, `tax_control_finding`, `tax_pack_apply_log`, `tax_amendment_proposal`) |
-| `crates/aifina-rs/crates/aifina-tax/src/wasm_pack_bridge.rs` | Чистый порт `CountryTaxPackRunner` (batch prefetch, 0 N+1) |
-| `crates/aifina-rs/crates/aifina-tax/migrations/{pg,sqlite}/0012_universal_tax_10_tables_and_locks.sql` | Dual-DB DDL 10 таблиц + WORM-таблицы деклараций + триггеры `FILED_LOCKED`/`WORM`/`no_delete` + PG 19 Paired `FORCE RLS` |
-| `crates/aifina-rs/crates/aifina-wasm-host/src/tax_pack_host.rs` | Реализация `CountryTaxPackRunner` на `Wasmtime =51.0.1` (`p2` ONLY), AOT `.cwasm` + `memfd` seals, `wasm_wide_arithmetic(true)`, `wasmparser` 0 float-опкодов |
+| `crates/aifina-rs/Cargo.toml` | Регистрация `crates/tax` и workspace-пины `cel = "=0.16.1"`, `wasmtime = "=51.0.1"`, `wasmtime-wasi = "=51.0.1"`, `wasmparser = "0.228"`, `tough = "0.24.0"` |
+| `crates/aifina-rs/crates/tax/Cargo.toml` | Уровень 3 DAG: только `aifina-core`, `aifina-ports`, `aifina-authz`, `aifina-org`, `aifina-parties`, `cel`, `ed25519-dalek`, `sha2`, `serde_json_canonicalizer`, `jsonschema`, `zip` (no-default-features, deflate) |
+| `crates/aifina-rs/crates/tax/src/cel_evaluator.rs` | 3-слойный Zero-Float Google CEL (`scan_forbidden_float_tokens`, `validate_zero_float_ast`, `Env::default()` + non-float overloads + integer-only host/KS functions, `VariableResolver` + `DualDeterministicGuard` + output float trap) |
+| `crates/aifina-rs/crates/tax/src/calculator.rs` | Чистый `i128`-калькулятор `RationalRate` (`den > 0`), `min_amount_minor`/`max_amount_minor`, 5 канонических `RoundingMode` (без `Default`) |
+| `crates/aifina-rs/crates/tax/src/atcp/archive_guard.rs` | Потоковый `BoundedZipReader`, `ParserLimits`, закон `P9`, JCS RFC 8785 верификация манифеста и per-file SHA-256 |
+| `crates/aifina-rs/crates/tax/src/atcp/tuf_verifier.rs` | 4-ролевой TUF PureEdDSA Ed25519 (`root`/`targets`/`snapshot`/`timestamp`), `TrustedImportClock`, 90d Air-Gap окно, `INV-REGC-9` |
+| `crates/aifina-rs/crates/tax/src/atcp/overlay_composer.rs` | Композиция `federal_base` + `regional_overlay`, `parent_base_version_range`, whitelist `extension_slots`, `TerritoryCoverageState` |
+| `crates/aifina-rs/crates/tax/src/atcp/savepoint_installer.rs` | 4-case матрица версий + `SAVEPOINT sp_atcp_golden` (`F05`) + битемпоральный insert-only накат |
+| `crates/aifina-rs/crates/tax/src/engine.rs` | Трейт `TaxEngine` (строго 7 методов) + `UniversalTaxEngine` |
+| `crates/aifina-rs/crates/tax/src/store_port.rs` | Чистый `TaxStorePort` (10 таблиц + `tax_return_snapshot`, `tax_return_file`, `tax_control_finding`, `tax_pack_apply_log`, `tax_amendment_proposal`) |
+| `crates/aifina-rs/crates/tax/src/wasm_pack_bridge.rs` | Чистый порт `CountryTaxPackRunner` (batch prefetch, 0 N+1) |
+| `crates/aifina-rs/crates/tax/migrations/{pg,sqlite}/0012_universal_tax_10_tables_and_locks.sql` | Dual-DB DDL 10 таблиц + WORM-таблицы деклараций + триггеры `FILED_LOCKED`/`WORM`/`no_delete` + PG 19 Paired `FORCE RLS` |
+| `crates/aifina-rs/crates/wasm-host/src/tax_pack_host.rs` | Реализация `CountryTaxPackRunner` на `Wasmtime =51.0.1` (`p2` ONLY), AOT `.cwasm` + `memfd` seals, `wasm_wide_arithmetic(true)`, `wasmparser` 0 float-опкодов |
 | `crates/aifina-rs/crates/aifina-store-{pg,sqlite}/src/tax_store.rs` | Адаптеры `TaxStorePort` поверх `TenantTx` (1-RTT 8-GUC) и `sqlite3mc 2.7.1` |
 
-### 1.2 Точные пины `crates/aifina-rs/crates/aifina-tax/Cargo.toml`
+### 1.2 Точные пины `crates/aifina-rs/crates/tax/Cargo.toml`
 ```toml
 [package]
 name = "aifina-tax"
@@ -71,7 +71,7 @@ proptest = "1.6"
 
 ## 2. Готовые контракты, структуры и алгоритмы (Blueprint)
 
-### 2.1 Трёхслойный Zero-Float Google CEL (`crates/aifina-tax/src/cel_evaluator.rs`)
+### 2.1 Трёхслойный Zero-Float Google CEL (`crates/tax/src/cel_evaluator.rs`)
 Полностью юрисдикционно-нейтральный модуль (`0` страновых токенов, `#![forbid(unsafe_code)]`). Использует строго 5 канонических `RoundingMode` из `aifina-core` (без `Default`).
 
 ```rust
@@ -891,7 +891,7 @@ fn register_integer_host_functions<'p, 'v>(
 
 ### 2.2 Потоковый `.atcp` v2 `BoundedZipReader` (`P9`), 4-role TUF Ed25519 и `SAVEPOINT sp_atcp_golden`
 ```rust
-// crates/aifina-rs/crates/aifina-tax/src/atcp/archive_guard.rs
+// crates/aifina-rs/crates/tax/src/atcp/archive_guard.rs
 pub const MAX_COMPRESSED_BYTES: u64 = 16_777_216; // 16 MiB
 pub const MAX_UNPACKED_BYTES: u64   = 67_108_864; // 64 MiB
 pub const MAX_FILES: usize          = 2_048;
@@ -966,7 +966,7 @@ pub fn verify_role_threshold(
 Порядок: `root` (цепочка N->N+1, каждая версия подписана порогами старого И нового root) -> `timestamp` -> `snapshot` -> `targets`; для каждой роли `version >= персистентной` (иначе `aifina.tax.tuf_rollback_detected`) и `expires > TrustedImportClock::now()`; для Air-Gap `exported_at_utc >= max_observed_utc` (иначе `tuf_rollback_detected`). Персистентные версии ролей и `max_observed_utc` продвигаются только в той же внешней транзакции, что и успешная установка.
 
 ```rust
-// crates/aifina-rs/crates/aifina-tax/src/atcp/savepoint_installer.rs
+// crates/aifina-rs/crates/tax/src/atcp/savepoint_installer.rs
 pub enum VersionMatrixDecision {
     NoopAlreadyInstalled,
     ProceedInstall,
@@ -1008,7 +1008,7 @@ pub fn classify_version_matrix(
 
 ### 2.3 Хост `Wasmtime =51.0.1` + `wasmparser` 0-float Gate (`aifina-wasm-host/src/tax_pack_host.rs`)
 ```rust
-// crates/aifina-rs/crates/aifina-wasm-host/src/tax_pack_host.rs
+// crates/aifina-rs/crates/wasm-host/src/tax_pack_host.rs
 use wasmtime::{Config, Engine, StoreLimits, StoreLimitsBuilder};
 use wasmparser::{CompositeInnerType, Operator, Parser, Payload, ValType};
 
@@ -1146,7 +1146,7 @@ CREATE TRIGGER trg_tax_pack_install_no_delete
 ### 3.2 Инварианты безопасности, CVE и кросс-платформенного детерминизма
 - **Zero-Float & Cross-Arch Parity (`x86_64` / `aarch64`):** отказ от `f32`/`f64`, использование `BTreeMap` для `tag_sums`/`thresholds`, запрет comprehension по неупорядоченным `Map`, отключение wall-clock `Deadline` в `aifina replay` (`enforce_wall_timeout = false`), `memory_init_cow(false)` и `cranelift_nan_canonicalization(true)` в Wasmtime.
 - **CVE-закрытия:** `cel = "=0.16.1"` без `chrono`/`regex` закрывает `RUSTSEC-2026-0543` (`chrono`) и исключает `aho-corasick` unsafe; `wasmtime = "=51.0.1"` + `wasmtime-wasi = "=51.0.1"` (`p2` ONLY) закрывают `CVE-2026-115893` (CVSS 9.9), `CVE-2026-140420`, `RUSTSEC-2026-0638/0639/0646`; `tough >= 0.24.0` закрывает `CVE-2025-2885..2888` и `CVE-2026-6966..6968`.
-- **CI-бан страновых токенов (`L03` в `aifina-ci`):** в `crates/aifina-rs/crates/aifina-tax/src/**` запрещены regex `(?i)\b(fns|knd|oktmo|kbk|usn|osno|ausn|psn|kudir|ens|ndfl|fsbu|pbu|76\.av|68\.90)\b`, регистрозависимый `\bRU\b`, кириллица `ФНС|КНД|УСН|ОСНО|КУДиР|ЕНС|76\.АВ|68\.90`, 20-значные КБК `\b\d{20}\b` (не якорный `^…$` — иначе КБК внутри строки не ловится) и ставки `22/122|5/105|7/107`.
+- **CI-бан страновых токенов (`L03` в `aifina-ci`):** в `crates/aifina-rs/crates/tax/src/**` запрещены regex `(?i)\b(fns|knd|oktmo|kbk|usn|osno|ausn|psn|kudir|ens|ndfl|fsbu|pbu|76\.av|68\.90)\b`, регистрозависимый `\bRU\b`, кириллица `ФНС|КНД|УСН|ОСНО|КУДиР|ЕНС|76\.АВ|68\.90`, 20-значные КБК `\b\d{20}\b` (не якорный `^…$` — иначе КБК внутри строки не ловится) и ставки `22/122|5/105|7/107`.
 - **`INV-REGC-9`:** истечение подписки Плоскости B блокирует импорт новых `.atcp`, но не нарушает локальные расчёты и экспорт по уже установленным пакетам (`exported_stale_pack = true`).
 
 ---
@@ -1167,10 +1167,10 @@ CREATE TRIGGER trg_tax_pack_install_no_delete
 
 ### Команды приёмки
 ```bash
-cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-ci -- lint --check-country-ban crates/aifina-rs/crates/aifina-tax/src
-! rg -n '\b(f32|f64)\b' crates/aifina-rs/crates/aifina-tax/src
+cargo run --manifest-path crates/aifina-rs/Cargo.toml -p ci -- lint --check-country-ban crates/aifina-rs/crates/tax/src
+! rg -n '\b(f32|f64)\b' crates/aifina-rs/crates/tax/src
 cargo fmt --manifest-path crates/aifina-rs/Cargo.toml --all -- --check
-cargo clippy --manifest-path crates/aifina-rs/Cargo.toml -p aifina-tax -p aifina-store-pg -p aifina-store-sqlite -p aifina-wasm-host --all-targets -- -D warnings
-cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-ci -- zero-skip --packages aifina-tax,aifina-wasm-host
-cargo test --manifest-path crates/aifina-rs/Cargo.toml -p aifina-store-pg --test rls_mutation_suite -- tax_
+cargo clippy --manifest-path crates/aifina-rs/Cargo.toml -p tax -p store-pg -p store-sqlite -p wasm-host --all-targets -- -D warnings
+cargo run --manifest-path crates/aifina-rs/Cargo.toml -p ci -- zero-skip --packages aifina-tax,aifina-wasm-host
+cargo test --manifest-path crates/aifina-rs/Cargo.toml -p store-pg --test rls_mutation_suite -- tax_
 ```

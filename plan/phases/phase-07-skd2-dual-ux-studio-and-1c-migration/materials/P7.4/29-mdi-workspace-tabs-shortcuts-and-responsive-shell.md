@@ -12,8 +12,8 @@
 
 | Слой | Файлы в `§2 Locked Write Set` | Зона ответственности |
 |---|---|---|
-| **Rust Core (`aifina-studio`)** | `crates/aifina-rs/crates/aifina-studio/src/{axf_compiler.rs,lib.rs}`, `src/personas/{owner_cockpit_schema.rs,chief_workbench_schema.rs}`, `tests/dual_persona_axf_budget_and_neutral_tax_test.rs` | Серверный компилятор 2D-бюджета `AXF v1` (`<= 9` секций, `<= 25` виджетов, глубина `<= 2`, `<= 1` primary action, `NAV-RAIL <= 5 / <= 7`, `0` modal-on-modal), 5 сигналов Owner Cockpit + нейтральная семантика ЕНП (`AxIntent::Neutral`), схема `detail-split` Главбуха |
-| **Rust API (`aifina-api`)** | `crates/aifina-rs/crates/aifina-api/src/routes/ui_schema.rs` | `GET /api/v1/ui/shell`, `GET /api/v1/ui/screens/{screen_key}`, `POST /api/v1/ui/command-palette/search` |
+| **Rust Core (`aifina-studio`)** | `crates/aifina-rs/crates/studio/src/{axf_compiler.rs,lib.rs}`, `src/personas/{owner_cockpit_schema.rs,chief_workbench_schema.rs}`, `tests/dual_persona_axf_budget_and_neutral_tax_test.rs` | Серверный компилятор 2D-бюджета `AXF v1` (`<= 9` секций, `<= 25` виджетов, глубина `<= 2`, `<= 1` primary action, `NAV-RAIL <= 5 / <= 7`, `0` modal-on-modal), 5 сигналов Owner Cockpit + нейтральная семантика ЕНП (`AxIntent::Neutral`), схема `detail-split` Главбуха |
+| **Rust API (`aifina-api`)** | `crates/aifina-rs/crates/api/src/routes/ui_schema.rs` | `GET /api/v1/ui/shell`, `GET /api/v1/ui/screens/{screen_key}`, `POST /api/v1/ui/command-palette/search` |
 | **Thin Flutter Native — Shell & Theme** | `apps/aifina-client/lib/src/shell/af_dual_persona_shell.dart`, `lib/src/theme/aifina_oklch_tokens.dart`, `lib/main_desktop.dart`, `lib/aifina_client.dart` | `MdiWorkspaceHost` (`MAX_MOUNTED_TABS = 8` Desktop / `3` Mobile), сохранение раскладки окна (`window_manager ^0.7.2`), 4-вкладочный мобильный `NavigationBar` (`< 600 dp`), `AifinaTokens` OKLCH 16-iter gamut-mapping |
 | **Thin Flutter Native — Workbench & Cockpit** | `apps/aifina-client/lib/src/workbench/{chief_shortcut_router.dart,ctrl_k_palette.dart,detail_split_doc_workbench.dart,prefetch_ring_buffer.dart}`, `lib/src/cockpit/af_owner_cockpit_view.dart` | Двухрежимные шорткаты (`GridNavMode` / `CellEditMode`), `Ctrl+K` палитра, 2-панельный `detail-split` (`ocr_bbox_json` + `pdfrx ^3.2.0` ↔ `AfFormRenderer` + `AxDataGrid` + `RSBU/MGMT` preview), `PrefetchRingBuffer(depth: 3)`, `Owner 10s Cockpit` + аппаратный `HumanActorProof` + `printing ^5.15.0` / `share_plus ^12.0.2` / `cunning_document_scanner ^1.4.0` |
 | **Тесты Flutter Native** | `apps/aifina-client/test/{owner_10s_cockpit_and_neutral_tax_test.dart,chief_keyboard_and_prefetch_50ms_test.dart,axf_2d_budget_no_modal_stack_test.dart}` | Полное покрытие Owner 10s, 10 черновиков УПД без мыши, `0` утечек на 50 MDI-вкладках (`leak_tracker_flutter_testing`), Zero Tab-Traps |
@@ -743,7 +743,7 @@ final class AifinaTokens extends ThemeExtension<AifinaTokens> {
 
 | Файл теста | Тест-функция / сценарий | Ожидаемые ассерты |
 |---|---|---|
-| `crates/aifina-studio/tests/dual_persona_axf_budget_and_neutral_tax_test.rs` | `owner_5_signals_igk_excluded_neutral_enp_and_axf_budget` | Спецсчёт `55.ИГК` вычтен из `Free Cash`; штатный ЕНП `500 000 ₽` (покрытие `100%`) → `AxIntent::Neutral`; непокрытый за `2` дня до `28`-го или `P50 < 0` → `AxIntent::Danger`; `sections <= 9`, `widgets <= 25`, `max_depth <= 2`, `primary <= 1`, `NAV-RAIL <= 5/7`, `modal_depth <= 1` |
+| `crates/studio/tests/dual_persona_axf_budget_and_neutral_tax_test.rs` | `owner_5_signals_igk_excluded_neutral_enp_and_axf_budget` | Спецсчёт `55.ИГК` вычтен из `Free Cash`; штатный ЕНП `500 000 ₽` (покрытие `100%`) → `AxIntent::Neutral`; непокрытый за `2` дня до `28`-го или `P50 < 0` → `AxIntent::Danger`; `sections <= 9`, `widgets <= 25`, `max_depth <= 2`, `primary <= 1`, `NAV-RAIL <= 5/7`, `modal_depth <= 1` |
 | `apps/aifina-client/test/owner_10s_cockpit_and_neutral_tax_test.dart` | `owner_cockpit_renders_5_signals_oklch_and_biometric_proof` | Рендер 5 сигналов из `UiSchemaV2`, проверка `AxIntent.neutral`, проверка gamut-mapped `AifinaTokens` матчером `isSameColorAs(...)`, отклонение пустого/поддельного `HumanActorProof` (`403`, `T10`) |
 | `apps/aifina-client/test/chief_keyboard_and_prefetch_50ms_test.dart` | `ten_upd_drafts_keyboard_only_prefetch_50ms_and_zero_tab_traps` | Проход 10 УПД (`F2 -> правка -> F4 -> Ctrl+Enter` × 10 без мыши): переключение из `PrefetchRingBuffer(depth: 3)` `<= 50 ms`, `p95 <= 300 ms`, строгий `PENDING_SERVER_ACK -> POSTED` только по `cmd_receipt`, реконнект по `Idempotency-Key`, двусторонний фокус `ocr_bbox_json <-> форма`, хорды `G + *` блокируются в `CellEditMode`; 25 циклов `Tab`/`Shift+Tab` при 5 открытых вкладках (4 в `Offstage`) → `FocusManager.instance.primaryFocus` ни разу не попадает на скрытую вкладку или тулбар (`T14`) |
 | `apps/aifina-client/test/axf_2d_budget_no_modal_stack_test.dart` | `mdi_50_tabs_leak_free_lru_8_and_no_modal_on_modal` | `testWidgetsWithLeakTracking` (`LeakTesting.enable()`): открытие 50 вкладок (25 гридов + 25 форм), 100 переключений, «Закрыть все» → `isLeakFree` (`0` утечек `FocusScopeNode`/контроллеров), пик `mountedTabCount <= 8` (`ACTIVE_RUST_SESSIONS <= 8`), после закрытия `== 0`, прирост RSS на вкладках `10..50 < 15 МБ` (`T04`); попытка открыть модал поверх модала заблокирована |
@@ -763,8 +763,8 @@ test ! -f apps/aifina-client/web/flutter_bootstrap.js
 
 # 2. Rust Studio Personas & API
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
-cargo clippy --manifest-path "$MANIFEST" -p aifina-studio -p aifina-api --all-targets -- -D warnings
-cargo test --manifest-path "$MANIFEST" -p aifina-studio --test dual_persona_axf_budget_and_neutral_tax_test
+cargo clippy --manifest-path "$MANIFEST" -p studio -p api --all-targets -- -D warnings
+cargo test --manifest-path "$MANIFEST" -p studio --test dual_persona_axf_budget_and_neutral_tax_test
 
 # 3. Thin Flutter Native (вкл. leak_tracker и клавиатурные тесты) + Thin React 19 Web паритет
 (cd apps/aifina-client && flutter analyze --fatal-infos --fatal-warnings && flutter test)

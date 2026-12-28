@@ -2,11 +2,11 @@ use super::{
     displacement::{attr, group, rounding},
     invalid,
 };
-use aifina_core::{
+use kernel::{
     Money, MoneyAllocation, PrefixedUlid, ProblemDetails, RationalRate, RoundingMode,
     apply_rational_rate, div_rounded,
 };
-use aifina_ports::ports::payroll::adjustment::{AdjustmentEffects, CatalogAttributes, Payment};
+use ports::ports::payroll::adjustment::{AdjustmentEffects, CatalogAttributes, Payment};
 use std::collections::BTreeMap;
 
 pub(crate) struct Limits<'a> {

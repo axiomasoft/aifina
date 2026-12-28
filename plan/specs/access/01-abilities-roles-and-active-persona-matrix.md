@@ -8,17 +8,17 @@
 
 ## 1. Физическая модель `authz_ability`, уровни `write_tier (0..3)` и политика MFA
 
-Реестр привилегий хранится в глобальной таблице `authz_ability` Rust-крейта **`crates/aifina-authz`** (`#![forbid(unsafe_code)]`, Edition 2024, Prefixed ULID `org_01J...` / `usr_01J...`, индексируемой по `UNIQUE (key)`) и заполняется детерминированными сидами ядра и валидированных манифестов расширений (`source IN ('core', 'first_party_conf', 'reghub_plugin')`).
+Реестр привилегий хранится в глобальной таблице `authz_ability` Rust-крейта **`crates/authz`** (`#![forbid(unsafe_code)]`, Edition 2024, Prefixed ULID `org_01J...` / `usr_01J...`, индексируемой по `UNIQUE (key)`) и заполняется детерминированными сидами ядра и валидированных манифестов расширений (`source IN ('core', 'first_party_conf', 'reghub_plugin')`).
 
 ### 1.1 Маппинг атрибутов `authz_ability` и обязательств `authz_policy`
 
-| Логический атрибут спеки | Физическое хранение в `crates/aifina-authz` | Допустимые значения и семантика исполнения в `Pdp` / `ToolCoordinator` |
+| Логический атрибут спеки | Физическое хранение в `crates/authz` | Допустимые значения и семантика исполнения в `Pdp` / `ToolCoordinator` |
 | :--- | :--- | :--- |
 | **`key`** | `authz_ability.key` (`TEXT UNIQUE`) | Иерархический идентификатор `<domain>.<resource>.[<subresource>.]<verb>` (`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){2,3}$`). |
 | **`write_tier`** | `authz_ability.risk_class` (`TEXT`) + `ToolTier` (`aifina-api` / `rmcp >= 3.12.1`) | `0` (`tier_0_read`) — чтение, расчёт без мутаций, `explain`; `1` (`tier_1_draft`) — обратимые черновики, парсинг и стейджинг без проводок ГК; `2` (`tier_2_commit`) — проведение в ГК/субкниги, мутация справочников (в MCP требует `prepare -> approve -> commit` либо 9 гейтов `Tier 3`); `3` (`tier_3_critical`) — необратимые внешние эффекты, подпись УКЭП/банка, замки периодов, права и крипто-шреддинг. |
 | **`sensitivity`** | `authz_ability.sensitivity` (`TEXT`) | `public`, `internal`, `commercial`, `sensitive_article` (`ref_article.is_sensitive`), `pii_subject` (`pii_vault_*`), `executive_payroll` (пофамильный ФОТ и группа руководства; принудительно включает `AuditReadObligation`). |
 | **`ai_forbidden`** | `authz_ability.ai_forbidden` (`BOOLEAN NOT NULL`) | При `true` привилегия жестко исключается из `Pdp::effective_abilities` для `ActorKind::Ai` и любых сессий с `delegated_by_ai == true`, вырезается на Ступени 0 `ProgressiveDisclosureRouter` и блокируется в `PdpCommitAuthorizer`. |
-| **`requires_mfa`** | `ConfirmObligation { step_up_mfa: true }` в `authz_policy.obligations` | При `true` требует свежего (`age <= 300 с`) криптографического подтверждения фактора человека `HumanActorProof` (`crates/aifina-ports`: WebAuthn Passkey, TOTP, аппаратная ГОСТ УКЭП через `CryptoProvider` / `cryptoki >= 0.12.1` / КриптоПро `libcades`/DSS или сессия Госключа/ДБО). |
+| **`requires_mfa`** | `ConfirmObligation { step_up_mfa: true }` в `authz_policy.obligations` | При `true` требует свежего (`age <= 300 с`) криптографического подтверждения фактора человека `HumanActorProof` (`crates/ports`: WebAuthn Passkey, TOTP, аппаратная ГОСТ УКЭП через `CryptoProvider` / `cryptoki >= 0.12.1` / КриптоПро `libcades`/DSS или сессия Госключа/ДБО). |
 
 ---
 
@@ -28,15 +28,15 @@
 
 | Ключ `authz_ability.key` | `resource_type` | `write_tier` | `sensitivity` | `ai_forbidden` | `requires_mfa` | Назначение и параметры ABAC (`condition_cel`) |
 | :--- | :--- | :---: | :--- | :---: | :---: | :--- |
-| `org.profile.read` | `core_organization` | `0` | `internal` | `false` | `false` | Чтение реквизитов ЮЛ/ИП, КПП, ОКВЭД, учётной политики и открытых периодов (`crates/aifina-org`). |
+| `org.profile.read` | `core_organization` | `0` | `internal` | `false` | `false` | Чтение реквизитов ЮЛ/ИП, КПП, ОКВЭД, учётной политики и открытых периодов (`crates/org`). |
 | `org.session.switch` | `core_organization` | `0` | `internal` | `false` | `false` | Переключение активной организации сессии (`OrgId` `org_...`) внутри разрешённого списка членства `core_membership` с ротацией 8-GUC контекста `TenantTx`. |
 | `org.profile.update` | `core_organization` | `2` | `internal` | `false` | `true` | Изменение настроек организации `org_setting`, учётной политики и обособленных КПП. |
 | `org.direction.manage` | `ref_direction` | `2` | `internal` | `false` | `false` | Создание и архивация ЦФО, филиалов и точек учёта (`L3`). |
 | `org.article.manage` | `ref_article` | `2` | `sensitive_article` | `false` | `false` | Управление статьями ДДС/БДР, включая установку флага `is_sensitive = true`. |
-| `org.party.read` | `party_party` | `0` | `internal` | `false` | `false` | Чтение карточек контрагентов ЮЛ/ИП (`crates/aifina-parties`, `PartyId` `pty_...`), договоров и светофора ст. 54.1 НК РФ. |
+| `org.party.read` | `party_party` | `0` | `internal` | `false` | `false` | Чтение карточек контрагентов ЮЛ/ИП (`crates/parties`, `PartyId` `pty_...`), договоров и светофора ст. 54.1 НК РФ. |
 | `org.party.upsert` | `party_party` | `2` | `internal` | `false` | `false` | Создание и актуализация контрагента и договоров (блокируется при `session.is_tainted`). |
 | `org.party.bank_account.upsert` | `party_bank_account` | `2` | `commercial` | `false` | `true` | Добавление/смена БИК и р/сч контрагента (`allow_when_tainted_by_untrusted_data = false`; активирует защёлку `SOD-01` на первый платёж по новому IBAN). |
-| `org.migration.execute` | `mode_migration_run` | `3` | `commercial` | `false` | `true` | Запуск импорта из 1С (`.afmig`, `crates/aifina-migration`), ввод начальных остатков счёта `000` и выгрузка `ModeMigration`. |
+| `org.migration.execute` | `mode_migration_run` | `3` | `commercial` | `false` | `true` | Запуск импорта из 1С (`.afmig`, `crates/migration`), ввод начальных остатков счёта `000` и выгрузка `ModeMigration`. |
 | `authz.role.read` | `authz_role` | `0` | `internal` | `false` | `false` | Просмотр матрицы ролей, персон, назначений `authz_user_role`, делегирований, `authz_approval`, `ws-ticket` и `DecisionTrace`. |
 | `authz.persona.switch` | `TenantCtx` | `0` | `internal` | `false` | `false` | Переключение единственной Активной Персоны сессии (`|active_persona| = 1`) внутри назначенных пользователю ролей. |
 | `authz.approval.decide` | `authz_approval` | `2` | `commercial` | `false` | `true` | Акцепт или отклонение запроса двухключевого контроля `DualControlObligation` вторым лицом (`actor != first_approver_id`). |
@@ -45,7 +45,7 @@
 | `pii.subject.read` | `pii_vault_subject` | `0` | `pii_subject` | `false` | `false` | Расшифровка операционных ПДн физлица (`DEK_OP`) с синхронной записью в `authz_read_audit`. |
 | `pii.statutory_archive.read` | `pii_vault_subject` | `0` | `pii_subject` | `false` | `true` | Доступ к архивным карточкам `RESTRICTED_LEGAL_HOLD` (50/75 лет 125-ФЗ / 402-ФЗ) строго для отчётности ФНС/СФР под `auditRead`. |
 | **`pii.subject.shred`** | `pii_vault_subject` | `3` | `pii_subject` | **`true`** | `true` | Необратимый крипто-шреддинг `DEK_subject` по истечении `max(retain_until)` с выпуском Акта РКН № 179. |
-| `lic.envelope.read` | `lic_state` | `0` | `internal` | `false` | `false` | Чтение 5 фаз статуса `.axlic` (`crates/aifina-licensing`, `cp_account_entitlement`), слотов `Tariffler` и остатка кредитов `ControLLM`. |
+| `lic.envelope.read` | `lic_state` | `0` | `internal` | `false` | `false` | Чтение 5 фаз статуса `.axlic` (`crates/licensing`, `cp_account_entitlement`), слотов `Tariffler` и остатка кредитов `ControLLM`. |
 | **`lic.envelope.override`** | `lic_state` | `3` | `internal` | **`true`** | `true` | Загрузка офлайн-конверта `.axlic`, перепривязка `RuntimeAuthority` `lineage_id` и подтверждение акта PITR-сверки. |
 
 ### 2.2 Главная книга и закрытие периодов (`ledger.*`)
@@ -68,7 +68,7 @@
 | Ключ `authz_ability.key` | `resource_type` | `write_tier` | `sensitivity` | `ai_forbidden` | `requires_mfa` | Назначение и параметры ABAC (`condition_cel`) |
 | :--- | :--- | :---: | :--- | :---: | :---: | :--- |
 | `doc.primary.read` | `doc_primary_header` | `0` | `commercial` | `false` | `false` | Чтение Счетов `5.01`, УПД `5.03` (стр. `5б`), УКД `5.02`, ТОРГ-12, Актов, ЭТрН, ПКО/РКО, АО-1 и КС-2/КС-3. |
-| `doc.primary.draft` | `doc_primary_header` | `1` | `commercial` | `false` | `false` | Создание черновиков первички (`crates/aifina-docs`), распознавание сканов `KnowKit Docling` и генерация печатных форм `Typst 0.15.1` (`crates/aifina-render`). |
+| `doc.primary.draft` | `doc_primary_header` | `1` | `commercial` | `false` | `false` | Создание черновиков первички (`crates/docs`), распознавание сканов `KnowKit Docling` и генерация печатных форм `Typst 0.15.1` (`crates/render`). |
 | `doc.primary.post` | `doc_primary_header` | `2` | `commercial` | `false` | `false` | Проведение первичного документа по 3 датам ФСБУ 27/2021 (диспетчеризуется с проверкой под-прав `post_outgoing` / `post_incoming` и `amount_minor <= limit`). |
 | `doc.primary.post_outgoing` | `doc_primary_header` | `2` | `commercial` | `false` | `false` | Утверждение и проведение исходящих отгрузок и счетов (АВ/реализация, `amount_minor <= limit`). |
 | `doc.primary.post_incoming` | `doc_primary_header` | `2` | `commercial` | `false` | `false` | Приёмка и проведение входящей первички на затраты/склад (с гейтом стыка кварталов ФСБУ 27/2021). |
@@ -99,17 +99,17 @@
 | Ключ `authz_ability.key` | `resource_type` | `write_tier` | `sensitivity` | `ai_forbidden` | `requires_mfa` | Назначение и параметры ABAC (`condition_cel`) |
 | :--- | :--- | :---: | :--- | :---: | :---: | :--- |
 | `tax.register.read` | `tax_event` | `0` | `commercial` | `false` | `false` | Чтение Книг покупок/продаж, КУДиР, регистров НУ ОСНО 25%, накопителей `tax_threshold_state` / `tax_payer_state` и сальдо ЕНС `68.90`. |
-| `tax.calculation.run` | `tax_event` | `2` | `commercial` | `false` | `false` | Расчёт налогов в `crates/aifina-tax` + `packs/ru.wasm`, проверка КС ФНС (Google CEL `control_ratios.json`), сверка ЕНС и сборка XML-черновиков. |
+| `tax.calculation.run` | `tax_event` | `2` | `commercial` | `false` | `false` | Расчёт налогов в `crates/tax` + `packs/ru.wasm`, проверка КС ФНС (Google CEL `control_ratios.json`), сверка ЕНС и сборка XML-черновиков. |
 | `tax.ens_notification.prepare` | `tax_obligation` | `1` | `commercial` | `false` | `false` | Подготовка черновика Уведомления ЕНС `КНД 1110355` (`25/28`, `3/5`, `34/13`) и ответа на Требование ФНС. |
 | **`tax.declaration.sign_submit`** | `tax_obligation` | `3` | `commercial` | **`true`** | `true` | Подписание УКЭП и отправка налоговых деклараций, расчётов 6-НДФЛ/РСВ/ЕФС-1, БФО и Уведомлений ЕНС в ТКС (`TaxSubmissionPort`, `packs/ru/connector`). |
-| `assets.card.read` | `fa_asset_revision` | `0` | `internal` | `false` | `false` | Чтение карточек ОС, НМА (ФСБУ 6/26/14) и договоров аренды ППА/ОА (ФСБУ 25/2018, `crates/aifina-assets`). |
+| `assets.card.read` | `fa_asset_revision` | `0` | `internal` | `false` | `false` | Чтение карточек ОС, НМА (ФСБУ 6/26/14) и договоров аренды ППА/ОА (ФСБУ 25/2018, `crates/assets`). |
 | `assets.lifecycle.post` | `fa_asset_revision` | `2` | `commercial` | `false` | `false` | Принятие к учёту, модернизация, пересмотр СПИ/ликвидационной стоимости и выбытие ОС/НМА/ППА. |
-| `inventory.stock.read` | `inv_stock_movement` | `0` | `internal` | `false` | `false` | Чтение складских остатков (`crates/aifina-stock`), партий `FIFO/AVCO`, дефицитов `inv_short_position` и кодов Честного ЗНАКа / РНПТ. |
+| `inventory.stock.read` | `inv_stock_movement` | `0` | `internal` | `false` | `false` | Чтение складских остатков (`crates/stock`), партий `FIFO/AVCO`, дефицитов `inv_short_position` и кодов Честного ЗНАКа / РНПТ. |
 | `inventory.movement.post` | `inv_stock_movement` | `2` | `commercial` | `false` | `false` | Проведение поступлений, перемещений, списаний ТМЦ (`М-15`, ТТК) и распределения опоздавших ТЗР. |
 | `inventory.stocktake.record` | `inv_stocktake` | `1` | `internal` | `false` | `false` | Ввод фактических результатов инвентаризации склада по ФСБУ 28/2023 (`SOD-07`). |
 | `inventory.stocktake.approve_writeoff` | `inv_stocktake` | `2` | `commercial` | `false` | `false` | Утверждение излишков и списания недостач со счёта `94` (`SOD-07`). |
 | `sellers.report.read` | `mkt_settlement_report` | `0` | `commercial` | `false` | `false` | Просмотр отчётов комиссионеров WB, Ozon и Яндекс.Маркет (`configs/marketplaces`), дельты выплаты и очереди статформ ФТС ЕАЭС. |
-| `sellers.report.ingest_stage` | `mkt_settlement_report` | `1` | `commercial` | `false` | `false` | Загрузка API/XLSX отчётов селлера через `crates/aifina-parser-sandbox` (`bwrap`/`sandbox-exec`/`JobObject`) + `calamine >= 0.39` с проверкой `BLAKE3`. |
+| `sellers.report.ingest_stage` | `mkt_settlement_report` | `1` | `commercial` | `false` | `false` | Загрузка API/XLSX отчётов селлера через `crates/parser-sandbox` (`bwrap`/`sandbox-exec`/`JobObject`) + `calamine >= 0.39` с проверкой `BLAKE3`. |
 | `sellers.report.post` | `mkt_settlement_report` | `2` | `commercial` | `false` | `false` | Проведение отчёта комиссионера (СПП ст. 162 НК, баллы Ozon, `КВО 26 / 01`, замок `reconciliation_delta_minor == 0`). |
 
 ### 2.6 Кадры, Зарплата, Отчётность, Studio, Плагины, Партнёры и ИИ (`hr.*`, `payroll.*`, `report.*`, `studio.*`, `plugin.*`, `partner.*`, `ai.*`)
@@ -125,25 +125,25 @@
 | `report.statutory.read` | `rpt_definition_line` | `0` | `commercial` | `false` | `false` | Построение ОСВ, шахматки, анализа счёта и форм БФО ФСБУ 4/2023 (с учётом фильтра `is_sensitive`). |
 | `report.mgmt.read` | `SemanticQuery` | `0` | `commercial` | `false` | `false` | Чтение управленческих отчётов СКД 2.0 (P&L, Cash Flow, Баланс `MGMT` / `MGMT_ELIM` в рамках `direction_scope`). |
 | `report.export.download` | `SemanticQuery` | `0` | `commercial` | `false` | `false` | Выгрузка отчётов и реестров в потоковый `.xlsx` (`rust_xlsxwriter >= 0.105`) и `PDF/A` (`Typst 0.15.1`, с записью в `authz_read_audit` при `sensitivity != internal`). |
-| `studio.package.read` | `studio_packages` | `0` | `internal` | `false` | `false` | Инспекция декларативных схем Управляемых форм 2.0 (`crates/aifina-studio`, `UiSchemaV2`), полей `cst_*` / `cst_module_link` и песочницы `OverlaySandbox`. |
+| `studio.package.read` | `studio_packages` | `0` | `internal` | `false` | `false` | Инспекция декларативных схем Управляемых форм 2.0 (`crates/studio`, `UiSchemaV2`), полей `cst_*` / `cst_module_link` и песочницы `OverlaySandbox`. |
 | `studio.package.edit_sandbox` | `studio_revisions` | `1` | `internal` | `false` | `false` | Модификация форм, справочников `cst_*` и прогон тестов в изолированном контуре `is_sandbox = 1` (`SOD-09`). |
 | `studio.package.publish_prod` | `studio_packages` | `3` | `internal` | `false` | `true` | Публикация ревизии `aifina-studio` в боевой контур организации через 4 гейта `PublishGatekeeper` (`SOD-09`). |
 | `plugin.catalog.read` | `ext_plugin` | `0` | `internal` | `false` | `false` | Просмотр установленных конфигураций (`configs/*`) и модулей `RegHub` и их запрошенных `PluginCapability`. |
 | `plugin.org.enable` | `ext_plugin_org` | `3` | `internal` | `false` | `true` | Активация/деактивация модуля `RegHub` в организации и управление песочницами `aifina-wasm-host` (`Wasmtime >= 49.0.3/51.x`, WASI 0.2) / `aifina-parser-sandbox` (`SOD-05`). |
-| `partner.radar.read` | `cp_partner_client_radar` | `0` | `commercial` | `false` | `false` | Доступ сотрудника `L0` (`crates/aifina-partners`) к межбазовому «Радару 500 клиентов» строго в пределах назначенного пула `cp_partner_pool_assignment`. |
-| `partner.pool.manage` | `cp_partner_pool_assignment` | `3` | `internal` | `false` | `true` | Управление штатом бухфирмы `cp_partner_staff`, пулами клиентов, сублицензиями `Tariffler` и `oklch` брендом (`crates/aifina-partners`). |
+| `partner.radar.read` | `cp_partner_client_radar` | `0` | `commercial` | `false` | `false` | Доступ сотрудника `L0` (`crates/partners`) к межбазовому «Радару 500 клиентов» строго в пределах назначенного пула `cp_partner_pool_assignment`. |
+| `partner.pool.manage` | `cp_partner_pool_assignment` | `3` | `internal` | `false` | `true` | Управление штатом бухфирмы `cp_partner_staff`, пулами клиентов, сублицензиями `Tariffler` и `oklch` брендом (`crates/partners`). |
 | `partner.engagement.handover` | `cp_partner_engagement` | `3` | `commercial` | `false` | `true` | Односторонний 1-клик разрыв договора бухобслуживания собственником `L1` с отзывом ИИ-грантов партнёра и переходом в `14d GRACE_FULL_ACCESS`. |
 | `ai.copilot.query` | `agt_events` | `0` | `internal` | `false` | `false` | Обращение к `AI CFO Narrator`, правовому RAG `KnowKit R0/R1/R2` и эфемерному моделированию `What-If`. |
 | `ai.proposal.review` | `agt_confirmation_tokens` | `2` | `commercial` | `false` | `false` | Подтверждение, правка (`edit_and_commit`) или отклонение предложений ИИ-агентов (в пределах собственных прав в `Pdp`). |
 | `ai.autonomy.grant` | `agt_autonomy_grants` | `3` | `commercial` | `false` | `true` | Выдача и отзыв opt-in мандата `StandingAuthorization` для 9-гейтового автопилота `Tier 3` (кроме `ai_forbidden`). |
-| `seams.finbridge.read` | `finbridge_quarantine` | `0` | `commercial` | `false` | `false` | Чтение карантина `finbridge_quarantine` (`crates/aifina-bridges`) и протоколов ежедневной сверки счёта `62` (`finbridge_acc62_recon`). |
+| `seams.finbridge.read` | `finbridge_quarantine` | `0` | `commercial` | `false` | `false` | Чтение карантина `finbridge_quarantine` (`crates/bridges`) и протоколов ежедневной сверки счёта `62` (`finbridge_acc62_recon`). |
 | `seams.finbridge.manage` | `finbridge_quarantine` | `2` | `commercial` | `false` | `false` | Штатное перепроигрывание карантинных фактов `FinBridge` после обновления схемы или справочника. |
 
 ---
 
 ## 3. Исчерпывающий нормативный реестр `ai_forbidden = true` и 3-барьерный замок
 
-Во исполнение закона ядра `Money Execution Ban` ([ADR-040](../../decisions/05-edo-ukep-archive-and-bank-treasury.md)) и инварианта `INV-ASSIST-1` ([ADR-063](../../decisions/09-studio-sdk-agentools-and-ai.md)) следующие **9 канонических привилегий** имеют неизменяемый аппаратно-программный флаг `ai_forbidden = true` (попытка зарегистрировать MCP-тул в `crates/aifina-api` / `rmcp` поверх любой из них блокируется при старте `aifina-server` и на Ступени 0 `ProgressiveDisclosureRouter`):
+Во исполнение закона ядра `Money Execution Ban` ([ADR-040](../../decisions/05-edo-ukep-archive-and-bank-treasury.md)) и инварианта `INV-ASSIST-1` ([ADR-063](../../decisions/09-studio-sdk-agentools-and-ai.md)) следующие **9 канонических привилегий** имеют неизменяемый аппаратно-программный флаг `ai_forbidden = true` (попытка зарегистрировать MCP-тул в `crates/api` / `rmcp` поверх любой из них блокируется при старте `aifina-server` и на Ступени 0 `ProgressiveDisclosureRouter`):
 
 | № | Канонический ключ `authz_ability` | Защищаемый контур риска | Обязательный артефакт подтверждения человека |
 | :-: | :--- | :--- | :--- |
@@ -158,7 +158,7 @@
 | 9 | **`lic.envelope.override`** | Подмена конверта лицензии `.axlic`, перевыпуск `lineage_id` или снятие карантина `FENCED_RECONCILIATION_MODE`. | Подпись `PureEdDSA Ed25519` вендора + `HumanActorProof` Администратора инстанса. |
 
 **Трёхбарьерное исполнение запрета:**
-1. **Барьер 1 (`crates/aifina-authz` `Pdp` + `PdpCommitAuthorizer`):** проверка `if ability.ai_forbidden && (ctx.actor_kind == ActorKind::Ai || ctx.delegated_by_ai) { return Decision::deny(ProblemCode::AiForbidden); }` выполняется за `2 мкс` как при подготовке `Proposal`, так и повторно внутри транзакции `TX2` при `commit()`.
+1. **Барьер 1 (`crates/authz` `Pdp` + `PdpCommitAuthorizer`):** проверка `if ability.ai_forbidden && (ctx.actor_kind == ActorKind::Ai || ctx.delegated_by_ai) { return Decision::deny(ProblemCode::AiForbidden); }` выполняется за `2 мкс` как при подготовке `Proposal`, так и повторно внутри транзакции `TX2` при `commit()`.
 2. **Барьер 2 (Реестр `rmcp >= 3.12.1` + шлюз `Proxyma`):** Ступень 0 `ProgressiveDisclosureRouter` полностью исключает `ai_forbidden` из `tools/list` (модель даже не знает об их существовании), а сетевой прокси `Proxyma` на маршрутах банков блокирует URI автоподписания (`/sign`, `/execute`) и срезает криптоконтейнеры из JSON/XML.
 3. **Барьер 3 (Внешний криптографический контур):** закрытые ключи ГОСТ УКЭП и банковских подписей физически отсутствуют на серверах `AiFina` и требуют локального аппаратного токена пользователя или подтверждения в приложении банка.
 
@@ -166,7 +166,7 @@
 
 ## 4. Матрица 8 канонических персон и согласование с `builtin_roles.rs`
 
-Платформа поставляет **8 канонических бизнес-персон** ([ADR-012](../../decisions/02-tenancy-access-licensing-and-whitelabel.md), [ADR-053](../../decisions/08-skd2-ux-and-1c-migration.md)) поверх встроенных ролей `crates/aifina-authz/src/roles/builtin_roles.rs` (плюс техническая роль администратора доступа `builtin.org_admin` / `builtin.instance_admin`, выведенная из контура финансовых проводок по `SOD-05`):
+Платформа поставляет **8 канонических бизнес-персон** ([ADR-012](../../decisions/02-tenancy-access-licensing-and-whitelabel.md), [ADR-053](../../decisions/08-skd2-ux-and-1c-migration.md)) поверх встроенных ролей `crates/authz/src/roles/builtin_roles.rs` (плюс техническая роль администратора доступа `builtin.org_admin` / `builtin.instance_admin`, выведенная из контура финансовых проводок по `SOD-05`):
 
 | № | Каноническая персона | Код `ShellPersona` / роль `builtin_roles.rs` | Плотность DTCG и лимит `NAV-RAIL` | Разрешённые домены и ключевые полномочия | Жёсткие ограничения и ABAC-фильтры (`condition_cel`) |
 | :-: | :--- | :--- | :--- | :--- | :--- |
@@ -197,7 +197,7 @@
 sequenceDiagram
     autonumber
     participant UI as "Тонкий UI (Flutter apps/aifina-client / React apps/aifina-web)"
-    participant API as "crates/aifina-api + crates/aifina-authz (TenantCtx + Pdp)"
+    participant API as "crates/api + crates/authz (TenantCtx + Pdp)"
     participant MCP as "ProgressiveDisclosureRouter (rmcp >= 3.12.1)"
     participant PG as "PostgreSQL 19 (aifina-store-pg TenantTx 8-GUC)"
 
@@ -212,10 +212,10 @@ sequenceDiagram
 ```
 
 **Гарантии производительности переключения (`SLA < 50 мс` p99, `0` полной перезагрузки приложения):**
-1. **Пересчёт PDP (`~2 мкс`):** `Snapshot` для `(org_id, user_id)` уже прогрет в памяти `crates/aifina-authz`; смена персоны накладывает предвычисленную битовую маску `persona_ability_filter[target_persona]` на множество разрешённых способностей субъекта (`effective_abilities = user_abilities ∩ persona_mask`, никогда не расширяя права сверх назначенных ролей!).
+1. **Пересчёт PDP (`~2 мкс`):** `Snapshot` для `(org_id, user_id)` уже прогрет в памяти `crates/authz`; смена персоны накладывает предвычисленную битовую маску `persona_ability_filter[target_persona]` на множество разрешённых способностей субъекта (`effective_abilities = user_abilities ∩ persona_mask`, никогда не расширяя права сверх назначенных ролей!).
 2. **Перестроение оболочки Управляемых форм 2.0 (`<= 20 мс`):** оба тонких рендерера (`apps/aifina-client` Native Flutter Desktop/Mobile и `apps/aifina-web` React 19 Web) реактивно перестраивают `UiSchemaV2` (`aifina-studio`) под новый `ShellPersona`, меняя DTCG-плотность (`comfortable` <-> `compact`) и горячие клавиши без сброса соединения и кэша справочников.
 3. **Синхронизация ИИ-инструментов (`<= 1.5 мс`):** открытая панель ассистента получает новый `catalogMerkleRoot` и суженный под активную персону срез из `8–15` инструментов (например, при переключении Главбуха в персону `owner` пишущие бухгалтерские тулы `ledger_*` убираются из контекста LLM).
-4. **Проброс в транзакционный пролог СУБД (`0` дополнительных RTT):** обновлённый код персоны передаётся четвёртым параметром в канонический 1-RTT пролог каждой последующей транзакции `TenantTx` (`crates/aifina-store-pg`, `sqlx 0.9`):
+4. **Проброс в транзакционный пролог СУБД (`0` дополнительных RTT):** обновлённый код персоны передаётся четвёртым параметром в канонический 1-RTT пролог каждой последующей транзакции `TenantTx` (`crates/store-pg`, `sqlx 0.9`):
    `SET LOCAL statement_timeout = '15000ms'; SELECT set_config('axioma.tenant_id', $1, true), set_config('axioma.org_id', $2, true), set_config('axioma.actor_id', $3, true), set_config('axioma.active_persona', $4, true), set_config('axioma.visible_direction_ids', $5, true), set_config('axioma.read_sensitive', $6, true), set_config('axioma.sandbox', $7, true), set_config('axioma.placement_epoch', $8, true);`
 
 ---
@@ -223,15 +223,15 @@ sequenceDiagram
 ## 6. Клонирование кастомных ролей, ABAC `condition_cel` (Google CEL) и инвалидация без TTL
 
 1. **Строго позитивная модель прав (отказ от `deny-overrides`):**
-   - В `crates/aifina-authz` отсутствуют отрицательные пользовательские правила (`Effect::Deny` зарезервирован только для системных инвариантов барьеров `ai_forbidden`, закрытых периодов, лицензий и `SoD`). Права складываются монотонно через объединение позитивных `authz_role_ability`, что гарантирует 100% прозрачность объяснения `Authz::explain(decision_ref)` (`CanonicalDecisionTrace`) и точное понижение предикатов в SQL (`RLS-allow >= PDP-allow`).
+   - В `crates/authz` отсутствуют отрицательные пользовательские правила (`Effect::Deny` зарезервирован только для системных инвариантов барьеров `ai_forbidden`, закрытых периодов, лицензий и `SoD`). Права складываются монотонно через объединение позитивных `authz_role_ability`, что гарантирует 100% прозрачность объяснения `Authz::explain(decision_ref)` (`CanonicalDecisionTrace`) и точное понижение предикатов в SQL (`RLS-allow >= PDP-allow`).
 2. **Клонирование ролей (`authz_role.cloned_from_role_id`):**
    - Встроенные роли (`kind = 'builtin'`, `org_id IS NULL`) неизменяемы. Для тонкой настройки под регламент компании администратор вызывает `RoleRepository::clone_role(source_role_id, org_id, new_key, title)`, создавая тенантную запись в `authz_role` (`kind = 'custom'`, `org_id = current_org`, `cloned_from_role_id = source_role_id`) и копируя набор `authz_role_ability`.
    - При сохранении кастомной роли **и при выдаче любой дополнительной роли пользователю (`authz.role.grant`)** в режиме `CONTROLLED_MATRIX` синхронно запускается статический валидатор `authz_sod_rule` (`scope = 'role_assignment'`) **по объединению всех назначенных пользователю ролей в данной `org_id`** (`∪_{r ∈ assigned_roles(user, org_id)} abilities(r)`), а не только внутри одной роли или текущей активной персоны! Попытка разнести токсичную пару (например, `org.party.bank_account.upsert` и `bank.payment.sign_send`) по двум разным ролям одного и того же сотрудника детерминированно отклоняется с `HTTP 409 authz.sod_role_conflict`.
 3. **Типизированные ABAC-ограничения на Google CEL (`authz_role_ability.condition_cel`, `cel-interpreter`):**
-   - Каждая связка роли и привилегии может нести не-Тьюринг-полное side-effect-free выражение Google CEL (`cel-interpreter`, преемник `condition_axf`) над словарём типизированных атрибутов `crates/aifina-authz/src/abac/attr_dictionary.rs` (все ID — Prefixed ULID `org_01J...`, `usr_01J...`, `pty_01J...`, суммы — `i64` minor units):
+   - Каждая связка роли и привилегии может нести не-Тьюринг-полное side-effect-free выражение Google CEL (`cel-interpreter`, преемник `condition_axf`) над словарём типизированных атрибутов `crates/authz/src/abac/attr_dictionary.rs` (все ID — Prefixed ULID `org_01J...`, `usr_01J...`, `pty_01J...`, суммы — `i64` minor units):
      - суммовой потолок: `resource.amount_minor <= 50000000` (`500 000,00 ₽`; если для лимитируемой способности атрибут потолка не задан и не установлен явный строковый сентинел `'unlimited'`, предикат возвращает `false` — fail-closed!);
      - скоуп подразделения/ЦФО: `resource.direction_id in subject.direction_scope`;
      - авторство и статус: `resource.created_by == subject.id && resource.status == 'DRAFT'`;
      - ограничение книги учёта: `resource.book_code == 'MGMT'`.
 4. **Транзакционная инвалидация `Snapshot` без TTL, глубина делегирования `max_depth = 1` и фоновые задачи `run_as`:**
-   - Любая мутация таблиц `authz_role_ability`, `authz_user_role`, `authz_delegation` или `authz_resource_grant` в той же БД-транзакции атомарно инкрементирует строку в `authz_rules_version(org_id, subject_user_id, version + 1, bumped_at, cause)`. Движок `Pdp` (`crates/aifina-authz`) мгновенно пересобирает `Snapshot` при первом же обращении (`0 TTL`). Временное делегирование `authz_delegation` ограничено глубиной **`max_delegation_depth = 1`** (передоверие делегированных прав запрещено), а отложенные задания `DurableJobStorage` (`run_as`) повторно проверяют живой `Snapshot`, `staff_epoch` и `placement_epoch` непосредственно перед исполнением и в `TX2` коммита.
+   - Любая мутация таблиц `authz_role_ability`, `authz_user_role`, `authz_delegation` или `authz_resource_grant` в той же БД-транзакции атомарно инкрементирует строку в `authz_rules_version(org_id, subject_user_id, version + 1, bumped_at, cause)`. Движок `Pdp` (`crates/authz`) мгновенно пересобирает `Snapshot` при первом же обращении (`0 TTL`). Временное делегирование `authz_delegation` ограничено глубиной **`max_delegation_depth = 1`** (передоверие делегированных прав запрещено), а отложенные задания `DurableJobStorage` (`run_as`) повторно проверяют живой `Snapshot`, `staff_epoch` и `placement_epoch` непосредственно перед исполнением и в `TX2` коммита.

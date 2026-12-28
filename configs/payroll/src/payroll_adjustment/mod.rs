@@ -1,15 +1,13 @@
 //! Transaction-bound admission and posting for ZUP revisions and installments.
-use aifina_core::{
-    BusinessDate, CurrencyCode, PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex,
-};
-use aifina_ports::ports::payroll::{
+use kernel::{BusinessDate, CurrencyCode, PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex};
+use ports::ports::payroll::{
     HrEmploymentRecord, PayrollCommandHandler, PayrollRepo, PayrollRepoAnswer, PayrollRepoQuery,
     adjustment::{Adjustment, AdjustmentPlan, AdjustmentSnapshot},
     command_ability,
 };
-use aifina_tax::{adapters::dispatch::PackHost, domain::pack::PackData, ports::TaxStorePort};
 use serde_json::Value;
 use std::{collections::BTreeMap, future::Future};
+use tax::{adapters::dispatch::PackHost, domain::pack::PackData, ports::TaxStorePort};
 
 type Result<T> = std::result::Result<T, ProblemDetails>;
 type Fields = BTreeMap<String, String>;
@@ -32,7 +30,7 @@ fn amount(row: &Fields, k: &str) -> Result<i64> {
 }
 macro_rules! bind {
     ($($value:expr),* $(,)?) => {
-        vec![$(aifina_tax::ports::Param::from($value)),*]
+        vec![$(tax::ports::Param::from($value)),*]
     };
 }
 
@@ -78,15 +76,11 @@ pub async fn run(
     let settle = key == "payroll.run.post" && p["operation"] == "settle_contributions";
     let statutory = tranche || settle;
     if statutory {
-        aifina_tax::adapters::dispatch::authorize(
-            ctx,
-            command_ability(key),
-            repo.is_local_store(),
-        )?;
+        tax::adapters::dispatch::authorize(ctx, command_ability(key), repo.is_local_store())?;
         if p.get("orgId").is_some_and(|v| v != org) || settle && ctx.visible_direction_ids != "*" {
             return Err(denied());
         }
-        aifina_tax::adapters::dispatch::verify_org(&mut repo.data(), ctx).await?;
+        tax::adapters::dispatch::verify_org(&mut repo.data(), ctx).await?;
     }
     let mode = repo
         .payroll()

@@ -17,12 +17,12 @@ use super::tolling::{
     receive_customer_materials, transfer_own_materials_to_contractor,
     write_off_transferred_materials,
 };
-use aifina_core::{
+use kernel::{
     AccountId, BusinessDate, CurrencyCode, DocumentId, Money, OrgId, PrefixedUlid, QtyMicro,
     RationalRate, RoundingMode, StockId,
 };
-use aifina_ledger::domain::coa::LegSide;
-use aifina_stock::{Balance, Custody, LockedItem, Method, Pool, Position, Posting, Receipt};
+use ledger::domain::coa::LegSide;
+use stock::{Balance, Custody, LockedItem, Method, Pool, Position, Posting, Receipt};
 
 type Res = Result<(), Box<dyn std::error::Error>>;
 fn u(minor: i64) -> Money {
@@ -44,7 +44,7 @@ fn rev(p: &str, r: i64, b: i64) -> EstimateRevision {
         expected_total_cost: u(b),
     }
 }
-fn apply(lk: &mut LockedItem, plan: &aifina_stock::PostingPlan) {
+fn apply(lk: &mut LockedItem, plan: &stock::PostingPlan) {
     for x in &plan.updated {
         if let Some(s) = lk.lots.iter_mut().find(|l| l.id == x.id) {
             *s = x.clone();

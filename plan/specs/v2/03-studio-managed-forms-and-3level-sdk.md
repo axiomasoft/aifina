@@ -1,7 +1,7 @@
-# Spec v2/03 — Конструктор решений «Управляемые формы 2.0» (`crates/aifina-rs/crates/aifina-studio`), 3-уровневый ERP SDK и AI-First AX-гейт
+# Spec v2/03 — Конструктор решений «Управляемые формы 2.0» (`crates/aifina-rs/crates/studio`), 3-уровневый ERP SDK и AI-First AX-гейт
 
 > **Статус:** Нормативная спецификация AiFina 2.0 (синтез `21`, `0_chatgpt` и перекрёстного синтеза `#22`, `#24`, `#27`, согласованная с [`v2/01`](01-rust-erp-sdk-structure-naming-and-pins.md), [`v2/07`](07-wasm-javy-sep1865-bridge-and-flutter-frb.md) и [`v2/08`](08-managed-forms-protocol-and-axdatagrid.md)).
-> **Архитектурный принцип (Каскад `Platform ERP SDK → AiFina / AiResto`):** Движок Конструктора **`crates/aifina-rs/crates/aifina-studio`** (`#![forbid(unsafe_code)]`) принадлежит **Базовому Platform ERP SDK (`Уровень 2`, `0%` бухгалтерского и общепитовского кода!)** — он владеет метаданными, правами, `cel =0.16.1`, `cst_record`/`cst_module_link`, `FormSession` и renderer-agnostic схемами **Управляемых форм 2.0** ([`ui-schema-v2.schema.json`](../../examples/schemas/ui-schema-v2.schema.json)), а продуктовые калькуляторы и валидаторы (`DomainCalculator` и `PublishGateValidator` — напр. `GlBalancePublishValidator` в `AiFina` или `TtkRecipePublishValidator` в `AiResto`) подключаются через чистые SPI-трейты. **Два ультра-тонких клиента** (`apps/aifina-client` Native Flutter Desktop+Mobile и `apps/aifina-web` React 19 Web) рендерят один и тот же JSON-контракт без единой строчки бизнес-логики.
+> **Архитектурный принцип (Каскад `Platform ERP SDK → AiFina / AiResto`):** Движок Конструктора **`crates/aifina-rs/crates/studio`** (`#![forbid(unsafe_code)]`) принадлежит **Базовому Platform ERP SDK (`Уровень 2`, `0%` бухгалтерского и общепитовского кода!)** — он владеет метаданными, правами, `cel =0.16.1`, `cst_record`/`cst_module_link`, `FormSession` и renderer-agnostic схемами **Управляемых форм 2.0** ([`ui-schema-v2.schema.json`](../../examples/schemas/ui-schema-v2.schema.json)), а продуктовые калькуляторы и валидаторы (`DomainCalculator` и `PublishGateValidator` — напр. `GlBalancePublishValidator` в `AiFina` или `TtkRecipePublishValidator` в `AiResto`) подключаются через чистые SPI-трейты. **Два ультра-тонких клиента** (`apps/aifina-client` Native Flutter Desktop+Mobile и `apps/aifina-web` React 19 Web) рендерят один и тот же JSON-контракт без единой строчки бизнес-логики.
 
 ---
 
@@ -13,13 +13,13 @@
 
 ---
 
-## 2. Уровень 1 — Конструктор «Управляемые формы 2.0» (`crates/aifina-rs/crates/aifina-studio`, ~85–90% экранов ERP)
+## 2. Уровень 1 — Конструктор «Управляемые формы 2.0» (`crates/aifina-rs/crates/studio`, ~85–90% экранов ERP)
 
 ### 2.1 Единый Rust Builder API & Декларативный YAML (`0_chatgpt` + `21_Архитектура`)
 Все типовые экраны модулей (`org`, `parties`, `ledger`, `tax`, `stock`, `assets`, `treasury`, `docs`, `analytics`) и пользовательские сущности Конструктора описываются декларативно в Rust или YAML (`studio/*.aifina.yaml`, хранится в БД/Git с версионированием и откатом):
 
 ```rust
-// crates/aifina-rs/crates/aifina-studio/src/schema_builder.rs — эталонный Rust Builder API (генерирует UiSchemaV2 JSON)
+// crates/aifina-rs/crates/studio/src/schema_builder.rs — эталонный Rust Builder API (генерирует UiSchemaV2 JSON)
 FormSchema::new("docs.sales_invoice")
     .title("Счёт на оплату")
     .slot("doc.sales_invoice.header.right")
@@ -157,7 +157,7 @@ world doc-posting-hook {
 ## 4. Уровень 3 — Чистый Headless OEM SDK
 
 1. **Native Rust Local API:** корпоративный заказчик подключает `aifina-core`, `aifina-org`, `aifina-parties`, `aifina-ledger`, `aifina-tax`, `aifina-stock` и `packs/ru` напрямую в свой Rust-бинарник с общим `UnitOfWork` (0 HTTP-оверхеда; баланс и иммутабельность страхуются и в Rust `JournalBuilder::build()`, и триггером `fin_entry_seal` в БД).
-2. **Полиглотные нативные биндинги (`crates/aifina-oem-uniffi`):** **Mozilla `uniffi = "=0.31.0"`** строго **БЕЗ фичи `uniffi/tokio`** (во избежание однопоточного deadlock `async-compat`): собственный multi-thread `tokio::runtime::Runtime` в `EngineHandle`, синхронный `#[uniffi::constructor]`, 30-секундный TTL watchdog и `Drop`-откат на `UnitOfWorkHandle`. Синхронизированные генераторы на 6 языков: Python/Swift/Kotlin `0.31.0`, Go `v0.7.1+v0.31.0`, C# `v0.11.1+v0.31.0`, Node.js `@ubjs/node >= 0.31.0-5`.
+2. **Полиглотные нативные биндинги (`crates/oem-uniffi`):** **Mozilla `uniffi = "=0.31.0"`** строго **БЕЗ фичи `uniffi/tokio`** (во избежание однопоточного deadlock `async-compat`): собственный multi-thread `tokio::runtime::Runtime` в `EngineHandle`, синхронный `#[uniffi::constructor]`, 30-секундный TTL watchdog и `Drop`-откат на `UnitOfWorkHandle`. Синхронизированные генераторы на 6 языков: Python/Swift/Kotlin `0.31.0`, Go `v0.7.1+v0.31.0`, C# `v0.11.1+v0.31.0`, Node.js `@ubjs/node >= 0.31.0-5`.
 3. **HTTP SDK генератор (0 AGPL / `Speakeasy` запрещён!):**
    - В OpenAPI 3.1 `MoneyDto.minor` объявляется строго как `type: "string"`, `pattern: "^(?:0|-?[1-9][0-9]{0,18})$"`, **БЕЗ атрибута `format`** (Kiota преобразует `format: "decimal"` в `float64` и предупреждает на `string+int64`!), с расширением `x-aifina-semantic-type: "int64_minor_units"`.
    - **C#, Go, Java, Python:** **Microsoft `Kiota >= 1.36.1`** (MIT, закрывает `CVE-2026-105796` и `CVE-2026-59863/59866/59867`; фиксированный порядок middleware `[AiFinaVersionHandler, IdempotencyKeyHandler, RetryHandler, RedirectHandler]`; запрет `x-ms-primary-error-message`).
@@ -182,7 +182,7 @@ world doc-posting-hook {
 7. **Poka-Yoke схемы:** во всех JSON Schema `additionalProperties: false`, строгие `enum`, `minimum`/`maximum`/`pattern`, семантические суффиксы имён (`*_id`, `*_minor`, `*_date`).
 8. **Единый RFC 9457 (`application/problem+json`) везде** (HTTP, `aifina check --json`, WASM-хост, рендерер Studio) с каноническим `type: "urn:aifina:problem:<domain>:<reason>"`, `code: "aifina.<domain>.<reason>"`, `status`, `title`, `detail`, `instance`, `category`, `retryable`, `retryAfter`, `ownerActionRequired` и **`hint`**.
 9. **Двухуровневая защита каталогов UI-схем (`CatalogGuard` 12 компонентов / 31 ребро, [`v2/08`](./08-managed-forms-protocol-and-axdatagrid.md)).**
-10. **Единый Rust CLI `crates/aifina-cli` (`aifina`):**
+10. **Единый Rust CLI `crates/cli` (`aifina`):**
    - `aifina init`, `aifina add page`, `aifina add hook`, `aifina dev` (`< 1 s` локальный SQLite + live-reload), `aifina check --json` (SLA `<= 2 s`: WIT + UI Schema + OpenAPI + scopes + размер бандла), `aifina test` (реальный `.wasm` + 0-баланс + `instructionCount`, `memoryUsageKiB`, `moduleSizeKiB`), `aifina replay <doc_id>`, `aifina inspect sdk`, `aifina pack`, `aifina publish`, `aifina upgrade <from> <to> --explain`, `aifina mcp dev`.
 11. **Эталонный бенчмарк `AiFina AgentBench` (24 конкретные задачи + адаптивный гейт `K=3 -> K=5`):**
    - 24 гермет. задачи: `AB-L1-01..08` (Studio YAML, `cst_*`, слоты, CEL, `CatalogGuard`), `AB-L2-01..08` (WASM-хуки `aifina:docs@1.0`, Javy `BigInt`, Webhooks, SEP-1865), `AB-L3-01..08` (Headless OEM `UniFFI`/`Kiota`, СКД 2.0, `AmendmentProposal`, 1С-миграция).

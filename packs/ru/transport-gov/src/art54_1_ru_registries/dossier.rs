@@ -1,12 +1,12 @@
 //! Build the signed evidence outside the database writer, then return a publishable result.
 
-use aifina_core::{PrefixedUlid, canonicalize_jcs_string};
-use aifina_ports::{
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use ed25519_dalek::{Signer, SigningKey};
+use kernel::{PrefixedUlid, canonicalize_jcs_string};
+use ports::{
     CustodyBlobRef, CustodyHoldMode, DocumentRenderPort, StatutoryFormTemplate,
     StatutoryPdfRenderRequest,
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use ed25519_dalek::{Signer, SigningKey};
 use serde::Serialize;
 
 use super::*;
@@ -103,7 +103,7 @@ pub async fn prepare(
         "disposition": decision.disposition,
         "digest": hex::encode(Sha256::digest(&signed))
     });
-    let pdf = aifina_render::port_adapter::TypstDocumentRenderAdapter::new()
+    let pdf = render::port_adapter::TypstDocumentRenderAdapter::new()
         .render_statutory_pdf(&StatutoryPdfRenderRequest {
             org_id: org.clone(),
             template: StatutoryFormTemplate::DueDiligenceDossier,
@@ -157,7 +157,7 @@ pub async fn prepare(
 }
 
 fn verify_hold(
-    hold: &aifina_ports::CustodyHoldReceipt,
+    hold: &ports::CustodyHoldReceipt,
     expected: &CustodyBlobRef,
     until: i64,
 ) -> Result<(), ProblemDetails> {

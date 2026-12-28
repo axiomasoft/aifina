@@ -2,7 +2,7 @@
 
 > **Карточка задачи:** [`P2.2-paired-force-rls-5guc-prologue-and-rls-ci-diff.md`](../../P2.2-paired-force-rls-5guc-prologue-and-rls-ci-diff.md)
 > **Нормативные спецификации:** [`v2/05 §3`](../../../../specs/v2/05-dual-db-sqlite3mc-offline-sync-and-vopr.md) · [`v2/01 §1, §2.2`](../../../../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md) · [`DDL 00 §1, §3.2, §4, §5`](../../../../specs/ddl/00-conventions-types-triggers-and-rls-templates.md) · [`Cargo.workspace.toml`](../../../../examples/rust/Cargo.workspace.toml)
-> **Назначение:** Полный механический чертёж Single-Source компилятора схемы `crates/aifina-schema-gen` (`PG 19` + `SQLite 3.54 STRICT`), 1-RTT 8-GUC пролога `TenantTx`, парных политик `ENABLE + FORCE RLS` (`axg_tenant` + `axg_scope_*` + `axg_guard_*`), точного паритета ловушек `T01..T14` (`fin_entry_seal` + `DEFERRABLE INITIALLY DEFERRED` FK) и мутационного CI-гейта `C01..C08` + `M01..M14`.
+> **Назначение:** Полный механический чертёж Single-Source компилятора схемы `crates/schema-gen` (`PG 19` + `SQLite 3.54 STRICT`), 1-RTT 8-GUC пролога `TenantTx`, парных политик `ENABLE + FORCE RLS` (`axg_tenant` + `axg_scope_*` + `axg_guard_*`), точного паритета ловушек `T01..T14` (`fin_entry_seal` + `DEFERRABLE INITIALLY DEFERRED` FK) и мутационного CI-гейта `C01..C08` + `M01..M14`.
 
 ---
 
@@ -10,25 +10,25 @@
 
 | Путь в `/home/vostrikov/projects/aifina` | Роль в `P2.2 §2 Locked Write Set` |
 | --- | --- |
-| `crates/aifina-rs/crates/aifina-schema-gen/Cargo.toml` | CLI + библиотека компилятора схемы (`#![forbid(unsafe_code)]`, 0 ORM, детерминированный вывод) |
-| `crates/aifina-rs/crates/aifina-schema-gen/src/{lib.rs,main.rs,rls_manifest.rs,rls_compiler.rs,dual_db_ddl_generator.rs}` | Декларативный `TableSpec` -> `migrations/pg/*.sql` (PG 19 `FORCE RLS`, `aifina_owner`, `TEXT COLLATE "C"`) и `migrations/sqlite/*.sql` (`STRICT`, `T01..T14`, `fin_entry_seal`) |
+| `crates/aifina-rs/crates/schema-gen/Cargo.toml` | CLI + библиотека компилятора схемы (`#![forbid(unsafe_code)]`, 0 ORM, детерминированный вывод) |
+| `crates/aifina-rs/crates/schema-gen/src/{lib.rs,main.rs,rls_manifest.rs,rls_compiler.rs,dual_db_ddl_generator.rs}` | Декларативный `TableSpec` -> `migrations/pg/*.sql` (PG 19 `FORCE RLS`, `aifina_owner`, `TEXT COLLATE "C"`) и `migrations/sqlite/*.sql` (`STRICT`, `T01..T14`, `fin_entry_seal`) |
 | `infra/pg19/migrations/0002_8guc_initplan_helpers_and_paired_rls_installer.sql` | 8-GUC `STABLE PARALLEL SAFE` аксессоры `InitPlan`, `axioma.is_valid_iso_date`/`parse_iso_date`, `axioma.assert_write_admission`, `axioma.install_paired_force_rls` (8 параметров), `axioma.fn_worm_append_only_guard` |
 | `infra/pg19/migrations/0003_sdk_baseline_tables_paired_force_rls.sql` | Кодогенерируемая накатка парного `FORCE RLS` и `WORM` на все тенантные таблицы ядра (`DDL 01 §2.2` + `core_organization`) |
-| `crates/aifina-rs/crates/aifina-store-pg/src/tenant_tx.rs` | `TenantTx` (1-RTT пролог 8 локальных GUC + `pg_advisory_xact_lock_shared` + `SET LOCAL statement_timeout <= 15000ms`), `t07_safe_chunk_rows(cols)` |
-| `crates/aifina-rs/crates/aifina-api/src/tenancy/tax_hygiene_art86_guard.rs` | `TaxHygieneArt86Guard`: неотключаемый `SOD-08` (запрет кросс-ИНН пакета), МЧД 003 шлюз `L0`, `ClientDirectEgressPolicy` |
-| `crates/aifina-rs/crates/aifina-api/src/middleware/pdp_and_rls_prologue.rs` | Сквозная проводка `TenantTx` и `TaxHygieneArt86Guard` в шаг 5 Tower-конвейера `Axum 0.8` |
-| `crates/aifina-rs/crates/aifina-ci/src/rls_mutation_suite.rs` | Статический аудит `C01..C08` + 14 мутантов `M01..M14` в `SAVEPOINT` (`--expect-killed=14`, `EXIT 13`) |
-| `crates/aifina-rs/crates/aifina-store-pg/tests/paired_force_rls_and_8guc_isolation.rs` | Сквозной 64-поточный HTTP + `TenantTx` тест изоляции + `EXPLAIN (FORMAT JSON)` `InitPlan` |
-| `crates/aifina-rs/crates/aifina-api/tests/rls_mutations_m01_m14_and_art86_e2e.rs` | E2E тест всех 14 мутаций `M01..M14` и барьера ст. 86 НК РФ (`HTTP 403`) |
+| `crates/aifina-rs/crates/store-pg/src/tenant_tx.rs` | `TenantTx` (1-RTT пролог 8 локальных GUC + `pg_advisory_xact_lock_shared` + `SET LOCAL statement_timeout <= 15000ms`), `t07_safe_chunk_rows(cols)` |
+| `crates/aifina-rs/crates/api/src/tenancy/tax_hygiene_art86_guard.rs` | `TaxHygieneArt86Guard`: неотключаемый `SOD-08` (запрет кросс-ИНН пакета), МЧД 003 шлюз `L0`, `ClientDirectEgressPolicy` |
+| `crates/aifina-rs/crates/api/src/middleware/pdp_and_rls_prologue.rs` | Сквозная проводка `TenantTx` и `TaxHygieneArt86Guard` в шаг 5 Tower-конвейера `Axum 0.8` |
+| `crates/aifina-rs/crates/ci/src/rls_mutation_suite.rs` | Статический аудит `C01..C08` + 14 мутантов `M01..M14` в `SAVEPOINT` (`--expect-killed=14`, `EXIT 13`) |
+| `crates/aifina-rs/crates/store-pg/tests/paired_force_rls_and_8guc_isolation.rs` | Сквозной 64-поточный HTTP + `TenantTx` тест изоляции + `EXPLAIN (FORMAT JSON)` `InitPlan` |
+| `crates/aifina-rs/crates/api/tests/rls_mutations_m01_m14_and_art86_e2e.rs` | E2E тест всех 14 мутаций `M01..M14` и барьера ст. 86 НК РФ (`HTTP 403`) |
 
 ---
 
 ## 2. Готовые контракты, структуры и алгоритмы (Blueprint)
 
-### 2.1. Single-Source Schema Compiler (`crates/aifina-schema-gen`)
+### 2.1. Single-Source Schema Compiler (`crates/schema-gen`)
 
 ```rust
-// crates/aifina-rs/crates/aifina-schema-gen/src/dual_db_ddl_generator.rs
+// crates/aifina-rs/crates/schema-gen/src/dual_db_ddl_generator.rs
 #![forbid(unsafe_code)]
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -393,10 +393,10 @@ impl DualDbDdlCompiler {
 
 > **Инварианты генератора (иначе DDL/DML падает в рантайме):** (1) `TemporalSupersedeOnly` и `LedgerSealedHeader` требуют родительский ключ `PRIMARY KEY (org_id, id)` / `fin_entry_seal PRIMARY KEY (org_id, entry_id)` — композитный FK на одиночный `PRIMARY KEY (id)` даёт `42830` в PG и `foreign key mismatch` в SQLite; `compile_*` обязан `panic!`/`Err` при нарушении. (2) `EXCLUDE ... WITH &&` в PG немедленный (не `DEFERRABLE`): supersede-транзакция сначала `UPDATE` старой версии (`superseded_by_id = :new_id`, self-FK отложен), затем `INSERT` новой — в обратном порядке `23P01` в PG и `ERR_TEMPORAL_OVERLAP` в SQLite. (3) `btree_gist` уже установлен в схеме `ext` (`DDL 00 §3.1`), повторно не создавать.
 
-### 2.2. 1-RTT 8-GUC пролог `TenantTx` (`crates/aifina-store-pg/src/tenant_tx.rs`)
+### 2.2. 1-RTT 8-GUC пролог `TenantTx` (`crates/store-pg/src/tenant_tx.rs`)
 
 ```rust
-// crates/aifina-rs/crates/aifina-store-pg/src/tenant_tx.rs
+// crates/aifina-rs/crates/store-pg/src/tenant_tx.rs
 #![forbid(unsafe_code)]
 
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
@@ -612,19 +612,19 @@ impl TenantTx {
 ```bash
 MANIFEST="crates/aifina-rs/Cargo.toml"
 # 1. Запрет рукописных CREATE POLICY (L15) и сессионных set_config(..., false)
-! grep -rnE 'CREATE[[:space:]]+POLICY' crates/aifina-rs/crates/aifina-org crates/aifina-rs/crates/aifina-api apps
+! grep -rnE 'CREATE[[:space:]]+POLICY' crates/aifina-rs/crates/org crates/aifina-rs/crates/api apps
 ! grep -rnE "set_config\([^,]+,[^,]+,[[:space:]]*false\)" crates/aifina-rs/crates infra
 
 # 2. Проверка нулевого дрейфа Single-Source генератора схемы
-cargo run --locked --manifest-path "$MANIFEST" -p aifina-schema-gen -- --emit-migrations
+cargo run --locked --manifest-path "$MANIFEST" -p schema-gen -- --emit-migrations
 git diff --exit-code migrations/
 
 # 3. Форматирование, clippy, pooler-tx-lint, мутационный гейт M01..M14 и zero-skip тесты
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
-cargo clippy --manifest-path "$MANIFEST" -p aifina-schema-gen -p aifina-store-pg -p aifina-api -p aifina-ci --all-targets -- -D warnings
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- pooler-tx-lint
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- rls-mutation-suite --mutations=M01..M14 --expect-killed=14
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- zero-skip -- \
-  -p aifina-store-pg --test paired_force_rls_and_8guc_isolation \
-  -p aifina-api --test rls_mutations_m01_m14_and_art86_e2e
+cargo clippy --manifest-path "$MANIFEST" -p schema-gen -p store-pg -p api -p ci --all-targets -- -D warnings
+cargo run --manifest-path "$MANIFEST" -p ci -- pooler-tx-lint
+cargo run --manifest-path "$MANIFEST" -p ci -- rls-mutation-suite --mutations=M01..M14 --expect-killed=14
+cargo run --manifest-path "$MANIFEST" -p ci -- zero-skip -- \
+  -p store-pg --test paired_force_rls_and_8guc_isolation \
+  -p api --test rls_mutations_m01_m14_and_art86_e2e
 ```

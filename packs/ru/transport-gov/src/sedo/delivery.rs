@@ -1,8 +1,8 @@
 //! Dispatch only a committed 10110 claim via [`axioma_submission::deliver`].
 
-use aifina_core::{OrgId, PrefixedUlid, ProblemDetails};
-use aifina_ports::EgressPort;
 pub use axioma_submission::{DeliveryClaim as Claim, DeliveryEndpoint, DeliveryStore};
+use kernel::{OrgId, PrefixedUlid, ProblemDetails};
+use ports::EgressPort;
 
 use super::conflict;
 use crate::bad_pack;

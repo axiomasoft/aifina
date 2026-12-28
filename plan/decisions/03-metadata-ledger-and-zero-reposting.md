@@ -21,7 +21,7 @@ Accepted (2026-12-06, обновлено под AiFina 2.0)
 6. Хрупкость перерасчётов вытеснения прошлых периодов в регистрах расчёта ЗУП.
 
 ### Decision
-В чистом Rust-ядре (`crates/aifina-org`, `crates/aifina-parties`, `crates/aifina-ledger`, `crates/aifina-stock`, `crates/aifina-docs`, `crates/aifina-studio`) поверх `aifina-store-pg` и `aifina-store-sqlite` канонизируются **6 строго типизированных платформенных примитивов** со 100% паритетом исполнения на **PostgreSQL 19** (`FORCE RLS`) и **SQLite `>= 3.54 STRICT` (`WAL`)**:
+В чистом Rust-ядре (`crates/org`, `crates/parties`, `crates/ledger`, `crates/stock`, `crates/docs`, `crates/studio`) поверх `aifina-store-pg` и `aifina-store-sqlite` канонизируются **6 строго типизированных платформенных примитивов** со 100% паритетом исполнения на **PostgreSQL 19** (`FORCE RLS`) и **SQLite `>= 3.54 STRICT` (`WAL`)**:
 
 1. **Справочники (`Catalog` = Static Identity + SCD2 History + ISO 6523, `aifina-org` + `aifina-parties`):**
    - Карточка контрагента/организации опирается на базовую идентичность (`party_party` с ID `pty_01J...`, `core_organization` с ID `org_01J...`) с иерархией папок (`is_folder`, `parent_id`, материализованный `hierarchy_path` для префиксного B-tree поиска без рекурсивных CTE) и защитой от дублей по `(org_id, dedup_fingerprint)`.
@@ -72,7 +72,7 @@ flowchart LR
 - **Синхронный `UPDATE` единственной строки остатка на складе/счёте:** отвергнуто из-за сериализации параллельных касс и отгрузок.
 
 ### Affected Modules & Phases
-- `crates/aifina-org`, `crates/aifina-parties`, `crates/aifina-docs`, `crates/aifina-stock`, `crates/aifina-studio`, `crates/aifina-store-pg`, `crates/aifina-store-sqlite`, `configs/{trade,payroll}`.
+- `crates/org`, `crates/parties`, `crates/docs`, `crates/stock`, `crates/studio`, `crates/store-pg`, `crates/store-sqlite`, `configs/{trade,payroll}`.
 - Фазы: `P3` (`org`, `parties`, базовый `studio`), `P6` (`docs`), `P10` (`aifina-stock` + `configs/trade`), `P11` (`configs/payroll`).
 
 ---
@@ -86,7 +86,7 @@ Accepted (2026-12-06, обновлено под AiFina 2.0)
 Развилка `DF-04` и коллизии `C-01` / `C-09` ставят центральную задачу: как одновременно дать собственнику чистый 10-секундный управленческий P&L, Cash Flow и Баланс (включая операции вне периметра одного ООО, управленческую амортизацию без ликвидационной стоимости, начисления до прихода ЭДО и элиминацию внутригрупповых займов/выручки холдинга) и обеспечить 100% юридически безупречную Главную книгу РСБУ (Приказ Минфина № 94н) и Налоговый учёт по гл. 25 НК РФ (ПБУ 18/02) без двойного ввода первички и без необъяснимых расхождений между отчётами владельца и главбуха.
 
 ### Decision
-1. **Единый Мультикнижный Универсальный Журнал (`Multi-Book Universal Journal` в `crates/aifina-ledger`, `#![forbid(unsafe_code)]`):**
+1. **Единый Мультикнижный Универсальный Журнал (`Multi-Book Universal Journal` в `crates/ledger`, `#![forbid(unsafe_code)]`):**
    - Таблица шапок проводок `fin_journal_entry` (ID `jrn_01J...`) содержит измерение книги `book_code IN ('RSBU', 'MGMT', 'MGMT_ELIM')`, сквозной идентификатор пакета проведения `posting_group_id` и код моста сверки `recon_bridge_code`.
    - Каждая книга внутри `fin_journal_entry` является полноправной замкнутой книгой двойной записи (`Full Parallel Book`): инвариант баланса `SUM(debit) == SUM(credit)` проверяется независимо внутри каждой пары `(entry_id, book_code)`.
    - `RSBU` — регламентированный бухгалтерский учёт ЮЛ/ИП по Плану счетов № 94н (профиль поставляется из `packs/ru`); `MGMT` — управленческий учёт операционных единиц и собственника; `MGMT_ELIM` — выделенная книга консолидационных элиминаций внутригрупповых оборотов (ВГО) холдинга, не затрагивающая юридические балансы отдельных ООО.
@@ -97,7 +97,7 @@ Accepted (2026-12-06, обновлено под AiFina 2.0)
    - Это позволяет нетавтологично доказать постоянные и структурные разницы до первичного документа без хранения ПР/ВР в каждой строке, тогда как временные разницы ПБУ 18/02 вычисляются строго балансовым методом (`ADR-024`).
 
 3. **Математический копеечный мост сверки прибылей `MGMT <-> RSBU` (10 кодов `recon_bridge_code`, `OPUS-Z2-12`):**
-   - Один `PostingPipeline` в `crates/aifina-ledger` в рамках одной транзакции записывает из первичного документа записи в `MGMT` и `RSBU` с общим `posting_group_id` и одним из **10 исчерпывающих кодов `recon_bridge_code`** (`0002.sql`):
+   - Один `PostingPipeline` в `crates/ledger` в рамках одной транзакции записывает из первичного документа записи в `MGMT` и `RSBU` с общим `posting_group_id` и одним из **10 исчерпывающих кодов `recon_bridge_code`** (`0002.sql`):
      1. `IDENTICAL` — идентичное влияние на доналоговый P&L (`Delta_PnL == 0`).
      2. `VAT_EXTRACTION_BRIDGE` — техническая очистка брутто-выручки РСБУ от возмещаемого НДС (`Кт 90.01.1 - Дт 90.03 == Кт M.REV`, `Delta_PnL == 0`).
      3. `TIMING_ACCRUAL_DIFF` — временной сдвиг признания (`accrual` в `MGMT` до прихода ЭДО УПД).
@@ -108,7 +108,7 @@ Accepted (2026-12-06, обновлено под AiFina 2.0)
      8. `TAX_TEMPORARY_DIFF` — движение отложенных налогов ОНА/ОНО (`09` / `77` <-> `99.02.О`) в `RSBU`.
      9. `INTERCOMPANY_ELIMINATION` — элиминация ВГО в книге `MGMT_ELIM`.
      10. **`PRIOR_PERIOD_RESTATEMENT_84`** — существенная ошибка прошлых лет после утверждения БФО (`84.02` в `RSBU` без влияния на текущий ОФР против экономического периода в `MGMT`).
-   - **Инвариант `INV-FIN-03`:** при коммите `PostingPipeline` проверяет в `i128`, что если `PnlImpact(posting_group_id, 'MGMT') != PnlImpact(posting_group_id, 'RSBU')`, то `recon_bridge_code != 'IDENTICAL'` и `recon_bridge_code != 'VAT_EXTRACTION_BRIDGE'`; иначе транзакция отклоняется с кодом `ERR_RECON_BRIDGE_VIOLATION`. Отчёт `SemanticQuery` `fin.profit_reconciliation_bridge` (`crates/aifina-analytics`) раскладывает `PnL(MGMT) - PnL(RSBU)` до `0` неразъяснённых копеек с drill-down до первичного документа `doc_01J...`.
+   - **Инвариант `INV-FIN-03`:** при коммите `PostingPipeline` проверяет в `i128`, что если `PnlImpact(posting_group_id, 'MGMT') != PnlImpact(posting_group_id, 'RSBU')`, то `recon_bridge_code != 'IDENTICAL'` и `recon_bridge_code != 'VAT_EXTRACTION_BRIDGE'`; иначе транзакция отклоняется с кодом `ERR_RECON_BRIDGE_VIOLATION`. Отчёт `SemanticQuery` `fin.profit_reconciliation_bridge` (`crates/analytics`) раскладывает `PnL(MGMT) - PnL(RSBU)` до `0` неразъяснённых копеек с drill-down до первичного документа `doc_01J...`.
 
 ```mermaid
 flowchart TB
@@ -130,7 +130,7 @@ flowchart TB
 
 ### Real-Code Verification / Constraints
 - Все DDL-инварианты `fin_journal_entry`, `fin_journal_line`, `fin_journal_corr_pair` и `fin_entry_seal` закреплены в [`specs/ddl/02-core-org-parties-pii-and-ledger-tables.md`](../specs/ddl/02-core-org-parties-pii-and-ledger-tables.md) и `0002_ledger_dual_balance_red_storno_and_worm_triggers.sql`.
-- Метрика водопада сверки регистрируется в `MetricRegistry` (`crates/aifina-analytics`) с флагом `statutory_safe: true`.
+- Метрика водопада сверки регистрируется в `MetricRegistry` (`crates/analytics`) с флагом `statutory_safe: true`.
 
 ### Rejected Alternatives
 - **Раздельные несвязанные регистры оперативного УУ и отложенного проводкового РУ (1С:ERP 2.5):** отвергнуто из-за хронического расхождения УУ и БУ.
@@ -138,7 +138,7 @@ flowchart TB
 - **Дельта-книги (`Extension Ledger` SAP / `Adjustment-Only Book` NetSuite):** отвергнуто — запрещают проводки по открытым позициям `60`/`62` и самостоятельные планы счетов УУ.
 
 ### Affected Modules & Phases
-- `crates/aifina-ledger`, `crates/aifina-analytics`, `configs/holding`.
+- `crates/ledger`, `crates/analytics`, `configs/holding`.
 - Фазы: `P3.3–P3.7` (`aifina-ledger`), `P7` (`aifina-analytics`), `P12.2` (`configs/holding`).
 
 ---
@@ -149,7 +149,7 @@ flowchart TB
 Accepted (2026-12-06, обновлено под AiFina 2.0)
 
 ### Context
-Развилка `DF-04` требует спроектировать модель Плана счетов (`fin_account` с ID `acc_01J...` + темпоральная `fin_account_version` в `crates/aifina-ledger`, без хардкода счетов РФ в ядре — шаблоны поставляются из `packs/ru/atcp/coa_profile.json`) так, чтобы:
+Развилка `DF-04` требует спроектировать модель Плана счетов (`fin_account` с ID `acc_01J...` + темпоральная `fin_account_version` в `crates/ledger`, без хардкода счетов РФ в ядре — шаблоны поставляются из `packs/ru/atcp/coa_profile.json`) так, чтобы:
 1. Поддержать односторонние забалансовые записи (`001..011`) без ослабления ограничения `COUNT(fin_journal_line) >= 2` и без риска случайной корреспонденции балансового счёта с забалансовым (`Дт 001 Кт 60.01`).
 2. Защитить развёрнутое сальдо расчётов в Бухгалтерском балансе (п. 12 ФСБУ 4/2023) от прямого постинга в синтетические счета-группы `60`, `62`, `76`.
 3. Снять лимит 1С в 3 субконто и исключить полиморфный антипаттерн `ANYREF` (`_TYPE + _RTRef + _RRRef = 21 байт`), раздувающий 50 млн строк проводок с индексами до ~35.39 ГиБ.
@@ -175,10 +175,10 @@ Accepted (2026-12-06, обновлено под AiFina 2.0)
      4. `article_id` -> `ref_article(org_id, id)` (Статья доходов/расходов / ДДС).
    - Эти 4 слота покрывают >95% запросов ОСВ по счетам `50/51/60/62/76/20/26/44/90/91`, сверку `Billium` / `FlexCRM` и управленческий P&L/CF без единого `JOIN`.
    - Все измерения `5..N` (номенклатура `stk_*`, склад, партия `cost_lot_id`, основное средство `ast_*`, кабинет селлера, объект стройки, открытая позиция `open_item_id`) упаковываются в иммутабельный дедуплицированный кортеж `fin_dimension_set` (`id`, `org_id`, `canonical_blake3_hex` — 64-символьный hex 32-байтного `BLAKE3` от канонического RFC 8785 JCS `dims_jcs`, дочерние элементы в `fin_dimension_set_entry`), на который строка ссылается одним полем **`dimension_set_id`**.
-   - `DimensionRegistry` в `crates/aifina-ledger` валидирует битовую маску обязательных субконто `required_dim_mask` и флаг `turnovers_only` из `fin_account_version.subkonto_schema` до коммита. Объём 50 млн строк с индексами сокращается с ~35.39 ГиБ (`ANYREF`) до **~11.36 ГиБ** при 100% паритете PG 19 и SQLite.
+   - `DimensionRegistry` в `crates/ledger` валидирует битовую маску обязательных субконто `required_dim_mask` и флаг `turnovers_only` из `fin_account_version.subkonto_schema` до коммита. Объём 50 млн строк с индексами сокращается с ~35.39 ГиБ (`ANYREF`) до **~11.36 ГиБ** при 100% паритете PG 19 и SQLite.
 
 ### Real-Code Verification / Constraints
-- `crates/aifina-ledger` универсален и не хардкодит коды счетов РФ; план счетов РСБУ 94н (`01..99`, `001..011`, `000.OB`) загружается из подписанного пакета `packs/ru/atcp/coa_profile.json`.
+- `crates/ledger` универсален и не хардкодит коды счетов РФ; план счетов РСБУ 94н (`01..99`, `001..011`, `000.OB`) загружается из подписанного пакета `packs/ru/atcp/coa_profile.json`.
 
 ### Rejected Alternatives
 - **Полиморфные ссылки `ANYREF` и вертикальные таблицы `_AccRgED` (1С):** отвергнуто из-за отсутствия FK, деградации индексов и 3-кратного перерасхода диска/RAM.
@@ -187,7 +187,7 @@ Accepted (2026-12-06, обновлено под AiFina 2.0)
 - **Односторонние проводки `COUNT(lines) == 1` для забаланса:** отвергнуто — ослабляет корневой инвариант двойной записи.
 
 ### Affected Modules & Phases
-- `crates/aifina-ledger`, `crates/aifina-store-pg`, `crates/aifina-store-sqlite`, `packs/ru/atcp/coa_profile.json`.
+- `crates/ledger`, `crates/store-pg`, `crates/store-sqlite`, `packs/ru/atcp/coa_profile.json`.
 - Фазы: `P3.3–P3.4` (`fin_account`, `fin_dimension_set`, `I1a`/`I1b` и `fin_entry_seal`), `P4` (CoA-профиль в `packs/ru`).
 
 ---
@@ -221,14 +221,14 @@ Accepted (2026-12-06, обновлено под AiFina 2.0)
    - Вместо O(N) пересчёта `SUM` введена таблица кумулятивных счётчиков **`fin_storno_ceiling`** (`orig_line_id`, `cum_amount_minor`, `cum_base_minor`, `cum_nu_minor`, `cum_qty_micro`), обновляемая немедленно (`INSERT ... ON CONFLICT DO UPDATE`) внутри `SECURITY DEFINER` триггера `fn_enforce_red_storno_ceiling_i3` под ролью **`axioma_ledger_guard`** (и зеркальным `trg_sqlite_fin_journal_line_storno_ceiling_i3` в `0004.sql`). Строковая блокировка `fin_storno_ceiling` даёт `O(1)` сложность и 100% линеаризуемость в `READ COMMITTED` и `REPEATABLE READ` (`40001`), отвергая превышение любого из 4 измерений кодом `I3_STORNO_OVERFLOW` независимо от RLS-среза вызывающего актора.
 
 ### Real-Code Verification / Constraints
-- Все знаковые инверсии в `crates/aifina-ledger` (`reverse_journal_entry`, метод `POST /api/v1/journal-entries/{jrn_id}/red-storno`) исполняются в `i64`/`i128` с проверкой переполнения (`checked_neg`) и без `float`.
+- Все знаковые инверсии в `crates/ledger` (`reverse_journal_entry`, метод `POST /api/v1/journal-entries/{jrn_id}/red-storno`) исполняются в `i64`/`i128` с проверкой переполнения (`checked_neg`) и без `float`.
 
 ### Rejected Alternatives
 - **Только западное обратное сторно `debit <-> credit` с положительными суммами:** отвергнуто для РСБУ из-за раздувания оборотов `90`, `91`, `60`, `62` и ложных расхождений с декларациями ФНС.
 - **Физическое удаление ошибочной проводки в открытом периоде:** отвергнуто как нарушение `INV-FIN-01` (100% Append-Only Ledger и 402-ФЗ).
 
 ### Affected Modules & Phases
-- `crates/aifina-ledger`, `crates/aifina-store-pg`, `crates/aifina-store-sqlite`, `crates/aifina-docs` (проводки УКД).
+- `crates/ledger`, `crates/store-pg`, `crates/store-sqlite`, `crates/docs` (проводки УКД).
 - Фазы: `P3.5` (красное сторно и `fin_storno_ceiling`), `P6` (УКД).
 
 ---
@@ -243,7 +243,7 @@ Accepted (2026-12-06, обновлено под AiFina 2.0)
 
 ### Decision
 1. **N-арная субкнига расчётов (`fin_open_item` + `fin_settlement_batch` + `fin_settlement_leg`, `0003.sql`, `OPUS-Z1-09, Z2-04/07/16`):**
-   - В `crates/aifina-ledger` вводятся три таблицы (с read-only представлением совместимости `fin_settlement_allocation`):
+   - В `crates/ledger` вводятся три таблицы (с read-only представлением совместимости `fin_settlement_allocation`):
      - `fin_open_item` — открытые позиции (`AR_INVOICE`, `AR_ADVANCE`, `AP_BILL`, `AP_ADVANCE`, `AR_CREDIT_MEMO`, `AP_DEBIT_MEMO`, `AR_OVERPAYMENT`, `AP_OVERPAYMENT`) с изоляцией агентских расчётов `agency_principal_party_id` (`76.09` никогда не зачитывается с собственными `60/62` — `ERR_AGENCY_OWN_NETTING_FORBIDDEN`), режимом `fx_settlement_mode` и **4-компонентным инвариантом полного закрытия**: `status <> 'OPEN' => open_amount_minor = 0 AND open_vat_minor = 0 AND open_bu_base_minor = 0 AND open_nu_base_minor = 0` (`0` зависших копеек БУ/НУ и НДС);
      - `fin_settlement_batch` (`batch_kind IN ('CLEARING', 'TRIPARTITE_NETTING', 'UKD_ADJUSTMENT', 'UNALLOCATION', 'WRITE_OFF')`) и `fin_settlement_leg` (`DEBIT_OBLIGATION` / `CREDIT_SETTLEMENT`), применяющие **только относительные знаковые дельты** `open_* + delta_*` внутри `SECURITY DEFINER` триггера `fn_apply_settlement_leg_delta` (`REVOKE UPDATE` суммовых колонок у `axioma_app`, исключая lost-update гонки).
    - **Обязательная разаллокация перед сторно (`ERR_STORNO_REQUIRES_UNALLOCATION`):** триггер `fn_guard_storno_allocated_open_item` запрещает сторнировать исходную проводку аванса или накладной, по которой уже есть зачтённые позиции (`open_amount_minor < orig_amount_minor`), пока в транзакции не проведён пакет `batch_kind = 'UNALLOCATION'`. При многосторонних зачётах (ст. 410 ГК РФ) замки `(org_id, party_id, contract_id)` захватываются строго в отсортированном `COLLATE "C"` порядке (`0` дедлоков).
@@ -254,7 +254,7 @@ Accepted (2026-12-06, обновлено под AiFina 2.0)
    - **`retro_reclass` (`d_inv <= d_adv`):** маршрутизатор **`ReclassDateRouter`** выбирает `d_adv`, если период открыт по всем замкам (`fin_period_lock` и `tax_period_lock`), где публикует 4-ногую `settlement_reclass` (`Дт 51 (-M red) Кт 62.02 (-M red)` + `Дт 51 (+M) Кт 62.01 (+M)` + красное сторно `76.АВ`, а по валютным договорам — реализованную КР `fx_realized_entry_id`); если же исходный месяц/квартал уже закрыт (`HARD_CLOSED` / `FILED_LOCKED`), зачёт `Дт 62.02 Кт 62.01` проводится на `first_open_date` с корректировкой авансового СФ через `additional_sheet` без мутации закрытого периода.
 
 3. **Четырёхкомпонентная телескопическая пропорция `(amt, bu, nu, vat)` (0 зависших копеек):**
-   - При каждом частичном зачёте суммы `M` из `open_amount_minor` все четыре компоненты `(M, delta_bu_base_minor, delta_nu_base_minor, delta_vat_minor)` вычисляются телескопически от текущих открытых остатков в `i128`: при `M == open_amount_minor` списывается 100% остатков `(open_bu_base_minor, open_nu_base_minor, open_vat_minor)` без деления, а при `M < open_amount_minor` — через `div_rounded(open_x * M, open_amount_minor, RoundingMode::HalfUp)` (`crates/aifina-core`, явный `RoundingMode`!), обнуляя все четыре регистра до `0` копеек при закрытии позиции.
+   - При каждом частичном зачёте суммы `M` из `open_amount_minor` все четыре компоненты `(M, delta_bu_base_minor, delta_nu_base_minor, delta_vat_minor)` вычисляются телескопически от текущих открытых остатков в `i128`: при `M == open_amount_minor` списывается 100% остатков `(open_bu_base_minor, open_nu_base_minor, open_vat_minor)` без деления, а при `M < open_amount_minor` — через `div_rounded(open_x * M, open_amount_minor, RoundingMode::HalfUp)` (`crates/kernel`, явный `RoundingMode`!), обнуляя все четыре регистра до `0` копеек при закрытии позиции.
 
 ```mermaid
 sequenceDiagram
@@ -274,7 +274,7 @@ sequenceDiagram
 ```
 
 ### Real-Code Verification / Constraints
-- События `billium.accounting.fact.v1` (`cash_in`, `receivable`, `noncash_allocation`, `cash_out`) принимаются через `crates/aifina-bridges` и напрямую отображаются в `SettlementAllocationEngine` (`crates/aifina-ledger`) и графики РБП/ДБП `98.01`.
+- События `billium.accounting.fact.v1` (`cash_in`, `receivable`, `noncash_allocation`, `cash_out`) принимаются через `crates/bridges` и напрямую отображаются в `SettlementAllocationEngine` (`crates/ledger`) и графики РБП/ДБП `98.01`.
 
 ### Rejected Alternatives
 - **Зашивание зачёта аванса в код проведения оплаты/отгрузки с групповым перепроведением (1С:БП 3.0):** отвергнуто из-за блокировок и задвоения НДС.
@@ -282,7 +282,7 @@ sequenceDiagram
 - **Повторное умножение каждого зачёта на `22/122`:** отвергнуто из-за накопления копеечной ошибки и сбоя на переходящих авансах `2025->2026` (`20/120`).
 
 ### Affected Modules & Phases
-- `crates/aifina-ledger` (`SettlementAllocationEngine`, `fin_open_item`, `fin_settlement_batch`, `fin_settlement_leg`), `crates/aifina-docs`, `packs/ru` (`AdvanceVatCoordinator`), `crates/aifina-bridges`.
+- `crates/ledger` (`SettlementAllocationEngine`, `fin_open_item`, `fin_settlement_batch`, `fin_settlement_leg`), `crates/docs`, `packs/ru` (`AdvanceVatCoordinator`), `crates/bridges`.
 - Фазы: `P3.5`, `P4`, `P5`, `P9` (шов `Billium`).
 
 ---
@@ -306,7 +306,7 @@ Accepted (2026-12-06, обновлено под AiFina 2.0)
 2. **Двумерный замок периодов в СУБД (`fin_period_lock` + `tax_period_lock`, `0002.sql`, `v2/02`, `OPUS-Z1-08, Z2-02, Z3-07`):**
    - В `fin_journal_entry` жёстко проверяется `CHECK (posting_period = substr(occurred_on, 1, 7))`, а триггер `fn_enforce_entry_period_lock` (`axioma_ledger_guard`, `BEFORE INSERT` под `SELECT ... FOR SHARE`) исключает TOCTOU-гонки с закрытием периода, разделяя учётный замок книги и замок налоговых деклараций:
      - **`fin_period_lock (org_id, book_code, period_id)`:** 4 статуса `OPEN -> SOFT_CLOSED` (запись разрешена только для `month_close` / `year_reformation` или с `close_run_id`) `-> HARD_CLOSED` (переоткрытие требует `dual_control_reopen_token` и монотонный `lock_epoch + 1`) `-> BFO_APPROVED_SEALED` (необратимая печать после утверждения годовой БФО по ПБУ 22/2010 — `ERR_PERIOD_BFO_SEALED_IRREVERSIBLE`).
-     - **`tax_period_lock (org_id, filing_unit_id, reporting_period)` (`crates/aifina-tax`):** `OPEN -> SOFT_CLOSED -> FILED_LOCKED -> AMENDED` с криптографическими `pack_sha256`, `rule_snapshot_hash`, `filing_hash_sha256`; триггер `trg_tax_ledger_block_locked` жёстко блокирует запись новых `main`-строк в период `FILED_LOCKED` (`TAX_PERIOD_LOCKED`), принудительно маршрутизируя исправления в Дополнительный лист `additional_sheet` / `AmendmentProposal` даже при временном переоткрытии месяца БУ.
+     - **`tax_period_lock (org_id, filing_unit_id, reporting_period)` (`crates/tax`):** `OPEN -> SOFT_CLOSED -> FILED_LOCKED -> AMENDED` с криптографическими `pack_sha256`, `rule_snapshot_hash`, `filing_hash_sha256`; триггер `trg_tax_ledger_block_locked` жёстко блокирует запись новых `main`-строк в период `FILED_LOCKED` (`TAX_PERIOD_LOCKED`), принудительно маршрутизируя исправления в Дополнительный лист `additional_sheet` / `AmendmentProposal` даже при временном переоткрытии месяца БУ.
 
 ```mermaid
 stateDiagram-v2
@@ -332,17 +332,17 @@ stateDiagram-v2
    - **Жёсткое разграничение УКД/КСФ против ИСФ:**
      - **УКД / КСФ** (согласованное изменение цены/объёма) — новый факт хозяйственной жизни: всегда отражается в **текущем квартале** (`vat_sheet_kind = 'main'`, КВО `18` на уменьшение / КВО `01` на увеличение) **без уточнёнки НДС** и **без Доп. листов**, при этом ставка НДС резолвится по `tax_point_date = исходная дата отгрузки` (`20%` для отгрузок 2025 г., `22%` для отгрузок 2026+ г.).
      - **ИСФ / Исправленный УПД** (исправление ошибки) к закрытому кварталу — в БУ проводится в открытом периоде, а в НДС формирует иммутабельные записи `vat_sheet_kind = 'additional_sheet'` (аннулирование старого СФ со знаком минус + регистрация ИСФ со знаком плюс) в Дополнительном листе исходного квартала для подачи уточнённой декларации.
-   - **Каскадный партионный `Delta Costing` по `inv_lot_lineage` (`crates/aifina-stock`, `OPUS-Z2-14, Z4-01`):** при приходе опоздавших ТЗР/пошлин `Delta_C` на партию `L` движок обходит DAG перемещений `inv_lot_lineage` до всех конечных корзин (`REMAINING` на `41`/`45`, `CONSUMED_COGS` по периодам продажи с учётом возвратов, `WRITE_OFF_94`), распределяет `Delta_C` единым вызовом `aifina-core::MoneyAllocation` (`allocate_lr`) и маршрутизирует долю уже закрытых прошлых лет через `LateDocumentRouter` (ПБУ 22 / ст. 54 НК РФ).
+   - **Каскадный партионный `Delta Costing` по `inv_lot_lineage` (`crates/stock`, `OPUS-Z2-14, Z4-01`):** при приходе опоздавших ТЗР/пошлин `Delta_C` на партию `L` движок обходит DAG перемещений `inv_lot_lineage` до всех конечных корзин (`REMAINING` на `41`/`45`, `CONSUMED_COGS` по периодам продажи с учётом возвратов, `WRITE_OFF_94`), распределяет `Delta_C` единым вызовом `aifina-core::MoneyAllocation` (`allocate_lr`) и маршрутизирует долю уже закрытых прошлых лет через `LateDocumentRouter` (ПБУ 22 / ст. 54 НК РФ).
 
 ### Real-Code Verification / Constraints
-- Замок `fin_period_lock` живёт в `crates/aifina-ledger`, а универсальный замок `tax_period_lock` с `pack_sha256` и `rule_snapshot_hash` — в `crates/aifina-tax` ([`specs/v2/02-universal-tax-engine-and-packs.md`](../specs/v2/02-universal-tax-engine-and-packs.md)).
+- Замок `fin_period_lock` живёт в `crates/ledger`, а универсальный замок `tax_period_lock` с `pack_sha256` и `rule_snapshot_hash` — в `crates/tax` ([`specs/v2/02-universal-tax-engine-and-packs.md`](../specs/v2/02-universal-tax-engine-and-packs.md)).
 
 ### Rejected Alternatives
 - **Вскрытие закрытых кварталов с мутацией прошлых проводок:** отвергнуто — разрушает сходимость ГК со сданными декларациями и утверждённой БФО.
 - **Списание всех опоздавших расходов прошлых лет в текущую базу налога на прибыль 25% без проверки ставки года ошибки:** отвергнуто как прямое нарушение п. 1 ст. 54 НК РФ.
 
 ### Affected Modules & Phases
-- `crates/aifina-ledger` (`LateDocumentRouter`, `fin_period_lock`, `fin_tax_amended_delta`), `crates/aifina-tax` (`tax_period_lock`, `tax_point_date`), `crates/aifina-stock` (`DeltaCostingEngine`), `packs/ru`.
+- `crates/ledger` (`LateDocumentRouter`, `fin_period_lock`, `fin_tax_amended_delta`), `crates/tax` (`tax_period_lock`, `tax_point_date`), `crates/stock` (`DeltaCostingEngine`), `packs/ru`.
 - Фазы: `P3.6`, `P4`, `P6`, `P10`.
 
 ---
@@ -356,7 +356,7 @@ Accepted (2026-12-06, обновлено под AiFina 2.0)
 Коллизия `C-15` фиксирует фундаментальную асимметрию в РФ с 2022 по **31 декабря 2029 года** (продлено Федеральным законом от 30.11.2026 № 363-ФЗ) между бухгалтерским и налоговым учётом валютных требований и обязательств: в БУ (ПБУ 3/2006) и `MGMT` (IAS 21) они переоцениваются ежемесячно и на дату операции, в НУ на ОСНО (пп. 7.1 п. 4 ст. 271, пп. 6.1 п. 7 ст. 272 НК РФ) курсовая разница признаётся **только на дату частичного или полного погашения**, а на УСН переоценка валюты не производится вовсе (п. 5 ст. 346.17 НК РФ), но с 01.01.2026 отрицательный спред конвертации валюты признаётся расходом УСН 15% по открытому перечню (пп. 45 п. 1 ст. 346.16 НК РФ).
 
 ### Decision
-1. **Целочисленная математика курсов в `i128` + `rate_nano` (`10^9`) и договоры в у.е. (`crates/aifina-ledger`):**
+1. **Целочисленная математика курсов в `i128` + `rate_nano` (`10^9`) и договоры в у.е. (`crates/ledger`):**
    - Таблица `ref_exchange_rate` хранит нормализованный за `unit_scale` (`1`, `10`, `100`, `1000`) курс ЦБ РФ `rate_nano` (`i64` в масштабе `10^9`). Для договоров в у.е. таблица `fin_contract_fx_rule` задаёт смещение (`ЦБ + p%`, `ЦБ на T-k дней`, валютный коридор `[min_rate_nano, max_rate_nano]` или фиксированный курс; при фиксированном рублёвом курсе `fx_reval_mode = 'none'`).
    - Перевод валютной суммы `A_minor` (экспонента `e_fx`, например `2` для центов USD/CNY) в копейки RUB (`e_func = 2`) выполняется строго в `i128` с явным `RoundingMode::HalfUp`:
      `B_minor = div_rounded(A_minor * rate_nano * 10^e_func, unit_scale * 10^(9 + e_fx), RoundingMode::HalfUp)`.
@@ -375,14 +375,14 @@ Accepted (2026-12-06, обновлено под AiFina 2.0)
    - При покупке или продаже валюты отклонение фактического курса банка от официального курса ЦБ РФ на дату конвертации классифицируется отдельно от переоценки (`expense_kind = 'FX_SPREAD'`): положительный спред всегда включается в доходы УСН, а отрицательный спред при покупке/продаже валюты с `2026-01-01` признаётся в расходах Графы 5 КУДиР на УСН «Доходы минус расходы» на основании открытого перечня пп. 45 п. 1 ст. 346.16 и пп. 6 п. 1 ст. 265 НК РФ (правило поставляется в `packs/ru` `.atcp`).
 
 ### Real-Code Verification / Constraints
-- `FxRevaluation` и аудиторский журнал `fin_fx_revaluation` реализуются в `crates/aifina-ledger` (`#![forbid(unsafe_code)]`, 0 `f32`/`f64`), а дата действия 363-ФЗ (`2029-12-31`) читается из `packs/ru` `.atcp` (0 хардкода дат законов в Rust-ядре).
+- `FxRevaluation` и аудиторский журнал `fin_fx_revaluation` реализуются в `crates/ledger` (`#![forbid(unsafe_code)]`, 0 `f32`/`f64`), а дата действия 363-ФЗ (`2029-12-31`) читается из `packs/ru` `.atcp` (0 хардкода дат законов в Rust-ядре).
 
 ### Rejected Alternatives
 - **Переоценка авансов `60.22` / `62.22` или изменение базы НДС по договорам в у.е. при постоплате:** отвергнуто как прямое нарушение ПБУ 3/2006 и п. 4 ст. 153 НК РФ.
 - **Хардкод года `2029` в коде ядра:** отвергнуто — нарушает закон `Rules-as-Data` и CI-бан страновых литералов.
 
 ### Affected Modules & Phases
-- `crates/aifina-ledger` (`FxRevaluation`, `fin_fx_revaluation`), `crates/aifina-treasury` (загрузчик курсов ЦБ РФ), `packs/ru` (КУДиР `FX_SPREAD` и параметр 363-ФЗ).
+- `crates/ledger` (`FxRevaluation`, `fin_fx_revaluation`), `crates/treasury` (загрузчик курсов ЦБ РФ), `packs/ru` (КУДиР `FX_SPREAD` и параметр 363-ФЗ).
 - Фазы: `P3.6`, `P4`, `P5`.
 
 ---
@@ -397,10 +397,10 @@ Accepted (2026-12-06, обновлено под AiFina 2.0)
 
 ### Decision
 1. **Идемпотентный конвейер `MonthCloseDAG` (`Stage 0..11`), примитив кумулятивных целей `CumulativeTargetPoster` и `red_negative` перевыпуск:**
-   - Каждый прогон регистрируется в `fin_period_close_run` с детерминированным `input_fingerprint` и закреплённым на старте прогона `license_admission_epoch` (`OPUS-Z7-15`, прогон никогда не обрывается на полпути при истечении подписки). Все расчётные этапы закрытия (`90.09/91.09 -> 99`, резервы `96`/`63`, отложенные налоги `09`/`77`) публикуют проводки через чистый Rust-примитив **`CumulativeTargetPoster<K>`** (`crates/aifina-core` / `crates/aifina-ledger`), проводящий строго `target - current_balance` и исключающий ошибки класса «дельта от дельты».
+   - Каждый прогон регистрируется в `fin_period_close_run` с детерминированным `input_fingerprint` и закреплённым на старте прогона `license_admission_epoch` (`OPUS-Z7-15`, прогон никогда не обрывается на полпути при истечении подписки). Все расчётные этапы закрытия (`90.09/91.09 -> 99`, резервы `96`/`63`, отложенные налоги `09`/`77`) публикуют проводки через чистый Rust-примитив **`CumulativeTargetPoster<K>`** (`crates/kernel` / `crates/ledger`), проводящий строго `target - current_balance` и исключающий ошибки класса «дельта от дельты».
    - При совпадении `input_fingerprint` граф завершается за `O(1)`; при изменении первички в одной атомарной транзакции выпускается пакетное **Красное сторно (`is_red_storno = true`)** проводок предыдущего `close_run_id_prev` и публикуется чистый расчёт `close_run_id_new` (`0 UPDATE / 0 DELETE`).
 
-2. **Топология графа `MonthCloseDAG` и распределение копеек методом Хамильтона (`crates/aifina-core::MoneyAllocation`):**
+2. **Топология графа `MonthCloseDAG` и распределение копеек методом Хамильтона (`crates/kernel::MoneyAllocation`):**
    - Пропорциональное распределение косвенных затрат (`25`, `26`, `44.01` ТЗР, графиков `97` и `98.01`) суммы `S` по весам `w_i` (`W = SUM(w_i) > 0`) выполняется строго целочисленным **алгоритмом наибольших остатков Хамильтона** в `i128`:
      `q_i = (S * w_i) / W`, `r_i = (S * w_i) % W`, `k = S - SUM(q_i)`; элементы сортируются по детерминированному ключу `(-r_i, -w_i, analytic_id ASC)` и первые `k` элементов получают `+1` копейку, гарантируя `SUM(alloc_i) == S` и закрытие счетов `25`, `26` строго в `0` копеек (при нулевой выручке месяца применяется резервная иерархия баз: `Выручка -> Прямая оплата труда -> Сумма прямых затрат -> Прямое списание в 90.02.1`).
    - Узлы графа:
@@ -445,7 +445,7 @@ flowchart LR
      где `Perm_Diff_Signed` собирается со знаком по всем кодам `'PERM_ART270_NONDED'`, `'PERM_ART264_CAP_EXCESS'`, `'PERM_ART251_EXEMPT'` и `'PERM_ART251_INCOME_EXEMPT_NEG'`, а `k` — число независимо округлённых агрегатных слагаемых тождества (`ceil(k / 2) <= 3` копейки, фиксируемые в `pbu18_identity_residual_minor`).
 
 ### Real-Code Verification / Constraints
-- Golden-векторы `MoneyAllocation` и `CumulativeTargetPoster` переносятся в Rust CI (`crates/aifina-core`) в `P1.7`; расчёт ПБУ 18/02 № 121н изолирован в `packs/ru.wasm` (batch prefetch) и подключается к `MonthCloseDAG` (`crates/aifina-ledger`) через `crates/aifina-tax`.
+- Golden-векторы `MoneyAllocation` и `CumulativeTargetPoster` переносятся в Rust CI (`crates/kernel`) в `P1.7`; расчёт ПБУ 18/02 № 121н изолирован в `packs/ru.wasm` (batch prefetch) и подключается к `MonthCloseDAG` (`crates/ledger`) через `crates/tax`.
 
 ### Rejected Alternatives
 - **Перезапись или удаление старых регламентных проводок при перезапуске закрытия месяца:** отвергнуто — нарушает `Append-Only` триггеры ГК.
@@ -453,5 +453,5 @@ flowchart LR
 - **Искусственный технический счёт `01.К` для выравнивания ПБУ 18/02 по лизингу (1С:БП 3.0):** отвергнуто — раздельный учёт брутто-актива `LEASE_ROU` (`ASSET`) и обязательства `LEASE_LIABILITY` (`LIABILITY`) даёт точные ОНО `77` и ОНА `09` без фиктивных счетов.
 
 ### Affected Modules & Phases
-- `crates/aifina-core` (`MoneyAllocation`, `CumulativeTargetPoster`), `crates/aifina-ledger` (`MonthCloseDAG`, `fin_period_close_run`), `crates/aifina-assets`, `crates/aifina-tax`, `packs/ru` (`packs/ru.wasm` ПБУ 18/02 № 121н и ст. 170 5%).
+- `crates/kernel` (`MoneyAllocation`, `CumulativeTargetPoster`), `crates/ledger` (`MonthCloseDAG`, `fin_period_close_run`), `crates/assets`, `crates/tax`, `packs/ru` (`packs/ru.wasm` ПБУ 18/02 № 121н и ст. 170 5%).
 - Фазы: `P1.7` (golden-векторы `MoneyAllocation`/`CumulativeTargetPoster`), `P3.7` (`MonthCloseDAG`), `P4` (`packs/ru.wasm`), `P6`, `P8` (AI Month-Close Co-Pilot).

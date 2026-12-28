@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use aifina_core::{
+use kernel::{
     BusinessDate, Money, PrefixedUlid, ProblemDetails, RationalRate, RoundingMode,
     apply_rational_rate, div_rounded,
 };
-use aifina_ports::ports::payroll::adjustment::{CatalogAttributes, Revision, TimeEvent};
+use ports::ports::payroll::adjustment::{CatalogAttributes, Revision, TimeEvent};
 use serde::Deserialize;
 
 use super::{M1PayrollLiteCalculator, SalaryProrationInput, invalid, payroll_err};

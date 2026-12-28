@@ -27,7 +27,7 @@ on:
       mutants-packages:
         description: "mutants: packages to mutate, space separated"
         type: string
-        default: aifina-core aifina-ledger aifina-tax
+        default: kernel ledger tax
       mutants-base:
         description: "mutants: only lines changed since this branch (empty = every mutant, 8 runners)"
         type: string
@@ -77,7 +77,7 @@ jobs:
         with:
           cache-key: schemathesis
       - name: Build the contract fuzz host
-        run: cargo build --manifest-path "$MANIFEST" --locked -p aifina-api --example contract_fuzz_host
+        run: cargo build --manifest-path "$MANIFEST" --locked -p api --example contract_fuzz_host
       - name: Start PG 19 and the contract fuzz host
         run: .github/scripts/contract-fuzz-host.sh start "$PG19_IMAGE@$PG19_DIGEST"
       # --checks all also covers ignored_auth (endpoints that answer without the token) and
@@ -193,7 +193,7 @@ jobs:
         shard: ${{ fromJSON(inputs.flaky-shard == 'all' && '["domain","storage","api","packs"]' || format('["{0}"]', inputs.flaky-shard)) }}
     env:
       AIFINA_PARSER_WORKER_BIN: ${{ github.workspace }}/target/debug/aifina-parser-worker
-      AIFINA_CGROUP_LEAF_BASE: /sys/fs/cgroup/aifina-ci
+      AIFINA_CGROUP_LEAF_BASE: /sys/fs/cgroup/ci
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -209,9 +209,9 @@ jobs:
         run: |
           docker pull "$PG19_IMAGE@$PG19_DIGEST"
           docker tag "$PG19_IMAGE@$PG19_DIGEST" "$PG19_IMAGE"
-      - name: Build the parser worker, the RU WASI component and aifina-ci
+      - name: Build the parser worker, the RU WASI component and ci
         run: |
-          cargo build --manifest-path "$MANIFEST" --locked -p aifina-parser-sandbox -p aifina-parser-worker -p aifina-ci --bins
+          cargo build --manifest-path "$MANIFEST" --locked -p parser-sandbox -p parser-worker -p ci --bins
           cargo build --manifest-path "$MANIFEST" --locked --release --target wasm32-wasip2 -p aifina-pack-ru-wasm
       # No retries and no fail-fast: every run executes every test, and the report compares
       # the runs test by test.

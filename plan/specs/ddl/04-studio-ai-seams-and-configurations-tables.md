@@ -6,11 +6,11 @@
 
 ---
 
-## 1. Конструктор `crates/aifina-rs/crates/aifina-studio` (`Studio 2.0`: `cst_record` + `cst_module_link` -> `plg_<short>_<uid8>`) и Маркетплейс `RegHub` (DB Kill-Switch + MoR + 3-OS Sandbox, `v2/03 §2.2`, `OPUS-Z5-01..07`, `OPUS-Z8-08..11`)
+## 1. Конструктор `crates/aifina-rs/crates/studio` (`Studio 2.0`: `cst_record` + `cst_module_link` -> `plg_<short>_<uid8>`) и Маркетплейс `RegHub` (DB Kill-Switch + MoR + 3-OS Sandbox, `v2/03 §2.2`, `OPUS-Z5-01..07`, `OPUS-Z8-08..11`)
 
-Таблицы `cst_*` и `studio_*` управляются крейтом **`crates/aifina-rs/crates/aifina-studio`** через `aifina-store-pg` (`sqlx 0.9`, PG 19 `FORCE RLS`) и `aifina-store-sqlite` (`rusqlite + sqlite3mc 2.7.1`, SQLite `>= 3.54`, `STRICT`, `length(id) BETWEEN 30 AND 31`): публикация пользовательских сущностей и связей (`cst_record` + **`cst_module_link`**) занимает `< 10 мс` с **`0` вызовов `ALTER TABLE` на таблицах ядра**, физические имена promoted-таблиц детерминированно выводятся из неизменяемого UUIDv7 `irUid` (`plg_<short>_<uid8>`, `<= 63` байт в PG 19 без коллизий переименования `key`, `OPUS-Z5-04`), а в песочнице `cst_record` и `cst_module_link` устанавливается `p_allow_in_sandbox = TRUE` с жёстким `RESTRICTIVE`-разделением `is_sandbox = (SELECT axioma.is_sandbox())` (`OPUS-Z1-14`). Все внутренние PK/FK — **Префиксные ULID** (`cst_`, `org_`, `ext_`, `stk_`, `pay_`, `^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$`).
+Таблицы `cst_*` и `studio_*` управляются крейтом **`crates/aifina-rs/crates/studio`** через `aifina-store-pg` (`sqlx 0.9`, PG 19 `FORCE RLS`) и `aifina-store-sqlite` (`rusqlite + sqlite3mc 2.7.1`, SQLite `>= 3.54`, `STRICT`, `length(id) BETWEEN 30 AND 31`): публикация пользовательских сущностей и связей (`cst_record` + **`cst_module_link`**) занимает `< 10 мс` с **`0` вызовов `ALTER TABLE` на таблицах ядра**, физические имена promoted-таблиц детерминированно выводятся из неизменяемого UUIDv7 `irUid` (`plg_<short>_<uid8>`, `<= 63` байт в PG 19 без коллизий переименования `key`, `OPUS-Z5-04`), а в песочнице `cst_record` и `cst_module_link` устанавливается `p_allow_in_sandbox = TRUE` с жёстким `RESTRICTIVE`-разделением `is_sandbox = (SELECT axioma.is_sandbox())` (`OPUS-Z1-14`). Все внутренние PK/FK — **Префиксные ULID** (`cst_`, `org_`, `ext_`, `stk_`, `pay_`, `^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$`).
 
-Матрица песочниц (`crates/aifina-wasm-host` и `crates/aifina-parser-sandbox`, `v2/03 §3.1`, `ADR-070`):
+Матрица песочниц (`crates/wasm-host` и `crates/parser-sandbox`, `v2/03 §3.1`, `ADR-070`):
 - **`third_party_wasm` (`Wasmtime >= 49.0.3 / 51.x`, WASI 0.2 sync, `wasm32-wasip2` — Rust или Javy dynamic linking; `componentize-js`/`componentize-py` запрещены):** идентично исполняется на **Windows, macOS и Linux** (AOT `.cwasm`, `PoolingAllocationConfig`, `Fuel <= 10M`, `RAM <= 16 MiB` / до `64 MiB` пакетно, `epochTimeoutMs <= 15` -> `INFRA_RETRYABLE`, внутри `SAVEPOINT` БД без частичного коммита, `OPUS-Z5-07`, `OPUS-Z8-11b`);
 - **`aifina-parser-sandbox` (для парсинга `libxml2`/`calamine`/`.afmig`) и `third_party_isolated_proc`:** `bwrap` (Linux) / `sandbox-exec` (macOS) / Windows `JobObject` для парсеров; внешние приложения уровня 2B исполняются out-of-process по OpenAPI 3.1 + Standard Webhooks + Outbox + Circuit Breaker (`35%` при `>= 100` событиях / 5 мин).
 
@@ -193,7 +193,7 @@ CREATE INDEX reghub_payout_vendor_idx ON reghub_payout_ledger (org_id, vendor_in
 
 ---
 
-## 2. Транзакционное AI / MCP ядро L3 (`crates/aifina-api` на `rmcp >= 3.12.1` + `crates/aifina-authz`: канон блокировок `TX2`, `lease_token`, `pivot`-саги, `OPUS-Z5-08..12, 22`, `OPUS-Z8-14`)
+## 2. Транзакционное AI / MCP ядро L3 (`crates/api` на `rmcp >= 3.12.1` + `crates/authz`: канон блокировок `TX2`, `lease_token`, `pivot`-саги, `OPUS-Z5-08..12, 22`, `OPUS-Z8-14`)
 
 ```mermaid
 erDiagram
@@ -348,7 +348,7 @@ CREATE TABLE agt_taint_envelope (
 
 ---
 
-## 3. Межсистемный шов `FinBridge` (`crates/aifina-bridges`: `Billium AR -> AiFina GL`, нормализованный `economic_content_sha256`, `ADR-066`, `OPUS-Z5-16`)
+## 3. Межсистемный шов `FinBridge` (`crates/bridges`: `Billium AR -> AiFina GL`, нормализованный `economic_content_sha256`, `ADR-066`, `OPUS-Z5-16`)
 
 ```sql
 CREATE TABLE finbridge_inbox_fact (
@@ -408,9 +408,9 @@ CREATE TABLE finbridge_acc62_recon (
 
 ---
 
-## 4. Выделенный Core SDK Склад `crates/aifina-stock` (`P10.1`: `FIFO / AVCO`, `inv_cost_lot` / `inv_cost_layer`, каскад ТЗР, покрытия дефицита) и Селлеры Маркетплейсов `configs/marketplaces` (`OPUS-Z4-01..07`)
+## 4. Выделенный Core SDK Склад `crates/stock` (`P10.1`: `FIFO / AVCO`, `inv_cost_lot` / `inv_cost_layer`, каскад ТЗР, покрытия дефицита) и Селлеры Маркетплейсов `configs/marketplaces` (`OPUS-Z4-01..07`)
 
-> **Ацикличность DAG (`v2/01 §1`, `v2/04 Волна 10`):** таблицы `inv_*` принадлежат выделенному Core SDK крейту Уровня 3 **`crates/aifina-stock`** (внедряется в `P10.1`), что полностью избавляет `configs/construction` (`P12.1`) и `configs/marketplaces` от зависимости от `configs/trade`.
+> **Ацикличность DAG (`v2/01 §1`, `v2/04 Волна 10`):** таблицы `inv_*` принадлежат выделенному Core SDK крейту Уровня 3 **`crates/stock`** (внедряется в `P10.1`), что полностью избавляет `configs/construction` (`P12.1`) и `configs/marketplaces` от зависимости от `configs/trade`.
 
 ```sql
 -- =============================================================================

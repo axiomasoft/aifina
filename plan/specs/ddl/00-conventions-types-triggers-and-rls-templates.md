@@ -51,7 +51,7 @@
 
 ### 1.3 Единый декларативный источник DDL в Rust
 
-Манифест схемы задаёт `TableSpec` в `crates/aifina-rs/crates/aifina-schema-gen/src/{rls_manifest,rls_manifest_tables}.rs`. Модуль `rls_compiler.rs` компилирует baseline в `migrations/{pg,sqlite}/` и копию PG в `infra/pg19/migrations/`. Команды `aifina-schema-gen --emit-migrations` и `--check` воспроизводят и сверяют эти артефакты.
+Манифест схемы задаёт `TableSpec` в `crates/aifina-rs/crates/schema-gen/src/{rls_manifest,rls_manifest_tables}.rs`. Модуль `rls_compiler.rs` компилирует baseline в `migrations/{pg,sqlite}/` и копию PG в `infra/pg19/migrations/`. Команды `aifina-schema-gen --emit-migrations` и `--check` воспроизводят и сверяют эти артефакты.
 
 При изменении таблицы описать новую форму и явный переход для уже заполненных баз. Проверить обе установки с реальными адаптерами. Для T11 требуются парные поля supersession, составной отложенный FK, GiST только на активном срезе и эквивалентный SQLite overlap-триггер. Supersede допускает однократное заполнение только двух служебных полей. Для T12 требуются обратный отложенный FK, проверка при печати, запрет последующей дописки и WORM. Инварианты, выходящие за возможности текущего генератора, регистрируются версионированными SQL-частями в обоих store.
 
@@ -59,7 +59,7 @@
 
 ## 2. Крипто-пролог `sqlite3mc 2.7.1` и 3 барьера `StorageSafetyGate` (`ADR-005`, `OPUS-Z1-17г`)
 
-В контуре **Standalone Desktop & Mobile** и малых инсталляциях **Local Server On-Prem (SQLite mode)** используется стабильная сборка **`sqlite3mc 2.7.1`** поверх **SQLite `>= 3.54`** (закрывает `RUSTSEC-2026-0459`) внутри **`crates/aifina-store-sqlite`** (`rusqlite` + сборка upstream амальгамации через `cc`, резерв `sqlcipher-src v421`). До вызова `Connection::open` нативный `StorageSafetyGate` канонизирует путь (`realpath` / `GetFinalPathNameByHandleW`), блокирует сетевые/облачные ФС (`SMB/CIFS`, `NFS`, `WebDAV`, `OneDrive`, `Dropbox`, `Яндекс.Диск`, `iCloud`) и захватывает межпроцессный замок `<db>.aifina.lock`.
+В контуре **Standalone Desktop & Mobile** и малых инсталляциях **Local Server On-Prem (SQLite mode)** используется стабильная сборка **`sqlite3mc 2.7.1`** поверх **SQLite `>= 3.54`** (закрывает `RUSTSEC-2026-0459`) внутри **`crates/store-sqlite`** (`rusqlite` + сборка upstream амальгамации через `cc`, резерв `sqlcipher-src v421`). До вызова `Connection::open` нативный `StorageSafetyGate` канонизирует путь (`realpath` / `GetFinalPathNameByHandleW`), блокирует сетевые/облачные ФС (`SMB/CIFS`, `NFS`, `WebDAV`, `OneDrive`, `Dropbox`, `Яндекс.Диск`, `iCloud`) и захватывает межпроцессный замок `<db>.aifina.lock`.
 
 ### 2.1 Обязательная последовательность SQL-прагм и 3 Fail-Closed барьера соединения
 
@@ -110,7 +110,7 @@ VACUUM INTO 'file:/var/lib/aifina/staging/backup_01J9Z8K4M2N6P8Q0R2S4T6V8W0.aifi
 
 ```mermaid
 flowchart LR
-    App["crates/aifina-server (Rust Axum 0.8 + sqlx 0.9)"] -->|"OLTP (pool_size=48)"| Ody["Yandex Odyssey 1.3+ (transaction + reserve_prepared_statement)"]
+    App["crates/server (Rust Axum 0.8 + sqlx 0.9)"] -->|"OLTP (pool_size=48)"| Ody["Yandex Odyssey 1.3+ (transaction + reserve_prepared_statement)"]
     Wrk["Background Workers & MonthCloseDAG"] -->|"Batch (pool_size=8)"| Ody
     Mig["Migration Coordinator (CLI)"] -->|"Direct TCP :5432 (DDL & REPACK CONCURRENTLY)"| PG19["PostgreSQL 19.0 Pod / Dedicated DB"]
     Ody -->|"1-RTT 8-GUC + Shared Org Lock (aifina_runtime / aifina_worker -> axioma_app)"| PG19

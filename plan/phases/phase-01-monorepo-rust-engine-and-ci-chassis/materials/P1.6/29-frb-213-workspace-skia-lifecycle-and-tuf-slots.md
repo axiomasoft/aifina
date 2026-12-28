@@ -1,4 +1,4 @@
-# P1.6 · Материал #29 — `crates/aifina-client-bridge` (`FRB v2.13`), Dart Workspace, Windows Skia Opt-Out, WAL Lifecycle, Hardware Tokens и `aifina-launcher` (`TUF Slot A / Slot B`)
+# P1.6 · Материал #29 — `crates/client-bridge` (`FRB v2.13`), Dart Workspace, Windows Skia Opt-Out, WAL Lifecycle, Hardware Tokens и `aifina-launcher` (`TUF Slot A / Slot B`)
 
 > **Карточка задачи:** [`P1.6-sqlite3mc-standalone-client-and-tuf-autoupdate.md`](../../P1.6-sqlite3mc-standalone-client-and-tuf-autoupdate.md)
 > **Нормативные спеки (АБСОЛЮТНЫЙ ПРИОРИТЕТ):** [`v2/01`](../../../../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md) · [`v2/05`](../../../../specs/v2/05-dual-db-sqlite3mc-offline-sync-and-vopr.md) · [`v2/07`](../../../../specs/v2/07-wasm-javy-sep1865-bridge-and-flutter-frb.md) · [`Cargo.workspace.toml`](../../../../examples/rust/Cargo.workspace.toml)
@@ -13,9 +13,9 @@
 | Слой / Крейт / Пакет | Файлы в `§2 Locked Write Set` | Роль в механике моста и автообновления |
 |---|---|---|
 | **Корневые конфиги тулчейна** | `rust-toolchain.toml`, `.cargo/config.toml` | Фиксация `rustc = "1.99.1"` (12 триплетов), `rustc-wrapper = "sccache"`, внешний `target-dir = "target/frb-native"` (обход `FRB #3296`), Android 16 КБ ELF |
-| **`crates/aifina-rs/crates/aifina-client-bridge/`** | `Cargo.toml`, `src/lib.rs`, `src/api.rs` (+ `src/runtime.rs`) | Единственный владелец `frb_generated.rs` (`crate-type = ["cdylib", "staticlib"]`, `panic = "unwind"`, `strip = "none"`, `0` `chrono`, `0` Web WASM) |
-| **`crates/aifina-rs/crates/aifina-store-sqlite/`** | `src/os_secret_store.rs`, `src/standalone_db_opener.rs` | `OsSecretStorePort` (`SLOT_1_OS_VAULT` на 5 ОС), `sqlite3_key_v2` (обход `rusqlite #1923/#1924`), `BEGIN IMMEDIATE`, WAL checkpoint / `suspend_storage` |
-| **`crates/aifina-rs/crates/aifina-launcher/`** | `Cargo.toml`, `src/main.rs`, `src/lib.rs`, `src/tuf_aup_bundle_verifier.rs`, `src/slot_ab_coordinator.rs`, `tests/slot_ab_autoupdate_and_rollback.rs` | `0`-зависимостный от Flutter/GTK/DirectX нативный Rust-лаунчер: `tough >= 0.24.0` (4 роли Ed25519 TUF `.aup`) + конечный автомат `Slot A / Slot B` + `15 s` watchdog |
+| **`crates/aifina-rs/crates/client-bridge/`** | `Cargo.toml`, `src/lib.rs`, `src/api.rs` (+ `src/runtime.rs`) | Единственный владелец `frb_generated.rs` (`crate-type = ["cdylib", "staticlib"]`, `panic = "unwind"`, `strip = "none"`, `0` `chrono`, `0` Web WASM) |
+| **`crates/aifina-rs/crates/store-sqlite/`** | `src/os_secret_store.rs`, `src/standalone_db_opener.rs` | `OsSecretStorePort` (`SLOT_1_OS_VAULT` на 5 ОС), `sqlite3_key_v2` (обход `rusqlite #1923/#1924`), `BEGIN IMMEDIATE`, WAL checkpoint / `suspend_storage` |
+| **`crates/aifina-rs/crates/launcher/`** | `Cargo.toml`, `src/main.rs`, `src/lib.rs`, `src/tuf_aup_bundle_verifier.rs`, `src/slot_ab_coordinator.rs`, `tests/slot_ab_autoupdate_and_rollback.rs` | `0`-зависимостный от Flutter/GTK/DirectX нативный Rust-лаунчер: `tough >= 0.24.0` (4 роли Ed25519 TUF `.aup`) + конечный автомат `Slot A / Slot B` + `15 s` watchdog |
 | **`apps/aifina-client/` (Dart Pub Workspace)** | `pubspec.yaml`, `packages/aifina_contracts/`, `packages/aifina_ui/`, `packages/aifina_bridge/{flutter_rust_bridge.yaml,hook/build.dart}`, `windows/runner/main.cpp`, `lib/aifina_client.dart`, `lib/main_desktop.dart`, `lib/src/transport/aifina_transport.dart`, `test/thin_client_transport_test.dart` | Thin Flutter Native Desktop & Mobile ONLY (`0%` логики, `0%` БД, `0%` Flutter Web), обход `#3296` через `prebuilt_lib_dir`, Windows Skia opt-out `< 400 ms`, `window_manager ^0.7.2` |
 | **Удаляемое легаси** | `crates/aifina-ffi/src/lib.rs`, `packages/aifina_rust_bridge/` | Удаляются полностью; `storage_safety_gate.rs` переносится в `aifina-store-sqlite`, `pkcs11_bridge.rs` — в `aifina-crypto-gost` |
 
@@ -76,7 +76,7 @@ rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384", "-C", "link-arg=-Wl,-z
 ```
 
 ```toml
-# crates/aifina-rs/crates/aifina-client-bridge/Cargo.toml
+# crates/aifina-rs/crates/client-bridge/Cargo.toml
 [package]
 name = "aifina-client-bridge"
 version.workspace = true
@@ -159,7 +159,7 @@ hooks:
 ```yaml
 # apps/aifina-client/packages/aifina_bridge/flutter_rust_bridge.yaml
 rust_input: crate::api
-rust_root: ../../../../crates/aifina-rs/crates/aifina-client-bridge/
+rust_root: ../../../../crates/aifina-rs/crates/client-bridge/
 dart_output: lib/src/rust/
 dart_entrypoint_class_name: AifinaRustLib
 full_dep: true      # Обязательно для CST+DCO кодека и zero-copy Vec<u8>
@@ -177,7 +177,7 @@ import 'package:hooks/hooks.dart';
 
 const String _kAssetName = 'src/rust/frb_generated.io.dart';
 const String _kCrateName = 'aifina_client_bridge';
-const String _kCrateRelPath = '../../../../crates/aifina-rs/crates/aifina-client-bridge';
+const String _kCrateRelPath = '../../../../crates/aifina-rs/crates/client-bridge';
 
 void main(List<String> args) async {
   await build(args, (BuildInput input, BuildOutputBuilder output) async {
@@ -244,7 +244,7 @@ String _dylibFileName(OS os, String crate) => switch (os) {
 
 ---
 
-### 2.2. `crates/aifina-client-bridge/src/api.rs`: Кодеки SSE vs CST+DCO, явный `RustOpaque`, `PanicContainment` и WAL-протокол
+### 2.2. `crates/client-bridge/src/api.rs`: Кодеки SSE vs CST+DCO, явный `RustOpaque`, `PanicContainment` и WAL-протокол
 
 | Категория функций `api.rs` | Кодек FRB v2 | Точное правило |
 |---|---|---|
@@ -254,7 +254,7 @@ String _dylibFileName(OS os, String crate) => switch (os) {
 | `subscribe_intents(core, sink: StreamSink<IntentEvent>)` | `crate::frb_generated::StreamSink` | Закрывается автоматически при `Drop` или отмене корневого `CancellationToken` (метод `close()` в FRB v2 удалён) |
 
 ```rust
-// crates/aifina-client-bridge/src/api.rs
+// crates/client-bridge/src/api.rs
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -386,7 +386,7 @@ pub fn init_bridge() {
 }
 
 // ============================================================================
-// 2. КАНОНИЧЕСКИЕ DTO (ИДЕНТИЧНЫ OpenAPI 3.1 `crates/aifina-api`, 0 float)
+// 2. КАНОНИЧЕСКИЕ DTO (ИДЕНТИЧНЫ OpenAPI 3.1 `crates/api`, 0 float)
 // ============================================================================
 
 /// Денежный инвариант AiFina 2.0: строго ASCII-строка минорных единиц ISO 4217.
@@ -653,7 +653,7 @@ flowchart TB
         C2 --> C3["HTTP 206 Binary PDF/Scan Stream"]
         C3 --> C4["WS /ws/v1/intents (Ticketed)"]
     end
-    C4 --> API["crates/aifina-api (Axum 0.8)"]
+    C4 --> API["crates/api (Axum 0.8)"]
 ```
 
 ```dart
@@ -895,7 +895,7 @@ final class AifinaLifecycleCoordinator with WindowListener {
 
 ---
 
-### 2.6. Конечный автомат `crates/aifina-launcher` (`tough >= 0.24.0`, 4-ролевой TUF `.aup`, `Slot A / Slot B`, `409 Busy`, Watchdog `15 s`)
+### 2.6. Конечный автомат `crates/launcher` (`tough >= 0.24.0`, 4-ролевой TUF `.aup`, `Slot A / Slot B`, `409 Busy`, Watchdog `15 s`)
 
 ```mermaid
 flowchart TB
@@ -922,7 +922,7 @@ flowchart TB
 ```
 
 ```rust
-// crates/aifina-rs/crates/aifina-launcher/src/tuf_aup_bundle_verifier.rs
+// crates/aifina-rs/crates/launcher/src/tuf_aup_bundle_verifier.rs
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use tough::{ExpirationEnforcement, RepositoryLoader, TargetName};
@@ -1090,7 +1090,7 @@ pub fn audit_archive_paths_no_zip_slip(archive_path: &Path) -> Result<(), TufVer
 ```
 
 ```rust
-// crates/aifina-rs/crates/aifina-launcher/src/slot_ab_coordinator.rs
+// crates/aifina-rs/crates/launcher/src/slot_ab_coordinator.rs
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -1226,10 +1226,10 @@ pub fn macos_apfs_swap_bundles(active_app: &Path, next_app: &Path) -> std::io::R
 
 | Файл / ID теста | Тест-функция / сценарий | Входные векторы и ожидаемый инвариант |
 |---|---|---|
-| `crates/aifina-launcher/tests/slot_ab_autoupdate_and_rollback.rs` | `tuf_4role_valid_upgrade_v100_to_v110` | Валидный `.aup` (2-of-3 root Ed25519, `timestamp <= 24h`) → `Slot A -> Slot B` + `HEALTH_OK` → `active_slot == SlotB`, `trial_attempts == 0` |
+| `crates/launcher/tests/slot_ab_autoupdate_and_rollback.rs` | `tuf_4role_valid_upgrade_v100_to_v110` | Валидный `.aup` (2-of-3 root Ed25519, `timestamp <= 24h`) → `Slot A -> Slot B` + `HEALTH_OK` → `active_slot == SlotB`, `trial_attempts == 0` |
 | `slot_ab_autoupdate_and_rollback.rs` | `tuf_rejects_1of3_corrupt_expired_downgrade_zipslip` | (a) `1-of-3 root`, (b) 1-байтовая порча `.aup`, (c) неверный `sizeBytes`, (d) просроченный `timestamp`, (e) downgrade `v1.0.0`, (f) Zip-Slip `../evil` → fail-closed **до распаковки** в `Slot B` |
 | `slot_ab_autoupdate_and_rollback.rs` | `slot_ab_409_busy_migration_fail_and_15s_watchdog_rollback` | (a) Активная транзакция → `409 Busy`; (b) зависший/падающий `Slot B` (`trial_attempts == 2`) → `SIGKILL`/`TerminateProcess`, добавление в `quarantine_versions`, автооткат `Slot A` + восстановление предмиграционного `.aifina-backup`; (c) `update_mode = "managed"` (Astra ZPS) → `0` записей в слоты |
-| `crates/aifina-store-sqlite/tests/standalone_sqlite3mc_keystore_and_clone_guard.rs` | `sqlite3mc_key_v2_3barriers_and_os_vault_linux_fallback` | Первые 16 байт != `"SQLite format 3\0"`, `PRAGMA cipher; == 'chacha20'`, `json_valid('{"ok":true}', 1) == 1`, `foreign_keys == 1`; Linux с `DBUS_SESSION_BUS_ADDRESS=""` → `OsVaultUnavailable` за `< 1500 ms` + переход на `SLOT_2_MASTER_PASSWORD` |
+| `crates/store-sqlite/tests/standalone_sqlite3mc_keystore_and_clone_guard.rs` | `sqlite3mc_key_v2_3barriers_and_os_vault_linux_fallback` | Первые 16 байт != `"SQLite format 3\0"`, `PRAGMA cipher; == 'chacha20'`, `json_valid('{"ok":true}', 1) == 1`, `foreign_keys == 1`; Linux с `DBUS_SESSION_BUS_ADDRESS=""` → `OsVaultUnavailable` за `< 1500 ms` + переход на `SLOT_2_MASTER_PASSWORD` |
 | `apps/aifina-client/test/thin_client_transport_test.dart` | `transport_parity_money_dto_rfc9457_and_panic_containment` | Round-trip `MoneyDto("-999999999999999", "RUB")` без `double`, идентичный `ProblemDetails` между `FrbNativeTransport` и `HttpWsTransport`, вызов `debugTriggerPanic` (с `--features test-hooks`) → перехват `PanicException` с живым процессом |
 | Integration `T01` / `T02` / `T03` / `T12` / `T14` | `cold_start_under_400ms`, `graceful_wal_truncate`, `ios_0xdead10cc_guard`, `rutoken_nfc_prehash_under_3s`, `issue_3296_zero_cargo_in_ui_tests` | `timeToFirstFrameRasterizedMicros < 400_000`; `.db-wal == 0 B`, `busy == 0 && log == checkpointed`, выход `< 1500 ms`; `open_sqlite_connections == 0` в фоне iOS; NFC-сессия `< 3 s` (при лимите `20 s`); `flutter test` в `packages/aifina_ui` `< 3 s` (`0` запусков `cargo`) |
 
@@ -1244,18 +1244,18 @@ MANIFEST="$REPO_DIR/crates/aifina-rs/Cargo.toml"
 # 1. Запрет Flutter Web, прямых БД, Litestream, windowManager.destroy(), #[frb(opaque)], ZeroCopyBuffer и pragma_update("key")
 ! grep -rnE '(dart:js\b|dart:html\b|package:js/|package:sqlite3|package:drift|package:postgres|litestream|windowManager\.destroy\()' "$REPO_DIR/apps/aifina-client/lib"
 ! grep -rnE '(#\[frb\(opaque\)\]|ZeroCopyBuffer|pragma_update\([^)]*"key")' \
-  "$REPO_DIR/crates/aifina-rs/crates/aifina-client-bridge/src" \
-  "$REPO_DIR/crates/aifina-rs/crates/aifina-store-sqlite/src"
+  "$REPO_DIR/crates/aifina-rs/crates/client-bridge/src" \
+  "$REPO_DIR/crates/aifina-rs/crates/store-sqlite/src"
 
 # 2. Обязательные маркеры sqlite3_key_v2, барьера PRAGMA cipher; и Windows Skia opt-out
-grep -F "sqlite3_key_v2" "$REPO_DIR/crates/aifina-rs/crates/aifina-store-sqlite/src/standalone_db_opener.rs" >/dev/null
-grep -F "PRAGMA cipher;" "$REPO_DIR/crates/aifina-rs/crates/aifina-store-sqlite/src/standalone_db_opener.rs" >/dev/null
+grep -F "sqlite3_key_v2" "$REPO_DIR/crates/aifina-rs/crates/store-sqlite/src/standalone_db_opener.rs" >/dev/null
+grep -F "PRAGMA cipher;" "$REPO_DIR/crates/aifina-rs/crates/store-sqlite/src/standalone_db_opener.rs" >/dev/null
 grep -F "enable-impeller=false" "$REPO_DIR/apps/aifina-client/windows/runner/main.cpp" >/dev/null
 
 # 3. Rust fmt, clippy и тесты (libsqlite3-sys, aifina-store-sqlite, aifina-launcher, aifina-client-bridge)
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
-cargo clippy --manifest-path "$MANIFEST" -p libsqlite3-sys -p aifina-store-sqlite -p aifina-launcher -p aifina-client-bridge --all-targets -- -D warnings
-cargo test --manifest-path "$MANIFEST" -p libsqlite3-sys -p aifina-store-sqlite -p aifina-launcher -p aifina-client-bridge
+cargo clippy --manifest-path "$MANIFEST" -p libsqlite3-sys -p store-sqlite -p launcher -p client-bridge --all-targets -- -D warnings
+cargo test --manifest-path "$MANIFEST" -p libsqlite3-sys -p store-sqlite -p launcher -p client-bridge
 
 # 4. Thin Flutter Native (быстрый тест без пересборки Cargo в aifina_ui) + Thin React 19 Web
 (cd "$REPO_DIR/apps/aifina-client" && flutter analyze --fatal-infos --fatal-warnings && flutter test)

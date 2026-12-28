@@ -25,9 +25,9 @@
 ### Область A — Глубокое расцепление Dual-DB и ликвидация God-файлов (`store-pg`, `store-sqlite`, `client-bridge`)
 1. **Продолжение выноса dialect-neutral бизнес-движков из `aifina-store-sqlite`:**
    - В Раунде 1 отлично сработал паттерн переноса `FinBridge` close evidence в `aifina-bridges` и `poll.rs` в `aifina-treasury` поверх нейтрального `DualDbSqlTx`.
-   - Аудируй оставшиеся движки внутри `crates/aifina-store-sqlite/src/{engines,adapters}/*` (`bank/*`, `tks/*`, `eaeu/*`, `ocr/*`, `bfo*`, `legal*`, `stock*`, `docs*`, `assets*`, `payroll/*`, `scenario/*`): где логика дублируется между PG и SQLite или нарушает 4-слойный гексагон — аккуратно выноси/унифицируй поверх нейтральных портов (сохраняя re-exports, чтобы не ломать внешние импорты!).
+   - Аудируй оставшиеся движки внутри `crates/store-sqlite/src/{engines,adapters}/*` (`bank/*`, `tks/*`, `eaeu/*`, `ocr/*`, `bfo*`, `legal*`, `stock*`, `docs*`, `assets*`, `payroll/*`, `scenario/*`): где логика дублируется между PG и SQLite или нарушает 4-слойный гексагон — аккуратно выноси/унифицируй поверх нейтральных портов (сохраняя re-exports, чтобы не ломать внешние импорты!).
 2. **Аудит и декомпозиция ВСЕХ файлов `> 430 LOC` по всему `crates/`:**
-   - В частности `crates/aifina-store-pg/src/cqrs_adapters/command.rs` сейчас **477 LOC** (осталось 3 строки до жёсткого лимита 480!).
+   - В частности `crates/store-pg/src/cqrs_adapters/command.rs` сейчас **477 LOC** (осталось 3 строки до жёсткого лимита 480!).
    - Просканируй `wc -l` по всем `crates/aifina-*/src/**/*.rs` (и `packs/ru/*/src/**/*.rs`) и разбей перегруженные God-файлы (`> 430–480 LOC`) на чистые, когезивные подмодули с ясной ответственностью.
 3. **Устранение SQL/row-decoder/error-mapping бойлерплейта:**
    - Унифицируй повторяющийся парсинг `SqlRow`/`SqlCell`, маппинг SQLSTATE/SQLite extended codes → `ProblemDetails`, проверку `rows_affected`, и общие хелперы транзакций между `aifina-store-pg` и `aifina-store-sqlite`.
@@ -90,7 +90,7 @@
      # Обёртка для каждой cargo-команды:
      systemd-run --user --scope -p MemoryHigh=6G -p MemoryMax=8G nice -n 15 ionice -c 3 cargo ...
      ```
-   - **Предварительная сборка воркера и индексатора (урок Раунда 1!):** в начале Фазы 2 собери один раз `cargo build -p aifina-parser-worker -p aifina-ctx` в свой `CARGO_TARGET_DIR`, чтобы `--lib` тесты, вызывающие `aifina-parser-worker`, сразу проходили без ложных сбоев!
+   - **Предварительная сборка воркера и индексатора (урок Раунда 1!):** в начале Фазы 2 собери один раз `cargo build -p parser-worker -p ctx` в свой `CARGO_TARGET_DIR`, чтобы `--lib` тесты, вызывающие `aifina-parser-worker`, сразу проходили без ложных сбоев!
    - **Гигиена диска:** после каждых 3–4 коммитов удаляй устаревшие тестовые исполняемые файлы без расширений (`.rlib`/`.rmeta`/`.so`/`.d`/`.a` НЕ удалять!) в `$CARGO_TARGET_DIR/debug/deps/`, чтобы твой target держался **<= 6–7 GB**. После финального `git push` полностью удали `$CARGO_TARGET_DIR`!
 3. **Строго ЗАПРЕЩЕНО запускать:**
    - `cargo test --workspace`, `cargo clippy --workspace`, `tools/bin/aifina-gate.sh` (полный CI).

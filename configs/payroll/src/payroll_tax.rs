@@ -3,14 +3,14 @@ mod cash;
 mod contributions;
 
 use crate::support::{Installed, conflict, field, forbidden, invalid, number, one, parse};
-use aifina_core::{BusinessDate, CurrencyCode, Money, PrefixedUlid, ProblemDetails, TenantCtx};
-use aifina_tax::{
-    adapters::dispatch::PackHost,
-    ports::{Param, TaxStorePort},
-};
+use kernel::{BusinessDate, CurrencyCode, Money, PrefixedUlid, ProblemDetails, TenantCtx};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use tax::{
+    adapters::dispatch::PackHost,
+    ports::{Param, TaxStorePort},
+};
 
 pub use cash::Cash;
 pub use contributions::ContributionPolicy;

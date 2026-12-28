@@ -11,13 +11,13 @@
 ### 1.1. Соответствие `§2 Locked Write Set` карточки `P7.8`
 | Файл | Назначение | Инвариант / бюджет |
 |---|---|---|
-| `crates/aifina-rs/crates/aifina-migration/src/reconcile/mig_3gate_recon.rs` | Чистый Rust движок 3-Gate сверки (`FxHashMap<LedgerKey, OsvRowI128>` + `BTreeMap`, `i128` копейки и `qty_micro`, `~80 MiB` RAM на 500k строк, `< 1 s`) | Перенесено из `aifina-olap`; **`0 DuckDB`**, `#![forbid(unsafe_code)]`, `0` копеек допуска |
-| `crates/aifina-rs/crates/aifina-migration/src/reconcile/three_gate_service.rs` | Оркестратор 3 гейтов (`INV-MIG-3`), страж `MIG_SUBLEDGER_MISSING`, страж классов ФСБУ 4/2023 (`ERR_MIG_ECON_CLASS_MISMATCH`), выпуск `MigrationZeroDeltaCertificate` (JCS + `Typst 0.15.1` `PDF/A-2u`) | Переход `migration_run -> FINALIZED` физически заблокирован при невязке `>= 1` коп. |
-| `crates/aifina-rs/crates/aifina-migration/src/posting/dual_000_opening_poster.rs` | Ввод остатков `Dual-000` на `cutoff_date - 1d` через `CommandBus`: `000.BAL`, `000.UNM` (`active_row_count == 0`), `000.OB` (`I1b`), `000.LEGACY_1C`; сохранение исторических валютных сумм `base_amount_minor` | `Resume FSM` по `Idempotency-Key` (`F12`), без авто-подгона разбаланса |
-| `crates/aifina-rs/crates/aifina-migration/src/posting/seven_subledgers_seeder.rs` | Атомарное заселение 7 субкниг (`fin_open_item`, `tax_vat_advance_lots`, `inv_cost_lot`, `tax_usn_inventory_lot`, `fa_asset`+`lease_contract`, `hr_avg_earnings_12m`, `tax_payer_state`) | `Δ === 0` коп. против синтетики ГК |
-| `crates/aifina-rs/crates/aifina-migration/src/normalize/party_inn_kpp_dedup.rs` | Мост идентичности `ext_identity_link` / `imp_identity_map` (`1c.guid -> PrefixedUlid`), дедуп `(ИНН, КПП)` + ветвление филиалов `party_branch` + карантин 10 аномалий | Все исходные `1c.guid` сохраняются для идемпотентного ре-импорта |
-| `crates/aifina-rs/crates/aifina-migration/src/mapper/ai_coa_mapper.rs` | Детерминированный 94н + `AiCoaMapper` (`ToolTier <= 1`, `PROPOSED_DRAFT` до подписи `ConfirmationPackage`) | `0` ИНН/ФИО/СНИЛС и `0` денежных сумм в LLM-запросе |
-| `crates/aifina-rs/crates/aifina-migration/src/parallel_run/{delta_sync,onec_diff_engine,enterprise_data_120_exporter}.rs` | Квартальный `Parallel Run`: ретро-правки строго через `Ledger::reverse(StornoMode::RedNegative)`, ежедневная сверка `OnecDiffEngine` (`0` коп.), обратный экспорт `EnterpriseData 1.20` | Запрет положительных обратных проводок, раздувающих ОСВ |
+| `crates/aifina-rs/crates/migration/src/reconcile/mig_3gate_recon.rs` | Чистый Rust движок 3-Gate сверки (`FxHashMap<LedgerKey, OsvRowI128>` + `BTreeMap`, `i128` копейки и `qty_micro`, `~80 MiB` RAM на 500k строк, `< 1 s`) | Перенесено из `aifina-olap`; **`0 DuckDB`**, `#![forbid(unsafe_code)]`, `0` копеек допуска |
+| `crates/aifina-rs/crates/migration/src/reconcile/three_gate_service.rs` | Оркестратор 3 гейтов (`INV-MIG-3`), страж `MIG_SUBLEDGER_MISSING`, страж классов ФСБУ 4/2023 (`ERR_MIG_ECON_CLASS_MISMATCH`), выпуск `MigrationZeroDeltaCertificate` (JCS + `Typst 0.15.1` `PDF/A-2u`) | Переход `migration_run -> FINALIZED` физически заблокирован при невязке `>= 1` коп. |
+| `crates/aifina-rs/crates/migration/src/posting/dual_000_opening_poster.rs` | Ввод остатков `Dual-000` на `cutoff_date - 1d` через `CommandBus`: `000.BAL`, `000.UNM` (`active_row_count == 0`), `000.OB` (`I1b`), `000.LEGACY_1C`; сохранение исторических валютных сумм `base_amount_minor` | `Resume FSM` по `Idempotency-Key` (`F12`), без авто-подгона разбаланса |
+| `crates/aifina-rs/crates/migration/src/posting/seven_subledgers_seeder.rs` | Атомарное заселение 7 субкниг (`fin_open_item`, `tax_vat_advance_lots`, `inv_cost_lot`, `tax_usn_inventory_lot`, `fa_asset`+`lease_contract`, `hr_avg_earnings_12m`, `tax_payer_state`) | `Δ === 0` коп. против синтетики ГК |
+| `crates/aifina-rs/crates/migration/src/normalize/party_inn_kpp_dedup.rs` | Мост идентичности `ext_identity_link` / `imp_identity_map` (`1c.guid -> PrefixedUlid`), дедуп `(ИНН, КПП)` + ветвление филиалов `party_branch` + карантин 10 аномалий | Все исходные `1c.guid` сохраняются для идемпотентного ре-импорта |
+| `crates/aifina-rs/crates/migration/src/mapper/ai_coa_mapper.rs` | Детерминированный 94н + `AiCoaMapper` (`ToolTier <= 1`, `PROPOSED_DRAFT` до подписи `ConfirmationPackage`) | `0` ИНН/ФИО/СНИЛС и `0` денежных сумм в LLM-запросе |
+| `crates/aifina-rs/crates/migration/src/parallel_run/{delta_sync,onec_diff_engine,enterprise_data_120_exporter}.rs` | Квартальный `Parallel Run`: ретро-правки строго через `Ledger::reverse(StornoMode::RedNegative)`, ежедневная сверка `OnecDiffEngine` (`0` коп.), обратный экспорт `EnterpriseData 1.20` | Запрет положительных обратных проводок, раздувающих ОСВ |
 
 ---
 
@@ -25,7 +25,7 @@
 
 ### 2.1. Структуры памяти `mig_3gate_recon.rs` (`~80 MiB` на 500k строк, `0 DuckDB`, `i128`)
 ```rust
-// crates/aifina-rs/crates/aifina-migration/src/reconcile/mig_3gate_recon.rs (#![forbid(unsafe_code)])
+// crates/aifina-rs/crates/migration/src/reconcile/mig_3gate_recon.rs (#![forbid(unsafe_code)])
 use std::collections::{BTreeMap, HashMap};
 use aifina_core::{Failure, PrefixedUlid};
 
@@ -233,7 +233,7 @@ CREATE TABLE ext_identity_link (
 ```bash
 # Команды верификации P7.8
 MANIFEST="crates/aifina-rs/Cargo.toml"
-! grep -rnE '^\s*(duckdb|serde_jcs)\s*=' "$MANIFEST" crates/aifina-rs/crates/aifina-migration/Cargo.toml
-cargo clippy --manifest-path "$MANIFEST" -p aifina-migration -p aifina-api --all-targets -- -D warnings
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- zero-skip -- -p aifina-migration
+! grep -rnE '^\s*(duckdb|serde_jcs)\s*=' "$MANIFEST" crates/aifina-rs/crates/migration/Cargo.toml
+cargo clippy --manifest-path "$MANIFEST" -p migration -p api --all-targets -- -D warnings
+cargo run --manifest-path "$MANIFEST" -p ci -- zero-skip -- -p migration
 ```

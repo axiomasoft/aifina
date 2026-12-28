@@ -1,15 +1,15 @@
 //! Effective attendance, retro register layers and daily claims.
 use super::{AdjustmentTransaction, Result, Scope, amount, conflict, field, invalid, one};
-use aifina_core::{BusinessDate, CurrencyCode, Money, PrefixedUlid, canonicalize_jcs_string};
-use aifina_ports::ports::payroll::{
+use kernel::{BusinessDate, CurrencyCode, Money, PrefixedUlid, canonicalize_jcs_string};
+use ports::ports::payroll::{
     HrEmploymentRecord, PayCalcRegisterRecord, PayrollRepo, PayrollRepoAnswer, PayrollRepoMutation,
     PayrollRepoQuery,
     adjustment::{Adjustment, AdjustmentEffects, Revision, TimeEvent},
 };
-use aifina_tax::ports::{DualDbSqlTx, TaxStorePort};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use tax::ports::{DualDbSqlTx, TaxStorePort};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -314,7 +314,7 @@ impl Scope<'_> {
     }
 }
 
-fn supplements(s: &Scope<'_>) -> Result<BTreeMap<String, aifina_core::RationalRate>> {
+fn supplements(s: &Scope<'_>) -> Result<BTreeMap<String, kernel::RationalRate>> {
     let mut result = BTreeMap::new();
     for (field_name, bps, neutral) in [
         ("rk_statutory_bps", s.emp.rk_statutory_bps, 10000),
@@ -324,7 +324,7 @@ fn supplements(s: &Scope<'_>) -> Result<BTreeMap<String, aifina_core::RationalRa
             let component = field(&s.policy["payrollRateComponents"], field_name)?;
             result.insert(
                 component.to_owned(),
-                aifina_core::RationalRate::new(bps, 10000).map_err(invalid)?,
+                kernel::RationalRate::new(bps, 10000).map_err(invalid)?,
             );
         }
     }

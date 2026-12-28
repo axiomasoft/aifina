@@ -11,16 +11,16 @@
 ### 1.1. Соответствие `§2 Locked Write Set` карточки `P6.1`
 | Файл | Назначение | Жёсткий бюджет / пин |
 |---|---|---|
-| `crates/aifina-rs/crates/aifina-xml-xsd/src/transcode.rs` | 14-строчный детерминированный `transcode_cp1251_xml` (с сохранением `byte offset 0` корневого элемента) | `encoding_rs = "0.8"`; fail-closed на битом байте `0x98` |
-| `crates/aifina-rs/crates/aifina-xml-xsd/src/lib.rs` | Тонкая обёртка `<= 200 LOC` над `libxml2 2.15.4` (+5 CVE-патчей) через `aifina-parser-sandbox` | `XML_PARSE_NONET \| XML_PARSE_NOBLANKS \| XML_PARSE_COMPACT`; 0 `NOENT`/`DTDLOAD` |
-| `crates/aifina-rs/crates/aifina-xml-xsd/tests/xsd_shadow_uppsala.rs` | CI shadow diff-тест `libxml2` vs `uppsala = "=0.12.1"` на FNS XSD (УПД `5.03`, УКД `5.02`, Счёт `5.01`, ЭТрН, НДС `5.12`) | Feature `ci-shadow-uppsala`; `set_lenient(true)` |
+| `crates/aifina-rs/crates/xml-xsd/src/transcode.rs` | 14-строчный детерминированный `transcode_cp1251_xml` (с сохранением `byte offset 0` корневого элемента) | `encoding_rs = "0.8"`; fail-closed на битом байте `0x98` |
+| `crates/aifina-rs/crates/xml-xsd/src/lib.rs` | Тонкая обёртка `<= 200 LOC` над `libxml2 2.15.4` (+5 CVE-патчей) через `aifina-parser-sandbox` | `XML_PARSE_NONET \| XML_PARSE_NOBLANKS \| XML_PARSE_COMPACT`; 0 `NOENT`/`DTDLOAD` |
+| `crates/aifina-rs/crates/xml-xsd/tests/xsd_shadow_uppsala.rs` | CI shadow diff-тест `libxml2` vs `uppsala = "=0.12.1"` на FNS XSD (УПД `5.03`, УКД `5.02`, Счёт `5.01`, ЭТрН, НДС `5.12`) | Feature `ci-shadow-uppsala`; `set_lenient(true)` |
 | `packs/ru/connector/src/upd_503_ukd_502.rs` | Сериализатор УПД `5.03` (строка `5б` `АСЧФ`), УКД `5.02/5.01`, Счёта `5.01` (`ST00012`), ЭТрН `Т1–Т6`, `OutboundHardGate` против `551@/552@` | `quick-xml = "0.41.0"` (RUSTSEC-2026-0194), `encoding_rs = "0.8"` |
-| `crates/aifina-rs/crates/aifina-render/src/primary_forms_pdfa.rs` | Герметичный `AifinaTypstWorld` (`Typst =0.15.1`, `PdfStandard::A_2u`/`A_3u` + `Ua_1`, `comemo::evict(0)`, `RenderSignaturePolicyGuard`) | `typst = "=0.15.1"`, `typst-pdf = "=0.15.1"`, `comemo = "0.4"` |
-| `crates/aifina-rs/crates/aifina-render/src/xmp_pdfa3_lopdf.rs` | Детерминированный XMP-патчер `PDF/A-3u` (обход Typst Issue `#5667`) + проверка `veraPDF` | `lopdf = "0.35"`; **строго `<= 150 LOC`** (~100 LOC) |
+| `crates/aifina-rs/crates/render/src/primary_forms_pdfa.rs` | Герметичный `AifinaTypstWorld` (`Typst =0.15.1`, `PdfStandard::A_2u`/`A_3u` + `Ua_1`, `comemo::evict(0)`, `RenderSignaturePolicyGuard`) | `typst = "=0.15.1"`, `typst-pdf = "=0.15.1"`, `comemo = "0.4"` |
+| `crates/aifina-rs/crates/render/src/xmp_pdfa3_lopdf.rs` | Детерминированный XMP-патчер `PDF/A-3u` (обход Typst Issue `#5667`) + проверка `veraPDF` | `lopdf = "0.35"`; **строго `<= 150 LOC`** (~100 LOC) |
 
 ### 1.2. Зафиксированные зависимости (`Cargo.toml`)
 ```toml
-# crates/aifina-rs/crates/aifina-render/Cargo.toml
+# crates/aifina-rs/crates/render/Cargo.toml
 [dependencies]
 aifina-core     = { workspace = true }
 aifina-ports    = { workspace = true }
@@ -41,7 +41,7 @@ jiff            = { workspace = true } # 0.2 (0 chrono!)
 ФНС поставляет УПД `5.03`, УКД `5.02`, Счёт `5.01`, НДС `5.12`, БФО `5.11` в `windows-1251` без BOM, тогда как `uppsala =0.12.1` декодирует только UTF-8/UTF-16, а `libxml2` собран с `--without-iconv --without-icu`. Простая замена `windows-1251` (12 байт) на `UTF-8` (5 байт) сдвигает байтовый offset корня на `-7` байт. Замена на `UTF-8` + `7` пробелов перед `?>` (валидно по XML 1.0 rule `[23] XMLDecl`) сохраняет **byte offset 0** корневого тега `<Файл` и точные номера строк/колонок в ошибках XSD; `decode_without_bom_handling_and_without_replacement` работает fail-closed и отвергает невалидный байт CP1251 `0x98`:
 
 ```rust
-// crates/aifina-rs/crates/aifina-xml-xsd/src/transcode.rs
+// crates/aifina-rs/crates/xml-xsd/src/transcode.rs
 use std::borrow::Cow;
 use encoding_rs::WINDOWS_1251;
 
@@ -72,7 +72,7 @@ pub fn transcode_cp1251_xml(raw: &[u8]) -> Result<Cow<'_, [u8]>, &'static str> {
 
 ### 2.2. Shadow CI дифф-раннер `libxml2 2.15.4` vs `uppsala =0.12.1` (`xsd_shadow_uppsala.rs`)
 ```rust
-// crates/aifina-rs/crates/aifina-xml-xsd/tests/xsd_shadow_uppsala.rs
+// crates/aifina-rs/crates/xml-xsd/tests/xsd_shadow_uppsala.rs
 #![cfg(feature = "ci-shadow-uppsala")]
 
 use std::path::Path;
@@ -134,7 +134,7 @@ pub fn run_shadow_diff(
 
 ### 2.3. Герметичный рендер `Typst 0.15.1` (`PDF/A-2u` / `PDF/A-3u` + `Ua_1` + `comemo::evict(0)`) и `RenderSignaturePolicyGuard`
 ```rust
-// crates/aifina-rs/crates/aifina-render/src/primary_forms_pdfa.rs
+// crates/aifina-rs/crates/render/src/primary_forms_pdfa.rs
 use aifina_core::Failure;
 use typst_pdf::{PdfOptions, PdfStandard, PdfStandards};
 
@@ -201,7 +201,7 @@ pub fn evict_typst_memo_cache() {
 
 ### 2.4. Детерминированный XMP-патчер `PDF/A-3u` (`xmp_pdfa3_lopdf.rs`, `<= 150 LOC`, обход Typst Issue `#5667`)
 ```rust
-// crates/aifina-rs/crates/aifina-render/src/xmp_pdfa3_lopdf.rs (<= 150 LOC)
+// crates/aifina-rs/crates/render/src/xmp_pdfa3_lopdf.rs (<= 150 LOC)
 use aifina_core::Failure;
 use lopdf::{Dictionary, Document, Object, Stream};
 
@@ -313,9 +313,9 @@ fn build_canonical_pdfa3u_xmp(title: &str, xml_name: &str) -> String {
 ```bash
 # Команды верификации P6.1 (XML/XSD/Shadow/Typst/veraPDF)
 MANIFEST="crates/aifina-rs/Cargo.toml"
-test "$(wc -l < crates/aifina-rs/crates/aifina-render/src/xmp_pdfa3_lopdf.rs)" -le 150
+test "$(wc -l < crates/aifina-rs/crates/render/src/xmp_pdfa3_lopdf.rs)" -le 150
 cargo test --manifest-path "$MANIFEST" -p aifina-pack-ru-connector upd_503
-cargo test --manifest-path "$MANIFEST" -p aifina-xml-xsd --features ci-shadow-uppsala xsd_shadow_uppsala
-cargo test --manifest-path "$MANIFEST" -p aifina-render primary_forms_pdfa
-cargo test --manifest-path "$MANIFEST" -p aifina-render verapdf_pdfa
+cargo test --manifest-path "$MANIFEST" -p xml-xsd --features ci-shadow-uppsala xsd_shadow_uppsala
+cargo test --manifest-path "$MANIFEST" -p render primary_forms_pdfa
+cargo test --manifest-path "$MANIFEST" -p render verapdf_pdfa
 ```

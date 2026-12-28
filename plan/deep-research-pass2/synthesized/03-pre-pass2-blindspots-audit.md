@@ -105,7 +105,7 @@
 - **Wave 1 (4 parallel zero-overlap streams)**:
   - *Stream A (Data & Sync)*: `aifina-db`, `aifina-migrate`, `aifina-sync`, `tests/pg19-e2e`.
   - *Stream B (Portal & React 19 UI)*: `apps/web-portal`, `packages/ui-renderer`, `packages/api-client-gen`.
-  - *Stream C (`.atcp` & Extensibility)*: `crates/aifina-reghub`, `crates/aifina-wasm-host`, `packs/*`, `wit/*`.
+  - *Stream C (`.atcp` & Extensibility)*: `crates/reghub`, `crates/wasm-host`, `packs/*`, `wit/*`.
   - *Stream D (Crypto Bridge & Telemetry)*: `apps/aifina-launcher`, `crates/aifina-crypto`, `crates/aifina-telemetry`, `infra/otel`.
 - **Wave 2**: `aifina-vopr` (DST) + `aifina-chaos` + multi-country consolidation integration.
 - **Wave 3**: `aifina-release-gate` (Astra/ALT Linux builds, `Pg18Compat` on Postgres Pro 18 / Tantor, PG19 JIT profiling, trust/license audit).

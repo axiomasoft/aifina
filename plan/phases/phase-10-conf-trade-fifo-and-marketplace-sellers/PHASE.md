@@ -1,6 +1,6 @@
-# Phase 10 — Ядро склада (`crates/aifina-stock`) и конфигурации `configs/trade` и `configs/marketplaces` (`FIFO/AVCO`, Честный ЗНАК, РНПТ, WB / Ozon / Я.Маркет и ЕАЭС)
+# Phase 10 — Ядро склада (`crates/stock`) и конфигурации `configs/trade` и `configs/marketplaces` (`FIFO/AVCO`, Честный ЗНАК, РНПТ, WB / Ozon / Я.Маркет и ЕАЭС)
 
-> **Архитектурный оверрайд ([`00-ARCHITECTURE-OVERRIDE.md`](../../00-ARCHITECTURE-OVERRIDE.md)):** Фаза 10 полностью приведена к стеку **AiFina 2.0 (Unified Rust Core, Edition 2024, `rustc >= 1.99.1`, `#![forbid(unsafe_code)]`)** без серверного Dart/Relic/Drift/FFI/Sidecar. **Критическое изменение DAG ([`v2/01 §1`](../../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md)):** универсальное количественно-партионное ядро склада выделяется в **Core SDK Level 3 (`crates/aifina-rs/crates/aifina-stock`, `0%` страновых токенов, `StockId` `stk_01J...`, `QtyMicro` `i64`)**, благодаря чему `configs/trade`, `configs/marketplaces` и `configs/construction` (`P12.1`) зависят от `aifina-stock` строго ациклично (`0` циклов). Отраслевая логика живёт в `configs/trade/` и `configs/marketplaces/` (Rust-крейты + декларативные `.afpkg` схемы Управляемых форм 2.0 [`v2/03`](../../specs/v2/03-studio-managed-forms-and-3level-sdk.md) для тонких клиентов Flutter Native и React 19 Web), страновые правила и коннекторы — в `packs/ru/` (`.atcp`, `packs/ru.wasm`, async Outbox [`v2/02`](../../specs/v2/02-universal-tax-engine-and-packs.md)), а потоковый разбор `.xlsx/.xlsb/.zip` — на `calamine >= 0.39.0` строго внутри `crates/aifina-parser-sandbox`. Все бухгалтерские, налоговые, юридические и RLS-инварианты сохранены на 100%.
+> **Архитектурный оверрайд ([`00-ARCHITECTURE-OVERRIDE.md`](../../00-ARCHITECTURE-OVERRIDE.md)):** Фаза 10 полностью приведена к стеку **AiFina 2.0 (Unified Rust Core, Edition 2024, `rustc >= 1.99.1`, `#![forbid(unsafe_code)]`)** без серверного Dart/Relic/Drift/FFI/Sidecar. **Критическое изменение DAG ([`v2/01 §1`](../../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md)):** универсальное количественно-партионное ядро склада выделяется в **Core SDK Level 3 (`crates/aifina-rs/crates/stock`, `0%` страновых токенов, `StockId` `stk_01J...`, `QtyMicro` `i64`)**, благодаря чему `configs/trade`, `configs/marketplaces` и `configs/construction` (`P12.1`) зависят от `aifina-stock` строго ациклично (`0` циклов). Отраслевая логика живёт в `configs/trade/` и `configs/marketplaces/` (Rust-крейты + декларативные `.afpkg` схемы Управляемых форм 2.0 [`v2/03`](../../specs/v2/03-studio-managed-forms-and-3level-sdk.md) для тонких клиентов Flutter Native и React 19 Web), страновые правила и коннекторы — в `packs/ru/` (`.atcp`, `packs/ru.wasm`, async Outbox [`v2/02`](../../specs/v2/02-universal-tax-engine-and-packs.md)), а потоковый разбор `.xlsx/.xlsb/.zip` — на `calamine >= 0.39.0` строго внутри `crates/parser-sandbox`. Все бухгалтерские, налоговые, юридические и RLS-инварианты сохранены на 100%.
 
 > **Эшелон поставки:** `Stage 2 (M3 Trade, Zero-Reposting Inventory & Marketplace Sellers)`
 > **Входной рубеж:** [`P8.7`](../phase-08-agentools-mcp-ai-copilots-and-airgap/P8.7-m1-core-qualification-harness-and-double-review-gate.md) (**M1 Core Release Gate**).
@@ -11,7 +11,7 @@
 
 ## 1. Цель фазы и незыблемые архитектурные инварианты
 
-**Цель `Phase 10`** — реализовать универсальный Core SDK модуль склада **`crates/aifina-rs/crates/aifina-stock`** (Level 3 DAG, `0%` страновой логики) и полнофункциональные first-party конфигурации **`configs/trade/`** (`slot = 'conf:trade'`) и **`configs/marketplaces/`** (`slot = 'conf:marketplaces'`) в связке с российским пакетом **`packs/ru/`** (`.atcp` + `packs/ru.wasm` + async Outbox-коннекторы) и декларативными схемами **Управляемых форм 2.0 (`.afpkg`)**, ликвидирующие каскадное перепроведение прошлых периодов и вырождение СЛАУ РАУЗ, зависшие копейки на счетах `41.01`/`45.01` при нулевом остатке, ошибки Честного ЗНАКа на FBS/FBO и расхождения налоговой базы селлеров WB, Ozon и Яндекс.Маркет в 2026+ годах.
+**Цель `Phase 10`** — реализовать универсальный Core SDK модуль склада **`crates/aifina-rs/crates/stock`** (Level 3 DAG, `0%` страновой логики) и полнофункциональные first-party конфигурации **`configs/trade/`** (`slot = 'conf:trade'`) и **`configs/marketplaces/`** (`slot = 'conf:marketplaces'`) в связке с российским пакетом **`packs/ru/`** (`.atcp` + `packs/ru.wasm` + async Outbox-коннекторы) и декларативными схемами **Управляемых форм 2.0 (`.afpkg`)**, ликвидирующие каскадное перепроведение прошлых периодов и вырождение СЛАУ РАУЗ, зависшие копейки на счетах `41.01`/`45.01` при нулевом остатке, ошибки Честного ЗНАКа на FBS/FBO и расхождения налоговой базы селлеров WB, Ozon и Яндекс.Маркет в 2026+ годах.
 
 ### Сквозные инварианты фазы (`Phase 10 Invariants`)
 
@@ -27,7 +27,7 @@
    - поставка FBO формирует УПД `5.03` (`Функция="ДОП"`, `СпОбстФДОП="00005"`) на `45.01` с `0` выручки `90.01` и переводит КИЗ в `FBO_AGENT_00005`; отгрузка FBS/DBS блокируется без полного `kiz_full_gs1_crypto` и ставит самостоятельный вывод селлером в ГИС МТ через Outbox-коннектор `packs/ru/connector` с `HumanActorProof` (Ozon до отгрузки, WB/ЯМ `<= 3` р.д.);
    - `RnptTaxRouter` (в `packs/ru` поверх `aifina-tax`) на УСН `5%/7%` направляет покупку прослеживаемого товара в **Отчёт КНД `1169010`** (нет вычета НДС -> не Раздел 8!), а реализацию — в **Раздел 9 Декларации по НДС** без дублирования (`Sec8_9 ∩ KND1169010 == ∅`).
 4. **`IDEMP-08` (Потоковый конвейер WB / Ozon / Я.Маркет и нулевая дельта выплаты, `ADR-044`):**
-   - актуальные API 2026+ скачиваются через `EgressPort` (GCRA + SSRF IP-pinning), архивируются в `FileCustodyPort` (Legal Hold 5 лет 402-ФЗ) и разбираются в `O(1)` памяти в **`crates/aifina-parser-sandbox`** (`bwrap --unshare-net --tmpfs /run` / `sandbox-exec` / `JobObject`, `calamine >= 0.39.0`, защита от Zip-bomb `128 MiB`, закрыт `RUSTSEC-2026-0628`);
+   - актуальные API 2026+ скачиваются через `EgressPort` (GCRA + SSRF IP-pinning), архивируются в `FileCustodyPort` (Legal Hold 5 лет 402-ФЗ) и разбираются в `O(1)` памяти в **`crates/parser-sandbox`** (`bwrap --unshare-net --tmpfs /run` / `sandbox-exec` / `JobObject`, `calamine >= 0.39.0`, защита от Zip-bomb `128 MiB`, закрыт `RUSTSEC-2026-0628`);
    - идемпотентность строк в `mkt_seller_report_line` обеспечивается `BLAKE3` без мутабельных `paymentStatus`/`bankOrderDate`, а СУБД-замок `CHECK (posting_status <> 'POSTED' OR reconciliation_delta_minor = 0)` блокирует проведение при невязке `>= 1` коп.
 5. **`MKT-TAX-03`, `VAT-SPLIT-09` и `TAX-DED-10` (Налоговая математика селлера 2026+, `ADR-045`):**
    - запрет расчёта налога от `Дт 51 Кт 76.09` (жёсткий барьер в `aifina-treasury` и `aifina-config-marketplaces`); все ставки `(rate_num, rate_den)` и темпоральные границы читаются строго через `aifina-tax` из `packs/ru/atcp/` (`0` хардкода в коде!);
@@ -54,7 +54,7 @@ flowchart LR
 
 ## 3. Сводная матрица карточек `Phase 10`
 
-`P10.1` создаёт универсальный Core SDK крейт `crates/aifina-rs/crates/aifina-stock` (Level 3 DAG) и фиксирует на одном примере количество (`QtyMicro`), стоимость (`Money`) и происхождение партии (`inv_lot_lineage`), плюс базовую оболочку `configs/trade/` и мост КУДиР `USN-MON-04` в `packs/ru`. Для `P10.2` передаётся отрицательная позиция (`inv_short_position`) и позднее поступление/ТЗР. В `P10.3` реализуются Честный ЗНАК, гибридный роутер РНПТ и валидация XML УПД `5.03` / КНД `1169010` через `libxml2` в `aifina-parser-sandbox`. В `P10.4` реализуется потоковый разбор отчётов маркетплейсов на `calamine >= 0.39.0` по образцам провайдеров. В `P10.5`–`P10.6` конечные проводки, налоговая классификация (через `aifina-tax` + `packs/ru`) и треки ЕАЭС проверяются на том же идентификаторе выплаты.
+`P10.1` создаёт универсальный Core SDK крейт `crates/aifina-rs/crates/stock` (Level 3 DAG) и фиксирует на одном примере количество (`QtyMicro`), стоимость (`Money`) и происхождение партии (`inv_lot_lineage`), плюс базовую оболочку `configs/trade/` и мост КУДиР `USN-MON-04` в `packs/ru`. Для `P10.2` передаётся отрицательная позиция (`inv_short_position`) и позднее поступление/ТЗР. В `P10.3` реализуются Честный ЗНАК, гибридный роутер РНПТ и валидация XML УПД `5.03` / КНД `1169010` через `libxml2` в `aifina-parser-sandbox`. В `P10.4` реализуется потоковый разбор отчётов маркетплейсов на `calamine >= 0.39.0` по образцам провайдеров. В `P10.5`–`P10.6` конечные проводки, налоговая классификация (через `aifina-tax` + `packs/ru`) и треки ЕАЭС проверяются на том же идентификаторе выплаты.
 
 | Task ID | Карточка задачи | Репозиторий | Context Scout | Исполнитель (`Executor`) | Независимый ревьюер (`Reviewer`) | Конкретные зависимости | Параллелизм | Профиль |
 |---|---|---|---|---|---|---|---|---|
@@ -74,11 +74,11 @@ flowchart LR
 1. **Квитанции кросс-провайдерного ревью (`ADR-075`):** все 6 карточек `P10.1..P10.6` закрыты валидными `APPROVED` (либо `CONDITIONAL_PASS_MECHANICAL` с подтверждением `Adversarial Verifier`), `round3 == 0`.
 2. **Чистота DAG и неприкосновенность эталонов (`D6-2`, `v2/01 §1`):**
    - `0` модификаций в `tools/statutory_harness/vectors/**`, `vectors.lock.json` и за пределами `/home/vostrikov/projects/aifina`;
-   - алгоритм Кана в `aifina-ci` подтверждает строгий 8-уровневый DAG (`aifina-stock` на Уровне 3, `configs/trade` и `configs/marketplaces` на Уровне 8, `0` циклов, `0` страновых токенов в `crates/aifina-stock` и `crates/aifina-tax`);
+   - алгоритм Кана в `aifina-ci` подтверждает строгий 8-уровневый DAG (`aifina-stock` на Уровне 3, `configs/trade` и `configs/marketplaces` на Уровне 8, `0` циклов, `0` страновых токенов в `crates/stock` и `crates/tax`);
    - `.afpkg` схемы Управляемых форм 2.0 (`configs/trade/studio/*.aifina.yaml`, `configs/marketplaces/studio/*.aifina.yaml`) валидны по `aifina-cli check --json`.
 3. **Математическая и регуляторная верификация:**
    - все `1 000` stateful `proptest`-трасс `ZQC-01`, `DAG-02`, `USN-MON-04` (`24` перестановки), `LC-DAG-07` и `VAT-SPLIT-09` (плюс `500` трасс `EAEU-06`) зелёные на SQLite `3.54+ STRICT` (`sqlite3mc 2.7.1`) и PostgreSQL 19 `FORCE RLS` (`0 skipped`);
-   - весь эталонный пул семейства `10_sellers_wb_ozon_eaeu` (28 векторов) и сквозной поток `E2E-19` проходят с `0` копеек расхождения и валидной офлайн XSD-проверкой УПД `5.03` (`00005`), КНД `1169010` и статформ ФТС в `crates/aifina-rs/crates/aifina-xml-xsd` + `crates/aifina-rs/crates/aifina-parser-sandbox`.
+   - весь эталонный пул семейства `10_sellers_wb_ozon_eaeu` (28 векторов) и сквозной поток `E2E-19` проходят с `0` копеек расхождения и валидной офлайн XSD-проверкой УПД `5.03` (`00005`), КНД `1169010` и статформ ФТС в `crates/aifina-rs/crates/xml-xsd` + `crates/aifina-rs/crates/parser-sandbox`.
 4. **Калибровка `retrospective-tune`:** фактическая доля `first_pass` записана, журнал `${AIFINA_SUPERVISOR_STATE_DIR}/plan-retrospective-log.jsonl` актуален.
 
 Порог `first_pass >= 85%` служит ориентиром для настройки следующих назначений. Супервизор записывает фактическую долю по всем закрытым карточкам фазы в `${AIFINA_SUPERVISOR_STATE_DIR}/plan-retrospective-log.jsonl`. Статус GREEN определяется квитанциями и выполнением проверок качества.
@@ -99,26 +99,26 @@ test -z "$(git -C "$REPO_DIR" status --porcelain)"
 
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
 cargo clippy --manifest-path "$MANIFEST" \
-  -p aifina-stock -p aifina-config-trade -p aifina-config-marketplaces \
-  -p aifina-xml-xsd -p aifina-parser-sandbox -p aifina-treasury \
+  -p stock -p aifina-config-trade -p aifina-config-marketplaces \
+  -p xml-xsd -p parser-sandbox -p treasury \
   --all-targets -- -D warnings
 
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- canary \
+cargo run --manifest-path "$MANIFEST" -p ci -- canary \
   --expect-file "$REPO_DIR/tools/ci_canary_fixtures/expected_canary_hits.json"
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- lint
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- pooler-tx-lint
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- verify-corpus-lock \
+cargo run --manifest-path "$MANIFEST" -p ci -- lint
+cargo run --manifest-path "$MANIFEST" -p ci -- pooler-tx-lint
+cargo run --manifest-path "$MANIFEST" -p ci -- verify-corpus-lock \
   --manifest "$REPO_DIR/tools/statutory_harness/vectors.lock.json"
-cargo run --manifest-path "$MANIFEST" -p aifina-ctx -- verify-freshness
+cargo run --manifest-path "$MANIFEST" -p ctx -- verify-freshness
 
-cargo run --manifest-path "$MANIFEST" -p aifina-cli -- check --json "$REPO_DIR/configs/trade"
-cargo run --manifest-path "$MANIFEST" -p aifina-cli -- check --json "$REPO_DIR/configs/marketplaces"
+cargo run --manifest-path "$MANIFEST" -p cli -- check --json "$REPO_DIR/configs/trade"
+cargo run --manifest-path "$MANIFEST" -p cli -- check --json "$REPO_DIR/configs/marketplaces"
 
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- zero-skip \
+cargo run --manifest-path "$MANIFEST" -p ci -- zero-skip \
   --packages aifina-stock,aifina-config-trade,aifina-config-marketplaces,aifina-xml-xsd,aifina-parser-sandbox
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- statutory-gate \
+cargo run --manifest-path "$MANIFEST" -p ci -- statutory-gate \
   --family 10_sellers_wb_ozon_eaeu --offline-xsd
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- rls-mutation-suite --expect-killed 14
+cargo run --manifest-path "$MANIFEST" -p ci -- rls-mutation-suite --expect-killed 14
 
 AIFINA_GATE_CARD="P10.6" \
 AIFINA_PLAN_DIR="${AIFINA_PLAN_DIR:-$REPO_DIR/plan}" \

@@ -2,14 +2,14 @@
 
 use std::collections::BTreeMap;
 
-use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use aifina_tax::{
+use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use tax::{
     adapters::dispatch::PackHost,
     domain::pack::{Manifest, PackData},
     ports::{CountryTaxPackRunner, Param, TaxStorePort},
 };
-use serde::de::DeserializeOwned;
-use serde_json::Value;
 
 pub(crate) type Row = BTreeMap<String, String>;
 

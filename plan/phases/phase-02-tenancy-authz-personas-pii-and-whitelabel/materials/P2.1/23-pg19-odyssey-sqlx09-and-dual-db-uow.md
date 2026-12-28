@@ -12,19 +12,19 @@
 
 | Путь в `/home/vostrikov/projects/aifina` | Ответственность |
 | --- | --- |
-| `crates/aifina-rs/crates/aifina-store-pg/Cargo.toml` | `sqlx = "0.9.1"` (`default-features = false`, `["runtime-tokio","postgres","tls-rustls"]`), `sea-query = "1.0.2"`, `sea-query-sqlx = "0.9.1"`, `#![forbid(unsafe_code)]` |
-| `crates/aifina-rs/crates/aifina-store-pg/src/pool_factory.rs` | `DataPlanePoolFactory`: `statement_cache_capacity(128)`, `before_acquire` против `sqlx #4423`, запрет `enable_migrations = true` на HTTP/воркер-узлах |
-| `crates/aifina-rs/crates/aifina-store-pg/src/placement_router.rs` | `PlacementRouter`: L1 кэш `OrgId -> PodRoute { placement_epoch }`, RW vs RO, `WAIT FOR LSN` + `axioma.wal_insert_end_lsn()` (обход 8 KiB PG 19.0 бага) |
-| `crates/aifina-rs/crates/aifina-store-pg/src/token_bucket.rs` | `PerOrgTokenBucket`: жёсткий потолок `<= 4` параллельных OLTP-транзакций на `OrgId` (`Shared Pod`), ожидание `<= 1500 ms` -> `HTTP 429` |
-| `crates/aifina-rs/crates/aifina-store-pg/src/outbox.rs` | `OutboxPort` + PG 19 `T14` `cmd_receipt` (`ON CONFLICT (org_id, idempotency_key) DO SELECT FOR UPDATE RETURNING ..., (OLD.idempotency_key IS NULL) AS is_new`) |
-| `crates/aifina-rs/crates/aifina-store-pg/src/control_plane/{migrations,tenant_pod_repo,affinity_allocator,pod_maintenance}.rs` | 11 таблиц `aifina_cp`, `Holding/Partner Affinity`, 4 триггера эвакуации, `REPACK (CONCURRENTLY)` строго по дочерним партициям |
+| `crates/aifina-rs/crates/store-pg/Cargo.toml` | `sqlx = "0.9.1"` (`default-features = false`, `["runtime-tokio","postgres","tls-rustls"]`), `sea-query = "1.0.2"`, `sea-query-sqlx = "0.9.1"`, `#![forbid(unsafe_code)]` |
+| `crates/aifina-rs/crates/store-pg/src/pool_factory.rs` | `DataPlanePoolFactory`: `statement_cache_capacity(128)`, `before_acquire` против `sqlx #4423`, запрет `enable_migrations = true` на HTTP/воркер-узлах |
+| `crates/aifina-rs/crates/store-pg/src/placement_router.rs` | `PlacementRouter`: L1 кэш `OrgId -> PodRoute { placement_epoch }`, RW vs RO, `WAIT FOR LSN` + `axioma.wal_insert_end_lsn()` (обход 8 KiB PG 19.0 бага) |
+| `crates/aifina-rs/crates/store-pg/src/token_bucket.rs` | `PerOrgTokenBucket`: жёсткий потолок `<= 4` параллельных OLTP-транзакций на `OrgId` (`Shared Pod`), ожидание `<= 1500 ms` -> `HTTP 429` |
+| `crates/aifina-rs/crates/store-pg/src/outbox.rs` | `OutboxPort` + PG 19 `T14` `cmd_receipt` (`ON CONFLICT (org_id, idempotency_key) DO SELECT FOR UPDATE RETURNING ..., (OLD.idempotency_key IS NULL) AS is_new`) |
+| `crates/aifina-rs/crates/store-pg/src/control_plane/{migrations,tenant_pod_repo,affinity_allocator,pod_maintenance}.rs` | 11 таблиц `aifina_cp`, `Holding/Partner Affinity`, 4 триггера эвакуации, `REPACK (CONCURRENTLY)` строго по дочерним партициям |
 | `infra/pg19/init/00_cluster_roles_and_extensions.sql` | 9 бесправных ролей кластера PG 19 (`NOSUPERUSER NOBYPASSRLS`) + `Noisy Neighbor Shield` + схемы `axioma`/`ext` |
 | `infra/pg19/docker-compose.tiered-pg19.yml` | PG 19.0 GA (`PGDATA=/var/lib/postgresql/19/docker`, `scram-sha-256`, `lz4`, `jit=off`, `wal_writer_delay=10ms`, `wal_writer_flush_after=0`) |
 | `infra/odyssey/odyssey.conf` | **Yandex Odyssey 1.3+**: `pool "transaction"`, `maintain_params no`, `pool_smart_discard yes`, `pool_reserve_prepared_statement yes`, RW/Worker/RO пулы |
-| `crates/aifina-rs/crates/aifina-store-pg/tests/control_plane_ddl_and_affinity.rs` | Проверка `pg_roles` (`rolsuper=false`, `rolbypassrls=false`), `pg_db_role_setting`, 11 таблиц `aifina_cp`, proptest `>= 300` прогонов Affinity |
-| `crates/aifina-rs/crates/aifina-api/tests/placement_router_and_noisy_neighbor_e2e.rs` | Живой `Axum 0.8` E2E: `20` медленных запросов `Org_A` (4 active + `429`) vs `Org_B < 30ms`, `WAIT FOR LSN` fallback |
+| `crates/aifina-rs/crates/store-pg/tests/control_plane_ddl_and_affinity.rs` | Проверка `pg_roles` (`rolsuper=false`, `rolbypassrls=false`), `pg_db_role_setting`, 11 таблиц `aifina_cp`, proptest `>= 300` прогонов Affinity |
+| `crates/aifina-rs/crates/api/tests/placement_router_and_noisy_neighbor_e2e.rs` | Живой `Axum 0.8` E2E: `20` медленных запросов `Org_A` (4 active + `429`) vs `Org_B < 30ms`, `WAIT FOR LSN` fallback |
 
-### 1.2. Манифест `crates/aifina-store-pg/Cargo.toml`
+### 1.2. Манифест `crates/store-pg/Cargo.toml`
 
 ```toml
 [package]
@@ -224,7 +224,7 @@ database "aifina_pod_0001_ro" {
 ### 2.3. `DataPlanePoolFactory` (защита `sqlx #4423`), `PerOrgTokenBucket` и `PlacementRouter` (`WAIT FOR LSN`)
 
 ```rust
-// crates/aifina-rs/crates/aifina-store-pg/src/pool_factory.rs
+// crates/aifina-rs/crates/store-pg/src/pool_factory.rs
 #![forbid(unsafe_code)]
 
 use std::str::FromStr;
@@ -303,7 +303,7 @@ impl DataPlanePoolFactory {
 ```
 
 ```rust
-// crates/aifina-rs/crates/aifina-store-pg/src/token_bucket.rs
+// crates/aifina-rs/crates/store-pg/src/token_bucket.rs
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
@@ -355,7 +355,7 @@ impl PerOrgTokenBucket {
 ### 2.4. Dual-DB `UnitOfWork`, `t07_safe_chunk_rows(cols)`, `sea-query = 1.0.2` и PG 19 `T14` (`ON CONFLICT DO SELECT FOR UPDATE`)
 
 ```rust
-// crates/aifina-rs/crates/aifina-ports/src/uow.rs (0 axum / sqlx / rusqlite / tokio)
+// crates/aifina-rs/crates/ports/src/uow.rs (0 axum / sqlx / rusqlite / tokio)
 use std::future::Future;
 
 /// Единый расчёт безопасного чанка под T07 (DDL 00 §1.2, v2/05 §3):
@@ -424,7 +424,7 @@ pub trait StorageTx {
 ```
 
 ```rust
-// crates/aifina-rs/crates/aifina-store-pg/src/outbox.rs — PG 19 T14 + sea-query 1.0.2 dynamic filter
+// crates/aifina-rs/crates/store-pg/src/outbox.rs — PG 19 T14 + sea-query 1.0.2 dynamic filter
 use sea_query::{Expr, Iden, Order, PostgresQueryBuilder, Query};
 use sea_query_sqlx::SqlxBinder;
 use sqlx::{AssertSqlSafe, PgConnection, Row};
@@ -518,7 +518,7 @@ pub async fn list_pending_outbox_dynamic(
 #### Топ-уровневый `WAIT FOR LSN` на RO-пуле (с фолбэком на Primary)
 
 ```rust
-// crates/aifina-rs/crates/aifina-store-pg/src/placement_router.rs (фрагмент RO-маршрутизации)
+// crates/aifina-rs/crates/store-pg/src/placement_router.rs (фрагмент RO-маршрутизации)
 pub async fn acquire_consistent_ro_or_primary(
     ro_pool: &PgPool,
     rw_pool: &PgPool,
@@ -607,15 +607,15 @@ pub async fn acquire_consistent_ro_or_primary(
 ```bash
 MANIFEST="crates/aifina-rs/Cargo.toml"
 ! grep -rnE '\b(SUPERUSER|BYPASSRLS|postgres_fdw|dblink)\b' infra crates/aifina-rs/crates
-! grep -rnE 'enable_migrations[[:space:]]*[:=][[:space:]]*true' crates/aifina-rs/crates/aifina-server crates/aifina-rs/crates/aifina-api
+! grep -rnE 'enable_migrations[[:space:]]*[:=][[:space:]]*true' crates/aifina-rs/crates/server crates/aifina-rs/crates/api
 grep -q 'maintain_params no' infra/odyssey/odyssey.conf
 grep -q 'pool_smart_discard yes' infra/odyssey/odyssey.conf
 grep -q 'pool_reserve_prepared_statement yes' infra/odyssey/odyssey.conf
 grep -q 'PGDATA=/var/lib/postgresql/19/docker' infra/pg19/docker-compose.tiered-pg19.yml
 
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
-cargo clippy --manifest-path "$MANIFEST" -p aifina-store-pg -p aifina-org -p aifina-api -p aifina-server --all-targets -- -D warnings
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- pooler-tx-lint
-cargo test --manifest-path "$MANIFEST" -p aifina-store-pg -p aifina-org
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- zero-skip -- -p aifina-api --test placement_router_and_noisy_neighbor_e2e
+cargo clippy --manifest-path "$MANIFEST" -p store-pg -p org -p api -p server --all-targets -- -D warnings
+cargo run --manifest-path "$MANIFEST" -p ci -- pooler-tx-lint
+cargo test --manifest-path "$MANIFEST" -p store-pg -p org
+cargo run --manifest-path "$MANIFEST" -p ci -- zero-skip -- -p api --test placement_router_and_noisy_neighbor_e2e
 ```

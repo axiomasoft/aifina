@@ -113,8 +113,8 @@ cargo fmt --manifest-path "$MANIFEST" --all -- --check
 echo "[4/6] Scoped Clippy (-D warnings)..."
 cargo clippy --manifest-path "$MANIFEST" "${PKGS[@]}" --all-targets -- -D warnings
 
-echo "[5/6] Diff-scoped aifina-ci lint (if prebuilt binary available)..."
-CI_BIN="${CARGO_TARGET_DIR:-$REPO_DIR/target}/debug/aifina-ci"
+echo "[5/6] Diff-scoped ci lint (if prebuilt binary available)..."
+CI_BIN="${CARGO_TARGET_DIR:-$REPO_DIR/target}/debug/ci"
 CHANGED_ALL=$(git -c core.quotepath=false diff --name-only --diff-filter=AMR "$BASE_REF" 2>/dev/null || true)
 UNTRACKED_ALL=$(git -c core.quotepath=false ls-files --others --exclude-standard 2>/dev/null || true)
 ALL_CHANGED=$(printf '%s\n%s\n' "$CHANGED_ALL" "$UNTRACKED_ALL" | awk 'NF && !seen[$0]++')
@@ -221,7 +221,7 @@ if new_hits:
         sys.stderr.write(
             f"[{h.get('rule_code', '?')}] {h.get('relative_file', '?')}:{h.get('line', 0)} — {h.get('message', '')}\n"
         )
-    sys.stderr.write(f"FAIL: {len(new_hits)} new aifina-ci lint violation(s) vs {base_sha[:12]}\n")
+    sys.stderr.write(f"FAIL: {len(new_hits)} new ci lint violation(s) vs {base_sha[:12]}\n")
     sys.exit(1)
 
 print(f"  OK: 0 new lint violations in changed/renamed files (vs {base_sha[:12]})")
@@ -230,7 +230,7 @@ PY
   rm -rf "$LINT_TMP"
   trap - EXIT
 else
-  echo "  SKIP: prebuilt aifina-ci not found or no changed files"
+  echo "  SKIP: prebuilt ci not found or no changed files"
 fi
 
 if (( SKIP_TESTS == 0 )); then

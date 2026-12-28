@@ -1,6 +1,6 @@
 //! Jurisdiction-neutral dual-track cross-border compliance router, deadlines, and zero-rate tracker.
 use crate::invalid;
-use aifina_core::{
+use kernel::{
     BusinessDate, Money, ProblemDetails, RationalRate, RoundingMode, apply_rational_rate,
 };
 use serde::{Deserialize, Serialize};
@@ -305,7 +305,7 @@ impl ZeroRateTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aifina_core::CurrencyCode;
+    use kernel::CurrencyCode;
     fn d(s: &str) -> Result<BusinessDate, ProblemDetails> {
         BusinessDate::parse(s).map_err(invalid)
     }

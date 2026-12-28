@@ -4,21 +4,21 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use aifina_core::{
-    ActorId, ActorKind, BusinessDate, CommandReceiptId, OrgId, PrefixedUlid, ProblemDetails,
-    SessionId, TenantCtx, TenantId,
-};
-use aifina_ports::{
-    BoxFuture, CustodyBlobRef, CustodyHoldMode, CustodyHoldReceipt, CustodyIntegrityVerdict,
-    CustodyPutReceipt, EgressPort, EgressRequest, EgressResponse, FileCustodyPort,
-    XsdValidationReport, XsdValidator,
-};
 use axioma_edo::{
     EdoCursor, EdoOperatorPlugin, EdoOperatorRegistry, EdoTransportCtx, EnvelopeRef, EnvelopeState,
     Mailbox, MailboxConfig, MailboxId, OperatorCode, ReceiptCutoffPolicy, ReceiptMode, TechAckKind,
     TechAckPayload,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use kernel::{
+    ActorId, ActorKind, BusinessDate, CommandReceiptId, OrgId, PrefixedUlid, ProblemDetails,
+    SessionId, TenantCtx, TenantId,
+};
+use ports::{
+    BoxFuture, CustodyBlobRef, CustodyHoldMode, CustodyHoldReceipt, CustodyIntegrityVerdict,
+    CustodyPutReceipt, EgressPort, EgressRequest, EgressResponse, FileCustodyPort,
+    XsdValidationReport, XsdValidator,
+};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 

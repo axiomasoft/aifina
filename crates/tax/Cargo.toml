@@ -1,0 +1,32 @@
+[package]
+name = "tax"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+ports.workspace = true
+authz.workspace = true
+parser-sandbox.workspace = true
+axioma-content-watch.workspace = true
+sha2.workspace = true
+hex.workspace = true
+base64.workspace = true
+ed25519-dalek.workspace = true
+serde_json.workspace = true
+jiff.workspace = true
+semver = { workspace = true, features = ["serde"] }
+kernel.workspace = true
+cel.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

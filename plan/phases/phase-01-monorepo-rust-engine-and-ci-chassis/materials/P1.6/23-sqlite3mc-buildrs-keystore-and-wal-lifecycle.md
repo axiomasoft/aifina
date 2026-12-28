@@ -2,7 +2,7 @@
 
 > **Карточка задачи:** [`P1.6-sqlite3mc-standalone-client-and-tuf-autoupdate.md`](../../P1.6-sqlite3mc-standalone-client-and-tuf-autoupdate.md)
 > **Нормативные спецификации:** [`v2/05 §1–2`](../../../../specs/v2/05-dual-db-sqlite3mc-offline-sync-and-vopr.md) · [`v2/01 §4.1`](../../../../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md) · [`DDL 00 §2`](../../../../specs/ddl/00-conventions-types-triggers-and-rls-templates.md) · [`Cargo.workspace.toml`](../../../../examples/rust/Cargo.workspace.toml)
-> **Назначение:** Самодостаточный механический чертёж для сборки `crates/aifina-libsqlite3-sys`, `crates/aifina-store-sqlite` и WAL-хуков `crates/aifina-client-bridge` без OpenSSL на всех 5 ОС, с закрытием `RUSTSEC-2026-0459` / `CVE-2026-119375` / `RUSTSEC-2026-0502` и бага `rusqlite #1923/#1924`.
+> **Назначение:** Самодостаточный механический чертёж для сборки `crates/aifina-libsqlite3-sys`, `crates/store-sqlite` и WAL-хуков `crates/client-bridge` без OpenSSL на всех 5 ОС, с закрытием `RUSTSEC-2026-0459` / `CVE-2026-119375` / `RUSTSEC-2026-0502` и бага `rusqlite #1923/#1924`.
 
 ---
 
@@ -16,12 +16,12 @@
 | `crates/aifina-rs/crates/aifina-libsqlite3-sys/Cargo.toml` | Единственный владелец `links = "sqlite3"` (`[package] name = "libsqlite3-sys"`, `version = "0.40.0"`) | `unsafe_code = "deny"` |
 | `crates/aifina-rs/crates/aifina-libsqlite3-sys/build.rs` | Статическая сборка `sqlite3mc 2.7.1` (SQLite `3.54.1`) + SHA-256 vendor check + feature `fallback-sqlcipher` | safe build script |
 | `crates/aifina-rs/crates/aifina-libsqlite3-sys/src/lib.rs` + `src/bindgen_3_54_1.rs` | Предсгенерированные FFI-биндинги SQLite `3.54.1` + `sqlite3_key_v2`/`sqlite3_rekey_v2` (0 `libclang`) | `unsafe_code = "deny"` |
-| `crates/aifina-rs/crates/aifina-store-sqlite/Cargo.toml` | `rusqlite = "=0.43.0"` (без `bundled`), target-gated `OsSecretStorePort` крейты | `unsafe_code = "deny"` |
-| `crates/aifina-rs/crates/aifina-store-sqlite/src/standalone_db_opener.rs` | `StorageSafetyGate` -> `sqlite3_key_v2` -> 3 fail-closed барьера -> `LocalImmediateTx` -> `shutdown_graceful` / `suspend_storage` | локальный `// SAFETY:` только на `sqlite3_key_v2` |
-| `crates/aifina-rs/crates/aifina-store-sqlite/src/three_slot_keystore.rs` | 3-слотовый `<db>.aifina.keystore` (`XChaCha20-Poly1305` + AAD + Argon2id + BIP-39) + `ExternalRetentionKeyringPort` | `#![forbid(unsafe_code)]` |
-| `crates/aifina-rs/crates/aifina-store-sqlite/src/os_secret_store.rs` | Реализации `OsSecretStorePort` (`SLOT_1_OS_VAULT`) на Win / macOS / Linux / iOS / Android | локальный `// SAFETY:` на Win32 DPAPI / JNI |
-| `crates/aifina-rs/crates/aifina-store-sqlite/src/encrypted_vacuum_backup.rs` | Онлайн-бэкап `VACUUM INTO` (0 `retention-keyring`, Zip-Slip guard, проверка отсутствия plaintext-заголовка) | `#![forbid(unsafe_code)]` |
-| `crates/aifina-rs/crates/aifina-store-sqlite/tests/standalone_sqlite3mc_keystore_and_clone_guard.rs` | CI-гейт линковки `sqlite3mc >= 2.7.1`, SQLite `>= 3.54.0`, 3 слота, WAL lifecycle, `VACUUM INTO` | test |
+| `crates/aifina-rs/crates/store-sqlite/Cargo.toml` | `rusqlite = "=0.43.0"` (без `bundled`), target-gated `OsSecretStorePort` крейты | `unsafe_code = "deny"` |
+| `crates/aifina-rs/crates/store-sqlite/src/standalone_db_opener.rs` | `StorageSafetyGate` -> `sqlite3_key_v2` -> 3 fail-closed барьера -> `LocalImmediateTx` -> `shutdown_graceful` / `suspend_storage` | локальный `// SAFETY:` только на `sqlite3_key_v2` |
+| `crates/aifina-rs/crates/store-sqlite/src/three_slot_keystore.rs` | 3-слотовый `<db>.aifina.keystore` (`XChaCha20-Poly1305` + AAD + Argon2id + BIP-39) + `ExternalRetentionKeyringPort` | `#![forbid(unsafe_code)]` |
+| `crates/aifina-rs/crates/store-sqlite/src/os_secret_store.rs` | Реализации `OsSecretStorePort` (`SLOT_1_OS_VAULT`) на Win / macOS / Linux / iOS / Android | локальный `// SAFETY:` на Win32 DPAPI / JNI |
+| `crates/aifina-rs/crates/store-sqlite/src/encrypted_vacuum_backup.rs` | Онлайн-бэкап `VACUUM INTO` (0 `retention-keyring`, Zip-Slip guard, проверка отсутствия plaintext-заголовка) | `#![forbid(unsafe_code)]` |
+| `crates/aifina-rs/crates/store-sqlite/tests/standalone_sqlite3mc_keystore_and_clone_guard.rs` | CI-гейт линковки `sqlite3mc >= 2.7.1`, SQLite `>= 3.54.0`, 3 слота, WAL lifecycle, `VACUUM INTO` | test |
 
 ### 1.2. Точные манифесты `Cargo.toml`
 
@@ -67,7 +67,7 @@ sqlcipher-src = { version = "=421.0.0", optional = true }
 ```
 
 ```toml
-# crates/aifina-rs/crates/aifina-store-sqlite/Cargo.toml
+# crates/aifina-rs/crates/store-sqlite/Cargo.toml
 [package]
 name = "aifina-store-sqlite"
 version.workspace = true
@@ -434,7 +434,7 @@ unsafe extern "C" {
 ### 2.2. Открытие соединения (`sqlite3_key_v2`, 3 барьера, `LocalImmediateTx`, `shutdown_graceful` / `suspend_storage`)
 
 ```rust
-// crates/aifina-rs/crates/aifina-store-sqlite/src/standalone_db_opener.rs
+// crates/aifina-rs/crates/store-sqlite/src/standalone_db_opener.rs
 #![deny(unsafe_code)]
 
 use std::ffi::{CString, c_int};
@@ -774,7 +774,7 @@ impl Drop for LocalImmediateTx {
 ### 2.3. 3-слотовый `.aifina.keystore` (`XChaCha20-Poly1305` + `AAD` + `Argon2id` + BIP-39)
 
 ```rust
-// crates/aifina-rs/crates/aifina-store-sqlite/src/three_slot_keystore.rs
+// crates/aifina-rs/crates/store-sqlite/src/three_slot_keystore.rs
 #![forbid(unsafe_code)]
 
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -953,9 +953,9 @@ pub fn open_slot(
 
 ```rust
 // Контракт (0 I/O, `#![forbid(unsafe_code)]`, по `v2/05 §2.1`):
-//   crates/aifina-rs/crates/aifina-ports/src/os_secret_store.rs
+//   crates/aifina-rs/crates/ports/src/os_secret_store.rs
 // 5-ОС реализации импортируют трейт и живут в:
-//   crates/aifina-rs/crates/aifina-store-sqlite/src/os_secret_store.rs
+//   crates/aifina-rs/crates/store-sqlite/src/os_secret_store.rs
 use zeroize::Zeroizing;
 
 #[derive(Debug, thiserror::Error)]
@@ -989,7 +989,7 @@ pub trait OsSecretStorePort: Send + Sync {
 #### Онлайн-бэкап `EncryptedVacuumBackup` (`VACUUM INTO`, 0 `retention-keyring`, Zip-Slip guard)
 
 ```rust
-// crates/aifina-rs/crates/aifina-store-sqlite/src/encrypted_vacuum_backup.rs
+// crates/aifina-rs/crates/store-sqlite/src/encrypted_vacuum_backup.rs
 use std::path::{Component, Path};
 use rusqlite::Connection;
 use zeroize::Zeroizing;
@@ -1134,15 +1134,15 @@ pub fn validate_archive_entry_path(rel: &Path) -> Result<(), String> {
 ```bash
 MANIFEST="crates/aifina-rs/Cargo.toml"
 # 1. Бан pragma_update("key") (#1923/#1924), Litestream и windowManager.destroy()
-! grep -rnE 'pragma_update\([^)]*"key"|litestream' crates/aifina-rs/crates/aifina-store-sqlite/src
-grep -F "sqlite3_key_v2" crates/aifina-rs/crates/aifina-store-sqlite/src/standalone_db_opener.rs >/dev/null
-grep -F "PRAGMA cipher;" crates/aifina-rs/crates/aifina-store-sqlite/src/standalone_db_opener.rs >/dev/null
+! grep -rnE 'pragma_update\([^)]*"key"|litestream' crates/aifina-rs/crates/store-sqlite/src
+grep -F "sqlite3_key_v2" crates/aifina-rs/crates/store-sqlite/src/standalone_db_opener.rs >/dev/null
+grep -F "PRAGMA cipher;" crates/aifina-rs/crates/store-sqlite/src/standalone_db_opener.rs >/dev/null
 ! grep -rnF 'windowManager.destroy(' apps/aifina-client/lib
 
 # 2. Сборка, lint и тесты libsqlite3-sys + aifina-store-sqlite
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
-cargo clippy --manifest-path "$MANIFEST" -p libsqlite3-sys -p aifina-store-sqlite --all-targets -- -D warnings
-cargo test --manifest-path "$MANIFEST" -p libsqlite3-sys -p aifina-store-sqlite
+cargo clippy --manifest-path "$MANIFEST" -p libsqlite3-sys -p store-sqlite --all-targets -- -D warnings
+cargo test --manifest-path "$MANIFEST" -p libsqlite3-sys -p store-sqlite
 
 # 3. Аудит таблицы импорта (0 OpenSSL, 0 системного libsqlite3; на Android: 16 KiB LOAD align 2**14)
 # Linux:   ldd <bin> | grep -E 'libssl|libcrypto|libsqlite3' && exit 1 || true

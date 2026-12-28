@@ -1,7 +1,7 @@
 use super::*;
-use aifina_ports::XsdValidator;
-use aifina_xml_xsd::Libxml2XsdValidator;
+use ports::XsdValidator;
 use std::io::Read;
+use xml_xsd::Libxml2XsdValidator;
 
 #[test]
 fn upd_503_seller_xml_validates_against_bundled_xsd() {

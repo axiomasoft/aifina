@@ -7,7 +7,7 @@
 
 ## 1. Карта файлов, крейтов и точных пинов
 
-`crates/aifina-rs/crates/aifina-tax/**` **не модифицируется (`0` правок)**. В Rust-исходниках `packs/ru/{wasm,connector}/src/usn/` запрещены захардкоженные суммы и даты (`2000000000`, `27250000000`, `49050000000`, `57390`, любые `f32`/`f64`) — все лимиты, дефляторы, ставки и `relocationQuarantineYears` поставляются декларативно через `packs/ru/atcp/`.
+`crates/aifina-rs/crates/tax/**` **не модифицируется (`0` правок)**. В Rust-исходниках `packs/ru/{wasm,connector}/src/usn/` запрещены захардкоженные суммы и даты (`2000000000`, `27250000000`, `49050000000`, `57390`, любые `f32`/`f64`) — все лимиты, дефляторы, ставки и `relocationQuarantineYears` поставляются декларативно через `packs/ru/atcp/`.
 
 | Путь файла | Ответственность |
 |---|---|
@@ -311,10 +311,10 @@ pub fn resolve_effective_usn_rate_bps(inp: &UsnThresholdEvalInput) -> i64 {
 
 ### Команды приёмки
 ```bash
-cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-ci -- lint --check-country-ban crates/aifina-rs/crates/aifina-tax/src
+cargo run --manifest-path crates/aifina-rs/Cargo.toml -p ci -- lint --check-country-ban crates/aifina-rs/crates/tax/src
 ! rg -n '\b(f32|f64)\b|2000000000|27250000000|49050000000|57390' packs/ru/wasm/src/usn packs/ru/connector/src/usn
 cargo build --manifest-path packs/ru/wasm/Cargo.toml --target wasm32-wasip2 --release
 cargo test --manifest-path packs/ru/wasm/Cargo.toml -- usn
-cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-ci -- zero-skip --packages aifina-pack-ru-connector
-cargo test --manifest-path crates/aifina-rs/Cargo.toml -p aifina-store-pg --test rls_mutation_suite -- ru_usn_
+cargo run --manifest-path crates/aifina-rs/Cargo.toml -p ci -- zero-skip --packages aifina-pack-ru-connector
+cargo test --manifest-path crates/aifina-rs/Cargo.toml -p store-pg --test rls_mutation_suite -- ru_usn_
 ```

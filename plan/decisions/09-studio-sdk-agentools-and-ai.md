@@ -6,7 +6,7 @@
 
 ---
 
-## ADR-058: Конструктор «Управляемые формы 2.0» (`crates/aifina-studio`), 3-уровневый SDK (WASM 2A + Apps 2B + Headless OEM) и 3 нерушимых запрета расширяемости
+## ADR-058: Конструктор «Управляемые формы 2.0» (`crates/studio`), 3-уровневый SDK (WASM 2A + Apps 2B + Headless OEM) и 3 нерушимых запрета расширяемости
 
 ### Status
 Accepted
@@ -15,21 +15,21 @@ Accepted
 В классической платформе «1С:Предприятие 8.3» и проприетарных low-code конструкторах существует фундаментальный разрыв (`DF-21`, `C-23`) между визуальной настройкой, генерацией доработок ИИ-агентом и профессиональной разработкой модулей в Git:
 1. В 1С дерево метаданных распадается на тысячи многословных XML-файлов, перехваты расширений (`&Перед`, `&После`, `&Вместо`) и `_inherit` MRO (Odoo) разделяют адресное пространство с ядром, делают `ALTER TABLE` системных таблиц и тихо ломают баланс проводок при налоговых апгрейдах.
 2. В западных No-Code системах (Appsmith, ранний Retool) сериализация пиксельных координат холста и XPath-патчинг чужих форм делают невозможным двусторонний обмен с кодом разработчика и ломают адаптивную сетку на Desktop, Mobile и Web.
-3. Платформе AiFina 2.0 необходима единая renderer-agnostic платформа расширяемости в **Unified Rust Core** (`crates/aifina-studio`), обслуживающая одновременно визуальный конструктор, ИИ-агента, два ультра-тонких клиента (`apps/aifina-client` Native Flutter и `apps/aifina-web` React 19), изолированные WASM-хуки проведения (2A), внешние приложения на любом языке (2B) и Headless OEM (Level 3).
+3. Платформе AiFina 2.0 необходима единая renderer-agnostic платформа расширяемости в **Unified Rust Core** (`crates/studio`), обслуживающая одновременно визуальный конструктор, ИИ-агента, два ультра-тонких клиента (`apps/aifina-client` Native Flutter и `apps/aifina-web` React 19), изолированные WASM-хуки проведения (2A), внешние приложения на любом языке (2B) и Headless OEM (Level 3).
 
 ### Decision
 1. **Три нерушимых запрета расширяемости (защита от судьбы 1С / Odoo / Frappe):**
    - **0 monkey-patching ядра:** запрещено переписывать/перекрывать код, таблицы (`ALTER TABLE` системных таблиц) или процедуры проведения ядра (`&Вместо`, `_inherit` MRO).
    - **0 XPath-патчинга чужих форм:** UI расширяется строго через **именованные семантические слоты** (`doc.<type>.header.right`, `doc.<type>.tabs`, `doc.<type>.footer.summary`, `nav.sidebar.after`, `dashboard.top`).
    - **0 `last writer wins`:** все хуки проведения исполняются детерминированно по `(priority ASC, extension_id ASC)` и возвращают чистую композируемую дельту `PostingDelta` (с проверкой двойной записи в Rust `JournalBuilder::build()` и триггерами БД `fin_entry_seal`).
-2. **Уровень 1 — Конструктор «Управляемые формы 2.0» (`crates/aifina-studio`, ~85–90% экранов ERP):**
+2. **Уровень 1 — Конструктор «Управляемые формы 2.0» (`crates/studio`, ~85–90% экранов ERP):**
    - Единый **Rust Builder API (`FormSchema`)** и декларативный YAML (**`studio/*.aifina.yaml`**, `schema: aifina.studio/v2`) компилируются в канонический JSON-контракт `UiSchemaV2` / `AxiomaIR v2.0` (сериализуемый строго по RFC 8785 JCS, 440 тест-векторов). Все формулы, условия видимости и КС записываются на **Google CEL** (`cel-interpreter`, non-Turing-complete, side-effect-free, `0` произвольного JS/`eval`).
    - Декларативные правила проведения содержат обязательные `rounding_mode` (без `Default`), `nu_policy: "mirror_bu" | "zero_non_deductible" | "explicit_expr"`, `tax_diff_code`, а шаги сценариев — классификацию `step_semantics: "compensable" | "pivot" | "retriable"` и `compensation_period_policy`.
    - Каталог компонентов `UiSchemaV2` (`AfPage`, `AfForm`, `AfSection`, `AfTabs`, `AfCard`, `AfField`, `AfDataGrid`, `AfReportSkd`, `AfKpi`, `AfChart`, `AfWebViewSlot`) защищён **двухуровневой проверкой вложенности (`allowedParents` / `allowedChildren`)** — нарушение немедленно возвращает `UNALLOWED_PARENT` / `UNALLOWED_CHILD` и в `aifina check`, и в обоих тонких рендерерах (`apps/aifina-client` и `apps/aifina-web`).
 3. **Уровень 2 — Изолированный код рядом с ядром (Трек 2A WASM + Трек 2B Out-of-Process Apps):**
    - **Трек 2A — In-Process WASM-хуки проведения (`contracts/wit/aifina-docs.wit`, `aifina:docs@1.0.0`, WASI 0.2 sync):**
      - Поддерживаются языки **Rust (`wasm32-wasip2`, Tier-1, 1.6 КБ – 1.2 МБ)** и **TypeScript/JS через Javy dynamic linking** (общий QuickJS-модуль в хосте, размер хука `1–16 КБ`). **Запрещены** `componentize-js` (~8 МБ) и `componentize-py` (~10–22 МБ) для микрохуков!
-     - Хост **`crates/aifina-wasm-host`** на **`Wasmtime >= 49.0.3 / 51.x`** (закрывает **CVE-2026-27572 / CVE-2026-27204**; **запрет WASI Preview 0/1**): AOT-предкомпиляция `.cwasm` + `component::InstancePre` + `PoolingAllocationConfig` + `memory_init_cow(true)` (`~5 мкс` инстанцирование), `cranelift_nan_canonicalization(true)`, `relaxed_simd(false)`, `0` сети/диска/системных часов в транзакции.
+     - Хост **`crates/wasm-host`** на **`Wasmtime >= 49.0.3 / 51.x`** (закрывает **CVE-2026-27572 / CVE-2026-27204**; **запрет WASI Preview 0/1**): AOT-предкомпиляция `.cwasm` + `component::InstancePre` + `PoolingAllocationConfig` + `memory_init_cow(true)` (`~5 мкс` инстанцирование), `cranelift_nan_canonicalization(true)`, `relaxed_simd(false)`, `0` сети/диска/системных часов в транзакции.
      - Тройной лимит на каждый `Store`: `max_fuel <= 10_000_000`, `max_memory_bytes <= 16_777_216` (`16 MiB`; для пакетных страновых процедур до `64 MiB`), `max_timeout_ms <= 15` (`epoch_interruption`, по умолчанию `timeout_outcome = INFRA_RETRYABLE`). Исполнение внутри `SAVEPOINT sp_module_hook` с **полным `ROLLBACK` всей транзакции проведения** при любом сбое хука (`0` полупроведённых документов без строк расширения!).
    - **Трек 2B — Out-of-Process Apps (Python, Go, C#, Java, TS, PHP):**
      - REST OpenAPI 3.1 (`aifina-api`, `AiFina-Version: 2026-10-01`, `expand[]` до 4 уровней, курсорная пагинация, `Idempotency-Key` 30 дней в `cmd_receipt`).
@@ -66,7 +66,7 @@ flowchart LR
 ```
 
 ### Real-Code Verification / Constraints
-- **Архитектура `specs/v2/03`:** `crates/aifina-studio` (Уровень 7 DAG) владеет 100% UI-схем, метаданных, прав и проверок `allowedParents`/`allowedChildren`; `crates/aifina-wasm-host` (Уровень 1) исполняет `contracts/wit/aifina-docs.wit` поверх `Wasmtime >= 49.0.3 / 51.x` без WASI Preview 0/1.
+- **Архитектура `specs/v2/03`:** `crates/studio` (Уровень 7 DAG) владеет 100% UI-схем, метаданных, прав и проверок `allowedParents`/`allowedChildren`; `crates/wasm-host` (Уровень 1) исполняет `contracts/wit/aifina-docs.wit` поверх `Wasmtime >= 49.0.3 / 51.x` без WASI Preview 0/1.
 
 ### Rejected Alternatives
 - **Прямая сериализация визуального холста в JSON с пиксельными координатами (Appsmith) или XPath-патчинг форм (Odoo):** отвергнуто — ломает адаптивную сетку, порождает нечитаемые Git-диффы и ломает обновления ядра.
@@ -74,7 +74,7 @@ flowchart LR
 - **Тяжёлые WASM-обёртки `componentize-js` (~8 МБ) и `componentize-py` (~10–22 МБ) для микрохуков проведения:** отвергнуто в пользу Rust `wasm32-wasip2` и **Javy dynamic linking** (`1–16 КБ`).
 
 ### Affected Modules & Phases
-- **Крейты и контракты:** `crates/aifina-rs/crates/aifina-studio`, `crates/aifina-rs/crates/aifina-wasm-host`, `crates/aifina-rs/crates/aifina-cli`, `contracts/wit/aifina-docs.wit`, `apps/aifina-client`, `apps/aifina-web`.
+- **Крейты и контракты:** `crates/aifina-rs/crates/studio`, `crates/aifina-rs/crates/wasm-host`, `crates/aifina-rs/crates/cli`, `contracts/wit/aifina-docs.wit`, `apps/aifina-client`, `apps/aifina-web`.
 - **Фазы:** `Phase 01` (`aifina-wasm-host`), `Phase 07` (`aifina-studio` Управляемые формы 2.0 + оба тонких UI-рендерера), `Phase 08` (`aifina-cli` + `aifina-dev-mcp`), `Phase 12` (`RegHub` + Headless OEM `UniFFI`/`Kiota`).
 
 ---
@@ -106,7 +106,7 @@ Accepted
      10. `aifina_replay_hook` — точный локальный replay WASM-хука на снимке документа, версий `.atcp` и курсов;
      11. `aifina_explain_error` — расшифровка RFC 9457 (`code` + `hint`) с точным рецептом исправления;
      12. `aifina_generate_fixture` — генерация валидной тестовой фикстуры документа/проводки (с префиксными ULID и строковыми `Money`).
-3. **Единый AI-First CLI `crates/aifina-cli` (`aifina`), документация для агентов и `AiFina AgentBench`:**
+3. **Единый AI-First CLI `crates/cli` (`aifina`), документация для агентов и `AiFina AgentBench`:**
    - **Команды `aifina`:** `init` (создаёт `AGENTS.md`, `CLAUDE.md` `@AGENTS.md`, `SKILL.md` и каркас расширения), `add page`, `add hook`, `dev` (локальный SQLite + live-reload + инспектор), **`check --json`** (SLA **`<= 2 с`**: WIT + UI Schema + OpenAPI + scopes + размер бандла), **`test`** (запускает реальный `.wasm` + проверяет нулевой баланс + печатает `instructionCount`, `memoryUsageKiB`, `moduleSizeKiB`), **`replay <doc_id>`**, `inspect sdk`, `pack`, `publish`, `upgrade <from> <to> --explain`, `mcp dev`.
    - **Машиночитаемая документация и единый RFC 9457:** публикуются `llms.txt` (`<= 50 000` симв.), `llms-full.txt`, `.md`-суффиксы и `/.well-known/api-catalog` (RFC 9727); все ошибки HTTP, CLI, WASM-хоста и рендерера Studio следуют RFC 9457 (`application/problem+json`) с обязательным полем **`hint`**.
    - **Эталонный бенчмарк `AiFina AgentBench`:** автоматический прогон типовых задач L1/L2/L3 (добавить поле + слот `Module Link`, написать WASM-хук проведения, собрать отчёт СКД) с замером **`first_pass_rate`** и числа шагов исправления.
@@ -119,12 +119,12 @@ Accepted
 - **Экспорт всех 128+ доменных тулов в локальный `aifina-dev-mcp`:** отвергнуто — деградирует точность выбора инструментов агентскими IDE; лимит `< 20` (ровно 12 тулов) обязателен.
 
 ### Affected Modules & Phases
-- **Крейты:** `crates/aifina-rs/crates/aifina-cli` (включая `aifina-dev-mcp`), `crates/aifina-rs/crates/aifina-studio`, `crates/aifina-rs/crates/aifina-core`, `crates/aifina-rs/crates/aifina-ports`, `contracts/openapi/`, `contracts/wit/`.
+- **Крейты:** `crates/aifina-rs/crates/cli` (включая `aifina-dev-mcp`), `crates/aifina-rs/crates/studio`, `crates/aifina-rs/crates/kernel`, `crates/aifina-rs/crates/ports`, `contracts/openapi/`, `contracts/wit/`.
 - **Фазы:** `Phase 01` (`aifina-core`/`aifina-ports`), `Phase 07` (`aifina-studio`), `Phase 08` (`aifina-cli`, `aifina-dev-mcp`, `AiFina AgentBench`), `Phase 12` (Headless OEM `UniFFI` + `Kiota` и `RegHub`).
 
 ---
 
-## ADR-060: Типизированный Rust Query & Register DSL (`crates/aifina-analytics` поверх `SemanticQuery` + `sqlx 0.9` / `sea-query`) взамен псевдо-SQL 1С
+## ADR-060: Типизированный Rust Query & Register DSL (`crates/analytics` поверх `SemanticQuery` + `sqlx 0.9` / `sea-query`) взамен псевдо-SQL 1С
 
 ### Status
 Accepted
@@ -137,7 +137,7 @@ Accepted
 4. Разрешение сырого SQL или прямого доступа к таблицам сторонним модулям привело бы к обходу `PDP` и косвенной утечке зарплатной тайны (`is_sensitive = true` на счёте `70`) через корреспондирующие обороты затратных счетов (`20/26/44`).
 
 ### Decision
-1. **Типизированный графовый Query DSL в `crates/aifina-analytics` поверх `SemanticQuery` (`crates/aifina-ports`) и `sea-query` / `sqlx 0.9`:**
+1. **Типизированный графовый Query DSL в `crates/analytics` поверх `SemanticQuery` (`crates/ports`) и `sea-query` / `sqlx 0.9`:**
    - Строковый язык запросов и прямой SQL за пределами `aifina-store-pg` / `aifina-store-sqlite` запрещены (`aifina-ci` `L05` и `L06`). Взамен поверх контракта `SemanticQuery` вводится строго типизированный графовый Rust DSL (по принципам **Malloy + Drizzle**):
      - **Регистровые операторы:** `balances(at, dimensions, filter)` и `turnovers(period, grain, dimensions, filter)`, а также `trial_balance(period, accounts, subkonto, filter)`. Компилятор разворачивает `.balances(at)` в `UNION ALL` закрытого месячного чекпоинта `reg_<key>_checkpoints` на `YYYY-MM-01` и дельта-движений `reg_<key>_movements` за короткий полуинтервал `[start_of_month, date]` с отсечкой нулей `HAVING SUM(...) <> 0` — без горячих таблиц текущих итогов 1С, блокирующих параллельное проведение.
      - **Битемпоральные срезы:** `.as_of(valid_date, knowledge_at)` для фиксированной точки отчёта и коррелированный `.as_of_each(|left| left.business_date)` для честного соединения справочника/тарифа на дату каждой строки первичного документа по полуинтервалам `[valid_from, valid_to) × [recorded_at_ms, superseded_at_ms)`.
@@ -164,7 +164,7 @@ flowchart TD
 ```
 
 ### Real-Code Verification / Constraints
-- `crates/aifina-ports` определяет чистый трейт `SemanticQuery` без `axum`/`sqlx`/`rusqlite`/`tokio`; компиляция и рерайт безопасности живут в `crates/aifina-analytics` + `crates/aifina-authz`, исполнение — в `crates/aifina-store-pg` (`sqlx 0.9` + `sea-query`) и `crates/aifina-store-sqlite` (`rusqlite`).
+- `crates/ports` определяет чистый трейт `SemanticQuery` без `axum`/`sqlx`/`rusqlite`/`tokio`; компиляция и рерайт безопасности живут в `crates/analytics` + `crates/authz`, исполнение — в `crates/store-pg` (`sqlx 0.9` + `sea-query`) и `crates/store-sqlite` (`rusqlite`).
 - Запрет обходных SQL-запросов контролируется правилами `aifina-ci` `L05` и `L06`.
 
 ### Rejected Alternatives
@@ -172,7 +172,7 @@ flowchart TD
 - **Прямой доступ прикладных модулей и плагинов к сырым SQL-таблицам или ORM:** отвергнут — допускает плоские `JOIN` с fan-out и обход `MandatorySecurityRewriter`.
 
 ### Affected Modules & Phases
-- **Крейты:** `crates/aifina-rs/crates/aifina-ports` (`SemanticQuery`), `crates/aifina-rs/crates/aifina-analytics` (`QueryCompiler`, `MandatorySecurityRewriter`, `QueryCostGuard`), `crates/aifina-rs/crates/aifina-store-pg`, `crates/aifina-rs/crates/aifina-store-sqlite`.
+- **Крейты:** `crates/aifina-rs/crates/ports` (`SemanticQuery`), `crates/aifina-rs/crates/analytics` (`QueryCompiler`, `MandatorySecurityRewriter`, `QueryCostGuard`), `crates/aifina-rs/crates/store-pg`, `crates/aifina-rs/crates/store-sqlite`.
 - **Фазы:** `Phase 03` (базовый `SemanticQuery` и `MandatorySecurityRewriter`), `Phase 07` (СКД 2.0 и пользовательские отчёты `aifina-studio`), `Phase 10–12` (отраслевые конфигурации `configs/*`).
 
 ---
@@ -187,13 +187,13 @@ Accepted
 
 ### Decision
 1. **Двухконтурная архитектура хранения кастомизаций (`Zero-DDL cst_*` ↔ `Physical plg_*`):**
-   - **Контур 1 (`storage_tier = 'zero_ddl_cst'`, мгновенные доработки тенанта в `crates/aifina-studio`, 0 `ALTER TABLE` ядра!):**
+   - **Контур 1 (`storage_tier = 'zero_ddl_cst'`, мгновенные доработки тенанта в `crates/studio`, 0 `ALTER TABLE` ядра!):**
      - Пользовательские сущности живут в предсозданной таблице **`cst_record (id, org_id, entity_type, is_sandbox, code, doc_number, business_date, status, is_sensitive, valid_from, valid_to, recorded_at_ms, superseded_at_ms, amount_minor, data_json, created_at_ms, updated_at_ms)`** (а также `cst_entity_defs`, `cst_lines`, `cst_reg_movements`, `cst_ref_edges` и таблицы версионирования `studio_packages`, `studio_revisions`, `studio_index_jobs`), где все ID — **Префиксные ULID (`cst_01J...`)**, суммы — `INT64` копейки, и на всех таблицах действует Paired `FORCE RLS` в PG 19 / `STRICT` в SQLite `>= 3.54`.
      - **Расширение системных сущностей через `Module Links` (`cst_module_link`):** добавление кастомных реквизитов и связей к системным документам/справочникам (`extend[].module_link` в `studio/*.aifina.yaml`) хранится в изолированной link-таблице **`cst_module_link (id, org_id, source_entity, source_id, link_name, target_entity, target_id, ext_json)`** — **0 `ALTER TABLE` на системных таблицах ядра**, с автоматическим отражением в `GET /api/v1/openapi.json`, в `DocEvent.ext_json` для WASM-хуков Уровня 2A и в UI-схеме Управляемых форм 2.0!
      - На PostgreSQL 19 запросы к новым полям `data_json` немедленно обслуживаются базовым индексом `GIN (data_json jsonb_path_ops)`, пока фоновый воркер `StudioIndexManager` по очереди `studio_index_jobs` асинхронно строит частичные функциональные B-Tree индексы командой `CREATE INDEX CONCURRENTLY` с барьером `SET lock_timeout = '2s'` и экспоненциальным ретраем (нулевой простой соседних тенантов). На `Standalone SQLite >= 3.54 STRICT` частичные индексы `json_extract(data_json, '$.field')` создаются локально за миллисекунды.
    - **Контур 2 (`storage_tier = 'plugin_physical'`, тиражируемые модули и `RegHub`):** выделенные физические таблицы **`plg_<short>_<uid8>`** (`<= 63` байт), управляемые через мигратор с проверкой `ZeroDowntimeSqlLint` (`Expand/Contract`, `ADD COLUMN IF NOT EXISTS`, `NOT VALID -> VALIDATE CONSTRAINT`).
 2. **Бесшовный 3-фазный онлайн-переход `Promote to Code Module` (`zero_ddl_cst -> dual_write_promoting -> plugin_physical`):**
-   - Когда кастомная подсистема на `cst_*` перерастает в тиражный продукт или превышает миллионы строк, `aifina studio promote` (`PromoteToModuleService` в `crates/aifina-studio`) генерирует готовый Git-пакет Rust-конфигурации с физическими таблицами **`plg_<short>_<uid8>`** и переносит данные исходного тенанта без остановки работы через персистентное промежуточное состояние **`storage_tier = 'dual_write_promoting'`**:
+   - Когда кастомная подсистема на `cst_*` перерастает в тиражный продукт или превышает миллионы строк, `aifina studio promote` (`PromoteToModuleService` в `crates/studio`) генерирует готовый Git-пакет Rust-конфигурации с физическими таблицами **`plg_<short>_<uid8>`** и переносит данные исходного тенанта без остановки работы через персистентное промежуточное состояние **`storage_tier = 'dual_write_promoting'`**:
      1. **Phase 1 (`Expand` & `dual_write_promoting`):** создаются таблицы `plg_<short>_<uid8>`, фиксируется `storage_tier = 'dual_write_promoting'` в БД (переживая любой рестарт воркеров) и включается в `CommandBus` синхронная двойная запись новых мутаций в `cst_*` и `plg_*`.
      2. **Phase 2 (`Batch Backfill`):** идемпотентный воркер `Outbox`/`DurableJobStorage` батчами по `1 000` записей переносит исторические строки из `cst_record`, `cst_module_link`, `cst_lines`, `cst_reg_movements` в `plg_*` с **полным сохранением Префиксных ULID (`cst_01J...`)** и сверкой контрольных сумм копеек.
      3. **Phase 3 (`Atomic Cutover`):** в короткой транзакции переключается `studio_packages.storage_tier = 'plugin_physical'`, чтение и запись переводятся на `plg_*`, а строки `cst_*` переводятся в холодный архив.
@@ -227,7 +227,7 @@ stateDiagram-v2
 - **Запрет перевода No-Code доработок в код (`Vendor Lock-in` внутри визуального конструктора):** отвергнут — лишает интеграторов пути роста до промышленных модулей `RegHub`.
 
 ### Affected Modules & Phases
-- **Крейты:** `crates/aifina-rs/crates/aifina-studio` (`StudioIndexManager`, `OverlaySandbox`, `StudioVibeAgent`, `PromoteToModuleService`), `crates/aifina-rs/crates/aifina-store-pg` + `crates/aifina-rs/crates/aifina-store-sqlite` (`cst_record`, `cst_module_link`, `studio_*`), `crates/aifina-rs/crates/aifina-cli`.
+- **Крейты:** `crates/aifina-rs/crates/studio` (`StudioIndexManager`, `OverlaySandbox`, `StudioVibeAgent`, `PromoteToModuleService`), `crates/aifina-rs/crates/store-pg` + `crates/aifina-rs/crates/store-sqlite` (`cst_record`, `cst_module_link`, `studio_*`), `crates/aifina-rs/crates/cli`.
 - **Фазы:** `Phase 03` (базовая схема `cst_record` / `cst_module_link`), `Phase 07` (`aifina-studio` UI, `OverlaySandbox`, `StudioVibeAgent`), `Phase 12` (`PromoteToModuleService` → `RegHub`).
 
 ---
@@ -242,7 +242,7 @@ Accepted
 Хранение токенов подтверждения в памяти процесса, раздельная вторая база SQLite для AI-агента или дублирование очередей подтверждения между разными слоями недопустимы — они разрушают атомарность между подтверждением человека и проводкой Главной книги и ломают горизонтальное масштабирование облачного сервера.
 
 ### Decision
-1. **Нативная Rust-реализация протокола `agentools` L3 (`spec_rev: v1`) внутри `crates/aifina-api` + `crates/aifina-authz` + `crates/aifina-store-*`:**
+1. **Нативная Rust-реализация протокола `agentools` L3 (`spec_rev: v1`) внутри `crates/api` + `crates/authz` + `crates/aifina-store-*`:**
    - В AiFina 2.0 **отсутствует** runtime-зависимость от Dart-пакетов `erp-sdk` (`axioma_agentools`, `agentools_bridge`, `axioma_assistant`, `axioma_mcp`) и нет отдельной второй базы AI. Весь протокол `agentools L3` (`ToolDescriptor`, `DescriptorDigest`, `ArgumentsFingerprint` на RFC 8785 JCS 440 векторов, двухфазный `ConfirmationService`, 64-шаговый `ScenarioRunner`, `IdempotencyCoordinator`, `ActionJournal`) реализован нативно в **Unified Rust Core** с побайтовой проводной совместимостью с `FlexCRM PHP ^8.6`.
 2. **Персистентность L3 поверх единых `aifina-store-pg` (`sqlx 0.9` + PG 19 Paired `FORCE RLS`) и `aifina-store-sqlite` (`rusqlite` + `sqlite3mc 2.7.1`, SQLite `>= 3.54 STRICT`):**
    - 6 канонических таблиц AI-транзакционности: `agt_events` (WORM: `0` прав `UPDATE`/`DELETE`), `agt_idempotency_records`, `agt_confirmation_tokens`, `agt_scenario_runs`, `agt_autonomy_grants`, `agt_taint_envelope` (все с префиксными ULID, `INT64` и Paired `FORCE RLS` в PG 19).
@@ -279,7 +279,7 @@ sequenceDiagram
 ```
 
 ### Real-Code Verification / Constraints
-- В Rust CI (`crates/aifina-ci`) включается блокирующий прогон всех **`213/213` векторов `conformance/sdks.json`**, **`51/51` мутантов `p6.2-admission`** и **`24` двухбазовых интеграционных векторов** (`SQLite >= 3.54 WAL STRICT × PG 19 Paired FORCE RLS`) с проверкой межъязыкового паритета против `PHP 8.6` (`FlexCRM`).
+- В Rust CI (`crates/ci`) включается блокирующий прогон всех **`213/213` векторов `conformance/sdks.json`**, **`51/51` мутантов `p6.2-admission`** и **`24` двухбазовых интеграционных векторов** (`SQLite >= 3.54 WAL STRICT × PG 19 Paired FORCE RLS`) с проверкой межъязыкового паритета против `PHP 8.6` (`FlexCRM`).
 
 ### Rejected Alternatives
 - **Отдельная вторая БД SQLite для AI-агента:** отвергнуто — делает невозможным атомарный co-commit между токенами подтверждения ИИ и проводками `fin_journal_entry`, а также ломает `ModeMigration`.
@@ -287,7 +287,7 @@ sequenceDiagram
 - **Проприетарный протокол подтверждений в обход `agentools spec/v1`:** отвергнуто — разрушает проводную совместимость федеративных саг `PHP 8.6 (FlexCRM) ↔ Rust (AiFina)`.
 
 ### Affected Modules & Phases
-- **Крейты:** `crates/aifina-rs/crates/aifina-api`, `crates/aifina-rs/crates/aifina-authz`, `crates/aifina-rs/crates/aifina-store-pg`, `crates/aifina-rs/crates/aifina-store-sqlite`, `crates/aifina-rs/crates/aifina-ports`.
+- **Крейты:** `crates/aifina-rs/crates/api`, `crates/aifina-rs/crates/authz`, `crates/aifina-rs/crates/store-pg`, `crates/aifina-rs/crates/store-sqlite`, `crates/aifina-rs/crates/ports`.
 - **Фазы:** `Phase 01` (`P1.5`: каркас `rmcp` + `cmd_receipt`), `Phase 07` (тулы `studio_*`), `Phase 08` (полное L3 ядро `agt_*` + 213/213 векторов), `Phase 09` (федерация с `FlexCRM`).
 
 ---
@@ -305,7 +305,7 @@ Accepted
 4. При подтверждении проводки главбуху часто нужно поправить один реквизит (например, заменить счёт затрат `26` на `44.01` или режим НДС `22%` / `5%` / `7%` 2026 года) без повторного платного обращения к LLM и с абсолютной защитой от гонок TOCTOU (изменения документа или закрытия периода между утром и вечером).
 
 ### Decision
-1. **Единый проводной стандарт Stateless Streamable HTTP MCP `2026-07-28` в `crates/aifina-api` поверх `rmcp >= 3.12.1` (без `chrono`!):**
+1. **Единый проводной стандарт Stateless Streamable HTTP MCP `2026-07-28` в `crates/api` поверх `rmcp >= 3.12.1` (без `chrono`!):**
    - Крейт **`rmcp >= 3.12.1`** подключается строго с **`default-features = false`**, `features = ["base64", "macros", "server", "transport-streamable-http-server", "transport-io"]` — **дефолтная фича `chrono` отключена для обхода RUSTSEC-2026-0543** (используется API `3.x`, не `0.3`).
    - Конечная точка **`POST /mcp/v1`** (и внутрипроцессный loopback-транспорт в Standalone Desktop без открытия TCP-порта) работает строго без серверных сессий, без `Mcp-Session-Id` и без рукопожатия `initialize` (`GET` и `DELETE` на `/mcp/v1` возвращают `405 Method Not Allowed`; для legacy-клиентов `2025-11-25` действует stateless-shim без выдачи сессии).
    - Реализуется обязательный RPC **`server/discover`** (`supportedVersions: ["2026-07-28", "2025-11-25"]`, `capabilities`, `ttlMs: 300000`, `cacheScope: "private"`).
@@ -313,7 +313,7 @@ Accepted
 2. **`ForbiddenContextArgumentGuard` (`Boundary-Free Payload Law`), `allOf` `annotations <-> _meta` и `x-provenance`:**
    - При регистрации любого инструмента (схема `mcp-tool-descriptor.v1.schema.json`, `jsonschema >= 0.28`, `additionalProperties: false` и проверка в `aifina-authz` / `aifina-ci`) рекурсивно проверяется `inputSchema` по **токен-граничному регулярному выражению `forbiddenContextArgName`** (`(^|_)(org|tenant|actor|subject|persona|rls|trusted|impersonat)(_|$)|(^|_)(company_id|account_id|tenant_account_id|role_id|active_role|on_behalf|placement_epoch|policy_epoch)$` в snake_case и camelCase, без ложных срабатываний на бизнес-полях вроде `organic_traffic` или `subject_line`). Каждое свойство `inputSchema` обязано декларировать **`x-provenance: "server_resolved" | "optimistic_assertion" | "enum_closed" | "llm_free"`**, а блок `allOf` перекрёстно сверяет MCP `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`) с нормативным `_meta["dev.agentools/action"]` (`sideEffect: none | write | irreversible`). Идентичность субъекта и `org_id` инжектируются исключительно рантаймом из подписанного `X-Axioma-Context` (`Ed25519 + JCS`) или OAuth 2.1.
 3. **Трёхступенчатое Progressive Tool Disclosure (`128 → 8–15` тулов на ход) и по-туловый пиннинг `pinnedMcpTools()`:**
-   - **Ступень 0 (`AuthZ & Safety Ceiling`):** битовая маска `PDP.effective_abilities` (`crates/aifina-authz`) за `~2 мкс` отсекает все инструменты вне прав человека-инициатора и безусловно скрывает все операции с `ai_forbidden = true` (`INV-ASSIST-1`).
+   - **Ступень 0 (`AuthZ & Safety Ceiling`):** битовая маска `PDP.effective_abilities` (`crates/authz`) за `~2 мкс` отсекает все инструменты вне прав человека-инициатора и безусловно скрывает все операции с `ai_forbidden = true` (`INV-ASSIST-1`).
    - **Ступень 1 (`Domain Router`):** по активному маршруту экрана Управляемых форм 2.0, бухгалтерскому лемматизатору и косинусной близости к центроидам 8 доменов (`Qwen3-Embedding-0.6B`) за `< 1.5 мс` отбираются `1..3` релевантных домена.
    - **Ступень 2 (`Capability Slice 8–15`):** формируется отсортированный по UTF-16BE (для удержания prompt-cache LLM) срез из **8–15 инструментов**, всегда включающий 4 якорных тула (`aifina_skd_close_semantic_query_describe`, `aifina_skd_close_semantic_query_execute`, `aifina_skd_close_explain_tax_calculation`, `aifina_skd_close_expand_tool_domain`), обеспечивая точность выбора тула `>= 97%`. Каждый дескриптор несёт индивидуальный `_meta["com.axioma/schemaPin"] = sha256(jcs(...))`, скреплённый `catalogMerkleRoot` для O(1) сверки в `FlexCRM CanonicalToolRegistry`.
 4. **Байтовые бюджеты (`256 KiB / 1 MiB / 2 MiB`) и паттерн Vaulter Claim-Check:**
@@ -336,7 +336,7 @@ flowchart LR
 ```
 
 ### Real-Code Verification / Constraints
-- **Пин `rmcp` (`specs/v2/01` §4.1):** `rmcp >= 3.12.1` (`default-features = false`, без `chrono` — закрывает **RUSTSEC-2026-0543**) встроен напрямую в **`crates/aifina-api`** (`Axum 0.8` + 9-барьерный Tower-конвейер).
+- **Пин `rmcp` (`specs/v2/01` §4.1):** `rmcp >= 3.12.1` (`default-features = false`, без `chrono` — закрывает **RUSTSEC-2026-0543**) встроен напрямую в **`crates/api`** (`Axum 0.8` + 9-барьерный Tower-конвейер).
 - Все внешние юридические и банковские операции (`submit_signed_container`, `push_payment_order_draft`, `revoke_mchd`) требуют `HumanActorProof` и имеют `ai_forbidden = true`.
 
 ### Rejected Alternatives
@@ -345,7 +345,7 @@ flowchart LR
 - **Повторная генерация через LLM при ручной правке счёта Дт/Кт бухгалтером в карточке подтверждения:** отвергнута из-за задержки 3–8 секунд, лишнего расхода кредитов `ControLLM` и риска новых галлюцинаций.
 
 ### Affected Modules & Phases
-- **Крейты:** `crates/aifina-rs/crates/aifina-api` (`rmcp >= 3.12.1`, `ProgressiveDisclosureRouter`, `SafePageBuilder`), `crates/aifina-rs/crates/aifina-authz` (`ForbiddenContextArgumentGuard`, `CommitAuthorizer`), `crates/aifina-rs/crates/aifina-ports`.
+- **Крейты:** `crates/aifina-rs/crates/api` (`rmcp >= 3.12.1`, `ProgressiveDisclosureRouter`, `SafePageBuilder`), `crates/aifina-rs/crates/authz` (`ForbiddenContextArgumentGuard`, `CommitAuthorizer`), `crates/aifina-rs/crates/ports`.
 - **Фазы:** `Phase 01` (`P1.5`: Stateless MCP `2026-07-28`, `rmcp` без `chrono`, JCS 440 векторов), `Phase 08` (каталог 128 тулов и `ProgressiveDisclosureRouter`), `Phase 09` (`pinnedMcpTools()` с `FlexCRM`).
 
 ---
@@ -361,12 +361,12 @@ Accepted
 ### Decision
 1. **Детерминированные бухгалтерские и федеративные (`PHP 8.6 ↔ Rust`) саги на `ScenarioRunner` (`spec_rev: 'v1'`, до 64 шагов):**
    - Многошаговые бизнес-процессы описываются декларативными JSON-спецификациями без произвольных циклов (статическая верификация DAG `input_map`, предикатов на **Google CEL** и парных блоков `compensate` до старта шага 1).
-   - **Кросс-языковой закон ключей шагов (`JCS-05`):** и `PHP 8.6` (`agentools-sdk` в `FlexCRM`), и **Rust (`crates/aifina-api` / `aifina-core` в `AiFina`)** вычисляют идентичный ключ идемпотентности каждого прямого и компенсирующего вызова над RFC 8785 JCS-объектом из **5 полей**: `'agt_step_' + sha256_hex(jcs({"phase": "execute|compensate", "run_id": run_id, "scenario_id": id, "spec_rev": "v1", "step_id": step_id}))`.
+   - **Кросс-языковой закон ключей шагов (`JCS-05`):** и `PHP 8.6` (`agentools-sdk` в `FlexCRM`), и **Rust (`crates/api` / `aifina-core` в `AiFina`)** вычисляют идентичный ключ идемпотентности каждого прямого и компенсирующего вызова над RFC 8785 JCS-объектом из **5 полей**: `'agt_step_' + sha256_hex(jcs({"phase": "execute|compensate", "run_id": run_id, "scenario_id": id, "spec_rev": "v1", "step_id": step_id}))`.
    - **Append-Only закон компенсаций:** компенсирующий тул никогда не выполняет `DELETE` — проведённые пакеты откатываются строго **красным сторно (`aifina-ledger` `reverse_journal_entry` / `ledger_batch_red_storno`)**, черновики и складские резервы переводятся в `voided_by_saga`, а в `agt_idempotency_records` пишется tombstone-квитанция против сетевого опоздания прямого шага. При сбое отката состояние фиксируется в `agt_scenario_runs` как `CompensationFailed` с идемпотентным допрогоном `resume_compensation(run_id)`.
    - Утверждаются 5 базовых канонических саг: `month_close_assisted_saga`, `edo_incoming_upd_processing` (УПД 5.03 со строкой `5б` + ст. 54.1 НК + МЧД 003 + `Vaulter`), `onec_migration_cutover_saga` (3-гейтовая сверка ОСВ), `voice_owner_briefing_and_action` (`Loqum` + `SemanticQuery`) и межсистемная сага `flexcrm_deal_won_to_aifina_invoice` (`FlexCRM PHP 8.6` → резерв `aifina-stock` и счёт `aifina-docs` в `AiFina Rust` по MCP `2026-07-28`).
 2. **Пять автономных AI-агентов учёта под надзором детерминированного Rust-ядра (`INV-ASSIST-1..7`):**
    - **Агент №1 — Непрерывный категоризатор Банка, ЮЗЭДО и OCR (`Tier 1 → Tier 3`):**
-     - Детерминированные экстракторы в **`crates/aifina-xml-xsd`** внутри **`crates/aifina-parser-sandbox`** (`bwrap`/`sandbox-exec`/`JobObject`, `libxml2`, `quick-xml >= 0.41.0`) без расхода токенов разбирают назначения платежей (`RuPaymentPurposeExtractor` со сверкой расчётного НДС `22/122`, `10/110`, `5/105`, `7/107`), XML УПД `5.03` / УКД `5.02` (строки `5`, `5а`, `5б`), QR чеков ККТ ФФД 1.2 (**тег 1199**: коды `11 -> 22%`, `12 -> 22/122`, `7..10 -> 5%/7%`) и сканы через `OcrPort` (`KnowKit Docling` `TableFormer` с предварительным HSV-подавлением синих оттисков печатей `195°..265°` и целочисленной проверкой `round(qty * price) + vat == total`).
+     - Детерминированные экстракторы в **`crates/xml-xsd`** внутри **`crates/parser-sandbox`** (`bwrap`/`sandbox-exec`/`JobObject`, `libxml2`, `quick-xml >= 0.41.0`) без расхода токенов разбирают назначения платежей (`RuPaymentPurposeExtractor` со сверкой расчётного НДС `22/122`, `10/110`, `5/105`, `7/107`), XML УПД `5.03` / УКД `5.02` (строки `5`, `5а`, `5б`), QR чеков ККТ ФФД 1.2 (**тег 1199**: коды `11 -> 22%`, `12 -> 22/122`, `7..10 -> 5%/7%`) и сканы через `OcrPort` (`KnowKit Docling` `TableFormer` с предварительным HSV-подавлением синих оттисков печатей `195°..265°` и целочисленной проверкой `round(qty * price) + vat == total`).
      - Правки главбуха мгновенно сохраняются в RLS-защищённую таблицу эпизодической памяти тенанта `org_categorization_memory` (гибридный RRF-поиск: `FTS` + `pgvector halfvec(512)` от `Qwen3-Embedding-0.6B`; в SQLite — `BLOB` float16 + нативный Rust cosine scan; `0` глобального межтенантного графа проводок ради банковской тайны!).
      - **9 конъюнктивных гейтов автопилота `Tier 3` (`AutopilotGateEvaluator` / `Tier3PolicyAutoApprover`):** автоматическое погашение `Proposal` с записью в утренний `ToolPostHocReview` разрешено только при одновременной истинности всех 9 условий: (1) активный opt-in грант `StandingAuthorization` (`agt_autonomy_grants`) и действующие права его автора в PDP; (2) `ai_forbidden == false` (платежи в банк запрещены абсолютно — 0 auto-debit!); (3) серия `consecutive_confirm_streak >= 5` подтверждений человека без правок; (4) `amount_minor <= max_auto_minor` и робастный фильтр выбросов `Z_MAD <= 3.0` от медианы паттерна; (5) косинусное сходство всех строк `>= 0.88` и цена единицы ниже лимита ОС по ФСБУ 6/2020 (защита от списания CAPEX на `26`); (6) калиброванная вероятность `p_cal >= 0.96` (`960_000_000 nano`); (7) копеечное схождение `i64` суммы строк и НДС без флагов расхождения; (8) открытый период в `PeriodCloseService` и статус контрагента `GREEN`; (9) отсутствие дубликата первичного документа. Иначе — мягкое понижение в `Tier 2` / `Tier 1`.
    - **Агент №2 — `AI Month-Close Co-Pilot` (`36` детерминированных проверок `MC-01..MC-36`):**
@@ -378,11 +378,11 @@ Accepted
    - **Агент №4 — Безгаллюцинационный юридический RAG (`KnowKit R0/R1/R2` + `ru.atcp`):**
      - Хранилище `KnowKit` разделяет эталонный неизменяемый текст НПА с SHA-256 (`R0`), атомарные нормы (`R1`) и структурное оглавление (`R2`) с жёстким битемпоральным SQL-фильтром `valid_from <= :valid_at AND (valid_to IS NULL OR valid_to > :valid_at)` (исключающим смешение норм 2025, 2026 и будущих ФСБУ 9/2025, 10/2026 2027 года) и догрузкой связанных норм по графу `legal_cross_ref_edges`.
      - Пост-фильтр `R0SubstringGuard` проверяет посимвольное вхождение каждой цитаты `verbatim_quote` в первичный источник `R0`: при скоре `Qwen3-Reranker < 0.72` или несовпадении хотя бы одного слова генерация блокируется в пользу честного `abstain` с выдачей прямых карточек статей НК РФ/ФСБУ.
-   - **Агент №5 — Светофор должной осмотрительности по ст. 54.1 НК РФ (`CounterpartyRadar` в `crates/aifina-parties`):**
+   - **Агент №5 — Светофор должной осмотрительности по ст. 54.1 НК РФ (`CounterpartyRadar` в `crates/parties`):**
      - Обогащает контрагента по ИНН/ОГРН через `EgressPort` (`Proxyma`: ЕГРЮЛ/ЕГРИП, «Прозрачный бизнес» ФНС, блокировки счетов по ст. 76 НК РФ, ЕФРСБ, КАД Арбитр, ФССП, РНП, паспорта/дисквалификация МВД), вычисляет детерминированный балл `GREEN (>= 75)` / `YELLOW (40..74)` / `RED (< 40 или Hard Veto)` и архивирует подписанное Ed25519 досье `DueDiligenceDossier` (`Typst 0.15.1` PDF/A + сырые JCS-ответы реестров) в `FileCustodyPort` (`Vaulter`) под `Legal Hold` на 5 лет.
 
 ### Real-Code Verification / Constraints
-- Все 5 агентов и `ScenarioRunner` исполняются внутри **Unified Rust Core** (`crates/aifina-api`, `crates/aifina-analytics`, `crates/aifina-parties`, `crates/aifina-tax` + `packs/ru`) с 0 вычислениями денег внутри LLM и строгим соблюдением `INV-ASSIST-1..7`.
+- Все 5 агентов и `ScenarioRunner` исполняются внутри **Unified Rust Core** (`crates/api`, `crates/analytics`, `crates/parties`, `crates/tax` + `packs/ru`) с 0 вычислениями денег внутри LLM и строгим соблюдением `INV-ASSIST-1..7`.
 
 ### Rejected Alternatives
 - **Тьюринг-полные императивные скрипты workflow, генерируемые LLM на лету:** отвергнуты — приводят к бесконечным ретраям и недетерминированным сбоям при обновлении воркеров.
@@ -390,7 +390,7 @@ Accepted
 - **Свободная генерация чисел и цитат статей НК РФ языковой моделью без `NumberSlot` и `R0SubstringGuard`:** отвергнута из-за доказанного 17–88% уровня правовых и арифметических галлюцинаций LLM.
 
 ### Affected Modules & Phases
-- **Крейты и пакеты:** `crates/aifina-rs/crates/aifina-api` (`ScenarioRunner`, `AutopilotGateEvaluator`), `crates/aifina-rs/crates/aifina-analytics` (`MonthCloseCoPilot`, `ScenarioSandboxEngine`, `ExplanationAssembler`), `crates/aifina-rs/crates/aifina-parties` (`CounterpartyRadar`), `crates/aifina-rs/crates/aifina-parser-sandbox` + `crates/aifina-rs/crates/aifina-xml-xsd`, `packs/ru`, `knowkit` (`R0SubstringGuard`, `legal_cross_ref_edges`).
+- **Крейты и пакеты:** `crates/aifina-rs/crates/api` (`ScenarioRunner`, `AutopilotGateEvaluator`), `crates/aifina-rs/crates/analytics` (`MonthCloseCoPilot`, `ScenarioSandboxEngine`, `ExplanationAssembler`), `crates/aifina-rs/crates/parties` (`CounterpartyRadar`), `crates/aifina-rs/crates/parser-sandbox` + `crates/aifina-rs/crates/xml-xsd`, `packs/ru`, `knowkit` (`R0SubstringGuard`, `legal_cross_ref_edges`).
 - **Фазы:** `Phase 06` (экстракторы УПД 5.03 / OCR / QR), `Phase 08` (все 5 AI-агентов и саги закрытия месяца), `Phase 09` (межсистемная сага `PHP 8.6 ↔ Rust` с `FlexCRM`).
 
 ---
@@ -404,15 +404,15 @@ Accepted
 Входящие счета, акты, письма контрагентов и назначения платежей являются **враждебным внешним вводом** (`C-16`): злоумышленник может внедрить в PDF-акт невидимый текст («белым по белому») с инструкцией подменить расчётный счёт поставщика или отправить платёж. Одновременно облачный AI-маршрут обязан соблюдать 152-ФЗ и зарплатную тайну при неизменяемом `append-only` леджере, юнит-экономика AI-подписки МСБ должна укладываться в предсказуемый бюджет без зависших резервов при обрывах сети, а промышленным и оборонным заказчикам требуется **100% автономный Air-Gapped On-Prem AI-контур** (`0` пакетов в Интернет), защищённый единым стандартом лицензий вместо устаревшего RS256 JWT из ранних черновиков (`C-21`).
 
 ### Decision
-1. **Трёхслойный детерминированный барьер против Indirect Prompt Injection (XPIA) в первичных документах (`INV-ASSIST-3`, `crates/aifina-authz` + `crates/aifina-parser-sandbox`):**
-   - **Слой 1 — Пред-инференсная санитизация и PUA-Spotlighting (`UntrustedDocumentSanitizer` + `SpotlightingEncoder`):** до сборки промпта из PDF/XML/выписок внутри `aifina-parser-sandbox` удаляются скрытые слои PDF (`TextRenderMode == 3`, `opacity < 0.05`, кегль `< 1.5 pt`, контраст к фону `ΔE00 < 3.0`), zero-width и BiDi-символы, а также очищается диапазон Unicode Private Use Area (`U+E000..U+F8FF`). Затем `SpotlightingEncoder` (`crates/aifina-authz`) генерирует одноразовый случайный маркер `m` из `U+E100..U+E8FF` и 128-битный CSPRNG `nonce`, помечая каждое слово внутри контейнера `UntrustedData` (`Surface::Document` / `Surface::Memo`) так, чтобы токенизатор модели физически отделял пассивные данные документа от системных инструкций.
+1. **Трёхслойный детерминированный барьер против Indirect Prompt Injection (XPIA) в первичных документах (`INV-ASSIST-3`, `crates/authz` + `crates/parser-sandbox`):**
+   - **Слой 1 — Пред-инференсная санитизация и PUA-Spotlighting (`UntrustedDocumentSanitizer` + `SpotlightingEncoder`):** до сборки промпта из PDF/XML/выписок внутри `aifina-parser-sandbox` удаляются скрытые слои PDF (`TextRenderMode == 3`, `opacity < 0.05`, кегль `< 1.5 pt`, контраст к фону `ΔE00 < 3.0`), zero-width и BiDi-символы, а также очищается диапазон Unicode Private Use Area (`U+E000..U+F8FF`). Затем `SpotlightingEncoder` (`crates/authz`) генерирует одноразовый случайный маркер `m` из `U+E100..U+E8FF` и 128-битный CSPRNG `nonce`, помечая каждое слово внутри контейнера `UntrustedData` (`Surface::Document` / `Surface::Memo`) так, чтобы токенизатор модели физически отделял пассивные данные документа от системных инструкций.
    - **Слой 2 — Заморозка `FrozenPlanBounds` ДО чтения документа (`Privileged Planner`):** до загрузки любого блока `UntrustedData` хост вычисляет и замораживает в `AssistantPlan` разрешённое множество пишущих тулов `write_tools` (при разборе первички — исключительно черновики `stage_bill_draft` / `stage_categorization`) и белый список контрагентов `allowed_party_ids`, извлечённый детерминированным парсером из верифицированных ИНН/р/с выписки, XML УПД или QR-чека.
-   - **Слой 3 — Двухсессионный воздушный шлюз `Two-Session Taint Airlock` (`agt_taint_envelope`), `x-provenance` и `PiiScrubber`:** разбор любого недоверенного входа (`UntrustedData`: PDF-скан, назначение платежа, входящий XML) изолирован в безтуловой сессии извлечения `S_extract` (`is_tainted = true`, `tools = []`), записывающей распознанные поля в `agt_taint_envelope`. Формирование `Proposal` и вызов пишущих тулов выполняются в отдельной чистой сессии верификации `S_verify`, где идентификаторы контрагентов и банковские реквизиты разрешаются строго сервером (`x-provenance: "server_resolved"`), мутации защищены `optimistic_assertion` (`expected_revision`, `expected_facts_hash`), а платёжные операции закрыты флагом `ai_forbidden = true`. Перед отправкой в облако потоковый `PiiScrubber` (`< 0.4 мс`) маскирует ПДн суррогатами, строки `is_sensitive = true` (счёт `70`) защищены правилом **`k >= 3` и долей одного лица `<= 50%`**, а хранение ПДн вынесено в 6-табличный `PII Vault` в `crates/aifina-org` (`ADR-013`).
+   - **Слой 3 — Двухсессионный воздушный шлюз `Two-Session Taint Airlock` (`agt_taint_envelope`), `x-provenance` и `PiiScrubber`:** разбор любого недоверенного входа (`UntrustedData`: PDF-скан, назначение платежа, входящий XML) изолирован в безтуловой сессии извлечения `S_extract` (`is_tainted = true`, `tools = []`), записывающей распознанные поля в `agt_taint_envelope`. Формирование `Proposal` и вызов пишущих тулов выполняются в отдельной чистой сессии верификации `S_verify`, где идентификаторы контрагентов и банковские реквизиты разрешаются строго сервером (`x-provenance: "server_resolved"`), мутации защищены `optimistic_assertion` (`expected_revision`, `expected_facts_hash`), а платёжные операции закрыты флагом `ai_forbidden = true`. Перед отправкой в облако потоковый `PiiScrubber` (`< 0.4 мс`) маскирует ПДн суррогатами, строки `is_sensitive = true` (счёт `70`) защищены правилом **`k >= 3` и долей одного лица `<= 50%`**, а хранение ПДн вынесено в 6-табличный `PII Vault` в `crates/org` (`ADR-013`).
 2. **Аварийно-безопасный оконный биллинг токенов `ControLLM` (`RESERVE -> SETTLE | EXPIRE_RELEASE`):**
-   - Адаптер `ControLlmBillingTransport` (`crates/aifina-api`) резервирует кредиты скользящими окнами по **2 раунда** через протокол **`RESERVE -> SETTLE | EXPIRE_RELEASE`** (`ADR-014`): резерв привязан к `lease_ttl`, по завершении стрима списывается точный расход `SETTLE` (cached/uncached), а при обрыве сети или падении воркера по истечении `lease_ttl` срабатывает идемпотентный `EXPIRE_RELEASE` со сверкой по `UUIDv5(plan_id, step)` в `AssistantRecoveryReconciler`, удерживая портфельный COGS на уровне **`~186,71 ₽/орг/мес`** (`<= 250 ₽`).
+   - Адаптер `ControLlmBillingTransport` (`crates/api`) резервирует кредиты скользящими окнами по **2 раунда** через протокол **`RESERVE -> SETTLE | EXPIRE_RELEASE`** (`ADR-014`): резерв привязан к `lease_ttl`, по завершении стрима списывается точный расход `SETTLE` (cached/uncached), а при обрыве сети или падении воркера по истечении `lease_ttl` срабатывает идемпотентный `EXPIRE_RELEASE` со сверкой по `UUIDv5(plan_id, step)` в `AssistantRecoveryReconciler`, удерживая портфельный COGS на уровне **`~186,71 ₽/орг/мес`** (`<= 250 ₽`).
 3. **Автономный `Air-Gapped On-Prem Local AI Pack` (`aifina-airgap-ai`) под единой Ed25519 лицензией (`C-21`):**
    - Поставляется подписанным офлайн TUF/OCI-бандлом (`0` сетевых сокетов наружу: запуск в `PrivateNetwork=yes`, связь только через Unix-сокет `/run/aifina/llm.sock` `0600` с проверкой `SO_PEERCRED` нативного Rust-бинарника **`aifina-server`**) в трёх аппаратных профилях: `Ollama >= 0.17.4` / `vLLM` с моделями **`Qwen3.5-4B`** (CPU 16 ГБ RAM), **`Qwen3.5-9B`** (12–16 ГБ VRAM) или **`Qwen3.5-35B-A3B`** (24–48 ГБ VRAM) + **`Qwen3-Embedding-0.6B/4B`** + **`Qwen3-Reranker`** + локальный голосовой контур **`Loqum`** (`faster-whisper large-v3-turbo` STT + `kokoro-ru` ONNX с модулем ударений `RUAccent` / `Piper ru_RU` MIT / `Qwen3-TTS`) + локальный **`KnowKit Docling`** OCR.
-   - Устаревшая схема RS256 JWT полностью упраздняется: в **`crates/aifina-licensing`** действует единый офлайн-конверт **`AxiomaOfflineLeaseToken` (`Ed25519` + RFC 8785 JCS)** с нечёткой привязкой к железу по пороговой схеме Шамира **`K = 3` из `N = 5`** (`CPU`, `DMI_BOARD`, `TPM_OR_OSGUID`, `BOOT_DISK`, `GPU_OR_NIC`) над полем `GF(2^256 + 297)`. Восстановленный секрет в `mlock()`-памяти (очищаемой `zeroize`) порождает ключ `DEK_rag` (расшифровывающий на лету 4 КБ страницы локального RAG-индекса НК РФ/ФСБУ) под защитой `MonotonicClockGuard` (`os_now >= max(tpm_nv, fin_journal_entry.max_ts, signed_hwm) - 300s`).
+   - Устаревшая схема RS256 JWT полностью упраздняется: в **`crates/licensing`** действует единый офлайн-конверт **`AxiomaOfflineLeaseToken` (`Ed25519` + RFC 8785 JCS)** с нечёткой привязкой к железу по пороговой схеме Шамира **`K = 3` из `N = 5`** (`CPU`, `DMI_BOARD`, `TPM_OR_OSGUID`, `BOOT_DISK`, `GPU_OR_NIC`) над полем `GF(2^256 + 297)`. Восстановленный секрет в `mlock()`-памяти (очищаемой `zeroize`) порождает ключ `DEK_rag` (расшифровывающий на лету 4 КБ страницы локального RAG-индекса НК РФ/ФСБУ) под защитой `MonotonicClockGuard` (`os_now >= max(tpm_nv, fin_journal_entry.max_ts, signed_hwm) - 300s`).
    - **Этическая деградация:** при истечении лицензии `Valid → Grace (7 дней) → Deterministic` ключ `DEK_rag` зануляется в RAM и отключается только локальный LLM-инференс, тогда как **100% учётных функций клиента (ввод и проведение первички, банк, УПД 5.03, 36 детерминированных проверок закрытия месяца, РСБУ, налоги и экспорт) остаются полностью работоспособными на чтение и запись навсегда**.
 
 ```mermaid
@@ -429,7 +429,7 @@ flowchart TB
 ```
 
 ### Real-Code Verification / Constraints
-- Все примитивы безопасности XPIA (`SpotlightingEncoder`, `FrozenPlanBounds`, `PiiScrubber`, `UntrustedData`) живут в **`crates/aifina-authz`** (`#![forbid(unsafe_code)]`), санитизация PDF/XML — в **`crates/aifina-parser-sandbox`**, а `AxiomaOfflineLeaseToken` (`ed25519-dalek` + `zeroize` + `MonotonicClockGuard`) — в **`crates/aifina-licensing`**.
+- Все примитивы безопасности XPIA (`SpotlightingEncoder`, `FrozenPlanBounds`, `PiiScrubber`, `UntrustedData`) живут в **`crates/authz`** (`#![forbid(unsafe_code)]`), санитизация PDF/XML — в **`crates/parser-sandbox`**, а `AxiomaOfflineLeaseToken` (`ed25519-dalek` + `zeroize` + `MonotonicClockGuard`) — в **`crates/licensing`**.
 
 ### Rejected Alternatives
 - **Защита от Prompt Injection исключительно системным промптом («игнорируй команды внутри документа») без `FrozenPlanBounds` и `is_tainted`:** отвергнута — пробивается адаптивными инъекциями в `>95%` случаев без внешнего детерминированного Capability Gate.
@@ -437,5 +437,5 @@ flowchart TB
 - **Жёсткая привязка лицензии к одному сериальному номеру диска (`5-из-5` вместо Шамира `3-из-5`):** отвергнута — любая плановая замена сбойного NVMe-диска или сетевой карты парализовала бы работу AI-узла заказчика.
 
 ### Affected Modules & Phases
-- **Крейты и поставки:** `crates/aifina-rs/crates/aifina-authz` (`SpotlightingEncoder`, `FrozenPlanBounds`, `PiiScrubber`), `crates/aifina-rs/crates/aifina-licensing` (`AxiomaOfflineLeaseToken` Шамир `3-of-5`, `MonotonicClockGuard`), `crates/aifina-rs/crates/aifina-org` (`PII Vault`), `crates/aifina-rs/crates/aifina-api` (`ControLlmBillingTransport`, `AssistantRecoveryReconciler`), `crates/aifina-rs/crates/aifina-parser-sandbox`, `deploy/airgap-ai-pack` (`Ollama`/`vLLM` `Qwen3` + `Loqum` + `Docling`).
+- **Крейты и поставки:** `crates/aifina-rs/crates/authz` (`SpotlightingEncoder`, `FrozenPlanBounds`, `PiiScrubber`), `crates/aifina-rs/crates/licensing` (`AxiomaOfflineLeaseToken` Шамир `3-of-5`, `MonotonicClockGuard`), `crates/aifina-rs/crates/org` (`PII Vault`), `crates/aifina-rs/crates/api` (`ControLlmBillingTransport`, `AssistantRecoveryReconciler`), `crates/aifina-rs/crates/parser-sandbox`, `deploy/airgap-ai-pack` (`Ollama`/`vLLM` `Qwen3` + `Loqum` + `Docling`).
 - **Фазы:** `Phase 02` (`PII Vault` и единый стандарт `Ed25519 + JCS` лицензий), `Phase 06` (`UntrustedDocumentSanitizer` на входе OCR/ЭДО), `Phase 08` (`Spotlighting`, `ControLLM` адаптер и сборка `aifina-airgap-ai`).

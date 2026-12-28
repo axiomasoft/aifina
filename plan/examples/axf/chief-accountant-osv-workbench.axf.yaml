@@ -1,7 +1,7 @@
 # =============================================================================
 # AiFina 2.0 — Reference Managed Forms 2.0 (`UiSchemaV2` / AXF) Screen:
 # Chief Accountant OSV & Detail-Split Workbench
-# Path: `crates/aifina-rs/crates/aifina-studio/schemas/chief-accountant-osv-workbench.axf.yaml`
+# Path: `crates/aifina-rs/crates/studio/schemas/chief-accountant-osv-workbench.axf.yaml`
 # Renderers: `apps/aifina-client` (Thin Flutter Native Desktop/Mobile) +
 #            `apps/aifina-web`    (Thin React 19 / TypeScript Web)
 # Normative Sources: ADR-018..020, ADR-024, ADR-052..054, specs/v2/03

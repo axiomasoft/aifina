@@ -11,17 +11,17 @@
 ### 1.1. Соответствие `§2 Locked Write Set` карточки `P6.3`
 | Файл | Назначение | Жёсткий бюджет / инвариант |
 |---|---|---|
-| `crates/aifina-rs/crates/aifina-crypto-gost/build.rs` | Статическая проверка `sizeof(WCHAR)`, хвостовых аргументов `CadesSignHash`, `CADES_VERIFY_SUCCESS` и `CADES_A` по локальному `/opt/cprocsp/include/pki/cades.h` и `CSP_WinDef.h` (probe через `cc` с `_Static_assert(sizeof(WCHAR) == N)`, где `N` берётся из **целевого** `CARGO_CFG_TARGET_OS`, а не host `cfg!(windows)`) | Сбой компиляции при расхождении ABI; проверка исполняется **только** при `CARGO_FEATURE_CRYPTOPRO_LIBCADES` (CI без КриптоПро/заголовков собирается) |
-| `crates/aifina-rs/crates/aifina-crypto-gost/src/libcades_ffi.rs` | Единственный `unsafe`-файл крейта: `OnceLock<Result<CadesSymbols, String>>` (CPCSP-15604), `extern "system"`, `WChar = u16/u32`, RAII `BlobGuard` / `InfoGuard` | **Строго `<= 200 LOC`**, `0` `.unwrap()`/`.expect()`; подключается как `#[cfg(feature = "cryptopro-libcades")] mod libcades_ffi;` (иначе `libloading` — неразрешённый optional dep); крейт задаёт собственный `[lints.rust] unsafe_code = "deny"` (не `forbid` — его нельзя перекрыть `#[allow]`, E0453), прочие модули — `#![forbid(unsafe_code)]` |
-| `crates/aifina-rs/crates/aifina-crypto-gost/src/libcades_abi.rs` | `#[repr(C)]`-структуры `cades.h`/`wincrypt.h`, константы `CADES_*` и типы `unsafe extern "system" fn` | `#![forbid(unsafe_code)]`; `#[cfg(feature = "cryptopro-libcades")]` |
-| `crates/aifina-rs/crates/aifina-crypto-gost/src/provider_cryptopro.rs` | `CryptoProvider` поверх `libcades` / DSS 2.0 (`>= 2.0.5153`) + `cryptoki >= 0.12.1` + **ФСБ-гейт СКЗИ** (`422 urn:aifina:problem:crypto:expired-skzi`) + проверка лицензий TSP/OCSP Client 2.0 | `#![forbid(unsafe_code)]`; `0` тихой деградации до `CAdES-T` |
-| `crates/aifina-rs/crates/aifina-crypto-gost/src/cms_inspector.rs` | Независимая инспекция DER/CMS и X.509 (`cms >= 0.2.3`, `x509-cert >= 0.3.1`, `der >= 0.8.3`, `streebog >= 0.11`, `sha1 >= 0.11`, `zeroize`) — атрибуты `.14` (`signature-time-stamp`, источник `T_sig`) + `.21..25` и `ATSHashIndexV3`; `inspect_cms_metadata` возвращает `CmsMetadata { subject_innfl, subject_snils, subject_innul: Option<String>, t_sig_ms, tsp_cert_expires_at_ms, .. }` | `#![forbid(unsafe_code)]`; `0` самописной ГОСТ-математики |
-| `crates/aifina-rs/crates/aifina-crypto-gost/src/provider_openssl_ci.rs` | Test-only CI-провайдер поверх **OpenSSL 3.5 LTS + `gost-provider v3.0.5`** (RFC 9337/9548) | Запрещён в prod РФ-контуре (`#[cfg(any(test, feature = "ci-openssl-gost"))]`) |
-| `crates/aifina-rs/crates/aifina-crypto-gost/tests/cryptcp_cades_crosstest.rs` | Обязательный живой cross-test `CAdES-X Long Type 1` и `CAdES-A` с `CryptCP 5.0` (`>= 5.0.13600`) | Проверка взаимосовместимости с `cryptcp -verify -detached` |
+| `crates/aifina-rs/crates/crypto-gost/build.rs` | Статическая проверка `sizeof(WCHAR)`, хвостовых аргументов `CadesSignHash`, `CADES_VERIFY_SUCCESS` и `CADES_A` по локальному `/opt/cprocsp/include/pki/cades.h` и `CSP_WinDef.h` (probe через `cc` с `_Static_assert(sizeof(WCHAR) == N)`, где `N` берётся из **целевого** `CARGO_CFG_TARGET_OS`, а не host `cfg!(windows)`) | Сбой компиляции при расхождении ABI; проверка исполняется **только** при `CARGO_FEATURE_CRYPTOPRO_LIBCADES` (CI без КриптоПро/заголовков собирается) |
+| `crates/aifina-rs/crates/crypto-gost/src/libcades_ffi.rs` | Единственный `unsafe`-файл крейта: `OnceLock<Result<CadesSymbols, String>>` (CPCSP-15604), `extern "system"`, `WChar = u16/u32`, RAII `BlobGuard` / `InfoGuard` | **Строго `<= 200 LOC`**, `0` `.unwrap()`/`.expect()`; подключается как `#[cfg(feature = "cryptopro-libcades")] mod libcades_ffi;` (иначе `libloading` — неразрешённый optional dep); крейт задаёт собственный `[lints.rust] unsafe_code = "deny"` (не `forbid` — его нельзя перекрыть `#[allow]`, E0453), прочие модули — `#![forbid(unsafe_code)]` |
+| `crates/aifina-rs/crates/crypto-gost/src/libcades_abi.rs` | `#[repr(C)]`-структуры `cades.h`/`wincrypt.h`, константы `CADES_*` и типы `unsafe extern "system" fn` | `#![forbid(unsafe_code)]`; `#[cfg(feature = "cryptopro-libcades")]` |
+| `crates/aifina-rs/crates/crypto-gost/src/provider_cryptopro.rs` | `CryptoProvider` поверх `libcades` / DSS 2.0 (`>= 2.0.5153`) + `cryptoki >= 0.12.1` + **ФСБ-гейт СКЗИ** (`422 urn:aifina:problem:crypto:expired-skzi`) + проверка лицензий TSP/OCSP Client 2.0 | `#![forbid(unsafe_code)]`; `0` тихой деградации до `CAdES-T` |
+| `crates/aifina-rs/crates/crypto-gost/src/cms_inspector.rs` | Независимая инспекция DER/CMS и X.509 (`cms >= 0.2.3`, `x509-cert >= 0.3.1`, `der >= 0.8.3`, `streebog >= 0.11`, `sha1 >= 0.11`, `zeroize`) — атрибуты `.14` (`signature-time-stamp`, источник `T_sig`) + `.21..25` и `ATSHashIndexV3`; `inspect_cms_metadata` возвращает `CmsMetadata { subject_innfl, subject_snils, subject_innul: Option<String>, t_sig_ms, tsp_cert_expires_at_ms, .. }` | `#![forbid(unsafe_code)]`; `0` самописной ГОСТ-математики |
+| `crates/aifina-rs/crates/crypto-gost/src/provider_openssl_ci.rs` | Test-only CI-провайдер поверх **OpenSSL 3.5 LTS + `gost-provider v3.0.5`** (RFC 9337/9548) | Запрещён в prod РФ-контуре (`#[cfg(any(test, feature = "ci-openssl-gost"))]`) |
+| `crates/aifina-rs/crates/crypto-gost/tests/cryptcp_cades_crosstest.rs` | Обязательный живой cross-test `CAdES-X Long Type 1` и `CAdES-A` с `CryptCP 5.0` (`>= 5.0.13600`) | Проверка взаимосовместимости с `cryptcp -verify -detached` |
 | `packs/ru/connector/src/mchd_003_validator.rs` | 7-шаговый fail-closed валидатор `EMCHD_1` (`003`, Приказ № 1001, 3-польный ЦПРР, `TTL = 0` для любого гейта приёма/подписи; `<= 300s` только для неблокирующей витрины, ЕГРЮЛ 2026) | **Строго `<= 250 LOC`**, `#![forbid(unsafe_code)]` |
 | `apps/aifina-web/src/crypto/ukepSignerClient.ts` | Тонкий React 19 / TS загрузчик vendored `cadesplugin_api.js >= 2.4.2` (SRI) + Trusted Types `default` + `SignHash` `CAdES-BES` | `strict: true`, `0` `any`, `0` `number` для денег |
 
-### 1.2. Зафиксированные пины (`crates/aifina-crypto-gost/Cargo.toml`)
+### 1.2. Зафиксированные пины (`crates/crypto-gost/Cargo.toml`)
 ```toml
 [features]
 default            = ["rustcrypto-inspect"]
@@ -51,7 +51,7 @@ jiff        = { workspace = true }                  # 0.2 (0 chrono!)
 ### 2.1. Единственный `unsafe`-файл `libcades_ffi.rs` (+ безопасный `libcades_abi.rs`; `<= 200 LOC` по `wc -l`, `0` `.unwrap()`/`.expect()`, `0` сырых указателей в `pub` API)
 Оба модуля подключаются в `lib.rs` строго под `#[cfg(feature = "cryptopro-libcades")]` (иначе `libloading` не разрешится, а неиспользуемые ABI-типы дадут `dead_code` под `clippy -D warnings`).
 ```rust
-// crates/aifina-rs/crates/aifina-crypto-gost/src/libcades_abi.rs — #![forbid(unsafe_code)]: только #[repr(C)]-структуры,
+// crates/aifina-rs/crates/crypto-gost/src/libcades_abi.rs — #![forbid(unsafe_code)]: только #[repr(C)]-структуры,
 // константы и типы fn-указателей (их объявление не требует `unsafe`); вынесено, чтобы libcades_ffi.rs уложился в <= 200 LOC.
 #![forbid(unsafe_code)]
 #![allow(non_camel_case_types)]
@@ -119,7 +119,7 @@ pub type FnFreeCert = unsafe extern "system" fn(*const c_void) -> BOOL;
 pub type FnCloseStore = unsafe extern "system" fn(*mut c_void, DWORD) -> BOOL;
 ```
 ```rust
-// crates/aifina-rs/crates/aifina-crypto-gost/src/libcades_ffi.rs — крейт: `[lints.rust] unsafe_code = "deny"`,
+// crates/aifina-rs/crates/crypto-gost/src/libcades_ffi.rs — крейт: `[lints.rust] unsafe_code = "deny"`,
 // здесь только точечные `#[allow(unsafe_code)]` на statement/блоках (НЕ `let x = #[attr] unsafe {..}` — E0658).
 #![allow(clippy::too_many_arguments)]
 
@@ -302,7 +302,7 @@ impl LibCadesFfi {
 
 ### 2.2. ФСБ-гейт СКЗИ (`provider_cryptopro.rs`) и таблица сертификатов/лицензий
 ```rust
-// crates/aifina-rs/crates/aifina-crypto-gost/src/provider_cryptopro.rs
+// crates/aifina-rs/crates/crypto-gost/src/provider_cryptopro.rs
 use aifina_core::{BusinessDate, Failure};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -670,9 +670,9 @@ CHECK (
 ```bash
 # Команды верификации P6.3
 MANIFEST="crates/aifina-rs/Cargo.toml"
-test "$(wc -l < crates/aifina-rs/crates/aifina-crypto-gost/src/libcades_ffi.rs)" -le 200
+test "$(wc -l < crates/aifina-rs/crates/crypto-gost/src/libcades_ffi.rs)" -le 200
 test "$(wc -l < packs/ru/connector/src/mchd_003_validator.rs)" -le 250
-cargo test --manifest-path "$MANIFEST" -p aifina-crypto-gost cryptcp_cades_crosstest
+cargo test --manifest-path "$MANIFEST" -p crypto-gost cryptcp_cades_crosstest
 cargo test --manifest-path "$MANIFEST" -p aifina-pack-ru-connector mchd_003
 (cd apps/aifina-web && npx tsc --noEmit)
 ```

@@ -2,14 +2,14 @@
 use super::{
     AdjustmentTransaction, Result, Scope, amount, conflict, field, invalid, one, statutory_post,
 };
-use aifina_core::{BusinessDate, Money, PrefixedUlid, canonicalize_jcs_string};
-use aifina_ports::ports::payroll::{
+use kernel::{BusinessDate, Money, PrefixedUlid, canonicalize_jcs_string};
+use ports::ports::payroll::{
     PayrollRepo, PayrollRepoMutation, PayrollRepoReceipt, SensitivePayrollPosting,
     adjustment::{Adjustment, AdjustmentEffects, OffsetAuthority, Payment},
 };
-use aifina_tax::ports::{DualDbSqlTx, TaxStorePort};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use tax::ports::{DualDbSqlTx, TaxStorePort};
 
 pub(super) async fn post(
     repo: &mut impl AdjustmentTransaction,

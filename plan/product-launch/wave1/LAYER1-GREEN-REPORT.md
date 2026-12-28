@@ -26,13 +26,13 @@
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo build --locked --workspace
-cargo build --locked -p aifina-client-bridge
-cargo run --locked -p aifina-schema-gen -- --check
-cargo run --locked -p aifina-ctx -- verify-freshness
-RUST_TEST_THREADS=1 cargo test --locked -p aifina-api --test golden_journeys_e2e
+cargo build --locked -p client-bridge
+cargo run --locked -p schema-gen -- --check
+cargo run --locked -p ctx -- verify-freshness
+RUST_TEST_THREADS=1 cargo test --locked -p api --test golden_journeys_e2e
 ```
 
-[Реестр целей и пропусков](LOCAL-TEST-REGISTRY.md) содержит результаты по крейтам. [Сквозной тест](../../../crates/aifina-api/tests/golden_journeys_e2e.rs) проверяет имена успешно выполненных сценариев и наличие тестов в отчёте PHPUnit. Проверка структуры реестра сама по себе не засчитывается как проверка контракта.
+[Реестр целей и пропусков](LOCAL-TEST-REGISTRY.md) содержит результаты по крейтам. [Сквозной тест](../../../crates/api/tests/golden_journeys_e2e.rs) проверяет имена успешно выполненных сценариев и наличие тестов в отчёте PHPUnit. Проверка структуры реестра сама по себе не засчитывается как проверка контракта.
 
 ## Результат локальной квалификации
 

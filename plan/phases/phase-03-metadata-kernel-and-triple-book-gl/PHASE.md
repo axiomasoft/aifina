@@ -1,6 +1,6 @@
-# Phase 03 — Метаданные (`org`, `parties`, `studio` baseline) и Мультикнижная Главная Книга (`crates/aifina-ledger`, Zero-Reposting Universal Journal)
+# Phase 03 — Метаданные (`org`, `parties`, `studio` baseline) и Мультикнижная Главная Книга (`crates/ledger`, Zero-Reposting Universal Journal)
 
-> **Архитектурный оверрайд ([`00-ARCHITECTURE-OVERRIDE.md`](../../00-ARCHITECTURE-OVERRIDE.md)):** Фаза полностью переведена на **Толстый `Unified Rust Core` (Edition 2024, `#![forbid(unsafe_code)]`)** без серверного Dart. Реализуются Core SDK крейты `crates/aifina-rs/crates/{aifina-org,aifina-parties,aifina-ledger}`, базовый метаданный контур `crates/aifina-rs/crates/aifina-studio` (`cst_record`, `cst_module_link`), декларативный профиль Плана счетов 94н в `packs/ru/data/coa/` и Stage 1 `M1 HR Lite` в `configs/payroll/` (`aifina-config-payroll`) с побайтовым паритетом `PostgreSQL 19.0` (`aifina-store-pg`) и `SQLite 3.54+ STRICT WAL` (`aifina-store-sqlite`, `sqlite3mc 2.7.1`).
+> **Архитектурный оверрайд ([`00-ARCHITECTURE-OVERRIDE.md`](../../00-ARCHITECTURE-OVERRIDE.md)):** Фаза полностью переведена на **Толстый `Unified Rust Core` (Edition 2024, `#![forbid(unsafe_code)]`)** без серверного Dart. Реализуются Core SDK крейты `crates/aifina-rs/crates/{aifina-org,aifina-parties,aifina-ledger}`, базовый метаданный контур `crates/aifina-rs/crates/studio` (`cst_record`, `cst_module_link`), декларативный профиль Плана счетов 94н в `packs/ru/data/coa/` и Stage 1 `M1 HR Lite` в `configs/payroll/` (`aifina-config-payroll`) с побайтовым паритетом `PostgreSQL 19.0` (`aifina-store-pg`) и `SQLite 3.54+ STRICT WAL` (`aifina-store-sqlite`, `sqlite3mc 2.7.1`).
 
 > **Фаза дорожной карты:** `Phase 03` (`M1 Core`, карточки `P3.1 .. P3.7`)
 > **Репозиторий исполнения:** `/home/vostrikov/projects/aifina` (`parallel = 1`, `Immutable CANDIDATE_SHA · git merge --ff-only`)
@@ -106,17 +106,17 @@ test -z "$(git status --porcelain)"
 
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
 cargo clippy --manifest-path "$MANIFEST" \
-  -p aifina-org -p aifina-parties -p aifina-studio -p aifina-ledger -p aifina-config-payroll \
+  -p org -p parties -p studio -p ledger -p aifina-config-payroll \
   --all-targets -- -D warnings
 
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- canary --expect-file "$REPO_DIR/tools/ci_canary_fixtures/expected_canary_hits.json"
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- lint
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- pooler-tx-lint
-cargo run --manifest-path "$MANIFEST" -p aifina-ctx -- verify-freshness
+cargo run --manifest-path "$MANIFEST" -p ci -- canary --expect-file "$REPO_DIR/tools/ci_canary_fixtures/expected_canary_hits.json"
+cargo run --manifest-path "$MANIFEST" -p ci -- lint
+cargo run --manifest-path "$MANIFEST" -p ci -- pooler-tx-lint
+cargo run --manifest-path "$MANIFEST" -p ctx -- verify-freshness
 
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- zero-skip \
+cargo run --manifest-path "$MANIFEST" -p ci -- zero-skip \
   --packages aifina-org,aifina-parties,aifina-studio,aifina-ledger,aifina-config-payroll
-cargo test --manifest-path "$MANIFEST" -p aifina-store-pg --test rls_mutation_suite -- --nocapture
+cargo test --manifest-path "$MANIFEST" -p store-pg --test rls_mutation_suite -- --nocapture
 
 AIFINA_GATE_CARD="${AIFINA_GATE_CARD:-P3.7}" \
 AIFINA_PLAN_DIR="${AIFINA_PLAN_DIR:-$REPO_DIR/plan}" \

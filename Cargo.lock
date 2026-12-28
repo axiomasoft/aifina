@@ -73,14 +73,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-analytics"
+name = "analytics"
 version = "0.1.0"
 dependencies = [
- "aifina-assets",
- "aifina-core",
- "aifina-ledger",
- "aifina-ports",
- "aifina-tax",
+ "assets",
+ "kernel",
+ "ledger",
+ "ports",
+ "tax",
  "base64 0.23.1",
  "cel",
  "hex",
@@ -93,41 +93,41 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-api"
+name = "api"
 version = "0.1.0"
 dependencies = [
- "aifina-analytics",
- "aifina-app-mcp",
- "aifina-assets",
- "aifina-authz",
- "aifina-bridges",
- "aifina-ci",
+ "analytics",
+ "app-mcp",
+ "assets",
+ "authz",
+ "bridges",
+ "ci",
  "aifina-config-enterprise",
  "aifina-config-payroll",
  "aifina-config-trade",
- "aifina-core",
- "aifina-docs",
- "aifina-ledger",
- "aifina-licensing",
- "aifina-migration",
- "aifina-org",
+ "kernel",
+ "docs",
+ "ledger",
+ "licensing",
+ "migration",
+ "org",
  "aifina-pack-ru-pack-builder",
  "aifina-pack-ru-transport-bank",
  "aifina-pack-ru-transport-gov",
- "aifina-parser-sandbox",
- "aifina-partners",
- "aifina-ports",
- "aifina-reghub",
- "aifina-render",
- "aifina-schema-gen",
- "aifina-store-pg",
- "aifina-store-sqlite",
- "aifina-studio",
- "aifina-tax-host",
- "aifina-testkit",
- "aifina-treasury",
- "aifina-wasm-host",
- "aifina-xml-xsd",
+ "parser-sandbox",
+ "partners",
+ "ports",
+ "reghub",
+ "render",
+ "schema-gen",
+ "store-pg",
+ "store-sqlite",
+ "studio",
+ "tax-host",
+ "testkit",
+ "treasury",
+ "wasm-host",
+ "xml-xsd",
  "arc-swap",
  "axioma-api",
  "axioma-banking",
@@ -176,12 +176,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-app-mcp"
+name = "app-mcp"
 version = "0.1.0"
 dependencies = [
- "aifina-authz",
- "aifina-core",
- "aifina-ports",
+ "authz",
+ "kernel",
+ "ports",
  "arc-swap",
  "regex",
  "rmcp",
@@ -191,24 +191,24 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-assets"
+name = "assets"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
- "aifina-ledger",
- "aifina-ports",
- "aifina-treasury",
+ "kernel",
+ "ledger",
+ "ports",
+ "treasury",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "aifina-authz"
+name = "authz"
 version = "0.1.0"
 dependencies = [
  "aho-corasick",
- "aifina-core",
- "aifina-ports",
+ "kernel",
+ "ports",
  "axioma-authz",
  "base64 0.23.1",
  "hex",
@@ -220,13 +220,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-bridges"
+name = "bridges"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
- "aifina-ledger",
- "aifina-ports",
- "aifina-tax",
+ "kernel",
+ "ledger",
+ "ports",
+ "tax",
  "axioma-integrations",
  "base64 0.23.1",
  "ed25519-dalek",
@@ -243,25 +243,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-chaos"
+name = "chaos"
 version = "0.1.0"
 dependencies = [
- "aifina-api",
- "aifina-authz",
- "aifina-bridges",
- "aifina-core",
- "aifina-ledger",
- "aifina-migration",
- "aifina-parser-sandbox",
- "aifina-partners",
- "aifina-ports",
- "aifina-schema-gen",
- "aifina-store-pg",
- "aifina-store-sqlite",
- "aifina-tax",
- "aifina-treasury",
- "aifina-wasm-host",
- "aifina-xml-xsd",
+ "api",
+ "authz",
+ "bridges",
+ "kernel",
+ "ledger",
+ "migration",
+ "parser-sandbox",
+ "partners",
+ "ports",
+ "schema-gen",
+ "store-pg",
+ "store-sqlite",
+ "tax",
+ "treasury",
+ "wasm-host",
+ "xml-xsd",
  "base64 0.23.1",
  "cel",
  "ed25519-dalek",
@@ -278,20 +278,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-ci"
+name = "ci"
 version = "0.1.0"
 dependencies = [
- "aifina-chaos",
- "aifina-core",
- "aifina-licensing",
- "aifina-org",
- "aifina-parser-sandbox",
- "aifina-ports",
- "aifina-store-pg",
- "aifina-store-sqlite",
- "aifina-tax",
- "aifina-testkit",
- "aifina-vopr",
+ "chaos",
+ "kernel",
+ "licensing",
+ "org",
+ "parser-sandbox",
+ "ports",
+ "store-pg",
+ "store-sqlite",
+ "tax",
+ "testkit",
+ "vopr",
  "base64 0.23.1",
  "getrandom 0.4.3",
  "hex",
@@ -314,23 +314,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-cli"
+name = "cli"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
- "aifina-docs",
- "aifina-ledger",
- "aifina-ports",
- "aifina-reghub",
- "aifina-render",
- "aifina-schema-gen",
+ "kernel",
+ "docs",
+ "ledger",
+ "ports",
+ "reghub",
+ "render",
+ "schema-gen",
  "aifina-sdk-contracts",
- "aifina-store-pg",
- "aifina-store-sqlite",
- "aifina-studio",
- "aifina-tax",
- "aifina-wasm-host",
- "aifina-xml-xsd",
+ "store-pg",
+ "store-sqlite",
+ "studio",
+ "tax",
+ "wasm-host",
+ "xml-xsd",
  "base64 0.23.1",
  "cel",
  "ed25519-dalek",
@@ -350,32 +350,32 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-client-bridge"
+name = "client-bridge"
 version = "0.1.0"
 dependencies = [
- "aifina-analytics",
- "aifina-api",
- "aifina-authz",
+ "analytics",
+ "api",
+ "authz",
  "aifina-config-payroll",
- "aifina-core",
- "aifina-crypto-gost",
- "aifina-docs",
- "aifina-ledger",
- "aifina-licensing",
- "aifina-migration",
- "aifina-org",
+ "kernel",
+ "crypto-gost",
+ "docs",
+ "ledger",
+ "licensing",
+ "migration",
+ "org",
  "aifina-pack-ru-pack-builder",
  "aifina-pack-ru-transport-bank",
  "aifina-pack-ru-transport-edo",
  "aifina-pack-ru-transport-gov",
- "aifina-parser-worker",
- "aifina-ports",
- "aifina-render",
- "aifina-schema-gen",
- "aifina-store-sqlite",
- "aifina-studio",
- "aifina-testkit",
- "aifina-treasury",
+ "parser-worker",
+ "ports",
+ "render",
+ "schema-gen",
+ "store-sqlite",
+ "studio",
+ "testkit",
+ "treasury",
  "axioma-banking",
  "axioma-client-bridge",
  "axioma-edo",
@@ -408,10 +408,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-cloud-mcp"
+name = "cloud-mcp"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
+ "kernel",
  "axum",
  "ed25519-dalek",
  "serde",
@@ -425,11 +425,11 @@ dependencies = [
 name = "aifina-config-construction"
 version = "0.1.0"
 dependencies = [
- "aifina-bridges",
- "aifina-core",
- "aifina-ledger",
- "aifina-stock",
- "aifina-tax",
+ "bridges",
+ "kernel",
+ "ledger",
+ "stock",
+ "tax",
  "serde",
 ]
 
@@ -437,16 +437,16 @@ dependencies = [
 name = "aifina-config-enterprise"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
- "aifina-docs",
- "aifina-ledger",
- "aifina-ports",
- "aifina-schema-gen",
+ "kernel",
+ "docs",
+ "ledger",
+ "ports",
+ "schema-gen",
  "aifina-sdk-contracts",
- "aifina-store-sqlite",
- "aifina-studio",
- "aifina-tax",
- "aifina-wasm-host",
+ "store-sqlite",
+ "studio",
+ "tax",
+ "wasm-host",
  "cel",
  "hex",
  "serde",
@@ -459,13 +459,13 @@ dependencies = [
 name = "aifina-config-holding"
 version = "0.1.0"
 dependencies = [
- "aifina-assets",
- "aifina-core",
- "aifina-docs",
- "aifina-ledger",
- "aifina-org",
- "aifina-stock",
- "aifina-tax",
+ "assets",
+ "kernel",
+ "docs",
+ "ledger",
+ "org",
+ "stock",
+ "tax",
  "serde",
  "serde_json",
 ]
@@ -474,8 +474,8 @@ dependencies = [
 name = "aifina-config-marketplaces"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
- "aifina-ports",
+ "kernel",
+ "ports",
  "blake3",
  "hex",
  "jiff 0.2.46",
@@ -489,14 +489,14 @@ dependencies = [
 name = "aifina-config-payroll"
 version = "0.1.0"
 dependencies = [
- "aifina-authz",
- "aifina-bridges",
- "aifina-core",
- "aifina-ledger",
- "aifina-org",
- "aifina-ports",
- "aifina-tax",
- "aifina-xml-xsd",
+ "authz",
+ "bridges",
+ "kernel",
+ "ledger",
+ "org",
+ "ports",
+ "tax",
+ "xml-xsd",
  "cel",
  "futures-util",
  "hex",
@@ -514,15 +514,15 @@ dependencies = [
 name = "aifina-config-trade"
 version = "0.1.0"
 dependencies = [
- "aifina-authz",
- "aifina-core",
- "aifina-ledger",
- "aifina-tax",
+ "authz",
+ "kernel",
+ "ledger",
+ "tax",
  "serde",
 ]
 
 [[package]]
-name = "aifina-core"
+name = "kernel"
 version = "0.1.0"
 dependencies = [
  "axioma-core",
@@ -531,11 +531,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-crypto-gost"
+name = "crypto-gost"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
- "aifina-ports",
+ "kernel",
+ "ports",
  "base64 0.23.1",
  "chacha20poly1305",
  "cms",
@@ -559,10 +559,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-ctx"
+name = "ctx"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
+ "kernel",
  "hex",
  "proc-macro2",
  "serde",
@@ -575,22 +575,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-docs"
+name = "docs"
 version = "0.1.0"
 dependencies = [
- "aifina-authz",
- "aifina-core",
- "aifina-ledger",
- "aifina-licensing",
- "aifina-ports",
- "aifina-render",
- "aifina-schema-gen",
- "aifina-store-pg",
- "aifina-store-sqlite",
- "aifina-studio",
- "aifina-tax",
- "aifina-testkit",
- "aifina-wasm-host",
+ "authz",
+ "kernel",
+ "ledger",
+ "licensing",
+ "ports",
+ "render",
+ "schema-gen",
+ "store-pg",
+ "store-sqlite",
+ "studio",
+ "tax",
+ "testkit",
+ "wasm-host",
  "axioma-authz",
  "axioma-ocr",
  "base64 0.23.1",
@@ -609,16 +609,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-host-deployer"
+name = "host-deployer"
 version = "0.1.0"
 dependencies = [
- "aifina-api",
- "aifina-authz",
- "aifina-licensing",
- "aifina-ports",
- "aifina-store-pg",
- "aifina-store-sqlite",
- "aifina-testkit",
+ "api",
+ "authz",
+ "licensing",
+ "ports",
+ "store-pg",
+ "store-sqlite",
+ "testkit",
  "axioma-core",
  "axum",
  "base64 0.23.1",
@@ -634,11 +634,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-launcher"
+name = "launcher"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
- "aifina-store-sqlite",
+ "kernel",
+ "store-sqlite",
  "axioma-launcher",
  "ed25519-dalek",
  "hex",
@@ -655,11 +655,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-ledger"
+name = "ledger"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
- "aifina-ports",
+ "kernel",
+ "ports",
  "blake3",
  "jiff 0.2.46",
  "proptest",
@@ -669,12 +669,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-licensing"
+name = "licensing"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
- "aifina-crypto-gost",
- "aifina-ports",
+ "kernel",
+ "crypto-gost",
+ "ports",
  "axioma-licensing",
  "ed25519-dalek",
  "proptest",
@@ -683,19 +683,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-migration"
+name = "migration"
 version = "0.1.0"
 dependencies = [
- "aifina-authz",
- "aifina-core",
- "aifina-ledger",
- "aifina-olap",
- "aifina-org",
- "aifina-ports",
- "aifina-render",
- "aifina-tax",
- "aifina-testkit",
- "aifina-xml-xsd",
+ "authz",
+ "kernel",
+ "ledger",
+ "olap",
+ "org",
+ "ports",
+ "render",
+ "tax",
+ "testkit",
+ "xml-xsd",
  "arrow",
  "ed25519-dalek",
  "hex",
@@ -709,15 +709,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-oem-uniffi"
+name = "oem-uniffi"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
- "aifina-ledger",
- "aifina-org",
- "aifina-parties",
- "aifina-stock",
- "aifina-tax",
+ "kernel",
+ "ledger",
+ "org",
+ "parties",
+ "stock",
+ "tax",
  "cel",
  "thiserror 2.0.21",
  "tokio",
@@ -725,7 +725,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-olap"
+name = "olap"
 version = "0.1.0"
 dependencies = [
  "arrow",
@@ -735,15 +735,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-org"
+name = "org"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
- "aifina-ports",
- "aifina-render",
- "aifina-store-pg",
- "aifina-store-sqlite",
- "aifina-testkit",
+ "kernel",
+ "ports",
+ "render",
+ "store-pg",
+ "store-sqlite",
+ "testkit",
  "axioma-org",
  "chacha20poly1305",
  "ed25519-dalek",
@@ -780,12 +780,12 @@ version = "0.1.0"
 name = "aifina-pack-ru-pack-builder"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
+ "kernel",
  "aifina-pack-ru-wasm",
- "aifina-parser-sandbox",
- "aifina-tax",
- "aifina-tax-host",
- "aifina-wasm-host",
+ "parser-sandbox",
+ "tax",
+ "tax-host",
+ "wasm-host",
  "base64 0.23.1",
  "ed25519-dalek",
  "hex",
@@ -801,9 +801,9 @@ dependencies = [
 name = "aifina-pack-ru-transport-bank"
 version = "0.1.0"
 dependencies = [
- "aifina-authz",
- "aifina-core",
- "aifina-ports",
+ "authz",
+ "kernel",
+ "ports",
  "axioma-banking",
  "base64 0.23.1",
  "ed25519-dalek",
@@ -817,8 +817,8 @@ dependencies = [
 name = "aifina-pack-ru-transport-edo"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
- "aifina-ports",
+ "kernel",
+ "ports",
  "axioma-edo",
  "base64 0.23.1",
  "encoding_rs",
@@ -835,18 +835,18 @@ dependencies = [
 name = "aifina-pack-ru-transport-gov"
 version = "0.1.0"
 dependencies = [
- "aifina-authz",
+ "authz",
  "aifina-config-marketplaces",
  "aifina-config-payroll",
  "aifina-config-trade",
- "aifina-core",
- "aifina-crypto-gost",
+ "kernel",
+ "crypto-gost",
  "aifina-pack-ru-transport-skzi",
  "aifina-pack-ru-wasm",
- "aifina-parties",
- "aifina-ports",
- "aifina-render",
- "aifina-tax",
+ "parties",
+ "ports",
+ "render",
+ "tax",
  "axioma-submission",
  "base64 0.23.1",
  "ed25519-dalek",
@@ -864,10 +864,10 @@ dependencies = [
 name = "aifina-pack-ru-transport-skzi"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
- "aifina-crypto-gost",
- "aifina-parser-sandbox",
- "aifina-ports",
+ "kernel",
+ "crypto-gost",
+ "parser-sandbox",
+ "ports",
  "hex",
  "jiff 0.2.46",
  "serde",
@@ -881,12 +881,12 @@ dependencies = [
 name = "aifina-pack-ru-wasm"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
- "aifina-ledger",
+ "kernel",
+ "ledger",
  "aifina-pack-common-wasm",
- "aifina-parser-sandbox",
- "aifina-ports",
- "aifina-xml-xsd",
+ "parser-sandbox",
+ "ports",
+ "xml-xsd",
  "dlmalloc",
  "encoding_rs",
  "proptest",
@@ -898,14 +898,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-parser-sandbox"
+name = "parser-sandbox"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
- "aifina-ports",
- "aifina-tax",
- "aifina-testkit",
- "aifina-xml-xsd",
+ "kernel",
+ "ports",
+ "tax",
+ "testkit",
+ "xml-xsd",
  "base64 0.23.1",
  "ed25519-dalek",
  "hex",
@@ -926,14 +926,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-parser-worker"
+name = "parser-worker"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
- "aifina-migration",
- "aifina-parser-sandbox",
- "aifina-ports",
- "aifina-testkit",
+ "kernel",
+ "migration",
+ "parser-sandbox",
+ "ports",
+ "testkit",
  "hex",
  "serde",
  "serde_json",
@@ -942,23 +942,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-parties"
+name = "parties"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
- "aifina-ports",
+ "kernel",
+ "ports",
  "axioma-parties",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "aifina-partners"
+name = "partners"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
- "aifina-licensing",
- "aifina-ports",
+ "kernel",
+ "licensing",
+ "ports",
  "axioma-partners",
  "ed25519-dalek",
  "hex",
@@ -970,10 +970,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-ports"
+name = "ports"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
+ "kernel",
  "axioma-ports",
  "serde",
  "serde_json",
@@ -981,12 +981,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-qualification"
+name = "qualification"
 version = "0.1.0"
 dependencies = [
- "aifina-ci",
- "aifina-core",
- "aifina-studio",
+ "ci",
+ "kernel",
+ "studio",
  "serde",
  "serde_json",
  "tempfile",
@@ -994,13 +994,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-reghub"
+name = "reghub"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
- "aifina-docs",
- "aifina-ports",
- "aifina-studio",
+ "kernel",
+ "docs",
+ "ports",
+ "studio",
  "axioma-marketplace",
  "base64 0.23.1",
  "ed25519-dalek",
@@ -1014,16 +1014,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-release-gate"
+name = "release-gate"
 version = "0.1.0"
 dependencies = [
- "aifina-ci",
- "aifina-core",
- "aifina-launcher",
- "aifina-parser-sandbox",
- "aifina-ports",
- "aifina-studio",
- "aifina-wasm-host",
+ "ci",
+ "kernel",
+ "launcher",
+ "parser-sandbox",
+ "ports",
+ "studio",
+ "wasm-host",
  "ed25519-dalek",
  "hex",
  "semver",
@@ -1038,11 +1038,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-render"
+name = "render"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
- "aifina-ports",
+ "kernel",
+ "ports",
  "axioma-render",
  "blake3",
  "calamine",
@@ -1064,7 +1064,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-schema-gen"
+name = "schema-gen"
 version = "0.1.0"
 dependencies = [
  "axioma-schema-gen",
@@ -1085,21 +1085,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-server"
+name = "server"
 version = "0.1.0"
 dependencies = [
- "aifina-api",
- "aifina-authz",
- "aifina-core",
- "aifina-licensing",
+ "api",
+ "authz",
+ "kernel",
+ "licensing",
  "aifina-pack-ru-transport-bank",
  "aifina-pack-ru-transport-edo",
  "aifina-pack-ru-transport-gov",
  "aifina-pack-ru-transport-skzi",
- "aifina-ports",
- "aifina-store-pg",
- "aifina-store-sqlite",
- "aifina-wasm-host",
+ "ports",
+ "store-pg",
+ "store-sqlite",
+ "wasm-host",
  "axioma-api",
  "axioma-banking",
  "axioma-edo",
@@ -1131,45 +1131,45 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-stock"
+name = "stock"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
+ "kernel",
  "axioma-stock",
 ]
 
 [[package]]
-name = "aifina-store-pg"
+name = "store-pg"
 version = "0.1.0"
 dependencies = [
- "aifina-analytics",
- "aifina-api",
- "aifina-assets",
- "aifina-authz",
- "aifina-bridges",
- "aifina-client-bridge",
+ "analytics",
+ "api",
+ "assets",
+ "authz",
+ "bridges",
+ "client-bridge",
  "aifina-config-construction",
  "aifina-config-enterprise",
  "aifina-config-payroll",
- "aifina-core",
- "aifina-docs",
- "aifina-ledger",
- "aifina-licensing",
- "aifina-migration",
- "aifina-org",
- "aifina-parser-worker",
- "aifina-parties",
- "aifina-partners",
- "aifina-ports",
- "aifina-reghub",
- "aifina-schema-gen",
- "aifina-stock",
- "aifina-store-sqlite",
- "aifina-studio",
- "aifina-tax",
- "aifina-tax-host",
- "aifina-testkit",
- "aifina-treasury",
+ "kernel",
+ "docs",
+ "ledger",
+ "licensing",
+ "migration",
+ "org",
+ "parser-worker",
+ "parties",
+ "partners",
+ "ports",
+ "reghub",
+ "schema-gen",
+ "stock",
+ "store-sqlite",
+ "studio",
+ "tax",
+ "tax-host",
+ "testkit",
+ "treasury",
  "axioma-mode-migration",
  "axioma-store-pg",
  "axum",
@@ -1203,42 +1203,42 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-store-sqlite"
+name = "store-sqlite"
 version = "0.1.0"
 dependencies = [
- "aifina-analytics",
- "aifina-assets",
- "aifina-authz",
- "aifina-bridges",
- "aifina-client-bridge",
+ "analytics",
+ "assets",
+ "authz",
+ "bridges",
+ "client-bridge",
  "aifina-config-construction",
  "aifina-config-marketplaces",
  "aifina-config-payroll",
  "aifina-config-trade",
- "aifina-core",
- "aifina-crypto-gost",
- "aifina-docs",
- "aifina-ledger",
- "aifina-licensing",
- "aifina-migration",
- "aifina-org",
+ "kernel",
+ "crypto-gost",
+ "docs",
+ "ledger",
+ "licensing",
+ "migration",
+ "org",
  "aifina-pack-ru-pack-builder",
  "aifina-pack-ru-wasm",
- "aifina-parser-sandbox",
- "aifina-parties",
- "aifina-partners",
- "aifina-ports",
- "aifina-reghub",
- "aifina-render",
- "aifina-schema-gen",
- "aifina-stock",
- "aifina-studio",
- "aifina-tax",
- "aifina-tax-host",
- "aifina-testkit",
- "aifina-treasury",
- "aifina-wasm-host",
- "aifina-xml-xsd",
+ "parser-sandbox",
+ "parties",
+ "partners",
+ "ports",
+ "reghub",
+ "render",
+ "schema-gen",
+ "stock",
+ "studio",
+ "tax",
+ "tax-host",
+ "testkit",
+ "treasury",
+ "wasm-host",
+ "xml-xsd",
  "android-native-keyring-store",
  "axioma-store-sqlite",
  "base64 0.23.1",
@@ -1279,15 +1279,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-studio"
+name = "studio"
 version = "0.1.0"
 dependencies = [
- "aifina-authz",
- "aifina-core",
- "aifina-ports",
- "aifina-testkit",
- "aifina-treasury",
- "aifina-wasm-host",
+ "authz",
+ "kernel",
+ "ports",
+ "testkit",
+ "treasury",
+ "wasm-host",
  "arc-swap",
  "axioma-studio",
  "base64 0.23.1",
@@ -1302,13 +1302,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-tax"
+name = "tax"
 version = "0.1.0"
 dependencies = [
- "aifina-authz",
- "aifina-core",
- "aifina-parser-sandbox",
- "aifina-ports",
+ "authz",
+ "kernel",
+ "parser-sandbox",
+ "ports",
  "axioma-content-watch",
  "base64 0.23.1",
  "cel",
@@ -1324,15 +1324,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-tax-host"
+name = "tax-host"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
- "aifina-parser-sandbox",
- "aifina-tax",
- "aifina-testkit",
- "aifina-wasm-host",
- "aifina-xml-xsd",
+ "kernel",
+ "parser-sandbox",
+ "tax",
+ "testkit",
+ "wasm-host",
+ "xml-xsd",
  "base64 0.23.1",
  "ed25519-dalek",
  "getrandom 0.4.3",
@@ -1348,19 +1348,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-testkit"
+name = "testkit"
 version = "0.1.0"
 dependencies = [
- "aifina-bridges",
- "aifina-core",
- "aifina-ledger",
+ "bridges",
+ "kernel",
+ "ledger",
  "aifina-pack-ru-pack-builder",
  "aifina-pack-ru-transport-bank",
  "aifina-pack-ru-transport-edo",
  "aifina-pack-ru-transport-gov",
  "aifina-pack-ru-transport-skzi",
- "aifina-ports",
- "aifina-schema-gen",
+ "ports",
+ "schema-gen",
  "axioma-banking",
  "axioma-edo",
  "axioma-submission",
@@ -1380,13 +1380,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-treasury"
+name = "treasury"
 version = "0.1.0"
 dependencies = [
- "aifina-authz",
- "aifina-core",
- "aifina-ledger",
- "aifina-ports",
+ "authz",
+ "kernel",
+ "ledger",
+ "ports",
  "axioma-banking",
  "serde",
  "serde_json",
@@ -1394,14 +1394,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-vopr"
+name = "vopr"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
- "aifina-ledger",
- "aifina-schema-gen",
- "aifina-stock",
- "aifina-store-sqlite",
+ "kernel",
+ "ledger",
+ "schema-gen",
+ "stock",
+ "store-sqlite",
  "blake3",
  "jiff 0.2.46",
  "proptest",
@@ -1413,10 +1413,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-wasm-host"
+name = "wasm-host"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
+ "kernel",
  "axioma-wasm-host",
  "ed25519-dalek",
  "libc",
@@ -1429,11 +1429,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "aifina-xml-xsd"
+name = "xml-xsd"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
- "aifina-ports",
+ "kernel",
+ "ports",
  "axioma-xml-xsd",
  "blake3",
  "calamine",
@@ -2033,11 +2033,11 @@ dependencies = [
 name = "axioma-content-watch-worker"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
- "aifina-parser-sandbox",
- "aifina-ports",
- "aifina-store-sqlite",
- "aifina-tax",
+ "kernel",
+ "parser-sandbox",
+ "ports",
+ "store-sqlite",
+ "tax",
  "axioma-content-watch",
  "base64 0.23.1",
  "ed25519-dalek",

@@ -1,0 +1,123 @@
+//! Store a validated group as normalized headers, lines, explicit pairs and seals.
+use super::{Repository, db};
+use crate::adapters::coa::PgCoaRepository;
+use kernel::{JournalEntryId, PrefixedUlid, ProblemDetails, canonicalize_jcs_string};
+use ledger::application::intern_dimension_set::verify_posting_dimensions;
+use ledger::ports::coa::CoaRepository;
+use ledger::{
+    domain::{coa::AccountVersion, journal::sealed::SealedGroup},
+    ports::journal::JournalRepository,
+};
+impl JournalRepository for Repository<'_> {
+    async fn account_version(
+        &mut self,
+        id: &PrefixedUlid,
+    ) -> Result<AccountVersion, ProblemDetails> {
+        PgCoaRepository::new(self.conn)
+            .resolve_version_by_id(self.ctx, id)
+            .await?
+            .ok_or_else(|| db("unknown account version"))
+    }
+    async fn account_versions(
+        &mut self,
+        ids: &std::collections::BTreeSet<PrefixedUlid>,
+    ) -> Result<ledger::ports::journal::AccountVersions, ProblemDetails> {
+        PgCoaRepository::new(self.conn)
+            .posting_versions(self.ctx, ids, db)
+            .await
+    }
+
+    async fn original_group(&mut self, id: &JournalEntryId) -> Result<SealedGroup, ProblemDetails> {
+        self.read_original(id).await
+    }
+    async fn seal_group(&mut self, group: &SealedGroup) -> Result<(), ProblemDetails> {
+        let org = self.ctx.org_id.as_str();
+        let id = group.id.as_str();
+        verify_posting_dimensions(
+            &mut PgCoaRepository::new(self.conn),
+            self.ctx,
+            &group.posting,
+            db,
+        )
+        .await?;
+        let seq: i64 = sqlx::query_scalar(include_str!(
+            "../../../sql/universal_journal/queries/next_sequence.sql"
+        ))
+        .bind(org)
+        .fetch_one(&mut *self.conn)
+        .await
+        .map_err(db)?;
+        let payload = canonicalize_jcs_string(group).map_err(db)?;
+        let rows = sqlx::query(include_str!(
+            "../../../sql/universal_journal/queries/insert_group.sql"
+        ))
+        .bind(org)
+        .bind(&self.ctx.visible_direction_ids)
+        .bind(&payload)
+        .bind(self.now)
+        .bind(seq)
+        .execute(&mut *self.conn)
+        .await
+        .map_err(db)?
+        .rows_affected();
+        if rows != 1 {
+            return Err(db("posting group is outside actor scope"));
+        }
+        if self.soft_override {
+            crate::adapters::periods::admission::admit(self.conn, self.ctx, group).await?;
+        } else {
+            crate::adapters::periods::admission::admit_close_run_entries(self.conn, group).await?;
+        }
+        let emitted_books: Vec<&str> = group
+            .posting
+            .entries
+            .iter()
+            .map(|e| e.book_code.as_str())
+            .collect();
+        let emissions = canonicalize_jcs_string(&emitted_books).map_err(db)?;
+        sqlx::query(include_str!(
+            "../../../sql/universal_journal/queries/insert_entries.sql"
+        ))
+        .bind(org)
+        .bind(id)
+        .bind(self.ctx.actor_id.as_str())
+        .bind(&self.request_hash)
+        .bind(self.key)
+        .bind(group.reason.as_deref().unwrap_or(""))
+        .bind(&emissions)
+        .execute(&mut *self.conn)
+        .await
+        .map_err(db)?
+        .rows_affected();
+        sqlx::query(include_str!(
+            "../../../sql/universal_journal/queries/insert_lines.sql"
+        ))
+        .bind(org)
+        .bind(id)
+        .execute(&mut *self.conn)
+        .await
+        .map_err(db)?
+        .rows_affected();
+        sqlx::query(include_str!(
+            "../../../sql/universal_journal/queries/insert_pairs.sql"
+        ))
+        .bind(org)
+        .bind(id)
+        .execute(&mut *self.conn)
+        .await
+        .map_err(db)?
+        .rows_affected();
+        sqlx::query(include_str!(
+            "../../../sql/universal_journal/queries/seal_entries.sql"
+        ))
+        .bind(org)
+        .bind(id)
+        .execute(&mut *self.conn)
+        .await
+        .map_err(db)?
+        .rows_affected();
+        sqlx::raw_sql("SET CONSTRAINTS journal_seal_group IMMEDIATE; SET CONSTRAINTS journal_seal_group DEFERRED")
+            .execute(&mut *self.conn).await.map_err(db)?;
+        Ok(())
+    }
+}

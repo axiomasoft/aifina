@@ -1,0 +1,65 @@
+[package]
+name = "server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+default = ["pack-ru"]
+pack-ru = [
+    "dep:aifina-pack-ru-transport-bank",
+    "dep:aifina-pack-ru-transport-edo",
+    "dep:aifina-pack-ru-transport-gov",
+    "dep:aifina-pack-ru-transport-skzi",
+]
+
+[dependencies]
+authz.workspace = true
+licensing.workspace = true
+base64.workspace = true
+ed25519-dalek.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+tempfile.workspace = true
+rcgen.workspace = true
+tokio-rustls.workspace = true
+x509-parser = "0.18"
+axioma-api = { workspace = true }
+api = { workspace = true }
+kernel = { workspace = true }
+ports = { workspace = true }
+store-pg = { workspace = true }
+wasm-host = { workspace = true }
+axioma-banking = { workspace = true }
+axioma-edo = { workspace = true }
+axioma-submission = { workspace = true }
+aifina-pack-ru-transport-bank = { workspace = true, optional = true }
+aifina-pack-ru-transport-edo = { workspace = true, optional = true }
+aifina-pack-ru-transport-gov = { workspace = true, optional = true }
+aifina-pack-ru-transport-skzi = { workspace = true, optional = true }
+axum = { workspace = true }
+futures-util = { workspace = true }
+reqwest = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+store-sqlite = { workspace = true, features = ["finbridge-test-fixtures"] }
+http-body-util = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+tokio-tungstenite = { workspace = true }
+
+[lints]
+workspace = true

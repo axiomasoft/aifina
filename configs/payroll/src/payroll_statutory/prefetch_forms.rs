@@ -2,12 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use aifina_core::{ProblemDetails, TenantCtx};
-use aifina_tax::{
+use kernel::{ProblemDetails, TenantCtx};
+use serde_json::{Value, json};
+use tax::{
     domain::pack::PackData,
     ports::{Param, TaxStorePort},
 };
-use serde_json::{Value, json};
 
 use super::CompileRequest;
 use super::prefetch::{

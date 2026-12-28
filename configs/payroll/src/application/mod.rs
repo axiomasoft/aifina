@@ -14,7 +14,7 @@ pub mod payroll;
 /// External 1C:ZUP 3.1 reflection importer.
 pub mod zup_import;
 
-use aifina_core::{PrefixedUlid, ProblemDetails};
+use kernel::{PrefixedUlid, ProblemDetails};
 
 use crate::domain::payroll_err;
 

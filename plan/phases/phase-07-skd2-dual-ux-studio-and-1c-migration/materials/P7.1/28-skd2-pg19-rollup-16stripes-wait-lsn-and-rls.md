@@ -2,7 +2,7 @@
 
 > **Карточка задачи:** [`P7.1-skd2-semantic-query-rpt-rollups-and-aifina-olap.md`](../../P7.1-skd2-semantic-query-rpt-rollups-and-aifina-olap.md)
 > **Нормативные спеки:** [`00-ARCHITECTURE-OVERRIDE.md`](../../../../00-ARCHITECTURE-OVERRIDE.md) · [`v2/01 Rust ERP SDK & Pins`](../../../../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md) · [`v2/05 Dual-DB, СКД 2.0 & VOPR`](../../../../specs/v2/05-dual-db-sqlite3mc-offline-sync-and-vopr.md) · [`DDL-00`](../../../../specs/ddl/00-conventions-types-triggers-and-rls-templates.md) · [`DDL-02`](../../../../specs/ddl/02-core-org-parties-pii-and-ledger-tables.md) · [`Cargo.workspace.toml`](../../../../examples/rust/Cargo.workspace.toml)
-> **Железный закон M1:** `0` `DuckDB`, `0` `DataFusion`, `0` `chrono`, `0` `serde_jcs 0.1`, `0` `f32`/`f64`, `0` `unwrap()`/`expect()`, `0` `unsafe` (`#![forbid(unsafe_code)]`), `0` страновых токенов РФ в `crates/aifina-analytics/src`.
+> **Железный закон M1:** `0` `DuckDB`, `0` `DataFusion`, `0` `chrono`, `0` `serde_jcs 0.1`, `0` `f32`/`f64`, `0` `unwrap()`/`expect()`, `0` `unsafe` (`#![forbid(unsafe_code)]`), `0` страновых токенов РФ в `crates/analytics/src`.
 
 ---
 
@@ -12,24 +12,24 @@
 
 | Файл (`§2 Locked Write Set`) | Действие | Точная зона ответственности |
 |---|---|---|
-| `crates/aifina-rs/crates/aifina-analytics/Cargo.toml` | Create | Крейт Уровня 6 DAG (`#![forbid(unsafe_code)]`), только workspace-пины без `duckdb`/`chrono`/`serde_jcs`. |
-| `crates/aifina-rs/crates/aifina-analytics/src/lib.rs` | Create | Экспорт `planner`, `rollup`, `security`; `#![forbid(unsafe_code)]`. |
-| `crates/aifina-rs/crates/aifina-analytics/src/planner/semantic_query_v2.rs` | Create | Реализация `aifina_ports::SemanticQuery` (`describe`/`validate`/`execute`), 5 архетипов метрик, слои `BU/NU/PR/VR/CHECK/QTY/CUR`, проверка `PeriodScopePolicy`, keyset-курсор `(sort_key, ulid)`. |
-| `crates/aifina-rs/crates/aifina-analytics/src/planner/expand_bifurcate_rollup.rs` | Create | 3-фазный `Expand-Bifurcate-Rollup` в `i128` по метаданным `SettlementGrain` и `AccountKind`, флаги `SYS_ACTIVE_RED_SALDO` / `SYS_PASSIVE_RED_SALDO` и `PBU18_LAYER_IMBALANCE`. |
-| `crates/aifina-rs/crates/aifina-analytics/src/planner/pivot_2d_compiler.rs` | Create | Матрица `row_groupings × col_groupings`, Grain Lattice Rule (изолированные факт-CTE до `LEFT JOIN ... IS NOT DISTINCT FROM`), исключение `1:N fan-out` / `chasm trap`. |
-| `crates/aifina-rs/crates/aifina-analytics/src/planner/pg19_rollup_cube_backend.rs` | Create | SQL-генератор `GROUPING SETS`/`ROLLUP`/`CUBE` над 16-stripe бакетами, `WAIT FOR LSN` (`axioma.wal_insert_end_lsn()` + `NO_THROW` fallback на primary), 1-RTT 8-GUC пролог. |
-| `crates/aifina-rs/crates/aifina-analytics/src/planner/query_cost_guard.rs` | Create | Zero-Float разбор `EXPLAIN (FORMAT JSON)` под `aifina_analytics_ro` с 8 GUC: пороги `cost_centi`/`plan_rows`, запрет `Seq Scan`, запрет `SubPlan`/построчного `Filter` вместо `InitPlan`, детектор `ChasmTrap`. |
-| `crates/aifina-rs/crates/aifina-analytics/src/planner/sqlite_indexed_views_backend.rs` | Create | Понижение `ROLLUP`/`CUBE` в `WITH leaf AS MATERIALIZED (...) UNION ALL` с тождественным битовым `grp_mask` для SQLite `>= 3.54.1 STRICT`. |
-| `crates/aifina-rs/crates/aifina-analytics/src/rollup/rollup_delta_projector.rs` | Create | Сериализованный воркер материализации (`pg_advisory_xact_lock` / SQLite `BEGIN IMMEDIATE`), `Gapless Snapshot Watermark` (`pg_snapshot_xmin`), 256-битный коммутативный `rollup_xor_hash_256`. |
-| `crates/aifina-rs/crates/aifina-analytics/src/rollup/lambda_tail_merger.rs` | Create | 4-интервальная склейка полных месяцев `rpt_*` + `rpt_bucket_delta` + непотреблённого хвоста `fin_journal_line`/`fin_journal_corr_pair`. |
-| `crates/aifina-rs/crates/aifina-analytics/src/security/sealed_contour_projector.rs` | Create | `INV-SEM-2`: `reject_on_partial` (`403`) и `SCP` (`k >= 3` уникальных `contributor_id` + доля лидера `<= 50%` + итеративное комплементарное подавление `Residual Disclosure` + `__SEALED__` + fail-closed `AuditReadObligation` M09). |
-| `crates/aifina-rs/crates/aifina-ports/src/cqrs.rs` | Modify | Контракты `QueryRequest`, `QueryPage`, `CursorKey`, `AccountingLayer`, `RollupGroupingSet`, `PinnedWatermark`. |
-| `crates/aifina-rs/crates/aifina-api/src/routes/analytics.rs` | Modify | `POST /api/v1/analytics/query` (RFC 8785 JCS со строковым `Money`, OpenAPI 3.1 `utoipa`, заголовок `X-Axioma-Write-Lsn`). |
-| `crates/aifina-rs/crates/aifina-server/src/workers/rollup_worker.rs` | Modify | Фоновый цикл `RollupDeltaProjector` с тиком `50 ms` и корректной остановкой по `CancellationToken`. |
-| `crates/aifina-rs/Cargo.toml` | Modify | Подключение `crates/aifina-analytics` в `[workspace.members]` и `[workspace.dependencies]` (без `duckdb`). |
+| `crates/aifina-rs/crates/analytics/Cargo.toml` | Create | Крейт Уровня 6 DAG (`#![forbid(unsafe_code)]`), только workspace-пины без `duckdb`/`chrono`/`serde_jcs`. |
+| `crates/aifina-rs/crates/analytics/src/lib.rs` | Create | Экспорт `planner`, `rollup`, `security`; `#![forbid(unsafe_code)]`. |
+| `crates/aifina-rs/crates/analytics/src/planner/semantic_query_v2.rs` | Create | Реализация `aifina_ports::SemanticQuery` (`describe`/`validate`/`execute`), 5 архетипов метрик, слои `BU/NU/PR/VR/CHECK/QTY/CUR`, проверка `PeriodScopePolicy`, keyset-курсор `(sort_key, ulid)`. |
+| `crates/aifina-rs/crates/analytics/src/planner/expand_bifurcate_rollup.rs` | Create | 3-фазный `Expand-Bifurcate-Rollup` в `i128` по метаданным `SettlementGrain` и `AccountKind`, флаги `SYS_ACTIVE_RED_SALDO` / `SYS_PASSIVE_RED_SALDO` и `PBU18_LAYER_IMBALANCE`. |
+| `crates/aifina-rs/crates/analytics/src/planner/pivot_2d_compiler.rs` | Create | Матрица `row_groupings × col_groupings`, Grain Lattice Rule (изолированные факт-CTE до `LEFT JOIN ... IS NOT DISTINCT FROM`), исключение `1:N fan-out` / `chasm trap`. |
+| `crates/aifina-rs/crates/analytics/src/planner/pg19_rollup_cube_backend.rs` | Create | SQL-генератор `GROUPING SETS`/`ROLLUP`/`CUBE` над 16-stripe бакетами, `WAIT FOR LSN` (`axioma.wal_insert_end_lsn()` + `NO_THROW` fallback на primary), 1-RTT 8-GUC пролог. |
+| `crates/aifina-rs/crates/analytics/src/planner/query_cost_guard.rs` | Create | Zero-Float разбор `EXPLAIN (FORMAT JSON)` под `aifina_analytics_ro` с 8 GUC: пороги `cost_centi`/`plan_rows`, запрет `Seq Scan`, запрет `SubPlan`/построчного `Filter` вместо `InitPlan`, детектор `ChasmTrap`. |
+| `crates/aifina-rs/crates/analytics/src/planner/sqlite_indexed_views_backend.rs` | Create | Понижение `ROLLUP`/`CUBE` в `WITH leaf AS MATERIALIZED (...) UNION ALL` с тождественным битовым `grp_mask` для SQLite `>= 3.54.1 STRICT`. |
+| `crates/aifina-rs/crates/analytics/src/rollup/rollup_delta_projector.rs` | Create | Сериализованный воркер материализации (`pg_advisory_xact_lock` / SQLite `BEGIN IMMEDIATE`), `Gapless Snapshot Watermark` (`pg_snapshot_xmin`), 256-битный коммутативный `rollup_xor_hash_256`. |
+| `crates/aifina-rs/crates/analytics/src/rollup/lambda_tail_merger.rs` | Create | 4-интервальная склейка полных месяцев `rpt_*` + `rpt_bucket_delta` + непотреблённого хвоста `fin_journal_line`/`fin_journal_corr_pair`. |
+| `crates/aifina-rs/crates/analytics/src/security/sealed_contour_projector.rs` | Create | `INV-SEM-2`: `reject_on_partial` (`403`) и `SCP` (`k >= 3` уникальных `contributor_id` + доля лидера `<= 50%` + итеративное комплементарное подавление `Residual Disclosure` + `__SEALED__` + fail-closed `AuditReadObligation` M09). |
+| `crates/aifina-rs/crates/ports/src/cqrs.rs` | Modify | Контракты `QueryRequest`, `QueryPage`, `CursorKey`, `AccountingLayer`, `RollupGroupingSet`, `PinnedWatermark`. |
+| `crates/aifina-rs/crates/api/src/routes/analytics.rs` | Modify | `POST /api/v1/analytics/query` (RFC 8785 JCS со строковым `Money`, OpenAPI 3.1 `utoipa`, заголовок `X-Axioma-Write-Lsn`). |
+| `crates/aifina-rs/crates/server/src/workers/rollup_worker.rs` | Modify | Фоновый цикл `RollupDeltaProjector` с тиком `50 ms` и корректной остановкой по `CancellationToken`. |
+| `crates/aifina-rs/Cargo.toml` | Modify | Подключение `crates/analytics` в `[workspace.members]` и `[workspace.dependencies]` (без `duckdb`). |
 | `tools/perf/BENCHMARK_VS_1C_PROTOCOL.md` | Create | Воспроизводимый протокол сравнения с `1С:БП 3.0` (`10M` строк, `50k` контрагентов, `p95 <= 150 ms` engine SLO). |
 
-### 1.2 Манифест `crates/aifina-rs/crates/aifina-analytics/Cargo.toml`
+### 1.2 Манифест `crates/aifina-rs/crates/analytics/Cargo.toml`
 
 ```toml
 [package]
@@ -726,7 +726,7 @@ ORDER BY currency_code ASC, grp_mask DESC, account_id ASC NULLS LAST, dept_id AS
 
 ### 2.4 Готовый Rust-код (`#![forbid(unsafe_code)]`, `0` `f32`/`f64`, `0` `unwrap`/`expect`)
 
-#### A. Контракты `crates/aifina-ports/src/cqrs.rs`
+#### A. Контракты `crates/ports/src/cqrs.rs`
 
 ```rust
 use aifina_core::{BusinessDate, CurrencyCode, Money, PrefixedUlid, ProblemDetails, RoundingMode, TenantCtx};
@@ -816,7 +816,7 @@ pub trait SemanticQuery: Send + Sync {
 }
 ```
 
-#### B. `crates/aifina-analytics/src/planner/expand_bifurcate_rollup.rs`
+#### B. `crates/analytics/src/planner/expand_bifurcate_rollup.rs`
 
 ```rust
 #![forbid(unsafe_code)]
@@ -977,7 +977,7 @@ pub fn expand_bifurcate_rollup(
 }
 ```
 
-#### C. `crates/aifina-analytics/src/planner/query_cost_guard.rs` (строго 0 `f32`/`f64`, 0 `unwrap`)
+#### C. `crates/analytics/src/planner/query_cost_guard.rs` (строго 0 `f32`/`f64`, 0 `unwrap`)
 
 ```rust
 #![forbid(unsafe_code)]
@@ -1127,7 +1127,7 @@ impl QueryCostGuard {
 }
 ```
 
-#### D. `crates/aifina-analytics/src/planner/pg19_rollup_cube_backend.rs` (`WAIT FOR LSN` + 1-RTT 8-GUC)
+#### D. `crates/analytics/src/planner/pg19_rollup_cube_backend.rs` (`WAIT FOR LSN` + 1-RTT 8-GUC)
 
 ```rust
 #![forbid(unsafe_code)]
@@ -1222,7 +1222,7 @@ pub async fn apply_8guc_analytics_prologue(
 }
 ```
 
-#### E. `crates/aifina-analytics/src/security/sealed_contour_projector.rs` (`INV-SEM-2`: Two-Leg `k >= 3 & <= 50%` + Residual Disclosure + `__SEALED__`)
+#### E. `crates/analytics/src/security/sealed_contour_projector.rs` (`INV-SEM-2`: Two-Leg `k >= 3 & <= 50%` + Residual Disclosure + `__SEALED__`)
 
 ```rust
 #![forbid(unsafe_code)]
@@ -1381,7 +1381,7 @@ pub fn project_sealed_contour(
 }
 ```
 
-#### F. `crates/aifina-analytics/src/rollup/rollup_delta_projector.rs` (XOR-дайджест и Gapless Watermark)
+#### F. `crates/analytics/src/rollup/rollup_delta_projector.rs` (XOR-дайджест и Gapless Watermark)
 
 ```rust
 #![forbid(unsafe_code)]
@@ -1465,7 +1465,7 @@ stateDiagram-v2
 
 ## 4. Матрица верификации и тестов
 
-### 4.1 Обязательные тест-сьюты (`crates/aifina-rs/crates/aifina-analytics/tests/`)
+### 4.1 Обязательные тест-сьюты (`crates/aifina-rs/crates/analytics/tests/`)
 
 | Тестовый файл | Тест-функции | Входные векторы и проверяемые инварианты |
 |---|---|---|
@@ -1485,8 +1485,8 @@ stateDiagram-v2
 ```bash
 MANIFEST="$PWD/crates/aifina-rs/Cargo.toml"
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
-cargo clippy --manifest-path "$MANIFEST" -p aifina-analytics -p aifina-ports -p aifina-api -p aifina-server --all-targets -- -D warnings
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- zero-skip -- -p aifina-analytics
-cargo test --manifest-path "$MANIFEST" -p aifina-store-pg --test rls_mutation_suite
+cargo clippy --manifest-path "$MANIFEST" -p analytics -p ports -p api -p server --all-targets -- -D warnings
+cargo run --manifest-path "$MANIFEST" -p ci -- zero-skip -- -p analytics
+cargo test --manifest-path "$MANIFEST" -p store-pg --test rls_mutation_suite
 bash tools/bin/aifina-gate.sh fast
 ```

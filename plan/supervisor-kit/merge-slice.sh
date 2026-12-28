@@ -285,7 +285,7 @@ if (( USES_RUST == 1 && IS_AIFINA_REPO == 1 )); then
       SLOT_DIR="$STATE_DIR/cargo-target-$SLOT"
       mkdir -p "$SHARED_BINS"
       WASM_KEY=$(git -C "$REPO_REAL" rev-parse HEAD:packs/ru/wasm HEAD:Cargo.lock 2>/dev/null | sha256sum | cut -c1-12 || echo "")
-      PW_KEY=$(git -C "$REPO_REAL" rev-parse HEAD:crates/aifina-parser-worker HEAD:crates/aifina-xml-xsd HEAD:Cargo.lock 2>/dev/null | sha256sum | cut -c1-12 || echo "")
+      PW_KEY=$(git -C "$REPO_REAL" rev-parse HEAD:crates/parser-worker HEAD:crates/xml-xsd HEAD:Cargo.lock 2>/dev/null | sha256sum | cut -c1-12 || echo "")
       if [[ -n "$WASM_KEY" && -s "$SLOT_DIR/wasm32-wasip2/release/aifina_pack_ru_wasm.wasm" && ! -f "$SHARED_BINS/wasm-${WASM_KEY}.wasm" ]]; then
         cp -f "$SLOT_DIR/wasm32-wasip2/release/aifina_pack_ru_wasm.wasm" "$SHARED_BINS/wasm-${WASM_KEY}.wasm.tmp" \
           && mv -f "$SHARED_BINS/wasm-${WASM_KEY}.wasm.tmp" "$SHARED_BINS/wasm-${WASM_KEY}.wasm" || true

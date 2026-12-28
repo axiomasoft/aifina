@@ -1,11 +1,13 @@
 //! Restore the control plane to before a renewal. The payment gateway and live pod survive.
 use super::*;
-use aifina_api::{
-    ApiState, BffSessionStore, DistributedAuthEpochCache, build_router, sign_ed25519_jws,
+use api::{ApiState, BffSessionStore, DistributedAuthEpochCache, build_router, sign_ed25519_jws};
+use licensing::{CreditReserveRequest, CreditSettleRequest, Tx1LeaseBinding};
+use ports::{BoxFuture, CommandBus, CommandEnvelope, HumanActorProof};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
 };
-use aifina_licensing::{CreditReserveRequest, CreditSettleRequest, Tx1LeaseBinding};
-use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, HumanActorProof};
-use aifina_store_pg::{
+use store_pg::{
     ClaimDisasterRecoveryWriterCommand, CpRuntimeAuthorityIssuer, EffectDispatchGateway,
     ExternalEffectGatewayPort, ExternalEffectSendRequest, ExternalGatewayOutcome, PgCommandBus,
     PgEntitlementStore, PgLicensingConfig, PgStoreError, PlacementRouter,
@@ -13,11 +15,7 @@ use aifina_store_pg::{
     cp_bump_auth_epoch, generate_lineage_uuid_v4,
     licensing::{seat_lease_repo::with_seat_grant, state_cp::sync_account_org_quotas_cp_and_pod},
 };
-use aifina_store_pg::{TenantPrologueCtx, begin_write_tx, licensing::credits::CreditEvent};
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
+use store_pg::{TenantPrologueCtx, begin_write_tx, licensing::credits::CreditEvent};
 
 struct Gateway(std::path::PathBuf, AtomicUsize);
 impl ExternalEffectGatewayPort for Gateway {
@@ -79,9 +77,9 @@ async fn session(cp: &PgPool, ctx: &TenantCtx, policy: u64, expected: u16, code:
     let mut api = ApiState::new(Default::default(), Default::default());
     api.set_clock_override_epoch_secs(Some(NOW));
     api.authz
-        .set_governance_mode(&ctx.org_id, aifina_api::SodGovernanceMode::SoloFasttrack);
+        .set_governance_mode(&ctx.org_id, api::SodGovernanceMode::SoloFasttrack);
     api.authz.grant_role(
-        aifina_authz::UserRoleAssignment {
+        authz::UserRoleAssignment {
             id: "asn_owner_recovery".into(),
             org_id: ctx.org_id.clone(),
             user_id: ctx.actor_id.to_string(),
@@ -91,7 +89,7 @@ async fn session(cp: &PgPool, ctx: &TenantCtx, policy: u64, expected: u16, code:
             granted_by: "usr_root".into(),
             grant_reason: "recovery_fixture".into(),
         },
-        aifina_api::SodGovernanceMode::SoloFasttrack,
+        api::SodGovernanceMode::SoloFasttrack,
     )?;
     api.bff_sessions = Arc::new(BffSessionStore::with_cp_pool(Some(cp.clone())));
     api.auth_epochs = Arc::new(DistributedAuthEpochCache::with_cp_pool(Some(cp.clone())));
@@ -416,7 +414,7 @@ pub(super) async fn exercise(
     let seat = bus.dispatch(ctx, CommandEnvelope {
         command_key: "lic.seat.acquire".into(),
         idempotency_key: axioma_core::CommandReceiptId::generate().to_string(),
-        payload: json!({"productCode":aifina_licensing::PRODUCT_CODE,"executionContextId":"recovery","clientKind":"web_browser"}),
+        payload: json!({"productCode":licensing::PRODUCT_CODE,"executionContextId":"recovery","clientKind":"web_browser"}),
     }).await?;
     let promoted = with_seat_grant(Some(serde_json::from_value(seat.data)?), async {
         let denied = promote(&command).await;

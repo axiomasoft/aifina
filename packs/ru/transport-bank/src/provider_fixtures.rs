@@ -1,15 +1,15 @@
 //! Redacted provider wire fixtures, cross-profile rejection, and Proxyma conformance tests.
 
-use aifina_core::{
-    ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, DateRange, Money, OrgId,
-    PartyId, PaymentId, ProblemDetails, SessionId, TenantCtx, TenantId,
-};
-use aifina_ports::BankConnectionId;
 use axioma_banking::{
     BankAccountRef, BankDataError, BankProviderPlugin, BankProviderRegistry, BankTransportCtx,
     DraftStatus, NormalizedStatementBatch, NormalizedStatementEntry, StatementEntryStatus,
     UnsignedPaymentDraft, ValidatedPaymentDraft,
 };
+use kernel::{
+    ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, DateRange, Money, OrgId,
+    PartyId, PaymentId, ProblemDetails, SessionId, TenantCtx, TenantId,
+};
+use ports::BankConnectionId;
 
 use crate::tests::RecordingEgress;
 use crate::{

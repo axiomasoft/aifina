@@ -2,7 +2,7 @@
 
 > **Статус документа:** `Finalized Architecture Decisions (AiFina 2.0 — Universal Tax Core + Country Packs)`
 > **Нормативная база:** [`00-ARCHITECTURE-OVERRIDE.md`](../00-ARCHITECTURE-OVERRIDE.md), [`specs/v2/02-universal-tax-engine-and-packs.md`](../specs/v2/02-universal-tax-engine-and-packs.md), [`specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md`](../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md).
-> **Главный архитектурный инвариант:** **`crates/aifina-tax` содержит `0` страновых колонок, `0` веток `if country == "RU"`, `0` страновых токенов (`ФНС`, `КНД`, `УСН`, `ОСНО`, `КУДиР`, `ЕНС`, `76.АВ`, `68.90`, хардкода ставок и КБК).** Вся специфика РФ 2026–2029 изолирована в **`packs/ru`** (`ru.atcp` + `packs/ru.wasm` + `packs/ru/connector`), а чистота ядра подтверждается **Golden Parity Gate (`packs/ru` + `packs/ae`)** в `P4.5`.
+> **Главный архитектурный инвариант:** **`crates/tax` содержит `0` страновых колонок, `0` веток `if country == "RU"`, `0` страновых токенов (`ФНС`, `КНД`, `УСН`, `ОСНО`, `КУДиР`, `ЕНС`, `76.АВ`, `68.90`, хардкода ставок и КБК).** Вся специфика РФ 2026–2029 изолирована в **`packs/ru`** (`ru.atcp` + `packs/ru.wasm` + `packs/ru/connector`), а чистота ядра подтверждается **Golden Parity Gate (`packs/ru` + `packs/ae`)** в `P4.5`.
 > **Разрешаемые развилки, коллизии и риски:** `DF-07`, `DF-08`, `DF-09`, `C-12`, `C-13`, `C-19`, `UV-6`.
 
 ---
@@ -16,11 +16,11 @@ Accepted (2026-12-06, обновлено под AiFina 2.0)
 С `2026-01-01` Федеральный закон от 28.11.2025 № 425-ФЗ установил основную ставку НДС **22%** (расчётная `22/122`), сохранив `10%`, `10/110`, `0%` и спецставки УСН `5%`, `7%`, `5/105`, `7/107`. Постановление Правительства РФ от 23.01.2026 № 26 ввело с `2026-04-01` строку **5б** счёта-фактуры и графы **7а, 11а, 14а, 17а** Книг покупок и продаж (№ 1137), а Приказ ФНС от 18.12.2025 № ЕД-7-3/1227@ обновил формат декларации по НДС до версии **5.12**. Одновременно ядро AiFina 2.0 должно быть на 100% универсальным для мультистрановых холдингов (`RU + KZ + AE + EU`).
 
 ### Decision
-1. **Трёхслойная архитектура `crates/aifina-tax` (10 универсальных таблиц, 7 методов `TaxEngine`) + `packs/ru` + `packs/ae`:**
-   - **Слой 1 (`crates/aifina-tax`, `#![forbid(unsafe_code)]`, 0% страновых токенов):** 10 универсальных таблиц с полным паритетом PG 19 (`FORCE RLS`, `TEXT COLLATE "C"`) и SQLite `>= 3.54 STRICT` (`tax_jurisdiction`, `tax_pack_install`, `tax_regime`, `tax_filing_unit` с `parent_filing_unit_id`, `tax_rule` с рациональными `(rate_num, rate_den)` + **явный `rounding_mode` БЕЗ `DEFAULT`** + `condition_cel`, `tax_period_lock` с `FILED_LOCKED` и `pack_sha256`/`rule_snapshot_hash`, `tax_event` с `context_snapshot_jcs`, WORM `tax_ledger_entry`, `tax_entry_tag` и `tax_threshold_state`), 7 публичных методов трейта **`TaxEngine`** (`install_pack`, `provision_filing_unit`, `quote`, `commit`, `reverse`, `compile_return`, `evaluate_thresholds`), рантайм **Google CEL (`cel-interpreter`)** и триггеры `trg_tax_ledger_block_locked` / `trg_tax_ledger_worm`.
+1. **Трёхслойная архитектура `crates/tax` (10 универсальных таблиц, 7 методов `TaxEngine`) + `packs/ru` + `packs/ae`:**
+   - **Слой 1 (`crates/tax`, `#![forbid(unsafe_code)]`, 0% страновых токенов):** 10 универсальных таблиц с полным паритетом PG 19 (`FORCE RLS`, `TEXT COLLATE "C"`) и SQLite `>= 3.54 STRICT` (`tax_jurisdiction`, `tax_pack_install`, `tax_regime`, `tax_filing_unit` с `parent_filing_unit_id`, `tax_rule` с рациональными `(rate_num, rate_den)` + **явный `rounding_mode` БЕЗ `DEFAULT`** + `condition_cel`, `tax_period_lock` с `FILED_LOCKED` и `pack_sha256`/`rule_snapshot_hash`, `tax_event` с `context_snapshot_jcs`, WORM `tax_ledger_entry`, `tax_entry_tag` и `tax_threshold_state`), 7 публичных методов трейта **`TaxEngine`** (`install_pack`, `provision_filing_unit`, `quote`, `commit`, `reverse`, `compile_return`, `evaluate_thresholds`), рантайм **Google CEL (`cel-interpreter`)** и триггеры `trg_tax_ledger_block_locked` / `trg_tax_ledger_worm`.
    - **Слой 2 (`packs/ru/atcp/ru.atcp`):** подписанный SHA-256 + Ed25519 пакет данных, содержащий все ставки НДС РФ в рациональном виде (`22/100`, `22/122`, `10/100`, `10/110`, `7/100`, `7/107`, `5/100`, `5/105`, `0/1`, архивные `20/100`, `18/100`, `20/120` с `valid_to = '2026-01-01'`), явные `rounding_mode` (`HALF_UP` для строк, `WHOLE_UNIT_HALF_UP` для полных рублей Раздела 3 по п. 6 ст. 52 НК РФ), CoA-профиль РСБУ (`76.АВ`, `76.ВА`, `19.*`, `68.02`), теги строк деклараций `tax_entry_tag` (`RU:VAT:S3:L010:TAX`), каталог КВО `01..61` (включая `52..55` ВСМ и `56..61` медные полуфабрикаты) и контрольные соотношения на Google CEL. Расчётная ставка `22/122` исполняется одной точной операцией `div_rounded(gross_minor * 22, 122, RoundingMode::HalfUp)` в `i128` без `float`.
    - **Слой 3A (`packs/ru/wasm/packs/ru.wasm`):** чистый детерминированный WASI 0.2 модуль (`contracts/wit/aifina-tax.wit`, строго **batch prefetch**, 0 N+1 коллбэков, 0 сети/диска) для сложных периодических алгоритмов (правило 5% ст. 170, сборка многофайлового XML КНД 1151001 v5.12).
-   - **Golden Parity Gate (`P4.5`):** сквозной тест холдинга **`packs/ru` + `packs/ae`** (ОАЭ: 7 эмиратов, VAT 5% + RCM Box 3/10 + CT 0%/9% + SBR 3M AED до 2029) на одном инстансе `crates/aifina-tax` + CI-регекс запрета страновых токенов в `crates/aifina-tax/src/**` (`L03`).
+   - **Golden Parity Gate (`P4.5`):** сквозной тест холдинга **`packs/ru` + `packs/ae`** (ОАЭ: 7 эмиратов, VAT 5% + RCM Box 3/10 + CT 0%/9% + SBR 3M AED до 2029) на одном инстансе `crates/tax` + CI-регекс запрета страновых токенов в `crates/tax/src/**` (`L03`).
 
 2. **Сходимость ККТ ФФД 1.2, многоставочные книги и автоматика строки 5б УПД 5.03 / перехода `2025 <-> 2026` (`packs/ru`):**
    - В фискальном контуре `packs/ru` (Приказ ФНС № ЕД-7-20/1050@) поддерживаются коды тега `1199`: `7` (`5%`), `8` (`7%`), `9` (`5/105`), `10` (`7/107`), `11` (`22%`), `12` (`22/122`). `FiscalToInvoiceReconciler` для розницы B2C (КВО `26`) переносит точный итог тега `1200`, а при сводном B2B УПД допускает математическое расхождение `ABS(VAT_receipt - VAT_upd) <= N_lines` копеек без чека коррекции.
@@ -40,11 +40,11 @@ Accepted (2026-12-06, обновлено под AiFina 2.0)
 - Все 10 таблиц, 7 методов `TaxEngine`, WIT `aifina:tax@1.0.0` и CI-регекс чистоты нормативно закреплены в [`specs/v2/02-universal-tax-engine-and-packs.md`](../specs/v2/02-universal-tax-engine-and-packs.md).
 
 ### Rejected Alternatives
-- **Хардкод российских таблиц/ставок/счетов (`76.АВ`, `68.90`) внутри `crates/aifina-tax`:** отвергнуто — ломает мультиюрисдикционность и блокируется CI-правилом `L03`.
+- **Хардкод российских таблиц/ставок/счетов (`76.АВ`, `68.90`) внутри `crates/tax`:** отвергнуто — ломает мультиюрисдикционность и блокируется CI-правилом `L03`.
 - **N+1 host-вызовы БД из `packs/ru.wasm`:** отвергнуты — хост передаёт готовый batch-снимок периода в один вызов `run-period-procedure`.
 
 ### Affected Modules & Phases
-- `crates/aifina-tax`, `crates/aifina-wasm-host`, `packs/ru` (`ru.atcp`, `packs/ru.wasm`), `packs/ae`.
+- `crates/tax`, `crates/wasm-host`, `packs/ru` (`ru.atcp`, `packs/ru.wasm`), `packs/ae`.
 - Фазы: `P4.1–P4.5` (универсальный `aifina-tax` + `packs/ru` + `packs/ae` Golden Parity Gate), `P6`, `P9`.
 
 ---
@@ -88,14 +88,14 @@ flowchart LR
 ```
 
 ### Real-Code Verification / Constraints
-- Все счётчики порогов хранятся в универсальной таблице `tax_threshold_state` (`crates/aifina-tax`), правила/дефляторы — в `packs/ru/atcp/ru.atcp`, а алгоритм КУДиР — в `packs/ru.wasm` (batch prefetch).
+- Все счётчики порогов хранятся в универсальной таблице `tax_threshold_state` (`crates/tax`), правила/дефляторы — в `packs/ru/atcp/ru.atcp`, а алгоритм КУДиР — в `packs/ru.wasm` (batch prefetch).
 
 ### Rejected Alternatives
 - **Мутабельный автомат статусов партий в стиле 1С:** отвергнут из-за зависимости от порядка проведения и необходимости перепроведения с 1 января.
 - **Применение 3 условий ко всем расходам (включая услуги и ОС):** отвергнуто как методологическая ошибка.
 
 ### Affected Modules & Phases
-- `crates/aifina-tax` (`tax_threshold_state`, `provision_filing_unit`), `packs/ru` (`ru.atcp`, `packs/ru.wasm`).
+- `crates/tax` (`tax_threshold_state`, `provision_filing_unit`), `packs/ru` (`ru.atcp`, `packs/ru.wasm`).
 - Фазы: `P4.1–P4.5`, `P6`, `P10`.
 
 ---
@@ -106,7 +106,7 @@ flowchart LR
 Accepted (2026-12-06, обновлено под AiFina 2.0)
 
 ### Context
-Для полного покрытия режимов РФ в 2026–2029 гг. поверх универсального `crates/aifina-tax` пакет `packs/ru` обязан поддерживать: (1) ОСНО **25%** (`8%` ФБ + `17%` РБ, ИТ `5% + 0%`, убытки `<= 50%` до 2030 г.), (2) **АУСН** (`8%/20%`, 17-ФЗ, протокол 1.3.3) с банковской разметкой до 7-го числа, (3) **ПСН** со ступенчатым снижением кросс-лимита `20М -> 15М -> 10М ₽` (который **не был заморожен** законом № 228-ФЗ!), и (4) муниципальный **Туристический налог** (гл. 33.1 НК РФ) с полом `100 ₽/сутки`.
+Для полного покрытия режимов РФ в 2026–2029 гг. поверх универсального `crates/tax` пакет `packs/ru` обязан поддерживать: (1) ОСНО **25%** (`8%` ФБ + `17%` РБ, ИТ `5% + 0%`, убытки `<= 50%` до 2030 г.), (2) **АУСН** (`8%/20%`, 17-ФЗ, протокол 1.3.3) с банковской разметкой до 7-го числа, (3) **ПСН** со ступенчатым снижением кросс-лимита `20М -> 15М -> 10М ₽` (который **не был заморожен** законом № 228-ФЗ!), и (4) муниципальный **Туристический налог** (гл. 33.1 НК РФ) с полом `100 ₽/сутки`.
 
 ### Decision
 1. **ОСНО Налог на прибыль 25% и обособленные подразделения:**
@@ -126,19 +126,19 @@ Accepted (2026-12-06, обновлено под AiFina 2.0)
    - По транспортному, земельному и кадастровому налогу на имущество ЮЛ с `2027-01-01` (425-ФЗ) формируются проверочные начисления в `RSBU` под сроки `28.05`, `28.08`, `28.11`, `28.03` и сверка с Сообщениями ФНС без отменённых ЕНП-уведомлений.
 
 ### Real-Code Verification / Constraints
-- Все 4 режима работают через универсальные таблицы `tax_jurisdiction`, `tax_regime`, `tax_filing_unit`, `tax_rule` (`rate_num`/`rate_den`/`min_amount_minor`/`condition_cel`) и `tax_threshold_state` (`crates/aifina-tax`) без единого странового поля в ядре.
+- Все 4 режима работают через универсальные таблицы `tax_jurisdiction`, `tax_regime`, `tax_filing_unit`, `tax_rule` (`rate_num`/`rate_den`/`min_amount_minor`/`condition_cel`) и `tax_threshold_state` (`crates/tax`) без единого странового поля в ядре.
 
 ### Rejected Alternatives
 - **Применение замороженного порога `20 млн ₽` (228-ФЗ) к ПСН на 2027–2029 гг.:** отвергнуто как грубая юридическая ошибка.
 - **Тихий `0 ₽` при отсутствии регионального оверлея ОКТМО:** отвергнуто (`UNVERIFIED_NO_PACK_COVERAGE` fail-closed).
 
 ### Affected Modules & Phases
-- `crates/aifina-tax`, `crates/aifina-treasury`, `packs/ru` (`ru.atcp`, `packs/ru.wasm`, `packs/ru/connector`).
+- `crates/tax`, `crates/treasury`, `packs/ru` (`ru.atcp`, `packs/ru.wasm`, `packs/ru/connector`).
 - Фазы: `P4.3–P4.5`, `P5`, `P6`.
 
 ---
 
-## ADR-028: Полный контур ФСБУ 2025–2027 (`crates/aifina-assets` — ФСБУ 6/26/14 ревизии ОС, ФСБУ 25 дисконтирование ППА/ОА на `rust_decimal` без float, ФСБУ 5/28 инвентаризация, ФСБУ 4/2023 БФО)
+## ADR-028: Полный контур ФСБУ 2025–2027 (`crates/assets` — ФСБУ 6/26/14 ревизии ОС, ФСБУ 25 дисконтирование ППА/ОА на `rust_decimal` без float, ФСБУ 5/28 инвентаризация, ФСБУ 4/2023 БФО)
 
 ### Status
 Accepted (2026-12-06, обновлено под AiFina 2.0)
@@ -147,13 +147,13 @@ Accepted (2026-12-06, обновлено под AiFina 2.0)
 Коллизия `C-12` требует полной математической и табличной поддержки обязательных стандартов **ФСБУ 6/2020**, **ФСБУ 26/2020**, **ФСБУ 14/2022**, **ФСБУ 25/2018** (аренда и лизинг с дисконтированием во всех тарифах без `float`!), **ФСБУ 28/2023** (инвентаризация) и **ФСБУ 4/2023** (новая БФО № 157н/159н и XSD `5.11` ГИР БО) без перепроведения прошлых лет.
 
 ### Decision
-1. **Темпоральные ревизии ОС, капвложений и НМА (`ФСБУ 6/2020`, `26/2020`, `14/2022`) и нелинейные пулы НУ (`crates/aifina-assets`):**
+1. **Темпоральные ревизии ОС, капвложений и НМА (`ФСБУ 6/2020`, `26/2020`, `14/2022`) и нелинейные пулы НУ (`crates/assets`):**
    - Таблицы `fa_asset` (ID `ast_01J...`), `fa_asset_revision` (`EXCLUDE USING gist` по `[valid_from, valid_to)`), `fa_depreciation_entry` и `fa_nu_depreciation_pool`. Капвложения на счёте `08` (`08.03/08.04/08.05`) ведутся с аналитикой **`cip_cost_item_08`** (ФСБУ 26/2020). Малоценка БУ списывается в расходы с забалансовым контролем МОЛ (`LOW_VALUE_OFFBALANCE` через `000.OB`); в НУ порог `100 000 ₽` (ст. 256 НК РФ) с поддержкой линейного и **нелинейного метода по группам 1–10** (`fa_nu_depreciation_pool`, ст. 259.2 НК РФ).
    - Переоценка относится на **`83`** (`oci_83`), обесценение (IAS 36) — обособленно на **`02.03` / `05.03`** (`Дт 91.02 Кт 02.03`, п. 38–40 ФСБУ 6/2020). Пересмотр СПИ/ликвидационной стоимости `S_salv` (п. 37 ФСБУ 6/2020), модернизация или обесценение закрывает текущую ревизию через `supersede()` и открывает перспективную `r + 1` на оставшийся срок `M_rem` с телескопическим закрытием в `S_salv` с точностью `0` копеек.
 
 2. **Точный десятичный движок аренды и лизинга `ФСБУ 25/2018` (`rust_decimal`, `0 f32/f64`, во всех тарифах):**
    - Поддерживаются все 3 режима в `fa_lease_contract` + `fa_lease_schedule_line`: `SHORT_OR_LOW_VALUE_EXPENSE` (до 12 мес. / `<= 300 000 ₽` / упрощённый учёт — `001`), `PPA_UNDISCOUNTED_SME` (п. 14 ФСБУ 25) и `FULL_DISCOUNTED`.
-   - Приведённая стоимость `OA_0` вычисляется в точной десятичной арифметике **`rust_decimal`** (`crates/aifina-assets`, `0` `f32`/`f64`, `float_arithmetic = "deny"`!) от нетто-платежей без НДС по ставке `annual_discount_rate_nano` (`MONTHLY_NOMINAL`, `DAILY_ACT_365` или итерационный Ньютон-Рафсон `XIRR_EXACT`):
+   - Приведённая стоимость `OA_0` вычисляется в точной десятичной арифметике **`rust_decimal`** (`crates/assets`, `0` `f32`/`f64`, `float_arithmetic = "deny"`!) от нетто-платежей без НДС по ставке `annual_discount_rate_nano` (`MONTHLY_NOMINAL`, `DAILY_ACT_365` или итерационный Ньютон-Рафсон `XIRR_EXACT`):
      `OA_0 = SUM_{t=1..N} round_half_up(P_net_t / (1 + i_period)^t)`, `PPA_0 (01.03) = OA_0 + Adv_pre + Direct_costs + Restoration_96`.
    - Учёт на `76.07`: `Кт 76.07.1` (валовый долг с % и НДС), `Дт 76.07.5` (неамортизированный дисконт), `Дт 76.07.9` (будущий НДС), `OA_net == Кт 76.07.1 - Дт 76.07.5 - Дт 76.07.9`; в периоде `N` остатки обнуляются до `0` копеек.
    - При модификации на месяце `m` (п. 21 ФСБУ 25/2018, вкл. изменение платежей из-за НДС `22%`) месяцы `1..m-1` не перепроводятся: открывается `revision_seq + 1`; при **сужении объёма аренды** на долю `p_red` сначала пропорционально списываются ППА (`01.03`/`02.02`) и `OA_old` с результатом прекращения в P&L на **`91.01`/`91.02`**, затем переоценивается остаток.
@@ -163,7 +163,7 @@ Accepted (2026-12-06, обновлено под AiFina 2.0)
    - Генератор БФО **ФСБУ 4/2023** (№ 157н в ред. № 159н, формат ФНС **5.11** Приказ № ЕД-1-1/326@) строит Баланс, ОФР, ОИК и ОДДС через `SemanticQuery { statutory_safe: true }`: капекс-авансы `60.02_ос/нма - 76.ВА` в `1150`/`1110`, 12-мес. доля `67` и `76.07` в `1510`/`1520`, симметричное знаковое округление до тысяч рублей **`HALF_AWAY_FROM_ZERO`** (`sign(x) * ((abs(x) + 50_000) / 100_000)`) и **иерархический балансировщик `Top-Down Tree Largest-Remainder`** с жёсткой заморозкой якорей **`1250 == 4500 ОДДС`** (единый `fin_cash_scope`), **`1300 == 3300 ОИК`** и **`Δ1370 == 2400 - дивиденды`**.
 
 ### Real-Code Verification / Constraints
-- Все вычисления дисконтирования в `crates/aifina-assets` проходят с `#[forbid(unsafe_code)]` и `clippy::float_arithmetic = "deny"`; формулы строк ГИР БО (`1105..4500`, вкл. `2420`, `2530`, `3201`, `4114`) поставляются в `packs/ru/atcp/`.
+- Все вычисления дисконтирования в `crates/assets` проходят с `#[forbid(unsafe_code)]` и `clippy::float_arithmetic = "deny"`; формулы строк ГИР БО (`1105..4500`, вкл. `2420`, `2530`, `3201`, `4114`) поставляются в `packs/ru/atcp/`.
 
 ### Rejected Alternatives
 - **Ограничение ФСБУ 25 только старшими тарифами:** отвергнуто — доступно во всех тарифах.
@@ -171,7 +171,7 @@ Accepted (2026-12-06, обновлено под AiFina 2.0)
 - **Наивное построчное округление Баланса без балансировки дерева:** отвергнуто (`Актив != Пассив` в ГИР БО).
 
 ### Affected Modules & Phases
-- `crates/aifina-assets`, `crates/aifina-stock`, `crates/aifina-analytics`, `packs/ru`.
+- `crates/assets`, `crates/stock`, `crates/analytics`, `packs/ru`.
 - Фазы: `P6` (`aifina-assets`), `P7` (`aifina-analytics` БФО), `P10` (`aifina-stock` ФСБУ 28).
 
 ---
@@ -190,15 +190,15 @@ Accepted (2026-12-06, обновлено под AiFina 2.0 — Universal Tax + R
    - Разделение на `federal_base` (`ru-federal-{year}`, до ~3 МБ) и `regional_overlay` (`ru-reg-{code}-{year}`, 50–150 КБ с `parentBaseVersionRange` и `extensionSlots`); при межрегиональном переезде клиент держит оба оверлея `(R_old, R_new)` на 3 года карантина ст. 346.21 НК РФ.
    - **4-случайная матрица установки в `tax_pack_install` (`0 DELETE` для воспроизводимости):** (1) `ver > installed` -> установка с прогоном `golden_tests` внутри `SAVEPOINT`; (2) `ver == installed` с тем же `content_sha256` -> `noopAlreadyInstalled`; (3) `ver == installed` с иным `content_sha256` -> `IntegrityConflictRejected`; (4) `ver < installed` -> `RollbackAttemptRejected`. Отзыв методологических ошибок — только новым пакетом `N+1` с `revocationAdvisory` (`RECOMPUTE_OPEN_DRAFTS_ONLY | STAGE_AMENDED_RETURN_AND_ALERT | INFO_PROVENANCE_ONLY`).
 
-2. **Декларативные слои `.atcp` v2 и единый DSL Google CEL (`cel-interpreter` в `crates/aifina-tax`):**
+2. **Декларативные слои `.atcp` v2 и единый DSL Google CEL (`cel-interpreter` в `crates/tax`):**
    - `jurisdictions.json`, `regimes.json`, `rules.json` (каждое правило имеет `rate_num`, `rate_den`, явный `rounding_mode`, `condition_cel`, `legal_source_ref`), `coa_profile.json`, `catalogs/coverage_registry.json`, `calendars/*.json`, `onboarding_presets.json`, `templates/*.typ`, `fonts/*`, `golden_tests/*.json`.
    - **Многофайловые XML-комплекты (`forms/{agency}/{knd}_{vers}/mapping.json`, `files[]`):** декларативная проекция `tax_entry_tag` и `SemanticQuery { statutory_safe: true }` в `windows-1251` для ФНС (НДС `1151001` **v5.12** `MAIN_NO_NDS` + `NO_NDS.8..12` с `ПризнСвед="1"` по `diff_against_base_snapshot`; УСН `1152017` v5.08/5.09; Прибыль `1151006` v5.13/5.14; 6-НДФЛ `1151100`; РСВ `1151111` v5.08 с Прил. 3.1; ЕНП `1110355` v5.03; БФО `0710099` v5.11; СФР ЕФС-1; Росстат `metaForm`).
-   - **Контрольные соотношения (КС) на Google CEL (`control_ratios.json`):** `crates/aifina-tax` исполняет non-Turing-complete side-effect-free выражения на **`cel-interpreter`** со встроенными чистыми функциями агрегации строк/тегов, межформенных сверок (`peer_cell`), сдвигов периодов и целочисленного масштаба в копейках (`FULL_RUB_HALF_UP -> round_half_up(minor, 100) * 100`, допуск `50` коп.). Правила делятся на `critical_refusal` (Приказы № ЕД-7-3/164@ и № ЕД-7-15/19@ — блокируют подписание при `ks_critical_refusal_count > 0`) и `audit_risk_warning` (Письмо № СД-36-3/1314@ под НДС 22% — предупреждение с `override_reason`).
+   - **Контрольные соотношения (КС) на Google CEL (`control_ratios.json`):** `crates/tax` исполняет non-Turing-complete side-effect-free выражения на **`cel-interpreter`** со встроенными чистыми функциями агрегации строк/тегов, межформенных сверок (`peer_cell`), сдвигов периодов и целочисленного масштаба в копейках (`FULL_RUB_HALF_UP -> round_half_up(minor, 100) * 100`, допуск `50` коп.). Правила делятся на `critical_refusal` (Приказы № ЕД-7-3/164@ и № ЕД-7-15/19@ — блокируют подписание при `ks_critical_refusal_count > 0`) и `audit_risk_warning` (Письмо № СД-36-3/1314@ под НДС 22% — предупреждение с `override_reason`).
    - **WORM-квитанция `tax_declaration_snapshot` (+ `tax_declaration_file`, `tax_ks_finding`):** запечатывает `filing_unit_id`, `period_code`, `base_snapshot_id`, `pack_sha256`, `rule_snapshot_hash`, `xsd_version`, `ks_ruleset_sha256` и `ks_critical_refusal_count`; транспортный статус живёт отдельно в `tks_docflow`.
 
-3. **Промышленная XSD-валидация поверх `libxml2` (`<= 200 LOC`) внутри `crates/aifina-parser-sandbox` (+ shadow CI на `uppsala >= 0.12.1`):**
+3. **Промышленная XSD-валидация поверх `libxml2` (`<= 200 LOC`) внутри `crates/parser-sandbox` (+ shadow CI на `uppsala >= 0.12.1`):**
    - Самописный `xsd_offline_validator.rs` (`3 984 LOC`) **удалён** по Манифесту Reuse First.
-   - Крейт **`crates/aifina-xml-xsd`** реализует трейт `XsdValidator` (`crates/aifina-ports`) тонкой обёрткой **`<= 200 LOC`** над **`libxml2`** (с патчами поверх `2.15.4`, `XML_PARSE_NONET`, **жёсткий запрет `XML_PARSE_NOENT`, `XML_PARSE_DTDLOAD` и `<!DOCTYPE>`**, пред-декодирование `windows-1251 -> UTF-8` через `encoding_rs 0.8`), исполняемой **строго внутри `crates/aifina-parser-sandbox`** (`bwrap --unshare-net --tmpfs /run` на Linux / `sandbox-exec` на macOS / Win32 `JobObject` на Windows — полная изоляция CVE-2025-49794/49796 и CVE-2026-6732/86144/137067/137072/137075).
+   - Крейт **`crates/xml-xsd`** реализует трейт `XsdValidator` (`crates/ports`) тонкой обёрткой **`<= 200 LOC`** над **`libxml2`** (с патчами поверх `2.15.4`, `XML_PARSE_NONET`, **жёсткий запрет `XML_PARSE_NOENT`, `XML_PARSE_DTDLOAD` и `<!DOCTYPE>`**, пред-декодирование `windows-1251 -> UTF-8` через `encoding_rs 0.8`), исполняемой **строго внутри `crates/parser-sandbox`** (`bwrap --unshare-net --tmpfs /run` на Linux / `sandbox-exec` на macOS / Win32 `JobObject` на Windows — полная изоляция CVE-2025-49794/49796 и CVE-2026-6732/86144/137067/137072/137075).
    - В CI (`P6.3/P6.5` и `aifina-ci`) прогоняется обязательный дифференциальный shadow-тест `libxml2` против чисто-Rust валидатора **`uppsala >= 0.12.1`** на боевых XSD ФНС (УПД `5.03`, МЧД `003`, НДС `5.12`, БФО `5.11`, `ON_OTTRNDS 5.04`).
 
 ### Real-Code Verification / Constraints
@@ -209,7 +209,7 @@ Accepted (2026-12-06, обновлено под AiFina 2.0 — Universal Tax + R
 - **Запуск `libxml2` напрямую в адресном пространстве `aifina-server` без песочницы:** отвергнут из-за C-уязвимостей парсера XML.
 
 ### Affected Modules & Phases
-- `crates/aifina-tax`, `crates/aifina-xml-xsd`, `crates/aifina-parser-sandbox`, `crates/aifina-wasm-host`, `packs/ru`.
+- `crates/tax`, `crates/xml-xsd`, `crates/parser-sandbox`, `crates/wasm-host`, `packs/ru`.
 - Фазы: `P1.5` (Wave 0 снос `xsd_offline_validator.rs` + `libxml2` в `aifina-parser-sandbox`), `P4.1–P4.6` (`.atcp` v2 + CEL + `packs/ru.wasm`), `P6.3/P6.5` (shadow-тест `libxml2` vs `uppsala`).
 
 ---
@@ -237,7 +237,7 @@ Accepted (2026-12-06, обновлено под AiFina 2.0)
    - **Stage 2 (Structural Amending-Law Parser):** разбирает клаузы изменений, подтягивает отсылочные нормы до глубины 2 из `KnowKit`, маркирует конструкции «за исключением» флагом `REQUIRE_EXCLUSION_PAIR_TEST` и подаёт атомарный контекст `1..4 КБ`.
    - **Stage 3a (Citation & Art. 5 NK RF Gate):** посимвольная сверка `verbatim_quote` с `KnowKit` и проверка `valid_from` по ст. 5 НК РФ (запрет обратной силы ухудшающих норм).
    - **Stage 3b (Cross-Family Adversarial Verification):** `Extractor Agent` генерирует JSON/CEL-патч `.atcp` v2, а изолированный `Adversarial Verifier` из **другого семейства LLM** (не видящий патч экстрактора!) синтезирует граничные `golden_tests` (`+-1` коп. и негативные на исключения). Несовпадение выставляет `disagreement_flag = true`.
-   - **Stage 4 (500-Profile Shadow Polygon):** в песочнице `aifina-parser-sandbox` (`bwrap --unshare-net`) пакет проверяется через `ParserLimits` + `libxml2` XSD + `crates/aifina-tax` и прогоняется на **500 синтетических профилях ЮЛ/ИП** со сверкой бласт-радиуса (патч региона `X` не затрагивает ни один профиль региона `Y`).
+   - **Stage 4 (500-Profile Shadow Polygon):** в песочнице `aifina-parser-sandbox` (`bwrap --unshare-net`) пакет проверяется через `ParserLimits` + `libxml2` XSD + `crates/tax` и прогоняется на **500 синтетических профилях ЮЛ/ИП** со сверкой бласт-радиуса (патч региона `X` не затрагивает ни один профиль региона `Y`).
    - **Stage 5 (Side-by-Side HITL & Circuit Breaker):** 4-колоночный UI ревью с очередями `A` (федеральные ставки/XSD/КС — 2 аудитора), `B` (регионы/КБК — 1 аудитор), `C` (календарь/ФИАС — 1 методолог); при доле отклонённых патчей `> 5%` на окне 20 задач автосинтез останавливается circuit-breaker'ом.
 
 ```mermaid
@@ -251,11 +251,11 @@ flowchart LR
 
 3. **Бюджет сборки `ru-federal-2026` и эволюция ключей TUF (`YubiKey 1-of-2 -> 2-of-3`):**
    - Стартовый релиз `ru-federal-2026.atcp` + 15 приоритетных региональных оверлеев и корпус `270+` Golden Statutory Tests собираются за **6 недель** силами **1.5 FTE** аудиторов (`152` аудит-часа; сопровождение `24–32 ч/мес`).
-   - **TUF `V-9` + Air-Gap `TrustedImportClock`:** роль `root` (TTL 365 дн.) — `2-of-3` офлайн `YubiKey 5 FIPS (Ed25519)`. Делегированная `targets/ru-federal` (TTL 90 дн.) стартует на M1 с **`1-of-2` YubiKey** + 2 записи `APPROVE` в `regcloud_hitl_review`, мигрируя к **`2-of-3` YubiKey** на M2 без переустановки клиентов; `snapshot` (14 дн.) и `timestamp` (3 дн.) подписываются онлайн KMS/HSM во внешнем TUF-репозитории / `.atcp-bundle`. Для Air-Gap `OfflineBundleTufVerification` (`crates/aifina-tax`) проверяет свежесть относительно монотонных часов **`TrustedImportClock`** (`max_observed_utc`, окно носителя **`90 дней`** от `exportedAtUtc`, с сохранением бессрочной работы установленных пакетов по `INV-REGC-9`).
+   - **TUF `V-9` + Air-Gap `TrustedImportClock`:** роль `root` (TTL 365 дн.) — `2-of-3` офлайн `YubiKey 5 FIPS (Ed25519)`. Делегированная `targets/ru-federal` (TTL 90 дн.) стартует на M1 с **`1-of-2` YubiKey** + 2 записи `APPROVE` в `regcloud_hitl_review`, мигрируя к **`2-of-3` YubiKey** на M2 без переустановки клиентов; `snapshot` (14 дн.) и `timestamp` (3 дн.) подписываются онлайн KMS/HSM во внешнем TUF-репозитории / `.atcp-bundle`. Для Air-Gap `OfflineBundleTufVerification` (`crates/tax`) проверяет свежесть относительно монотонных часов **`TrustedImportClock`** (`max_observed_utc`, окно носителя **`90 дней`** от `exportedAtUtc`, с сохранением бессрочной работы установленных пакетов по `INV-REGC-9`).
    - При ретроактивных законах, улучшающих положение плательщика (п. 4 ст. 5 НК РФ), закрытые периоды (`FILED_LOCKED`) не переписываются — генерируется типизированный **`AmendmentProposal`** с diff старого и нового `rule_snapshot_hash`.
 
 ### Real-Code Verification / Constraints
-- Опирается на сервисы экосистемы Axioma (`KnowKit`, `Proxyma`, `Vaulter`) и Rust-верификаторы `crates/aifina-tax` / `crates/aifina-xml-xsd` / `crates/aifina-parser-sandbox`.
+- Опирается на сервисы экосистемы Axioma (`KnowKit`, `Proxyma`, `Vaulter`) и Rust-верификаторы `crates/tax` / `crates/xml-xsd` / `crates/parser-sandbox`.
 
 ### Rejected Alternatives
 - **Скрапинг КонсультантПлюс / Гарант / 1С:ИТС:** отвергнуто (ст. 1260, 1334 ГК РФ).
@@ -263,7 +263,7 @@ flowchart LR
 - **Хранение приватного ключа `targets` на облачном сервере:** отвергнуто.
 
 ### Affected Modules & Phases
-- `crates/aifina-tax` (`AtcpLoader`, `TrustedImportClock`), `packs/ru`, облачный конвейер `regcloud_pipeline`.
+- `crates/tax` (`AtcpLoader`, `TrustedImportClock`), `packs/ru`, облачный конвейер `regcloud_pipeline`.
 - Фазы: `P4`, `P8`, `P12`.
 
 ---
@@ -277,11 +277,11 @@ Accepted (2026-12-06, обновлено под AiFina 2.0)
 Развилка `DF-09` требует юридически законной и отказоустойчивой архитектуры отправки отчётности в ФНС, СФР и Росстат во всех 3 контурах. Постановление Правительства РФ № 313 и Письмо ФСБ № С-2133 запрещают шифрование/подписание отчётности третьих лиц на сервере SaaS-вендора без лицензии ФСБ, а авария шлюза «1С-Отчётность» 12.10.2026 доказала недопустимость зависимости от единственного спецоператора ТКС.
 
 ### Decision
-1. **Единый порт `TaxSubmissionPort` (`crates/aifina-ports`) + асинхронные адаптеры в `packs/ru/connector` (через `Outbox` и `HumanActorProof`):**
+1. **Единый порт `TaxSubmissionPort` (`crates/ports`) + асинхронные адаптеры в `packs/ru/connector` (через `Outbox` и `HumanActorProof`):**
    - Метод `submit_signed_container` требует криптографически подтверждённый **`HumanActorProof`** (`0` авто-подписания и `0` сетевых вызовов внутри DB-транзакции проведения):
    - **Primary OEM адаптер (`AstralPlatformAdapter`):** `Astral.Platform` (API Отчётность + ЕНС + МЧД + УКЭП, ГОСТ TLS через `Proxyma`, long-polling).
    - **Secondary / Failover адаптер (`KonturExternAdapter`):** `Контур.Экстерн REST API v1.1` (`Drafts -> Check -> Prepare -> Send`, `urn:docflow:fns534-ion`) для холдингов и горячего failover.
-   - **Autonomous Offline адаптер (`StandaloneXmlPdf417Adapter`):** 100% локальная выгрузка проверенного `libxml2` комплекта `.xml` (`windows-1251`) и машиночитаемых бланков с `PDF417` через `crates/aifina-render` (`Typst 0.15.1`).
+   - **Autonomous Offline адаптер (`StandaloneXmlPdf417Adapter`):** 100% локальная выгрузка проверенного `libxml2` комплекта `.xml` (`windows-1251`) и машиночитаемых бланков с `PDF417` через `crates/render` (`Typst 0.15.1`).
 2. **Лицензионный периметр ФСБ (ПП РФ № 313) и поддержка МЧД 2026+:**
    - В **Cloud SaaS** серверы `aifina-server` формируют и валидируют открытый XML, **никогда не получая закрытые ключи клиентов**: подписание УКЭП и расшифровка ТКС v7.3 (Приказ ФНС № ЕД-1-26/236@) выполняются локально у плательщика (`CryptoProvider` / КриптоПро Browser Plug-in в `apps/aifina-web` / PKCS#11 в `apps/aifina-client`) либо в сертифицированном облачном `КриптоПро DSS / HSM` спецоператора с 2FA («Госключ» / «Моя подпись ФНС»). В **On-Prem** криптооперации идут внутри контура юрлица для собственных нужд (п. 25 ПП № 313).
    - Поддерживаются **МЧД ФНС 5.03** (и legacy `5.02`), универсальная **МЧД 003 (`EMCHD_1`)** и **МЧД СФР 2.0**.
@@ -291,14 +291,14 @@ Accepted (2026-12-06, обновлено под AiFina 2.0)
    - **Экономический триггер собственного ОЭД (Приказ № ЕД-7-26/546@ + лицензии ФСБ):** строго при достижении **20 000 активных платящих организаций** с модулем отчётности (ввод к `25 000+`).
 
 ### Real-Code Verification / Constraints
-- `TaxSubmissionPort` объявлен в `crates/aifina-ports`, а все РФ-адаптеры изолированы в `packs/ru/connector` с исходящим транспортом через `EgressPort` (`Proxyma`) и `Outbox`.
+- `TaxSubmissionPort` объявлен в `crates/ports`, а все РФ-адаптеры изолированы в `packs/ru/connector` с исходящим транспортом через `EgressPort` (`Proxyma`) и `Outbox`.
 
 ### Rejected Alternatives
 - **Собственный ОЭД + КриптоПро HSM до релиза `M1`:** отвергнуто из-за задержки 9–12 мес. и убыточности до 20k юрлиц.
 - **Серверное подписание отчётности облачных клиентов ключом на сервере AiFina:** отвергнуто (ПП РФ № 313, ч. 1 ст. 13.13 КоАП РФ).
 
 ### Affected Modules & Phases
-- `crates/aifina-ports` (`TaxSubmissionPort`), `crates/aifina-render`, `packs/ru/connector` (`AstralPlatformAdapter`, `KonturExternAdapter`, `StandaloneXmlPdf417Adapter`, `tks_docflow`, `tks_demand`).
+- `crates/ports` (`TaxSubmissionPort`), `crates/render`, `packs/ru/connector` (`AstralPlatformAdapter`, `KonturExternAdapter`, `StandaloneXmlPdf417Adapter`, `tks_docflow`, `tks_demand`).
 - Фазы: `P4.7`, `P6.3`, `P12`.
 
 ---
@@ -309,7 +309,7 @@ Accepted (2026-12-06, обновлено под AiFina 2.0)
 Accepted (2026-12-06, обновлено под AiFina 2.0)
 
 ### Context
-Ведение ЕНС в РФ требует точного учёта асимметрии сроков уведомлений `КНД 1110355` v5.03 и уплаты ЕНП, отложенного признания возмещения НДС и уточнёнок к уменьшению до завершения камеральной проверки (**подп. 3.1 п. 5 ст. 11.3 НК РФ**), расформировки резерва при недоимке (**п. 8 ст. 45 и ст. 78 НК РФ**), 7 очередей распределения п. 8 ст. 45 / пропорционального сплита п. 10 и кусочно-ступенчатых пеней по траншам (**ст. 75 НК РФ**) — при строгом запрете упоминания `68.90` внутри `crates/aifina-tax`.
+Ведение ЕНС в РФ требует точного учёта асимметрии сроков уведомлений `КНД 1110355` v5.03 и уплаты ЕНП, отложенного признания возмещения НДС и уточнёнок к уменьшению до завершения камеральной проверки (**подп. 3.1 п. 5 ст. 11.3 НК РФ**), расформировки резерва при недоимке (**п. 8 ст. 45 и ст. 78 НК РФ**), 7 очередей распределения п. 8 ст. 45 / пропорционального сплита п. 10 и кусочно-ступенчатых пеней по траншам (**ст. 75 НК РФ**) — при строгом запрете упоминания `68.90` внутри `crates/tax`.
 
 ### Decision
 1. **Трёхсубсчётная модель ЕНС (`68.90` + `68.90.R` + `68.90.P` из `packs/ru/atcp/coa_profile.json`) и регистр `ens_ledger_6890`:**
@@ -340,12 +340,12 @@ flowchart TD
 ```
 
 ### Real-Code Verification / Constraints
-- `crates/aifina-tax` оперирует только универсальными `entry_kind` (`TREASURY_LIABILITY`, `TREASURY_PAYMENT`, `PENALTY_ACCRUAL`) и `gl_account_code` из `coa_profile.json`; коды `68.90*`, 7 очередей и формулы пеней полностью изолированы в `packs/ru`.
+- `crates/tax` оперирует только универсальными `entry_kind` (`TREASURY_LIABILITY`, `TREASURY_PAYMENT`, `PENALTY_ACCRUAL`) и `gl_account_code` из `coa_profile.json`; коды `68.90*`, 7 очередей и формулы пеней полностью изолированы в `packs/ru`.
 
 ### Rejected Alternatives
 - **Единый плоский счёт `68.90` без `68.90.R` и `68.90.P`:** отвергнуто — создаёт мнимые расхождения со Справкой `КНД 1160082` и завышает свободную ликвидность `free_cash_b0` на неподтверждённый камералкой НДС.
 - **Перенос налогов на `68.90` датой конца месяца вместо срока уплаты:** отвергнуто — показывает фиктивную недоимку с 1-го по 27-е число.
 
 ### Affected Modules & Phases
-- `crates/aifina-tax`, `crates/aifina-wasm-host`, `packs/ru` (`ru.atcp`, `packs/ru.wasm`, `packs/ru/connector`).
+- `crates/tax`, `crates/wasm-host`, `packs/ru` (`ru.atcp`, `packs/ru.wasm`, `packs/ru/connector`).
 - Фазы: `P4.4`, `P4.7`, `P5`, `P6`, `P8` (AI ENS Reconciler).

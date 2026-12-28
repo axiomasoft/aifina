@@ -16,7 +16,7 @@ Eliminate ambiguity and code bloat **before** `Stage 1 Executor` writes a line o
 
 ## PASS-1 Fast-Refinement Option (`P4.3+`)
 - When `EXECUTION_MODE=PASS-1`, run a compact 5–10 min refinement targeting a 15–25 min `R1` `FAST_CORE` implementation.
-- Emit a compact **Reuse Manifest** (key workspace `crate::Symbol` / `aifina-schema-gen` / `aifina-testkit` hooks + "Do NOT Re-Implement") and minimal file plan (`<= 480 LOC`/file).
+- Emit a compact **Reuse Manifest** (key workspace `crate::Symbol` / `schema-gen` / `testkit` hooks + "Do NOT Re-Implement") and minimal file plan (`<= 480 LOC`/file).
 - Emit minimal **`§6-PASS1` (Core Checks)**: real types, ports, Dual-DB DDL, happy-path logic, prod wiring, L0 laws, and fast `< 5s` `--lib`/unit smoke tests (`0` stubs, `0` Docker).
 - Park deep edge-cases, PG19/SQLite restart/upgrade/RLS/concurrency suites, and torture tests in **`§6-PASS2` (Deferred Hardening)** for `PASS-2` (`TECH_DEBT.md` `[PASS-2]`).
 
@@ -25,12 +25,12 @@ Eliminate ambiguity and code bloat **before** `Stage 1 Executor` writes a line o
    - If `SINGLE`: proceed with unified `§2`, `§5`, `§6` (`--max-added-loc <= 2200`).
    - If `SLICE`: keep ONE card `.md` file on disk, pick the exact pattern (`Pattern 1: Horizontal`, `Pattern 2: Vertical`, or `Pattern 3: UI/Platform`), and emit a machine-readable `## Slice Manifest` table (`Slice | Pattern | Executor | Reviewer | Max Added Rust LOC | Scope | Gate Cmd`) with `1,000–2,200` Rust LOC per slice.
    - Partition `§2`, `§5`, and `§6` into `§2a/§2b[/§2c]`, `§5a/§5b[/§5c]`, and numbered `§6a` (`6a.1..6a.N`) / `§6b` (`6b.1..6b.M`) [/ `§6c`] such that `union(§6a, §6b[, §6c]) == §6`, every slice compiles/merges green with **zero production stubs**, and slice `a` explicitly lists deferred `b`/`c` items as `DEFERRED_TO_SLICE(b|c)`.
-1. **Verify Ground Truth at `HEAD`:** Read `plan/00-ARCHITECTURE-OVERRIDE.md`, the raw card, `architecture/generated/ast-facts.json` (via `aifina-ctx locate|slice`), and `plan/specs/v2/09-clean-hexagonal-and-shared-primitives.md` (§2). For version-sensitive crates (`sqlx 0.9`, `sea-query 1.0.2`, `axum 0.8.9`, `utoipa 6.0`, `wasmtime =51.0.1`, `typst 0.15.1`, `jiff 0.2`), verify exact live signatures via `docs-rs-mcp` or `Cargo.lock` so Stage 1 never guesses.
-2. **Compile the Mandatory Reuse Manifest:** List exact existing workspace symbols Stage 1 MUST reuse (`crate::path::Symbol` — why), shared fixtures in `aifina-testkit`, and an explicit "Do NOT Re-Implement" list (never duplicate `Money`, `PrefixedUlid`, `TenantTx`, `LocalImmediateTx`, `TemporalRepository`, or `TestPg19`).
+1. **Verify Ground Truth at `HEAD`:** Read `plan/00-ARCHITECTURE-OVERRIDE.md`, the raw card, `architecture/generated/ast-facts.json` (via `ctx locate|slice`), and `plan/specs/v2/09-clean-hexagonal-and-shared-primitives.md` (§2). For version-sensitive crates (`sqlx 0.9`, `sea-query 1.0.2`, `axum 0.8.9`, `utoipa 6.0`, `wasmtime =51.0.1`, `typst 0.15.1`, `jiff 0.2`), verify exact live signatures via `docs-rs-mcp` or `Cargo.lock` so Stage 1 never guesses.
+2. **Compile the Mandatory Reuse Manifest:** List exact existing workspace symbols Stage 1 MUST reuse (`crate::path::Symbol` — why), shared fixtures in `testkit`, and an explicit "Do NOT Re-Implement" list (never duplicate `Money`, `PrefixedUlid`, `TenantTx`, `LocalImmediateTx`, `TemporalRepository`, or `TestPg19`).
 3. **Define the 4-Layer & Dual-DB Delta (if persistence is touched):** Map exact owners across `domain / ports / application / adapters`:
-   - Shared DDL: `aifina-schema-gen` (`TableSpec`, `MutabilityPolicy`, `DualDbDdlCompiler`).
-   - PG 19 (`aifina-store-pg`): `TenantTx` (8-GUC prologue), Paired FORCE RLS `TO axioma_app`, `sea-query` / `sql/**/*.sql`.
-   - SQLite3MC (`aifina-store-sqlite`): `LocalImmediateTx`, `PRAGMA foreign_key_list` upgrade verification, explicit tenant/org filter.
+   - Shared DDL: `schema-gen` (`TableSpec`, `MutabilityPolicy`, `DualDbDdlCompiler`).
+   - PG 19 (`store-pg`): `TenantTx` (8-GUC prologue), Paired FORCE RLS `TO axioma_app`, `sea-query` / `sql/**/*.sql`.
+   - SQLite3MC (`store-sqlite`): `LocalImmediateTx`, `PRAGMA foreign_key_list` upgrade verification, explicit tenant/org filter.
 4. **Lock File Plan & Hard LOC Budget:** List exact files to modify/create (every new `.rs`/`.sql` file `<= 400–450 LOC`, absolute cap `480 LOC`, zero phase/round prefixes like `p31_`/`r2_`) and set `--max-added-loc` (typical card `600–1400` added Rust LOC; split if genuinely `> 2200`).
 5. **Lock Numbered `§6 Shared Verification Checklist` & Gate Command:** Map each invariant (integer `Money` + `RoundingMode`, RFC 8785 JCS, RLS `TO axioma_app`, Dual-DB parity, prod-path restart test, zero `InMemory` stubs) to a numbered item and exact `tools/bin/card-gate.sh -p <crates> --max-added-loc <N>` command.
 

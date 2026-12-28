@@ -8,11 +8,11 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 
-use aifina_core::{ActorId, BusinessDate};
 use axioma_content_watch::{
     ExclusionPair, Hold, NormChange, ProfileResult, ReleaseBreaker, ReviewPolicy, ReviewQueue,
     ReviewRule, ReviewVote, TargetsEvidence, TargetsRole, VerifierInput, verify_change,
 };
+use kernel::{ActorId, BusinessDate};
 use sha2::{Digest, Sha256};
 
 mod readers;

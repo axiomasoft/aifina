@@ -47,7 +47,7 @@
 | **Провайдер внутри WASM** | **`aifina-js-runtime.wasm`** (`wasm32-wasip2`: `javy = "8.1.0"`, `javy-plugin-api = "7.1.0"`, `javy-codegen = "4.0.1"`, QuickJS-ng `>= 0.16.2`) | Исполняет QuickJS-ng **внутри линейной памяти Wasmtime 51.0.1** под общими `16 MiB` / `10M fuel` / `15 ms epoch` / `cranelift_nan_canonicalization(true)` |
 | **Запрещённые альтернативы** | `rquickjs` на хосте, `componentize-js` (`~8 MiB`), `componentize-py` (`10–22 MiB`), `javy` static (`>= 869 KiB`), `wasm-rquickjs` (`wasi-p3`, `>= 869 KiB`) | Отклоняются на `aifina check` и `Stage B` модерации RegHub |
 
-> **Защита от ложного срабатывания bash-гейта `P7.6 §5`:** в `P7.6 §5` выполняется `assert_no_matches 'wasi:(filesystem|sockets|clocks|random|cli/environment)' contracts/wit/aifina-docs.wit crates/aifina-rs/crates/aifina-wasm-host/src/posting_sandbox.rs`. В `posting_sandbox.rs` **запрещено** писать эти строковые префиксы даже в комментариях — вся проверка импортов вызывается из `crate::policy::validate_wasm_policy(...)` (`src/policy.rs`), а линкер настраивается через `crate::linker::configure_strict_7_interface_linker(...)` (`src/linker.rs`). Также запрещены `.unwrap()` и `.expect()` во всём `src/`.
+> **Защита от ложного срабатывания bash-гейта `P7.6 §5`:** в `P7.6 §5` выполняется `assert_no_matches 'wasi:(filesystem|sockets|clocks|random|cli/environment)' contracts/wit/aifina-docs.wit crates/aifina-rs/crates/wasm-host/src/posting_sandbox.rs`. В `posting_sandbox.rs` **запрещено** писать эти строковые префиксы даже в комментариях — вся проверка импортов вызывается из `crate::policy::validate_wasm_policy(...)` (`src/policy.rs`), а линкер настраивается через `crate::linker::configure_strict_7_interface_linker(...)` (`src/linker.rs`). Также запрещены `.unwrap()` и `.expect()` во всём `src/`.
 
 ---
 
@@ -131,7 +131,7 @@ world doc-posting-hook {
 #### Код `WitMoney` внутри WASI 0.2 провайдера `aifina-js-runtime.wasm` (`BigInt` ONLY, запрет `Number`)
 
 ```rust
-// crates/aifina-rs/crates/aifina-wasm-host/src/javy_runtime_guest/src/lib.rs
+// crates/aifina-rs/crates/wasm-host/src/javy_runtime_guest/src/lib.rs
 // Компилируется СТРОГО под --target wasm32-wasip2 (НИКОГДА не включается в хост-бинарник!)
 use rquickjs::{BigInt, Ctx, Exception, FromJs, IntoJs, Object, Value};
 
@@ -192,7 +192,7 @@ impl<'js> FromJs<'js> for WitMoney {
 set -euo pipefail
 
 # 0. Однократная инициализация провайдера командой ядра (фиксирует providerSha256):
-# cargo build --manifest-path crates/aifina-rs/crates/aifina-wasm-host/src/javy_runtime_guest/Cargo.toml \
+# cargo build --manifest-path crates/aifina-rs/crates/wasm-host/src/javy_runtime_guest/Cargo.toml \
 #   --target wasm32-wasip2 --release
 # javy init-plugin target/wasm32-wasip2/release/aifina_js_runtime.wasm \
 #   -o sdk/aifina-js-plugin.init.wasm
@@ -344,7 +344,7 @@ export const MoneyOps = {
 ### 2.3. Исполнение хуков внутри SQL `SAVEPOINT sp_module_hook` с `0` I/O в транзакции (`savepoint_hook_dispatcher.rs`)
 
 ```rust
-// crates/aifina-rs/crates/aifina-studio/src/hooks/savepoint_hook_dispatcher.rs
+// crates/aifina-rs/crates/studio/src/hooks/savepoint_hook_dispatcher.rs
 use std::collections::BTreeMap;
 
 use aifina_wasm_host::executor::{ExecutionProfile, WasmProblemDetails};
@@ -675,14 +675,14 @@ MANIFEST="crates/aifina-rs/Cargo.toml"
 test -s contracts/wit/aifina-docs.wit
 ! grep -rnE 'wasi:(filesystem|sockets|clocks|random|cli/environment)' \
   contracts/wit/aifina-docs.wit \
-  crates/aifina-rs/crates/aifina-wasm-host/src/posting_sandbox.rs
+  crates/aifina-rs/crates/wasm-host/src/posting_sandbox.rs
 ! grep -rnE '(^|[^[:alnum:]_])(unwrap|expect)[[:space:]]*\(' \
-  crates/aifina-rs/crates/aifina-wasm-host/src \
-  crates/aifina-rs/crates/aifina-studio/src
+  crates/aifina-rs/crates/wasm-host/src \
+  crates/aifina-rs/crates/studio/src
 ! grep -rnE '(^|[^[:alnum:]_])(f32|f64|float32|float64)([^[:alnum:]_]|$)' contracts/wit/aifina-docs.wit
 
 # 2. Rust fmt, Clippy -D warnings и Zero-Skip тесты
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
-cargo clippy --manifest-path "$MANIFEST" -p aifina-wasm-host -p aifina-studio --all-targets -- -D warnings
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- zero-skip -- -p aifina-wasm-host -p aifina-studio
+cargo clippy --manifest-path "$MANIFEST" -p wasm-host -p studio --all-targets -- -D warnings
+cargo run --manifest-path "$MANIFEST" -p ci -- zero-skip -- -p wasm-host -p studio
 ```

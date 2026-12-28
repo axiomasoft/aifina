@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use aifina_core::{OrgId, PrefixedUlid, ProblemDetails, scan_json_strict};
-use aifina_ports::{EgressHttpMethod, EgressPort, EgressRequest, EgressResponse, OutboxEvent};
+use kernel::{OrgId, PrefixedUlid, ProblemDetails, scan_json_strict};
+use ports::{EgressHttpMethod, EgressPort, EgressRequest, EgressResponse, OutboxEvent};
 use serde_json::Value;
 
 use crate::invalid;

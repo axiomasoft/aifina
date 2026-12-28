@@ -10,15 +10,15 @@
 
 | Путь в `/home/vostrikov/projects/aifina` | Роль в `P2.3 §2 Locked Write Set` |
 | --- | --- |
-| `crates/aifina-rs/crates/aifina-store-pg/sql/0002_org_local_epoch_cdc_and_runtime_lineage.sql` | PG 19 таблицы `sys_org_local_epoch`, `sys_migration_cdc_log`, `sys_runtime_lineage`, `sys_tenant_sync_seq`, `sync_entity_changelog`, триггер `axioma.assert_write_admission` + парный `FORCE RLS` |
-| `crates/aifina-rs/crates/aifina-store-sqlite/sql/0002_org_local_epoch_cdc_and_runtime_lineage.sql` | Паритетный SQLite `STRICT` DDL (0 `AUTOINCREMENT` — `L04`), `sync_outbox`, `sync_inbox`, `sync_cursor`, `cas_upload_queue`, `sync_conflict_archive`, триггер неизменяемости `origin_lineage_id` |
-| `crates/aifina-rs/crates/aifina-store-pg/src/sync/delta_pull_and_outbox.rs` | Ядро Offline Sync (`<= 400 LOC`): пер-тенантный `sys_tenant_sync_seq`, курсор `(server_commit_seq, id)` `LIMIT 500`, PG 19 T14 `ON CONFLICT DO SELECT FOR UPDATE`, матрица `Cloud-Offline`, CAS `HEAD`/`PATCH` `1 MiB` + `axum-range = "1.0.0"` |
-| `crates/aifina-rs/crates/aifina-store-pg/src/migration/mode_migration_orchestrator.rs` | Оркестратор 5 направлений (`SHARED_TO_DEDICATED`, `DEDICATED_TO_SHARED`, `CLOUD_TO_ONPREM`, `ONPREM_TO_CLOUD`, `STANDALONE_TO_CLOUD`): Merkle `BLAKE3` + JCS (`serde_json_canonicalizer = "=0.4.1"`), Write Freeze `statement_timeout=3500ms` / авто-откат `3800ms` / предохранитель `5000ms` |
-| `crates/aifina-rs/crates/aifina-store-pg/src/authority/{runtime_lineage,runtime_authority_guard,cp_authority_issuer,server_seal_file_anchor}.rs` | `RuntimeAuthorityTokenV1` (Ed25519 + JCS, `TTL <= 180 s`), `ExternalEffectIdempotencyKey`, `ClaimDisasterRecoveryWriterCommand`, `cp_runtime_authority_ledger`, `/var/lib/aifina-authority/seal.jcs` |
-| `crates/aifina-rs/crates/aifina-store-sqlite/src/{migration_cdc,local_authority_anchor}.rs` | Экспорт/импорт чанков `<= 500` строк (`T07`), Desktop OS Keychain анкер `aifina.lineage.<lineage_id>` + `ClaimDisasterRecoveryWriterCommand` |
-| `crates/aifina-rs/crates/aifina-api/src/middleware/fenced_write_retry.rs` | Перехват `SQLSTATE 55000` (`AXIOMA_PLACEMENT_FENCED`), удержание идемпотентной команды `<= 4500 ms` с опросом `PlacementRouter` каждые `150 ms` |
-| `crates/aifina-rs/crates/aifina-store-pg/tests/online_mode_migration_cutover.rs` | Живой `Axum 0.8` E2E: `10 000` строк, `0 ms` read pause, `fence_duration_ms <= 4000 ms`, откат при зависании `> 3800/5000 ms` |
-| `crates/aifina-rs/crates/aifina-api/tests/pitr_split_brain_and_cloned_db_fence_e2e.rs` | Chaos PITR Split-Brain PC A -> PC B: `423 aifina.sys.fenced_reconciliation`, `SENT_EXTERNAL_RECONCILED` (`0` дублей), `409 WRITER_SUPERSEDED_BY_RECOVERY` |
+| `crates/aifina-rs/crates/store-pg/sql/0002_org_local_epoch_cdc_and_runtime_lineage.sql` | PG 19 таблицы `sys_org_local_epoch`, `sys_migration_cdc_log`, `sys_runtime_lineage`, `sys_tenant_sync_seq`, `sync_entity_changelog`, триггер `axioma.assert_write_admission` + парный `FORCE RLS` |
+| `crates/aifina-rs/crates/store-sqlite/sql/0002_org_local_epoch_cdc_and_runtime_lineage.sql` | Паритетный SQLite `STRICT` DDL (0 `AUTOINCREMENT` — `L04`), `sync_outbox`, `sync_inbox`, `sync_cursor`, `cas_upload_queue`, `sync_conflict_archive`, триггер неизменяемости `origin_lineage_id` |
+| `crates/aifina-rs/crates/store-pg/src/sync/delta_pull_and_outbox.rs` | Ядро Offline Sync (`<= 400 LOC`): пер-тенантный `sys_tenant_sync_seq`, курсор `(server_commit_seq, id)` `LIMIT 500`, PG 19 T14 `ON CONFLICT DO SELECT FOR UPDATE`, матрица `Cloud-Offline`, CAS `HEAD`/`PATCH` `1 MiB` + `axum-range = "1.0.0"` |
+| `crates/aifina-rs/crates/store-pg/src/migration/mode_migration_orchestrator.rs` | Оркестратор 5 направлений (`SHARED_TO_DEDICATED`, `DEDICATED_TO_SHARED`, `CLOUD_TO_ONPREM`, `ONPREM_TO_CLOUD`, `STANDALONE_TO_CLOUD`): Merkle `BLAKE3` + JCS (`serde_json_canonicalizer = "=0.4.1"`), Write Freeze `statement_timeout=3500ms` / авто-откат `3800ms` / предохранитель `5000ms` |
+| `crates/aifina-rs/crates/store-pg/src/authority/{runtime_lineage,runtime_authority_guard,cp_authority_issuer,server_seal_file_anchor}.rs` | `RuntimeAuthorityTokenV1` (Ed25519 + JCS, `TTL <= 180 s`), `ExternalEffectIdempotencyKey`, `ClaimDisasterRecoveryWriterCommand`, `cp_runtime_authority_ledger`, `/var/lib/aifina-authority/seal.jcs` |
+| `crates/aifina-rs/crates/store-sqlite/src/{migration_cdc,local_authority_anchor}.rs` | Экспорт/импорт чанков `<= 500` строк (`T07`), Desktop OS Keychain анкер `aifina.lineage.<lineage_id>` + `ClaimDisasterRecoveryWriterCommand` |
+| `crates/aifina-rs/crates/api/src/middleware/fenced_write_retry.rs` | Перехват `SQLSTATE 55000` (`AXIOMA_PLACEMENT_FENCED`), удержание идемпотентной команды `<= 4500 ms` с опросом `PlacementRouter` каждые `150 ms` |
+| `crates/aifina-rs/crates/store-pg/tests/online_mode_migration_cutover.rs` | Живой `Axum 0.8` E2E: `10 000` строк, `0 ms` read pause, `fence_duration_ms <= 4000 ms`, откат при зависании `> 3800/5000 ms` |
+| `crates/aifina-rs/crates/api/tests/pitr_split_brain_and_cloned_db_fence_e2e.rs` | Chaos PITR Split-Brain PC A -> PC B: `423 aifina.sys.fenced_reconciliation`, `SENT_EXTERNAL_RECONCILED` (`0` дублей), `409 WRITER_SUPERSEDED_BY_RECOVERY` |
 
 **Пины зависимостей (`Cargo.workspace.toml`):** `serde_json_canonicalizer = "=0.4.1"`, `blake3 = "1.5"` (или `>= 1.5`), `ed25519-dalek = "2.1"`, `axum-range = "1.0.0"`, `sqlx = "0.9.1"` (без `chrono`), `rusqlite = "=0.43.0"`, `jiff = "0.2"`.
 
@@ -32,7 +32,7 @@
 
 ```sql
 -- =============================================================================
--- 1. PG 19 (crates/aifina-store-pg/sql/0002_org_local_epoch_cdc_and_runtime_lineage.sql)
+-- 1. PG 19 (crates/store-pg/sql/0002_org_local_epoch_cdc_and_runtime_lineage.sql)
 -- =============================================================================
 CREATE TABLE public.sys_tenant_sync_seq (
     org_id          TEXT COLLATE "C" PRIMARY KEY,
@@ -66,7 +66,7 @@ CALL axioma.install_paired_force_rls('public', 'sync_entity_changelog', 'org_id'
 --   закоммиченное значение (EvalPlanQual); под REPEATABLE READ конкурентный bump даёт 40001.
 
 -- =============================================================================
--- 2. SQLite 3.54 STRICT (crates/aifina-store-sqlite/sql/0002_...sql, 0 AUTOINCREMENT!)
+-- 2. SQLite 3.54 STRICT (crates/store-sqlite/sql/0002_...sql, 0 AUTOINCREMENT!)
 -- =============================================================================
 CREATE TABLE sync_cursor (
     org_id               TEXT NOT NULL COLLATE BINARY PRIMARY KEY,
@@ -138,7 +138,7 @@ CREATE TABLE sync_conflict_archive (
 ### 2.2. Ядро Delta-Pull + T14 Push + CAS Range (`delta_pull_and_outbox.rs`)
 
 ```rust
-// crates/aifina-rs/crates/aifina-store-pg/src/sync/delta_pull_and_outbox.rs
+// crates/aifina-rs/crates/store-pg/src/sync/delta_pull_and_outbox.rs
 #![forbid(unsafe_code)]
 
 use serde::{Deserialize, Serialize};
@@ -249,7 +249,7 @@ pub fn verify_cas_chunk_blake3(chunk: &[u8], expected_hex: &str) -> Result<(), &
 ### 2.3. Двухфазная Merkle-сверка JCS + `BLAKE3` (`> 2^53` safe) и Online ModeMigration (`<= 4 s`)
 
 ```rust
-// crates/aifina-rs/crates/aifina-store-pg/src/migration/mode_migration_orchestrator.rs
+// crates/aifina-rs/crates/store-pg/src/migration/mode_migration_orchestrator.rs
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
@@ -367,7 +367,7 @@ pub fn check_cutover_deadline(freeze_started: Instant) -> Result<Duration, Durat
 ### 2.4. `RuntimeAuthorityTokenV1`, `ExternalEffectIdempotencyKey` и `FencedWriteRetryLayer`
 
 ```rust
-// crates/aifina-rs/crates/aifina-store-pg/src/authority/runtime_lineage.rs
+// crates/aifina-rs/crates/store-pg/src/authority/runtime_lineage.rs
 #![forbid(unsafe_code)]
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey}; // verify_strict — инхерентный метод (0 unused `Verifier`)
@@ -490,16 +490,16 @@ pub fn external_effect_idempotency_key(origin_lineage_id: &str, org_id: &str, cm
 ```bash
 MANIFEST="crates/aifina-rs/Cargo.toml"
 # 1. Запрет AUTOINCREMENT в SQLite (L04), ручных CREATE POLICY и не-транзакционного pg_advisory_lock
-! grep -rnE '\bAUTOINCREMENT\b' crates/aifina-rs/crates/aifina-store-sqlite/sql crates/aifina-rs/crates/aifina-store-pg/sql
+! grep -rnE '\bAUTOINCREMENT\b' crates/aifina-rs/crates/store-sqlite/sql crates/aifina-rs/crates/store-pg/sql
 ! grep -rnE 'pg_advisory_lock\(' crates/aifina-rs/crates
 
 # 2. Форматирование, clippy, pooler-tx-lint, RLS мутации на таблицах sys_* и zero-skip E2E
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
-cargo clippy --manifest-path "$MANIFEST" -p aifina-store-pg -p aifina-store-sqlite -p aifina-api -p aifina-server --all-targets -- -D warnings
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- pooler-tx-lint
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- rls-mutation-suite --mutations=M01..M14 --expect-killed=14
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- zero-skip -- \
-  -p aifina-store-pg --test online_mode_migration_cutover \
-  -p aifina-api --test pitr_split_brain_and_cloned_db_fence_e2e
-cargo test --manifest-path "$MANIFEST" -p aifina-store-sqlite
+cargo clippy --manifest-path "$MANIFEST" -p store-pg -p store-sqlite -p api -p server --all-targets -- -D warnings
+cargo run --manifest-path "$MANIFEST" -p ci -- pooler-tx-lint
+cargo run --manifest-path "$MANIFEST" -p ci -- rls-mutation-suite --mutations=M01..M14 --expect-killed=14
+cargo run --manifest-path "$MANIFEST" -p ci -- zero-skip -- \
+  -p store-pg --test online_mode_migration_cutover \
+  -p api --test pitr_split_brain_and_cloned_db_fence_e2e
+cargo test --manifest-path "$MANIFEST" -p store-sqlite
 ```

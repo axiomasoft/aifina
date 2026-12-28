@@ -11,8 +11,8 @@
 ### 1.1. Синхронизация с `§2 Locked Write Set` (`P8.5`)
 | Операция | Путь файла | Роль модуля |
 |---|---|---|
-| Create | `crates/aifina-rs/crates/aifina-api/src/copilots/legal_rag/{mod,knowkit_bitemporal_r0_r1_r2_store,legal_cross_ref_expander,r0_substring_guard,legal_rag_copilot_service}.rs` | Битемпоральное хранилище `R0/R1/R2`, граф перекрёстных ссылок `kk_legal_cross_ref_edges`, целочисленный порог реранкера `>= 720_000_000 nano`, посимвольный барьер `R0SubstringGuard` |
-| Create | `crates/aifina-rs/crates/aifina-parties/src/radar/{mod,traffic_light_scorer,due_diligence_dossier_archiver}.rs` | Страново-нейтральный движок скоринга (`0..100` `i64`, `HardVetoEngine`, 0 страновых токенов!) и архиватор досье `PDF/A-3u` + `Ed25519` + 5-летний `Legal Hold` |
+| Create | `crates/aifina-rs/crates/api/src/copilots/legal_rag/{mod,knowkit_bitemporal_r0_r1_r2_store,legal_cross_ref_expander,r0_substring_guard,legal_rag_copilot_service}.rs` | Битемпоральное хранилище `R0/R1/R2`, граф перекрёстных ссылок `kk_legal_cross_ref_edges`, целочисленный порог реранкера `>= 720_000_000 nano`, посимвольный барьер `R0SubstringGuard` |
+| Create | `crates/aifina-rs/crates/parties/src/radar/{mod,traffic_light_scorer,due_diligence_dossier_archiver}.rs` | Страново-нейтральный движок скоринга (`0..100` `i64`, `HardVetoEngine`, 0 страновых токенов!) и архиватор досье `PDF/A-3u` + `Ed25519` + 5-летний `Legal Hold` |
 | Create | `packs/ru/connector/src/art54_1_ru_registries.rs` | Параллельный опрос ЕГРЮЛ/ФНС/ст. 76 НК/ЗСК/ЕФРСБ/КАД Арбитр/ФССП/РНП/МВД строго через `EgressPort` (`0` прямого `reqwest`/`TcpStream`) |
 | Create | `packs/ru/assets/typst/art54_1_due_diligence_dossier.typ` | Шаблон досье должной осмотрительности `PDF/A-3u` для `Typst 0.15.1` (`aifina-render`) |
 | Create | `apps/aifina-client/lib/src/renderers/af_counterparty_radar_and_legal_rag.dart`, `apps/aifina-web/src/components/AfCounterpartyRadarAndLegalRag.tsx` | Тонкие рендереры `UiSchemaV2` (`0%` бизнес-логики) |
@@ -29,7 +29,7 @@
 Любые внешние ответы из `EgressPort` (комментарии ЕФРСБ, решения КАД Арбитр, произвольные строки из выписок ЕГРЮЛ) оборачиваются на границе декодирования в непрозрачный тип `UntrustedData<T>` с HMAC-провинансом (`SpotlightingEncoder`, `trust_level = UntrustedExternal`). Извлечение в промпт LLM разрешено **только** после санитизации PII и спотлайтинга, а в `TrafficLightScorer` передаются исключительно детерминированные структурированные поля (`bool`/`i64`/`BusinessDate`) — **LLM никогда не участвует в расчёте баллов светофора и `Hard Veto`!**
 
 ```rust
-// crates/aifina-rs/crates/aifina-parties/src/radar/mod.rs (фрагмент Taint-обёртки)
+// crates/aifina-rs/crates/parties/src/radar/mod.rs (фрагмент Taint-обёртки)
 #![forbid(unsafe_code)]
 
 use sha2::{Digest, Sha256};
@@ -86,7 +86,7 @@ WHERE r1.valid_from <= $1
 ```
 
 ```rust
-// crates/aifina-rs/crates/aifina-api/src/copilots/legal_rag/r0_substring_guard.rs
+// crates/aifina-rs/crates/api/src/copilots/legal_rag/r0_substring_guard.rs
 #![forbid(unsafe_code)]
 
 use serde::{Deserialize, Serialize};
@@ -221,9 +221,9 @@ impl R0SubstringGuard {
 }
 ```
 
-### 2.3. Страново-нейтральный `TrafficLightScorer` и `HardVetoEngine` (`crates/aifina-parties/src/radar/traffic_light_scorer.rs`)
+### 2.3. Страново-нейтральный `TrafficLightScorer` и `HardVetoEngine` (`crates/parties/src/radar/traffic_light_scorer.rs`)
 ```rust
-// crates/aifina-rs/crates/aifina-parties/src/radar/traffic_light_scorer.rs
+// crates/aifina-rs/crates/parties/src/radar/traffic_light_scorer.rs
 #![forbid(unsafe_code)]
 
 use serde::Serialize;
@@ -321,9 +321,9 @@ pub fn score_due_diligence(s: &DueDiligenceSignals) -> TrafficLightVerdict {
 ### Исполняемые команды проверки
 ```bash
 MANIFEST="crates/aifina-rs/Cargo.toml"
-! grep -rnE '(^|[^[:alnum:]_])(f32|f64)([^[:alnum:]_]|$)' crates/aifina-rs/crates/aifina-api/src/copilots/legal_rag crates/aifina-rs/crates/aifina-parties/src/radar
-! grep -rnE 'reqwest::|hyper::|TcpStream::connect' crates/aifina-rs/crates/aifina-parties/src/radar packs/ru/connector/src/art54_1_ru_registries.rs
+! grep -rnE '(^|[^[:alnum:]_])(f32|f64)([^[:alnum:]_]|$)' crates/aifina-rs/crates/api/src/copilots/legal_rag crates/aifina-rs/crates/parties/src/radar
+! grep -rnE 'reqwest::|hyper::|TcpStream::connect' crates/aifina-rs/crates/parties/src/radar packs/ru/connector/src/art54_1_ru_registries.rs
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
-cargo clippy --manifest-path "$MANIFEST" -p aifina-parties -p aifina-api -p aifina-studio -p aifina-store-pg --all-targets -- -D warnings
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- zero-skip --package aifina-parties --package aifina-api --test knowkit_bitemporal_2025_vs_2026_isolation --test r0_substring_guard_hallucination_abstain
+cargo clippy --manifest-path "$MANIFEST" -p parties -p api -p studio -p store-pg --all-targets -- -D warnings
+cargo run --manifest-path "$MANIFEST" -p ci -- zero-skip --package parties --package api --test knowkit_bitemporal_2025_vs_2026_isolation --test r0_substring_guard_hallucination_abstain
 ```

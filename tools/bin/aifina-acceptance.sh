@@ -88,22 +88,22 @@ SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1765000000}"
 echo "[B1/6] Clean Core, Canary (EXIT 11), Boundaries, Lint, fmt/clippy/deny, ctx & Thin UI..."
 "$SCRIPT_DIR/check-clean-core.sh"
 test ! -d "$REPO_DIR/apps/aifina-client/web"
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- canary-gate --expect=17
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- workspace-boundaries
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- lint-workspace
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- pooler-tx-lint
+cargo run --manifest-path "$MANIFEST" -p ci -- canary-gate --expect=17
+cargo run --manifest-path "$MANIFEST" -p ci -- workspace-boundaries
+cargo run --manifest-path "$MANIFEST" -p ci -- lint-workspace
+cargo run --manifest-path "$MANIFEST" -p ci -- pooler-tx-lint
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
 if [[ "$PROFILE" == "full" ]]; then
   cargo clippy --manifest-path "$MANIFEST" --workspace --all-targets -- -D warnings
 else
-  cargo clippy --manifest-path "$MANIFEST" -p aifina-release-gate --all-targets -- -D warnings
+  cargo clippy --manifest-path "$MANIFEST" -p release-gate --all-targets -- -D warnings
 fi
 if cargo deny --version >/dev/null 2>&1; then
   cargo deny --manifest-path "$MANIFEST" check
 else
-  cargo run --manifest-path "$MANIFEST" -p aifina-ci -- deny-check
+  cargo run --manifest-path "$MANIFEST" -p ci -- deny-check
 fi
-cargo run --manifest-path "$MANIFEST" -p aifina-ctx -- verify-freshness
+cargo run --manifest-path "$MANIFEST" -p ctx -- verify-freshness
 if [[ -d "$REPO_DIR/apps/aifina-web" && -x "$REPO_DIR/apps/aifina-web/node_modules/.bin/tsc" ]]; then
   (cd "$REPO_DIR/apps/aifina-web" && ./node_modules/.bin/tsc --noEmit)
 fi
@@ -112,38 +112,38 @@ if [[ "$PROFILE" == "full" && -d "$REPO_DIR/apps/aifina-client" ]]; then
 fi
 
 echo "[B2/6] 3-Contour E2E-01..E2E-24, UiSchemaV2 Parity, FORCE RLS, PII & 3-OS Sandbox Matrix..."
-cargo run --manifest-path "$MANIFEST" -p aifina-release-gate -- \
+cargo run --manifest-path "$MANIFEST" -p release-gate -- \
   e2e-matrix --repo "$REPO_DIR" --emit "$EVIDENCE_DIR/e2e-matrix.jcs.json"
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- ddl-parity --check-idempotent
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- pii-ledger-leak-gate
+cargo run --manifest-path "$MANIFEST" -p ci -- ddl-parity --check-idempotent
+cargo run --manifest-path "$MANIFEST" -p ci -- pii-ledger-leak-gate
 if [[ "$PROFILE" == "full" ]]; then
-  cargo test --manifest-path "$MANIFEST" -p aifina-store-pg --test paired_force_rls_and_8guc_isolation
+  cargo test --manifest-path "$MANIFEST" -p store-pg --test paired_force_rls_and_8guc_isolation
 fi
 
 echo "[B3/6] Corpus Lock (D6-2), 324 Golden + packs/ru+ae Parity, L3 MCP & 440/440 RFC 8785 JCS..."
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- \
+cargo run --manifest-path "$MANIFEST" -p ci -- \
   verify-corpus-lock --manifest=tools/statutory_harness/vectors.lock.json
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- jcs-gate --vectors=440
+cargo run --manifest-path "$MANIFEST" -p ci -- jcs-gate --vectors=440
 if [[ "$PROFILE" == "full" ]]; then
-  cargo run --manifest-path "$MANIFEST" -p aifina-ci -- \
+  cargo run --manifest-path "$MANIFEST" -p ci -- \
     statutory-gate --target-phases=P04,P05,P06,P09,P10,P11,P12 --mode=full --offline-xsd --shadow-uppsala --parity-pack=ae
 fi
 
 echo "[B4/6] VOPR 10k, Chaos F01..F15, H10 Coverage >= 0.90 & Zero-Skip (EXIT 12)..."
 if [[ "$PROFILE" == "full" ]]; then
-  cargo run --manifest-path "$MANIFEST" -p aifina-ci -- vopr --traces=10000 --steps=500
-  cargo run --manifest-path "$MANIFEST" -p aifina-ci -- chaos --scenarios=F01..F15
-  cargo run --manifest-path "$MANIFEST" -p aifina-ci -- h10-coverage-gate --min-coverage=0.90
-  cargo run --manifest-path "$MANIFEST" -p aifina-ci -- test-zero-skip --mode=full --suite=dual-db
-  cargo run --manifest-path "$MANIFEST" -p aifina-ci -- test-zero-skip --mode=full --suite=property
+  cargo run --manifest-path "$MANIFEST" -p ci -- vopr --traces=10000 --steps=500
+  cargo run --manifest-path "$MANIFEST" -p ci -- chaos --scenarios=F01..F15
+  cargo run --manifest-path "$MANIFEST" -p ci -- h10-coverage-gate --min-coverage=0.90
+  cargo run --manifest-path "$MANIFEST" -p ci -- test-zero-skip --mode=full --suite=dual-db
+  cargo run --manifest-path "$MANIFEST" -p ci -- test-zero-skip --mode=full --suite=property
 else
-  cargo test --manifest-path "$MANIFEST" -p aifina-release-gate --lib
+  cargo test --manifest-path "$MANIFEST" -p release-gate --lib
 fi
 
 echo "[B5/6] Reproducible OCI, 5-OS ABI, CycloneDX 1.6 / SPDX 2.3 SBOM, SLSA v1.0 & 4-Role TUF..."
 for cf in \
-  "$REPO_DIR/deploy/oci/Containerfile.aifina-server" \
-  "$REPO_DIR/deploy/oci/Containerfile.aifina-parser-sandbox" \
+  "$REPO_DIR/deploy/oci/Containerfile.server" \
+  "$REPO_DIR/deploy/oci/Containerfile.parser-sandbox" \
   "$REPO_DIR/deploy/oci/Containerfile.aifina-web"; do
   test -f "$cf"
   grep -Fq "USER 65532:65532" "$cf"
@@ -164,10 +164,10 @@ fi
 if [[ -f "$REPO_DIR/apps/aifina-client/pubspec.lock" ]]; then
   SBOM_ARGS+=(--pubspec-lock "$REPO_DIR/apps/aifina-client/pubspec.lock")
 fi
-cargo run --manifest-path "$MANIFEST" -p aifina-release-gate -- "${SBOM_ARGS[@]}"
+cargo run --manifest-path "$MANIFEST" -p release-gate -- "${SBOM_ARGS[@]}"
 
 if [[ "$VERIFY_REPRO_OCI" -eq 1 && -d "$EVIDENCE_DIR/build-a" && -d "$EVIDENCE_DIR/build-b" ]]; then
-  cargo run --manifest-path "$MANIFEST" -p aifina-release-gate -- \
+  cargo run --manifest-path "$MANIFEST" -p release-gate -- \
     verify-repro \
     --build-a "$EVIDENCE_DIR/build-a" \
     --build-b "$EVIDENCE_DIR/build-b" \
@@ -178,7 +178,7 @@ fi
 
 if [[ "$EMIT_SBOM_SLSA" -eq 1 && -n "${AIFINA_SLSA_KEY_SEED_HEX:-}" && -f "$EVIDENCE_DIR/repro-digests.jcs.json" ]]; then
   EVIDENCE_DIGEST=$(sha256sum "$EVIDENCE_DIR/e2e-matrix.jcs.json" | awk '{print $1}')
-  cargo run --manifest-path "$MANIFEST" -p aifina-release-gate -- \
+  cargo run --manifest-path "$MANIFEST" -p release-gate -- \
     attest-slsa \
     --candidate-sha "$CANDIDATE_SHA" \
     --evidence-digest "$EVIDENCE_DIGEST" \
@@ -195,15 +195,15 @@ if [[ "$STAGE" == "premerge" || "$STAGE" == "postmerge" ]]; then
     exit 2
   fi
   EVIDENCE_DIGEST="${AIFINA_EVIDENCE_DIGEST:-$(sha256sum "$EVIDENCE_DIR/e2e-matrix.jcs.json" | awk '{print $1}')}"
-  cargo run --manifest-path "$MANIFEST" -p aifina-release-gate -- \
+  cargo run --manifest-path "$MANIFEST" -p release-gate -- \
     verify-ancestor --repo "$REPO_DIR" --lineage "$LINEAGE_FILE" --stage "$STAGE"
-  cargo run --manifest-path "$MANIFEST" -p aifina-release-gate -- \
+  cargo run --manifest-path "$MANIFEST" -p release-gate -- \
     verify-double-review \
     --supervisor-receipts-ro="$RECEIPTS_RO" \
     --candidate-sha "$CANDIDATE_SHA" \
     --evidence-digest "$EVIDENCE_DIGEST"
 else
-  cargo test --manifest-path "$MANIFEST" -p aifina-release-gate --test sbom_slsa_and_ancestor_chain_verifier
+  cargo test --manifest-path "$MANIFEST" -p release-gate --test sbom_slsa_and_ancestor_chain_verifier
 fi
 
 echo "AIFINA GA ACCEPTANCE [${STAGE}/${PROFILE}]: ALL 6 BLOCKS PASSED (EXIT 0)"

@@ -123,7 +123,7 @@ flowchart TB
 - **Executor Tier:** `[Neon High]`
 - **Depends On:** None | **Parallel With:** None (root unlock)
 - **Scope:**
-  1. Export `#[macro_export] macro_rules! define_typed_id!` in `crates/aifina-core/src/ulid/typed_ids.rs`; separate universal platform IDs (`TenantId`, `OrgId`, `PartyId`, `ActorId`, `DocumentId`, `StockId`, `CommandReceiptId`, `CustomRecordId`, `ExtensionId`, `SessionId`, `DecisionRefId`, `DeviceId`) from accounting IDs (re-exported in `aifina-core` facade). Keep **Prefixed ULID** for all domain PKs; add explicit CSPRNG secret-token helper (`SecretToken`, never ULID).
+  1. Export `#[macro_export] macro_rules! define_typed_id!` in `crates/kernel/src/ulid/typed_ids.rs`; separate universal platform IDs (`TenantId`, `OrgId`, `PartyId`, `ActorId`, `DocumentId`, `StockId`, `CommandReceiptId`, `CustomRecordId`, `ExtensionId`, `SessionId`, `DecisionRefId`, `DeviceId`) from accounting IDs (re-exported in `aifina-core` facade). Keep **Prefixed ULID** for all domain PKs; add explicit CSPRNG secret-token helper (`SecretToken`, never ULID).
   2. Harden 3-tier Money & FX contract in `aifina-core`: rename `MAX_GL_MINOR` → `MAX_SAFE_MONEY_MINOR` (keep alias); add ISO 4217 `CurrencyScale` (0/2/3 minor units for `JPY`/`RUB`/`BHD`/`KWD`); checked `i128` intermediate math helpers (`mul_ratio_i128`, `convert_fx_i128`); canonical string-serialized `FxRate` (`10^-10` fixed scale / `NUMERIC(20,10)`) + explicit `RoundingPolicy` (0 `Default`).
   3. Add deterministic Unicode NFC + case-fold `search_norm(input: &str) -> String` helper (eliminates SQLite ASCII-only `LOWER()`/`NOCASE` vs PG `ILIKE` divergence without bundling 25 MB ICU).
   4. Add `Redacted<T>` (`Debug`/`Display` always prints `"[REDACTED]"`, `#[pii]` schema metadata hook) for 4-echelon Zero-PII logging.
@@ -133,8 +133,8 @@ flowchart TB
   ```bash
   tools/bin/check-clean-core.sh
   cargo fmt --all -- --check
-  cargo clippy -p aifina-core --all-targets -- -D warnings
-  cargo test -p aifina-core --lib
+  cargo clippy -p kernel --all-targets -- -D warnings
+  cargo test -p kernel --lib
   ```
 
 #### Card `P0.2`: Universal Ports, `DualDbSqlTx`, `SanitizedDbError` & Portal-Ready Contract Seams
@@ -142,10 +142,10 @@ flowchart TB
 - **Executor Tier:** `[Neon High]`
 - **Depends On:** `P0.1` | **Parallel With:** None (unblocks `P0.3` and `P0.4`)
 - **Scope:**
-  1. Lift `SqlParam`, `SqlCell`, `SqlRow`, and `DualDbSqlTx` (`lock_entity`, `query_rows`, `execute`, `verify_org`) from `aifina-tax::ports::TaxStorePort` + `packs/ru/connector/src/vat/row_codec.rs` into `crates/aifina-ports/src/sql.rs` (**0** `sqlx`/`rusqlite`/`tokio`/`axum` deps); make `TaxStorePort` a supertrait/alias over `DualDbSqlTx`. Implement `DualDbSqlTx` in `aifina-store-pg` (`TenantTx`) and `aifina-store-sqlite` (`LocalImmediateTx`).
-  2. Add `SanitizedDbError { sqlstate, constraint_name, table, query_fingerprint }` in `crates/aifina-ports/src/db_error.rs` (strips PG `DETAIL`/`HINT` and raw driver text to block PII log leaks).
-  3. Add domain-neutral signing & WYSIWYS contracts in `crates/aifina-ports/src/signing.rs`: `DocumentSigningPort`, `SignatureRestampPort`, `MandateVerifierPort`, `SigningIntentEnvelope` (canonical payload + metadata + 120s TTL + server Ed25519 sig + 4-digit SAS WYSIWYS confirmation contract for Native Messaging / `127.0.0.1` fallback) and `SignatureUpgradePort` (`CAdES-BES` → `CAdES-X Long Type 1` server seam). Rename `StatutoryPdfRenderRequest` → `PdfRenderRequest` (keep alias).
-  4. Freeze **Portal-Ready Port Contracts** in `crates/aifina-ports/src/{sync_contract,pack_catalog,entitlement}.rs` (traits & JCS DTOs only, 0 Portal logic):
+  1. Lift `SqlParam`, `SqlCell`, `SqlRow`, and `DualDbSqlTx` (`lock_entity`, `query_rows`, `execute`, `verify_org`) from `aifina-tax::ports::TaxStorePort` + `packs/ru/connector/src/vat/row_codec.rs` into `crates/ports/src/sql.rs` (**0** `sqlx`/`rusqlite`/`tokio`/`axum` deps); make `TaxStorePort` a supertrait/alias over `DualDbSqlTx`. Implement `DualDbSqlTx` in `aifina-store-pg` (`TenantTx`) and `aifina-store-sqlite` (`LocalImmediateTx`).
+  2. Add `SanitizedDbError { sqlstate, constraint_name, table, query_fingerprint }` in `crates/ports/src/db_error.rs` (strips PG `DETAIL`/`HINT` and raw driver text to block PII log leaks).
+  3. Add domain-neutral signing & WYSIWYS contracts in `crates/ports/src/signing.rs`: `DocumentSigningPort`, `SignatureRestampPort`, `MandateVerifierPort`, `SigningIntentEnvelope` (canonical payload + metadata + 120s TTL + server Ed25519 sig + 4-digit SAS WYSIWYS confirmation contract for Native Messaging / `127.0.0.1` fallback) and `SignatureUpgradePort` (`CAdES-BES` → `CAdES-X Long Type 1` server seam). Rename `StatutoryPdfRenderRequest` → `PdfRenderRequest` (keep alias).
+  4. Freeze **Portal-Ready Port Contracts** in `crates/ports/src/{sync_contract,pack_catalog,entitlement}.rs` (traits & JCS DTOs only, 0 Portal logic):
      - `AtcpV2Manifest` (`atcp/2.0`, `pack_sha256`, `effective_period`, `retroactive_amendment_of`, `network_allowlist`, `slot_required`, `cas_blobs`, `chunked_dict_index`) + `PackCatalogPort`.
      - `SyncEnvelopePort` (`SyncClass::{ClassALedgerWorm, ClassBDocuments, ClassCMasterData, ClassDLocalDerived}`, `SyncCursor { tenant_id, confirmed_sync_seq, tenant_genesis_id, schema_epoch }`, `SyncPokeEvent { tenant_id, head_sync_seq, policy_epoch }`, `_unknown_fields` sparse delta metadata).
      - `LicenseHwmState` (`last_seen_utc_ms`, `last_boot_uptime_sec`, `sticky_expired`, `hmac_seal`), `EpochRevocationNotice` (`staff_epoch`, `policy_epoch`, `REVOKED_WIPE` Ed25519-signed wipe signal).
@@ -154,8 +154,8 @@ flowchart TB
   ```bash
   tools/bin/check-clean-core.sh
   cargo fmt --all -- --check
-  cargo clippy -p aifina-ports -p aifina-tax -p aifina-store-pg -p aifina-store-sqlite -p aifina-pack-ru-connector --all-targets -- -D warnings
-  cargo test -p aifina-ports -p aifina-tax --lib
+  cargo clippy -p ports -p tax -p store-pg -p store-sqlite -p aifina-pack-ru-connector --all-targets -- -D warnings
+  cargo test -p ports -p tax --lib
   ```
 
 #### Card `P0.3`: Dual-DB Schema Engine Hardening, Clean Core Namespaces, `SyncClass`/`sync_*` & Multi-Country Seams
@@ -163,7 +163,7 @@ flowchart TB
 - **Executor Tier:** `[Neon High]`
 - **Depends On:** `P0.2` | **Parallel With:** `P0.4`
 - **Scope:**
-  1. Refactor `crates/aifina-schema-gen`: remove hidden `include_str!("../../aifina-store-{pg,sqlite}/...")` back-edges (move SQL guards inside `crates/aifina-schema-gen/sql/`); split monolithic table catalog into composable domain `SchemaModule`s (`schemas/core`, `schemas/holding`, `schemas/packs/*`); replace `MutabilityPolicy::LedgerSealedHeader` with generic `DeferredSealHeader { seal_table, key_columns }`.
+  1. Refactor `crates/schema-gen`: remove hidden `include_str!("../../aifina-store-{pg,sqlite}/...")` back-edges (move SQL guards inside `crates/schema-gen/sql/`); split monolithic table catalog into composable domain `SchemaModule`s (`schemas/core`, `schemas/holding`, `schemas/packs/*`); replace `MutabilityPolicy::LedgerSealedHeader` with generic `DeferredSealHeader { seal_table, key_columns }`.
   2. Enforce **Clean Core & Dual-DB Parity** rules in `DualDbDdlCompiler`:
      - Validate 4 strict table namespaces (`core_*`, `atcp_<cc>_*`, `ext_*`, `plg_<vendor>_<slug>_*`) and ban plugin DDL on `core_*`/`atcp_*`.
      - Require `SyncClass` (`A`/`B`/`C`/`D`) annotation on every `TableSpec`; enforce explicit named constraints, ban `ON DELETE CASCADE` on synced tables (soft tombstones `is_deleted`), support `search_norm TEXT`, `_unknown_fields TEXT` (N-2 Expand-Contract), `#[pii]` column metadata + `dek_version`/`pii_bidx` 3-Tier HR PII Vault hooks, text-only JSON wire (no raw SQLite binary `JSONB`), and `Pg18Compat` SQL baseline (no `FOR PORTION OF`).
@@ -177,9 +177,9 @@ flowchart TB
   ```bash
   tools/bin/check-clean-core.sh
   cargo fmt --all -- --check
-  cargo clippy -p aifina-schema-gen -p aifina-org -p aifina-parties -p aifina-ledger -p aifina-stock --all-targets -- -D warnings
-  cargo test -p aifina-schema-gen -p aifina-org -p aifina-parties -p aifina-ledger -p aifina-stock --lib
-  cargo run -p aifina-schema-gen -- --check
+  cargo clippy -p schema-gen -p org -p parties -p ledger -p stock --all-targets -- -D warnings
+  cargo test -p schema-gen -p org -p parties -p ledger -p stock --lib
+  cargo run -p schema-gen -- --check
   ```
 
 #### Card `P0.4`: Wasmtime/WIT v2.0, `tough >= 0.24.1`, `OpenApiRouter` Split, SPI Decoupling & Storage Kernel Hardening
@@ -200,8 +200,8 @@ flowchart TB
   ```bash
   tools/bin/check-clean-core.sh
   cargo fmt --all -- --check
-  cargo clippy -p aifina-wasm-host -p aifina-tax-host -p aifina-reghub -p aifina-launcher -p aifina-parser-sandbox -p aifina-authz -p aifina-licensing -p aifina-studio -p aifina-api -p aifina-store-pg -p aifina-store-sqlite --all-targets -- -D warnings
-  cargo test -p aifina-wasm-host -p aifina-reghub -p aifina-launcher -p aifina-authz -p aifina-licensing -p aifina-studio --lib
+  cargo clippy -p wasm-host -p tax-host -p reghub -p launcher -p parser-sandbox -p authz -p licensing -p studio -p api -p store-pg -p store-sqlite --all-targets -- -D warnings
+  cargo test -p wasm-host -p reghub -p launcher -p authz -p licensing -p studio --lib
   ```
 
 ---
@@ -213,16 +213,16 @@ flowchart TB
 - **Executor Tier:** `[Hydrogen Medium]`
 - **Depends On:** `P0.2`, `P0.3` | **Parallel With:** `U1.2`, `U2.4`
 - **Scope:**
-  1. Move `packs/ru/connector/src/assets_repo/*` (5 files, 1,153 LOC) → `crates/aifina-assets/src/adapters/sql/` over `DualDbSqlTx`; parameterize `book_code` from org policy (eliminate hardcoded `'RSBU'` and `aifina-pack-ru-bank` dep).
-  2. Move `packs/ru/connector/src/primary_print.rs` (168 LOC) → `crates/aifina-docs/src/application/primary_print.rs`.
-  3. Move `packs/ru/connector/src/bfo/{mod,projection}.rs` (609 LOC) → `crates/aifina-analytics/src/statements/` parameterized by `.atcp` `report_mappings.json`.
-  4. Move `packs/ru/connector/bank/src/{forecast/*,treasury_requests*,treasury_shield.rs,statement/balance.rs,acquiring/journal.rs}` (11 files, ~2,226 LOC) → `crates/aifina-treasury/src/adapters/sql/` over `DualDbSqlTx`.
+  1. Move `packs/ru/connector/src/assets_repo/*` (5 files, 1,153 LOC) → `crates/assets/src/adapters/sql/` over `DualDbSqlTx`; parameterize `book_code` from org policy (eliminate hardcoded `'RSBU'` and `aifina-pack-ru-bank` dep).
+  2. Move `packs/ru/connector/src/primary_print.rs` (168 LOC) → `crates/docs/src/application/primary_print.rs`.
+  3. Move `packs/ru/connector/src/bfo/{mod,projection}.rs` (609 LOC) → `crates/analytics/src/statements/` parameterized by `.atcp` `report_mappings.json`.
+  4. Move `packs/ru/connector/bank/src/{forecast/*,treasury_requests*,treasury_shield.rs,statement/balance.rs,acquiring/journal.rs}` (11 files, ~2,226 LOC) → `crates/treasury/src/adapters/sql/` over `DualDbSqlTx`.
   5. Keep temporary `pub use` re-exports in `packs/ru/connector/src/lib.rs` & `packs/ru/connector/bank/src/lib.rs` until `U4.1`. Keep every moved file `<= 480` LOC.
 - **Portal-Ready Contract:** N/A — internal structural re-homing.
 - **Verification Gate:**
   ```bash
-  tools/bin/card-gate.sh -p aifina-assets -p aifina-docs -p aifina-analytics -p aifina-treasury -p aifina-pack-ru-bank -p aifina-pack-ru-connector --skip-tests
-  cargo test -p aifina-assets -p aifina-docs -p aifina-analytics -p aifina-treasury --lib
+  tools/bin/card-gate.sh -p assets -p docs -p analytics -p treasury -p aifina-pack-ru-bank -p aifina-pack-ru-connector --skip-tests
+  cargo test -p assets -p docs -p analytics -p treasury --lib
   ```
 
 #### Card `U1.2`: Re-Home Vertical & Payroll Coordinators Into `configs/*` and `aifina-tax`
@@ -231,7 +231,7 @@ flowchart TB
 - **Depends On:** `P0.2`, `P0.3` | **Parallel With:** `U1.1`, `U2.4`
 - **Scope:**
   1. Move `construction/*` (763 LOC) → `configs/construction`; `holding/*` (491 LOC) → `configs/holding`; `procurement/*` (586 LOC) → `configs/trade`; `earnings/*` + `payroll_{adjustment,attendance,settlement,tax,statutory}*` (~4,530 LOC; split `prefetch.rs` 601L → 2 files `<= 350L`) → `configs/payroll`; `catering/{posting,smoke}.rs` → `configs/catering` (or hospitality profile).
-  2. Lift `payroll_statutory/precheck.rs` (215 LOC) and generic VAT repo/dispatch files (`vat/{pack_storage,committed_source,settlement_pins,gross_clearing,purchase_valuation,sql_repo,sql_dispatch,dispatch,dispatch_books,dispatch_dto}.rs`, ~2,340 LOC) into `crates/aifina-tax` over `DualDbSqlTx`.
+  2. Lift `payroll_statutory/precheck.rs` (215 LOC) and generic VAT repo/dispatch files (`vat/{pack_storage,committed_source,settlement_pins,gross_clearing,purchase_valuation,sql_repo,sql_dispatch,dispatch,dispatch_books,dispatch_dto}.rs`, ~2,340 LOC) into `crates/tax` over `DualDbSqlTx`.
   3. Replace direct `aifina-pack-ru-wasm` imports in `configs/payroll` and `configs/marketplaces` with `PackHost` trait invocation.
   4. Extract `k >= 3` / `<= 50%` dominance guard from `payroll_settlement/summary.rs` into `aifina-authz::k_anonymity`.
 - **Portal-Ready Contract:** N/A — internal structural re-homing.
@@ -239,8 +239,8 @@ flowchart TB
   ```bash
   tools/bin/check-clean-core.sh
   cargo fmt --all -- --check
-  cargo clippy -p aifina-tax -p aifina-authz -p aifina-config-construction -p aifina-config-holding -p aifina-config-trade -p aifina-config-payroll -p aifina-config-marketplaces -p aifina-pack-ru-connector --all-targets -- -D warnings
-  cargo test -p aifina-tax -p aifina-authz -p aifina-config-construction -p aifina-config-holding -p aifina-config-trade -p aifina-config-payroll -p aifina-config-marketplaces --lib
+  cargo clippy -p tax -p authz -p aifina-config-construction -p aifina-config-holding -p aifina-config-trade -p aifina-config-payroll -p aifina-config-marketplaces -p aifina-pack-ru-connector --all-targets -- -D warnings
+  cargo test -p tax -p authz -p aifina-config-construction -p aifina-config-holding -p aifina-config-trade -p aifina-config-payroll -p aifina-config-marketplaces --lib
   ```
 
 ---
@@ -261,9 +261,9 @@ flowchart TB
   ```bash
   tools/bin/check-clean-core.sh
   cargo fmt --all -- --check
-  cargo clippy -p axioma-edo -p aifina-pack-ru-transport-edo -p aifina-pack-ru-transport-skzi -p aifina-schema-gen --all-targets -- -D warnings
+  cargo clippy -p axioma-edo -p aifina-pack-ru-transport-edo -p aifina-pack-ru-transport-skzi -p schema-gen --all-targets -- -D warnings
   cargo test -p axioma-edo -p aifina-pack-ru-transport-edo -p aifina-pack-ru-transport-skzi --lib
-  cargo run -p aifina-schema-gen -- --check
+  cargo run -p schema-gen -- --check
   ```
 
 #### Card `U2.2`: Universal Banking Core (`axioma-banking` Staging) + `packs/ru/transport-bank`
@@ -280,9 +280,9 @@ flowchart TB
   ```bash
   tools/bin/check-clean-core.sh
   cargo fmt --all -- --check
-  cargo clippy -p axioma-banking -p aifina-pack-ru-transport-bank -p aifina-treasury -p aifina-schema-gen --all-targets -- -D warnings
-  cargo test -p axioma-banking -p aifina-pack-ru-transport-bank -p aifina-treasury --lib
-  cargo run -p aifina-schema-gen -- --check
+  cargo clippy -p axioma-banking -p aifina-pack-ru-transport-bank -p treasury -p schema-gen --all-targets -- -D warnings
+  cargo test -p axioma-banking -p aifina-pack-ru-transport-bank -p treasury --lib
+  cargo run -p schema-gen -- --check
   ```
 
 #### Card `U2.3`: External Integrations Hub (`axioma-integrations` Staging) & Canonical Fact Bus
@@ -296,16 +296,16 @@ flowchart TB
      - `sibling`: generic `SiblingAdmission`, `Placement`, `X-Axioma-Sibling-Token`, 60s single-use JTI replay guard + live `staff_epoch` check (from `aifina-bridges/src/sibling/*` with 0 product names).
      - `facts`: schema-versioned RFC 8785 JCS canonical fact envelopes (`urn:axioma:fact:*@v1` for `operational.shift.closed`, `inventory.consumption.committed`, `edo.document.received`, `bank.statement.settled`, `bank.acquiring.reconciled`, `commerce.settlement_report.ingested`, `billing.capture.admitted`, `hr.attendance.approved`, `crm.deal.milestone_reached`) over `sys_outbox` + `DualDbSqlTx`.
      - `outbox`: crash-safe `FencedDeliveryEngine` (`Inspect -> Claim -> Send/Lookup -> Acknowledge`).
-  2. Slim `crates/aifina-bridges` so external vertical profiles act strictly as thin Layer-1 adapters subscribing to/emitting `axioma-integrations` facts.
+  2. Slim `crates/bridges` so external vertical profiles act strictly as thin Layer-1 adapters subscribing to/emitting `axioma-integrations` facts.
   3. Register `AxiomaIntegrationsSchema` (`integ_webhook_receipt`, `integ_poll_cursor`, `integ_sibling_jti_claim`, `integ_fact_subscription`) in `aifina-schema-gen`.
 - **Portal-Ready Contract:** `SiblingAdmission` (`X-Axioma-Sibling-Token` + 60s JTI + live `staff_epoch`) and canonical JCS fact bus ready for future Portal SSO/handover and cross-vertical integration.
 - **Verification Gate:**
   ```bash
   tools/bin/check-clean-core.sh
   cargo fmt --all -- --check
-  cargo clippy -p axioma-integrations -p aifina-bridges -p aifina-schema-gen --all-targets -- -D warnings
-  cargo test -p axioma-integrations -p aifina-bridges --lib
-  cargo run -p aifina-schema-gen -- --check
+  cargo clippy -p axioma-integrations -p bridges -p schema-gen --all-targets -- -D warnings
+  cargo test -p axioma-integrations -p bridges --lib
+  cargo run -p schema-gen -- --check
   ```
 
 #### Card `U2.4`: Shared Pipeline Engines (`archive`, `ocr`, `content-watch`, `submission`) + `packs/ru/transport-gov`
@@ -315,7 +315,7 @@ flowchart TB
 - **Scope:**
   1. Create `crates/axioma-archive` (WORM sealing, retention horizon calculator, detached restamp outbox drainer over `DualDbSqlTx` + `FileCustodyPort` + `SignatureRestampPort`).
   2. Create `crates/axioma-ocr` (ClamAV CLEAN receipt check, `AXIOMA_OCR_SCAN_RECEIPTS` with `AIFINA_*` fallback, isolated Docling runner over `aifina-parser-sandbox`, XPIA sanitization).
-  3. Create `crates/axioma-content-watch` + `crates/axioma-content-watch-worker` (clean-room verifier, dual-reader disagreement hold, TUF release breaker parameterized by `allowlisted_hosts` from pack policy); move `law_watch_polygon.rs` → `crates/aifina-tax/src/bin/tax_watch_polygon.rs`.
+  3. Create `crates/axioma-content-watch` + `crates/axioma-content-watch-worker` (clean-room verifier, dual-reader disagreement hold, TUF release breaker parameterized by `allowlisted_hosts` from pack policy); move `law_watch_polygon.rs` → `crates/tax/src/bin/tax_watch_polygon.rs`.
   4. Create `crates/axioma-submission` (`SubmissionApprovalGuard`, crash-safe `deliver()` FSM, `ComplianceWorkflowFSM` declarative workflow executor, pluggable business-day deadline calculator using `calendar_<year>.json`).
   5. Create `packs/ru/transport-gov` (`tks/{mod,operator}`, `sedo/*`, `eaeu/submitter`, `ausn_bank_markup_outbox`, `art54_1_ru_registries`, `trade_traceability` CRPT/RNPT gateway).
 - **Portal-Ready Contract:** Generic `ComplianceWorkflowFSM` + WORM custody archive + clean-room `axioma-content-watch` TUF publisher pipeline.
@@ -323,7 +323,7 @@ flowchart TB
   ```bash
   tools/bin/check-clean-core.sh
   cargo fmt --all -- --check
-  cargo clippy -p axioma-archive -p axioma-ocr -p axioma-content-watch -p axioma-submission -p aifina-pack-ru-transport-gov -p aifina-tax --all-targets -- -D warnings
+  cargo clippy -p axioma-archive -p axioma-ocr -p axioma-content-watch -p axioma-submission -p aifina-pack-ru-transport-gov -p tax --all-targets -- -D warnings
   cargo test -p axioma-archive -p axioma-ocr -p axioma-content-watch -p axioma-submission -p aifina-pack-ru-transport-gov --lib
   ```
 
@@ -336,20 +336,20 @@ flowchart TB
 - **Executor Tier:** `[Neon High]`
 - **Depends On:** `P0.3`, `P0.4` | **Parallel With:** Wave U2 (`U2.1`..`U2.4`)
 - **Scope:**
-  1. Implement Layer-1 universal native Rust localization engines in `crates/aifina-tax` / `crates/aifina-ledger` (0 country tokens, 0 `f64`):
+  1. Implement Layer-1 universal native Rust localization engines in `crates/tax` / `crates/ledger` (0 country tokens, 0 `f64`):
      - `AccountDeterminationMatrix` (5-axis SAP OBYC/VKOA: `event`, `account_role`, `valuation_class`, `tax_regime`, `counterparty_class` with prioritized default overrides + wildcard fallbacks).
      - `PostingRuleEngine` (compile `.atcp` JSON rules to Turing-incomplete typed CEL AST at load time; `money_mul_ratio(amount_i64, num, den, RoundingMode)` only; `aifina-ledger` enforces `sum(debit) == sum(credit)`).
      - `TaxGridAggregator` (Odoo `account.tag` / `tax grids` → report lines feeding existing `KsRuleAst` cross-line invariants).
-  2. Harden `crates/aifina-render` embedded `Typst World`: zero FS/network/external packages, data strictly via `json("/__data/request.json")`, worker pool with hard timeout against infinite template loops.
-  3. Implement **Time-Travel Pack Pinning Resolver** in `crates/aifina-tax`: resolves `reg_period_pack_pins` by `(tenant_id, iso, valid_date)`, supports `StrictHistoricalReplay` (default for closed periods) vs explicit audited `ApplyRetroactivePatch`, and stamps immutable `pinned_pack_sha256`, `calc_wasm_sha256`, `rule_trace_sha256` on postings/filings.
+  2. Harden `crates/render` embedded `Typst World`: zero FS/network/external packages, data strictly via `json("/__data/request.json")`, worker pool with hard timeout against infinite template loops.
+  3. Implement **Time-Travel Pack Pinning Resolver** in `crates/tax`: resolves `reg_period_pack_pins` by `(tenant_id, iso, valid_date)`, supports `StrictHistoricalReplay` (default for closed periods) vs explicit audited `ApplyRetroactivePatch`, and stamps immutable `pinned_pack_sha256`, `calc_wasm_sha256`, `rule_trace_sha256` on postings/filings.
   4. Add explicit calendar math primitives (`add_months_clamp_end`, `next_business_day`, `business_days_between`) consuming `.atcp` `calendar_<year>.json`.
 - **Portal-Ready Contract:** Full `.atcp` v2 declarative runtime & time-travel provenance resolver ready to receive TUF-signed pack updates from future Portal / RegCloud.
 - **Verification Gate:**
   ```bash
   tools/bin/check-clean-core.sh
   cargo fmt --all -- --check
-  cargo clippy -p aifina-tax -p aifina-ledger -p aifina-render --all-targets -- -D warnings
-  cargo test -p aifina-tax -p aifina-ledger -p aifina-render --lib
+  cargo clippy -p tax -p ledger -p render --all-targets -- -D warnings
+  cargo test -p tax -p ledger -p render --lib
   ```
 
 #### Card `U3.2`: Migrate Pure RU VAT 2026 & USN/Regimes Planners to `packs/ru/wasm` + `packs/ru/atcp` v2
@@ -366,8 +366,8 @@ flowchart TB
   ```bash
   tools/bin/check-clean-core.sh
   cargo fmt --all -- --check
-  cargo clippy -p aifina-pack-ru-wasm -p aifina-tax -p aifina-tax-host --all-targets -- -D warnings
-  cargo test -p aifina-pack-ru-wasm -p aifina-tax -p aifina-tax-host --lib
+  cargo clippy -p aifina-pack-ru-wasm -p tax -p tax-host --all-targets -- -D warnings
+  cargo test -p aifina-pack-ru-wasm -p tax -p tax-host --lib
   ```
 
 #### Card `U3.3`: Migrate Pure RU XML Compilers, 58n & BIC-515 Validators to `packs/ru/wasm` + `packs/ru/atcp` v2
@@ -400,8 +400,8 @@ flowchart TB
   ```bash
   tools/bin/check-clean-core.sh
   cargo fmt --all -- --check
-  cargo clippy -p aifina-pack-ru-pack-builder -p aifina-cli --all-targets -- -D warnings
-  cargo test -p aifina-pack-ru-pack-builder -p aifina-cli --lib
+  cargo clippy -p aifina-pack-ru-pack-builder -p cli --all-targets -- -D warnings
+  cargo test -p aifina-pack-ru-pack-builder -p cli --lib
   ```
 
 ---
@@ -413,18 +413,18 @@ flowchart TB
 - **Executor Tier:** `[Neon High]`
 - **Depends On:** `U2.1`, `U2.2`, `U2.3`, `U2.4`, `U3.2`, `U3.3`, `U3.4` | **Parallel With:** None
 - **Scope:**
-  1. Remove `aifina-pack-ru-connector` and `aifina-pack-ru-bank` from `[dependencies]` of `crates/aifina-store-pg/Cargo.toml`, `crates/aifina-store-sqlite/Cargo.toml`, `crates/aifina-api/Cargo.toml`, and `crates/aifina-client-bridge/Cargo.toml`.
+  1. Remove `aifina-pack-ru-connector` and `aifina-pack-ru-bank` from `[dependencies]` of `crates/store-pg/Cargo.toml`, `crates/store-sqlite/Cargo.toml`, `crates/api/Cargo.toml`, and `crates/client-bridge/Cargo.toml`.
   2. Wire `axioma-{edo,banking,integrations,archive,ocr,submission}` via trait registries (`EdoOperatorRegistry`, `BankProviderRegistry`, `SubmissionGatewayRegistry`) in `aifina-api` & `aifina-store-*`.
-  3. Register `packs/ru/transport-{edo,bank,gov,skzi}` strictly inside composition roots (`crates/aifina-server`, desktop shell bootstrap, `aifina-testkit` RU harness) gated by Cargo features / runtime pack config.
-  4. Delete dissolved `packs/ru/connector` and `packs/ru/connector/bank` monolith facades from root `Cargo.toml` and verify non-RU build (`cargo check -p aifina-server --no-default-features`) succeeds with **0** `packs/ru/*` crates in `cargo tree`.
+  3. Register `packs/ru/transport-{edo,bank,gov,skzi}` strictly inside composition roots (`crates/server`, desktop shell bootstrap, `aifina-testkit` RU harness) gated by Cargo features / runtime pack config.
+  4. Delete dissolved `packs/ru/connector` and `packs/ru/connector/bank` monolith facades from root `Cargo.toml` and verify non-RU build (`cargo check -p server --no-default-features`) succeeds with **0** `packs/ru/*` crates in `cargo tree`.
 - **Portal-Ready Contract:** Core binary is 100% jurisdiction-agnostic and ready for dynamic `.atcp` v2 + country pack composition from Portal.
 - **Verification Gate:**
   ```bash
   tools/bin/check-clean-core.sh
   cargo fmt --all -- --check
-  cargo check -p aifina-server --no-default-features
-  cargo clippy -p aifina-store-pg -p aifina-store-sqlite -p aifina-api -p aifina-client-bridge -p aifina-server --all-targets -- -D warnings
-  cargo test -p aifina-store-pg -p aifina-store-sqlite -p aifina-api -p aifina-client-bridge -p aifina-server --lib
+  cargo check -p server --no-default-features
+  cargo clippy -p store-pg -p store-sqlite -p api -p client-bridge -p server --all-targets -- -D warnings
+  cargo test -p store-pg -p store-sqlite -p api -p client-bridge -p server --lib
   ```
 
 #### Card `U4.2`: Clean Core CI Gate, Zero-PII Negative Test, `ast-facts` & Primitives Catalog Sync
@@ -432,23 +432,23 @@ flowchart TB
 - **Executor Tier:** `[Hydrogen Medium]`
 - **Depends On:** `U4.1` | **Parallel With:** None
 - **Scope:**
-  1. Extend `crates/aifina-ci` & `tools/bin/check-clean-core.sh` with permanent blocking rules:
+  1. Extend `crates/ci` & `tools/bin/check-clean-core.sh` with permanent blocking rules:
      - **Core-to-Pack Ban:** Fail if any `axioma-*` or core `aifina-*` crate (excluding `aifina-server`/`aifina-testkit`) depends on `packs/*`.
      - **Clean Core Token Ban:** Fail on any product name or country token (`fns`, `knd`, `mchd`, `58n`, `54fz`, `63fz`, `402fz`, `rsbu`, `inn`, `snils`, `bik`, `usn`, `osno`, `kudir`, `pbu18`, `egais`, `diadoc`, `saby`, `proxyma`, `astral`, `kontur`) inside `axioma-*` crates.
      - **No Cross-Store / Relative Include Ban:** Fail if `store-pg` depends on `store-sqlite` (or vice versa), if `TaxStorePort` is imported outside `aifina-tax`, or if `include_str!("../..` crosses crate boundaries.
      - **Zero-PII Negative Test:** Assert `SanitizedDbError` strips simulated PG `DETAIL` PII payloads and `Redacted<T>` never leaks raw strings in `Debug`/`Display`.
-  2. Regenerate `architecture/generated/ast-facts.json` (`cargo run -p aifina-ctx -- build`) and verify freshness (`verify-freshness`).
+  2. Regenerate `architecture/generated/ast-facts.json` (`cargo run -p ctx -- build`) and verify freshness (`verify-freshness`).
   3. Sync `plan/specs/v2/09-clean-hexagonal-and-shared-primitives.md` §2 primitives catalog to reflect all new `axioma-*` and Layer-1 primitives.
 - **Portal-Ready Contract:** Machine-enforced Zero-PII & Clean Core guardrails protecting all future Portal/PASS-2 streams.
 - **Verification Gate:**
   ```bash
   tools/bin/check-clean-core.sh
   cargo fmt --all -- --check
-  cargo clippy -p aifina-ci -p aifina-ctx --all-targets -- -D warnings
-  cargo test -p aifina-ci -p aifina-ctx --lib
-  cargo run -p aifina-schema-gen -- --check
-  cargo run -p aifina-ctx -- build
-  cargo run -p aifina-ctx -- verify-freshness
+  cargo clippy -p ci -p ctx --all-targets -- -D warnings
+  cargo test -p ci -p ctx --lib
+  cargo run -p schema-gen -- --check
+  cargo run -p ctx -- build
+  cargo run -p ctx -- verify-freshness
   ```
 
 ---
@@ -475,9 +475,9 @@ flowchart TB
   cargo test -p axioma-core -p axioma-ports -p axioma-authz -p axioma-schema-gen -p axioma-ci -p axioma-ctx --lib
   # In /home/vostrikov/projects/aifina
   tools/bin/check-clean-core.sh
-  cargo clippy -p aifina-core -p aifina-ports -p aifina-authz -p aifina-schema-gen --all-targets -- -D warnings
-  cargo test -p aifina-core -p aifina-ports -p aifina-authz -p aifina-schema-gen --lib
-  cargo run -p aifina-schema-gen -- --check
+  cargo clippy -p kernel -p ports -p authz -p schema-gen --all-targets -- -D warnings
+  cargo test -p kernel -p ports -p authz -p schema-gen --lib
+  cargo run -p schema-gen -- --check
   ```
 
 #### Card `E2.1`: Lift Tier 1 Storage Kernels & Hardened Sandboxes Into `erp-sdk`
@@ -496,8 +496,8 @@ flowchart TB
   cargo test -p axioma-store-pg -p axioma-store-sqlite -p axioma-mode-migration -p axioma-wasm-host -p axioma-xml-xsd -p axioma-parser-sandbox -p axioma-render -p axioma-olap -p axioma-launcher --lib
   # In /home/vostrikov/projects/aifina
   tools/bin/check-clean-core.sh
-  cargo clippy -p aifina-store-pg -p aifina-store-sqlite -p aifina-wasm-host -p aifina-launcher --all-targets -- -D warnings
-  cargo test -p aifina-store-pg -p aifina-store-sqlite -p aifina-wasm-host -p aifina-launcher --lib
+  cargo clippy -p store-pg -p store-sqlite -p wasm-host -p launcher --all-targets -- -D warnings
+  cargo test -p store-pg -p store-sqlite -p wasm-host -p launcher --lib
   ```
 
 #### Card `E3.1`: Lift Tier 2 Platform Domains & Universal Connectivity Crates Into `erp-sdk`
@@ -518,8 +518,8 @@ flowchart TB
   cargo test -p axioma-org -p axioma-parties -p axioma-stock -p axioma-studio -p axioma-licensing -p axioma-partners -p axioma-marketplace -p axioma-analytics -p axioma-edo -p axioma-banking -p axioma-integrations -p axioma-archive -p axioma-ocr -p axioma-content-watch -p axioma-submission --lib
   # In /home/vostrikov/projects/aifina
   tools/bin/check-clean-core.sh
-  cargo clippy -p aifina-org -p aifina-parties -p aifina-stock -p aifina-studio -p aifina-licensing -p aifina-partners -p aifina-reghub --all-targets -- -D warnings
-  cargo test -p aifina-org -p aifina-parties -p aifina-stock -p aifina-studio -p aifina-licensing -p aifina-partners -p aifina-reghub --lib
+  cargo clippy -p org -p parties -p stock -p studio -p licensing -p partners -p reghub --all-targets -- -D warnings
+  cargo test -p org -p parties -p stock -p studio -p licensing -p partners -p reghub --lib
   ```
 
 #### Card `E3.2`: Lift Tier 3–4 Host Transports, Verification Toolkits & Thin UI Kits → Pre-PASS-2 Ready Gate
@@ -539,10 +539,10 @@ flowchart TB
   cargo test -p axioma-api -p axioma-client-bridge -p axioma-vopr -p axioma-chaos -p axioma-cli -p axioma-release-gate --lib
   # In /home/vostrikov/projects/aifina
   tools/bin/check-clean-core.sh
-  cargo clippy -p aifina-api -p aifina-client-bridge -p aifina-server --all-targets -- -D warnings
-  cargo test -p aifina-api -p aifina-client-bridge -p aifina-server --lib
-  cargo run -p aifina-schema-gen -- --check
-  cargo run -p aifina-ctx -- build && cargo run -p aifina-ctx -- verify-freshness
+  cargo clippy -p api -p client-bridge -p server --all-targets -- -D warnings
+  cargo test -p api -p client-bridge -p server --lib
+  cargo run -p schema-gen -- --check
+  cargo run -p ctx -- build && cargo run -p ctx -- verify-freshness
   # Only if apps/aifina-web or apps/aifina-client touched:
   (cd apps/aifina-web && npx tsc --noEmit)
   ```

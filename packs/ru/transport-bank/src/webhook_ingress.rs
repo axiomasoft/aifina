@@ -1,8 +1,8 @@
 //! Gateway-side policy over authenticated verifier output. These types have no
 //! wire decoder. Peer addresses and SANs come from the terminating transport.
 use crate::{RuBankProfile as Bank, ru_bank_router};
-use aifina_core::{OrgId, PaymentId, ProblemDetails};
 use axioma_banking::{BankWebhookNotice, webhook_denied};
+use kernel::{OrgId, PaymentId, ProblemDetails};
 use std::net::Ipv4Addr;
 
 /// Method actually verified by the provider service.

@@ -9,9 +9,9 @@ use aifina_config_payroll::application::payroll::{
 };
 use aifina_config_payroll::domain::{NpdSelfEmployedGate, tenant_blind_index};
 use aifina_config_payroll::ports::{HrEmploymentRecord, HrPersonRecord};
-use aifina_core::{CurrencyCode, PrefixedUlid};
-use aifina_org::pii_vault::BlindIndexFieldKind;
 use futures_util::FutureExt;
+use kernel::{CurrencyCode, PrefixedUlid};
+use org::pii_vault::BlindIndexFieldKind;
 use serde_json::{from_value, json};
 
 #[test]

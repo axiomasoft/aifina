@@ -1,13 +1,13 @@
-# S03.03 — Спецификация `.atcp` v2 (Google CEL & `KsRuleAst`), Управляемых форм 2.0 / `AxiomaIR v2.0`, WIT `aifina-{tax,docs}.wit` и Портов `crates/aifina-ports` (`CryptoProvider`, `libxml2`, ТКС, ЭДО, Банк)
+# S03.03 — Спецификация `.atcp` v2 (Google CEL & `KsRuleAst`), Управляемых форм 2.0 / `AxiomaIR v2.0`, WIT `aifina-{tax,docs}.wit` и Портов `crates/ports` (`CryptoProvider`, `libxml2`, ТКС, ЭДО, Банк)
 
 > **Родительский хаб:** [`S03 — Межсистемные контракты, REST/Wire, MCP, .atcp v2 и FinBridge`](../S03-contracts-rest-wire-mcp-atcp-and-finbridge.md) · [**Оверрайд 2.0**](../../00-ARCHITECTURE-OVERRIDE.md) · [**Rust ERP SDK & Pins `v2/01`**](../v2/01-rust-erp-sdk-structure-naming-and-pins.md) · [**Universal Tax Engine `v2/02`**](../v2/02-universal-tax-engine-and-packs.md) · [**Studio 2.0 `v2/03`**](../v2/03-studio-managed-forms-and-3level-sdk.md)
 > **Источники истины:** [`DECISIONS.md`](../../DECISIONS.md), [`Кластер 01 (ADR-001..008)`](../../decisions/01-platform-stack-rust-and-3-contours.md), [`Кластер 04 (ADR-025..032)`](../../decisions/04-tax-fsbu-regcloud-and-ens.md), [`Кластер 05 (ADR-033..040)`](../../decisions/05-edo-ukep-archive-and-bank-treasury.md), [`Кластер 09 (ADR-058..061)`](../../decisions/09-studio-sdk-agentools-and-ai.md).
 
 ---
 
-## 1. Спецификация контейнера регуляторного контента `.atcp` v2 (`crates/aifina-tax` + `packs/<iso>`, `v2/02 §4`, `ADR-029`, `ADR-030`)
+## 1. Спецификация контейнера регуляторного контента `.atcp` v2 (`crates/tax` + `packs/<iso>`, `v2/02 §4`, `ADR-029`, `ADR-030`)
 
-Подписанный контейнер **Axioma Tax & Compliance Pack v2 (`.atcp`)** загружается универсальным крейтом **`crates/aifina-tax`** (`AtcpLoader`, `BoundedZipReader`, `ParserLimits`, TUF Ed25519 + SHA-256 верификация, таблицы `tax_pack_install`, `regc_package`, `regc_apply_log`, `regc_tuf_state`, `regc_channel_subscription`, **0% странового кода в `aifina-tax`**), полностью заменяя монолитные обновления кода поставкой чистых данных (`Rules-as-Data`, Google CEL предикаты `condition_cel`, рациональные ставки `(rate_num, rate_den)` с явным `RoundingMode` без `DEFAULT`, XSD для `libxml2` в `aifina-parser-sandbox` и шаблоны `Typst 0.15.1`). Страновые данные и алгоритмы РФ изолированы в **`packs/ru`** (`ru.atcp` + `packs/ru.wasm` + `packs/ru/connector`).
+Подписанный контейнер **Axioma Tax & Compliance Pack v2 (`.atcp`)** загружается универсальным крейтом **`crates/tax`** (`AtcpLoader`, `BoundedZipReader`, `ParserLimits`, TUF Ed25519 + SHA-256 верификация, таблицы `tax_pack_install`, `regc_package`, `regc_apply_log`, `regc_tuf_state`, `regc_channel_subscription`, **0% странового кода в `aifina-tax`**), полностью заменяя монолитные обновления кода поставкой чистых данных (`Rules-as-Data`, Google CEL предикаты `condition_cel`, рациональные ставки `(rate_num, rate_den)` с явным `RoundingMode` без `DEFAULT`, XSD для `libxml2` в `aifina-parser-sandbox` и шаблоны `Typst 0.15.1`). Страновые данные и алгоритмы РФ изолированы в **`packs/ru`** (`ru.atcp` + `packs/ru.wasm` + `packs/ru/connector`).
 
 ### 1.1 Ацикличная физическая структура `.atcp` и внешнего транспортного `.atcp-bundle`, `ParserLimits` и инвариант `P9`
 
@@ -156,7 +156,7 @@ ru-federal-2026.20260401.atcp
 
 Чтобы исключить тихую подстановку максимальной федеральной ставки при отсутствии регионального/муниципального закона или наоборот — пропуск минимального туристического налога при нулевой ставке муниципалитета, файл `catalogs/coverage_registry.json` задаёт для каждой пары `(taxSlot, regionOrOktmo, period)` ровно одно из **4 детерминированных состояний `TerritoryTaxCoverageState`**:
 
-| Статус `TerritoryTaxCoverageState` | Юридический смысл провенанса | Поведение налогового вычислителя `crates/aifina-tax` |
+| Статус `TerritoryTaxCoverageState` | Юридический смысл провенанса | Поведение налогового вычислителя `crates/tax` |
 |---|---|---|
 | `VERIFIED_NOT_INTRODUCED` | Проверено по официальному перечню НПА: налог (например, туристический гл. 33.1 НК РФ или торговый сбор) в данном муниципалитете/регионе **не введён** | Детерминированный расчёт `0` коп. без формирования декларации и без предупреждений |
 | `VERIFIED_RATE_ACTIVE` | Подтверждена действующая ставка и шкала (включая федеральный справочник северных районов РК/СН в `ru-federal-2026.atcp` и муниципальные ставки туристического налога) | Штатный расчёт; для туристического налога по **п. 1 ст. 418.7 НК РФ** даже при установленной ставке `0%` или малой базе императивно применяется минимальный налог **`0% -> 100 ₽/сутки`** (`max(round(base * rate), 10000 * суток)`) |
@@ -255,7 +255,7 @@ ru-federal-2026.20260401.atcp
 
 ### 1.5 Google CEL (`cel-interpreter`) и тотальный AST контрольных соотношений `KsRuleAst` (0 Тьюринг-полноты)
 
-В `crates/aifina-tax` предикаты налоговых правил (`tax_rule.condition_cel`) и декларативные контрольные соотношения (`control_ratios.json`, [`v2/02 §4.1`](../v2/02-universal-tax-engine-and-packs.md)) исполняются детерминированным, свободным от побочных эффектов движком **Google CEL (`cel-interpreter`)** в сочетании с конечным AST `KsRuleAst` (без циклов/рекурсии, на 100% согласованным с [`examples/schemas/atcp-v2-xsd-mapping.schema.json`](../../examples/schemas/atcp-v2-xsd-mapping.schema.json)). XSD-проверка сгенерированных XML-файлов выполняется тонкой обёрткой `<= 200 LOC` над **`libxml2`** (`XML_PARSE_NONET`, запрет `NOENT`/`DTDLOAD`/`<!DOCTYPE>`, `encoding_rs` `windows-1251 -> UTF-8`) строго внутри **`crates/aifina-parser-sandbox`** (+ CI shadow-сверка на `uppsala >= 0.12.1`). Все денежные узлы `ValueExpr` вычисляются в **единой шкале целых копеек `i64`**: ячейка с `unitScale: "FULL_RUB_HALF_UP"` нормализуется как `round_half_up(minor, 100) * 100` (`1 000 ₽ -> 100000` коп.), а `KOPECKS_DEC2` остаётся в точных копейках (`1 000,40 ₽ -> 100040` коп.), что исключает `100`-кратную ошибку размерности при сверке Раздела 3 с Разделами 8/9:
+В `crates/tax` предикаты налоговых правил (`tax_rule.condition_cel`) и декларативные контрольные соотношения (`control_ratios.json`, [`v2/02 §4.1`](../v2/02-universal-tax-engine-and-packs.md)) исполняются детерминированным, свободным от побочных эффектов движком **Google CEL (`cel-interpreter`)** в сочетании с конечным AST `KsRuleAst` (без циклов/рекурсии, на 100% согласованным с [`examples/schemas/atcp-v2-xsd-mapping.schema.json`](../../examples/schemas/atcp-v2-xsd-mapping.schema.json)). XSD-проверка сгенерированных XML-файлов выполняется тонкой обёрткой `<= 200 LOC` над **`libxml2`** (`XML_PARSE_NONET`, запрет `NOENT`/`DTDLOAD`/`<!DOCTYPE>`, `encoding_rs` `windows-1251 -> UTF-8`) строго внутри **`crates/parser-sandbox`** (+ CI shadow-сверка на `uppsala >= 0.12.1`). Все денежные узлы `ValueExpr` вычисляются в **единой шкале целых копеек `i64`**: ячейка с `unitScale: "FULL_RUB_HALF_UP"` нормализуется как `round_half_up(minor, 100) * 100` (`1 000 ₽ -> 100000` коп.), а `KOPECKS_DEC2` остаётся в точных копейках (`1 000,40 ₽ -> 100040` коп.), что исключает `100`-кратную ошибку размерности при сверке Раздела 3 с Разделами 8/9:
 
 ```ebnf
 KsRuleSet      ::= "{" '"schema":"axioma.regcontent.ks_rules.v2",' '"formKnd":' String "," '"rules":' "[" KsRule ("," KsRule)* "]" "}" ;
@@ -306,15 +306,15 @@ DocflowExists   ::= '{"op":"docflow_exists","knd":' String ',"periodKeyExpr":' V
 
 ---
 
-## 2. Управляемые формы 2.0 (`crates/aifina-studio`), `AxiomaIR v2.0` и WIT-контракты `contracts/wit/aifina-{tax,docs}.wit` (`Wasmtime >= 49.0.3 / 51.x`, `v2/03`)
+## 2. Управляемые формы 2.0 (`crates/studio`), `AxiomaIR v2.0` и WIT-контракты `contracts/wit/aifina-{tax,docs}.wit` (`Wasmtime >= 49.0.3 / 51.x`, `v2/03`)
 
-### 2.1 Управляемые формы 2.0 (`UiSchemaV2`) и девять канонических примитивов `AxiomaIR v2.0` (`crates/aifina-studio`)
+### 2.1 Управляемые формы 2.0 (`UiSchemaV2`) и девять канонических примитивов `AxiomaIR v2.0` (`crates/studio`)
 
-Толстое Rust-ядро **`crates/aifina-studio`** владеет 100% метаданных, прав, валидаций и **renderer-agnostic JSON-схем Управляемых форм 2.0 (`UiSchemaV2` / `FormSchema` Rust Builder API + `studio/*.aifina.yaml`, [`v2/03 §2`](../v2/03-studio-managed-forms-and-3level-sdk.md))**, которые без единой строчки бизнес-логики отрисовываются обоими тонкими клиентами — **`apps/aifina-client` (Thin Flutter Native Desktop & Mobile)** и **`apps/aifina-web` (Thin React 19 / TS Web)** с двухуровневой защитой каталога (`allowedParents` / `allowedChildren` -> `UNALLOWED_PARENT` / `UNALLOWED_CHILD`).
+Толстое Rust-ядро **`crates/studio`** владеет 100% метаданных, прав, валидаций и **renderer-agnostic JSON-схем Управляемых форм 2.0 (`UiSchemaV2` / `FormSchema` Rust Builder API + `studio/*.aifina.yaml`, [`v2/03 §2`](../v2/03-studio-managed-forms-and-3level-sdk.md))**, которые без единой строчки бизнес-логики отрисовываются обоими тонкими клиентами — **`apps/aifina-client` (Thin Flutter Native Desktop & Mobile)** и **`apps/aifina-web` (Thin React 19 / TS Web)** с двухуровневой защитой каталога (`allowedParents` / `allowedChildren` -> `UNALLOWED_PARENT` / `UNALLOWED_CHILD`).
 
 Три нерушимых запрета расширяемости: `0` monkey-patching ядра (`0 ALTER TABLE` системных таблиц — расширения живут в `cst_record` + **`cst_module_link`**), `0` XPath-патчинга чужих форм (строго именованные семантические слоты `doc.<type>.header.right`, `doc.<type>.tabs`, `doc.<type>.footer.summary`, `nav.sidebar.after`, `dashboard.top`), `0` `last writer wins` (хуки исполняются по `(priority ASC, extension_id ASC)` и возвращают композируемую `PostingDelta`).
 
-Типы `AxiomaIrNode` в Rust (эталон схемы: [`examples/schemas/axioma-ir-v2.schema.json`](../../examples/schemas/axioma-ir-v2.schema.json), `storageTier: zero_ddl_cst | dual_write_promoting | plugin_physical`) обеспечивают 100% обратимый обмен между визуальным холстом `Studio`, `aifina-dev-mcp` и `crates/aifina-cli` (`aifina check --json <= 2 с`). Публикация требует криптографической квитанции **`publishGates.attestation`** (`{verifierId, bundleAstSha256, verifiedAt, signatureEd25519}`), а при промоушене `cst_* -> plg_*` имя физической таблицы выводится из неизменяемого `irUid` по формуле **`^plg_[a-z0-9_]{1,46}_[0-9a-f]{8}$`** (`<= 63` байт `NAMEDATALEN` PG 19):
+Типы `AxiomaIrNode` в Rust (эталон схемы: [`examples/schemas/axioma-ir-v2.schema.json`](../../examples/schemas/axioma-ir-v2.schema.json), `storageTier: zero_ddl_cst | dual_write_promoting | plugin_physical`) обеспечивают 100% обратимый обмен между визуальным холстом `Studio`, `aifina-dev-mcp` и `crates/cli` (`aifina check --json <= 2 с`). Публикация требует криптографической квитанции **`publishGates.attestation`** (`{verifierId, bundleAstSha256, verifiedAt, signatureEd25519}`), а при промоушене `cst_* -> plg_*` имя физической таблицы выводится из неизменяемого `irUid` по формуле **`^plg_[a-z0-9_]{1,46}_[0-9a-f]{8}$`** (`<= 63` байт `NAMEDATALEN` PG 19):
 
 | № | Примитив `AxiomaIrNode` | Назначение и ключевые свойства JCS-схемы | Физическая проекция (`cst_record` / `cst_module_link` vs `plg_<short>_<uid8>`) |
 |---|---|---|---|
@@ -325,7 +325,7 @@ DocflowExists   ::= '{"op":"docflow_exists","knd":' String ',"periodKeyExpr":' V
 | 5 | `RegisterSpec` | Регистр накопления (`irUid`, `key`, `registerKind: balances \| turnovers`, `dimensions`, `resources`, `checkpointGrain: month`) | `cst_reg_movements` или таблицы `plg_<short>_<uid8>` |
 | 6 | `UiFormPageSpec` (`UiSchemaV2`) | Экран Управляемых форм 2.0 (`AfPage`, `AfForm`, `AfDataGrid`, `AfReportSkd`, `AfWebViewSlot`, `<= 9` разделов, `<= 1` `primary` action, проверка `allowedParents`/`allowedChildren`) | Единый JSON-контракт `UiSchemaV2` для `apps/aifina-client` (Flutter Native) и `apps/aifina-web` (React 19) |
 | 7 | `SemanticReportSpec` | Аналитический отчёт СКД 2.0 (`irUid`, `key`, `queryAst`, `pivotLayout`, `drilldownTarget`) под защитой `MandatorySecurityRewriter` | Регистрация в `aifina-analytics` `SemanticQuery` (PG 19 `ROLLUP/CUBE`) |
-| 8 | `ScenarioSpec` | Многошаговая сага `ScenarioRunner` (`irUid`, `key`, `compensationPeriodPolicy: same_or_next_open_period`, `steps[<=64]` с `stepSemantics: compensable \| pivot \| retriable`, запрет `ai_forbidden`) | Исполнение в `crates/aifina-api` (`agt_scenario_runs`) |
+| 8 | `ScenarioSpec` | Многошаговая сага `ScenarioRunner` (`irUid`, `key`, `compensationPeriodPolicy: same_or_next_open_period`, `steps[<=64]` с `stepSemantics: compensable \| pivot \| retriable`, запрет `ai_forbidden`) | Исполнение в `crates/api` (`agt_scenario_runs`) |
 | 9 | `DeclarativePostingRule` | Декларативный шаблон проводки (`irUid`, `bookCode`, счета `debitAccount`/`creditAccount`, `amountMinorExpr` CEL, `nuPolicy`, явный `roundingMode`, `reconBridgeCode`, `taxDiffCode`, `dimensions`) | Проверка `GL Balance Gate` (`ΣДт == ΣКт`) до публикации |
 
 Узлы продвинутой кодовой логики отражаются внутри `DocumentSpec.hooks` неизменяемой ссылкой `ProCodeHookRef {hookUid, rustSymbol, wasmExport, sha256Wasm, savepointRequired: true, maxFuel: 10000000, maxMemoryMiB: 16, epochTimeoutMs: 15, timeoutOutcome: "INFRA_RETRYABLE"}` и отображаются в `Studio` как защищённые от перезаписи блоки.
@@ -353,7 +353,7 @@ DocflowExists   ::= '{"op":"docflow_exists","knd":' String ',"periodKeyExpr":' V
 
 ### 2.3 Версионированные WIT-контракты `contracts/wit/aifina-tax.wit` и `contracts/wit/aifina-docs.wit` (`Wasmtime >= 49.0.3 / 51.x`, WASI 0.2 sync)
 
-В `crates/aifina-wasm-host` (`Wasmtime >= 49.0.3 / 51.x`, AOT `.cwasm`, `component::InstancePre`, `PoolingAllocationConfig`, `memory_init_cow(true)`, `cranelift_nan_canonicalization(true)`, `relaxed_simd(false)`, **запрет WASI Preview 0/1**, **0 I/O в транзакции**) поддерживаются два версионированных WIT-контракта с **batch prefetch** (0 N+1 коллбэков к хосту!):
+В `crates/wasm-host` (`Wasmtime >= 49.0.3 / 51.x`, AOT `.cwasm`, `component::InstancePre`, `PoolingAllocationConfig`, `memory_init_cow(true)`, `cranelift_nan_canonicalization(true)`, `relaxed_simd(false)`, **запрет WASI Preview 0/1**, **0 I/O в транзакции**) поддерживаются два версионированных WIT-контракта с **batch prefetch** (0 N+1 коллбэков к хосту!):
 - Языки разработки WASM-хуков: **Rust (`wasm32-wasip2`, Tier-1)** и **TypeScript/JS через Javy dynamic linking** (общий QuickJS-модуль в ядре, `1–16 КБ`). **`componentize-js` и `componentize-py` запрещены** для микрохуков!
 - **Квоты на каждый `Store`:** `max_fuel <= 10_000_000`, `max_memory_bytes <= 16_777_216` (`16 MiB`; до `64 MiB` для пакетных процедур `aifina:tax`), `epoch_interruption <= 15 мс` (`timeoutOutcome = "INFRA_RETRYABLE"`), исполнение строго внутри `SAVEPOINT sp_module_hook` БД.
 
@@ -434,19 +434,19 @@ world doc-posting-hook {
 
 ---
 
-## 3. Спецификация чистых Rust-портов `crates/aifina-ports` (`0` `axum`/`sqlx`/`rusqlite`/`tokio`, `#![forbid(unsafe_code)]`)
+## 3. Спецификация чистых Rust-портов `crates/ports` (`0` `axum`/`sqlx`/`rusqlite`/`tokio`, `#![forbid(unsafe_code)]`)
 
-Крейт **`crates/aifina-ports`** (Слой 0, [`v2/01 §5`](../v2/01-rust-erp-sdk-structure-naming-and-pins.md)) не имеет зависимостей от `axum`, `sqlx`, `rusqlite` или `tokio` и определяет 10 доменно-инфраструктурных портов (`GostSignerPort` поверх `CryptoProvider`, `TaxSubmissionPort`, `EdoProviderPort`, `BankConnectorPort`, `FileCustodyPort`, `DocumentRenderPort`, `TabularParserPort`, `OcrPort`, `EntitlementPort`, `EgressPort` + `XsdValidator` и `UiSchemaProvider`). Все внешние юридические и банковские отправки исполняются асинхронно через Outbox и **строго требуют `HumanActorProof`**.
+Крейт **`crates/ports`** (Слой 0, [`v2/01 §5`](../v2/01-rust-erp-sdk-structure-naming-and-pins.md)) не имеет зависимостей от `axum`, `sqlx`, `rusqlite` или `tokio` и определяет 10 доменно-инфраструктурных портов (`GostSignerPort` поверх `CryptoProvider`, `TaxSubmissionPort`, `EdoProviderPort`, `BankConnectorPort`, `FileCustodyPort`, `DocumentRenderPort`, `TabularParserPort`, `OcrPort`, `EntitlementPort`, `EgressPort` + `XsdValidator` и `UiSchemaProvider`). Все внешние юридические и банковские отправки исполняются асинхронно через Outbox и **строго требуют `HumanActorProof`**.
 
 ```mermaid
 flowchart TB
     subgraph Domain["Доменные крейты crates/aifina-rs (0 прямого сетевого IO в TX)"]
-        D_EDO["crates/aifina-docs + packs/ru/connector (УПД 5.03, УКД 5.02, ЭТрН, УС 1999..3999)"]
-        D_TAX["crates/aifina-tax + packs/ru (Декларации, ЕНС 68.90, Требования ст. 88/93)"]
-        D_BANK["crates/aifina-treasury (51/57.03, Приказ 58н, Money Execution Ban, 0 auto-debit)"]
+        D_EDO["crates/docs + packs/ru/connector (УПД 5.03, УКД 5.02, ЭТрН, УС 1999..3999)"]
+        D_TAX["crates/tax + packs/ru (Декларации, ЕНС 68.90, Требования ст. 88/93)"]
+        D_BANK["crates/treasury (51/57.03, Приказ 58н, Money Execution Ban, 0 auto-debit)"]
     end
 
-    subgraph Ports["Чистые Rust-порты crates/aifina-ports (HumanActorProof)"]
+    subgraph Ports["Чистые Rust-порты crates/ports (HumanActorProof)"]
         P1["EdoProviderPort"]
         P2["TaxSubmissionPort"]
         P3["GostSignerPort / CryptoProvider"]
@@ -472,7 +472,7 @@ flowchart TB
 ### 3.1 Порт 1: `EdoProviderPort` (Мультиоператорный ЮЗЭДО и ГИС ЭПД, `ADR-034`)
 
 ```rust
-// crates/aifina-ports/src/edo.rs (#![forbid(unsafe_code)])
+// crates/ports/src/edo.rs (#![forbid(unsafe_code)])
 pub trait EdoProviderPort: Send + Sync {
     /// Префлайт маршрутизации и роуминга по party_identifier (2BM-..., 2BE-...).
     /// При is_roaming == true активирует закон: 1 юридический УПД/УКД = 1 транспортный конверт.
@@ -523,7 +523,7 @@ pub trait EdoProviderPort: Send + Sync {
 Соблюдает лицензионный периметр ПП РФ № 313: в Cloud SaaS `prepare_transport_container` передаёт спецоператору открытый проверенный `libxml2` XML `windows-1251` и получает дайджест под клиентскую УКЭП (закрытые ключи плательщиков никогда не попадают на серверы `AiFina`).
 
 ```rust
-// crates/aifina-ports/src/tax_submission.rs (#![forbid(unsafe_code)])
+// crates/ports/src/tax_submission.rs (#![forbid(unsafe_code)])
 pub trait TaxSubmissionPort: Send + Sync {
     /// Сборка транспортного контейнера ТКС v7.3 (Приказ ФНС № ЕД-1-26/236@) и дайджеста на подпись.
     fn prepare_transport_container(
@@ -568,7 +568,7 @@ pub trait TaxSubmissionPort: Send + Sync {
 > **Reuse First (`00-ARCHITECTURE-OVERRIDE.md §5`):** самописные `gost_verify.rs`, `cades_enhancer.rs` и запрещённый `gost3410` удалены; 63-ФЗ прод-подпись и CAdES-дообогащение выполняются строго через сертифицированные СКЗИ (КриптоПро `libcades`/DSS + `cryptoki >= 0.12.1`), парсинг CMS/X.509/Стрибог — через RustCrypto (`cms`, `x509-cert >= 0.3.1`, `der >= 0.8.3`, `streebog >= 0.11`), а CI-превью — через OpenSSL 3.5 LTS + `gost-provider v3.0.5`.
 
 ```rust
-// crates/aifina-ports/src/crypto.rs (#![forbid(unsafe_code)])
+// crates/ports/src/crypto.rs (#![forbid(unsafe_code)])
 pub trait CryptoProvider: Send + Sync {
     /// Перечисление доступных сертификатов ГОСТ Р 34.10-2012 (256/512) на токенах PKCS#11 / КриптоПро / Госключе.
     fn list_available_certificates(&self) -> Result<Vec<GostCertificateSummary>, ProblemDetails>;
@@ -590,7 +590,7 @@ pub trait CryptoProvider: Send + Sync {
 ### 3.4 Порт 4: `BankConnectorPort` (OpenAPI Топ-6 банков РФ + ЦБ ФАПИ, **0 auto-debit методов!**, `ADR-038`, `ADR-040`)
 
 ```rust
-// crates/aifina-ports/src/bank.rs (#![forbid(unsafe_code)])
+// crates/ports/src/bank.rs (#![forbid(unsafe_code)])
 pub trait BankConnectorPort: Send + Sync {
     /// Выгрузка выписки (PENDING_HOLD / POSTED_SETTLED) для 5-уровневого StatementDedup (L0..L4).
     fn fetch_statement(

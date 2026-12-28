@@ -12,8 +12,8 @@
 
 | Слой | Файлы из `Locked Write Set` | Ответственность |
 | --- | --- | --- |
-| **Rust Studio Engine** (`crates/aifina-studio`) | `src/axf_compiler.rs`, `src/personas/owner_cockpit_schema.rs`, `src/personas/chief_workbench_schema.rs`, `src/lib.rs`, `tests/dual_persona_axf_budget_and_neutral_tax_test.rs` | `#![forbid(unsafe_code)]`. `AxfCompiler` (`visibility = eligibility ∩ PDP ∩ persona ∩ budget`, `<= 9` секций, глубина `<= 2`, `<= 1` primary, `<= 25` виджетов, `0` modal-on-modal), парсинг экранных пресетов на `serde-saphyr` + `oneyaml = "1.2.0"`, генерация единого JSON `UiSchemaV2` для обеих персон. |
-| **Rust Cloud/On-Prem API** (`crates/aifina-api`) | `src/routes/ui_schema.rs` | `GET /api/v1/ui/shell`, `GET /api/v1/ui/screens/{screen_key}`, `POST /api/v1/ui/command-palette/search` (OpenAPI 3.1 `utoipa`, RFC 8785 JCS). |
+| **Rust Studio Engine** (`crates/studio`) | `src/axf_compiler.rs`, `src/personas/owner_cockpit_schema.rs`, `src/personas/chief_workbench_schema.rs`, `src/lib.rs`, `tests/dual_persona_axf_budget_and_neutral_tax_test.rs` | `#![forbid(unsafe_code)]`. `AxfCompiler` (`visibility = eligibility ∩ PDP ∩ persona ∩ budget`, `<= 9` секций, глубина `<= 2`, `<= 1` primary, `<= 25` виджетов, `0` modal-on-modal), парсинг экранных пресетов на `serde-saphyr` + `oneyaml = "1.2.0"`, генерация единого JSON `UiSchemaV2` для обеих персон. |
+| **Rust Cloud/On-Prem API** (`crates/api`) | `src/routes/ui_schema.rs` | `GET /api/v1/ui/shell`, `GET /api/v1/ui/screens/{screen_key}`, `POST /api/v1/ui/command-palette/search` (OpenAPI 3.1 `utoipa`, RFC 8785 JCS). |
 | **Thin Flutter Native** (`apps/aifina-client`) | `lib/src/shell/af_dual_persona_shell.dart`, `lib/src/theme/aifina_oklch_tokens.dart`, `lib/src/cockpit/af_owner_cockpit_view.dart`, `lib/src/workbench/{chief_shortcut_router,ctrl_k_palette,detail_split_doc_workbench,prefetch_ring_buffer}.dart`, `lib/main_desktop.dart`, `lib/aifina_client.dart`, 3 тест-файла в `test/` | `MdiWorkspaceHost` (`MAX_MOUNTED_TABS = 8` Desktop / `3` Mobile + `Offstage`/`TickerMode`/`ExcludeFocus`/`FocusScopeNode` + `TabUiBookmark`), OKLCH `AifinaTokens` (16-iter gamut-mapping, `.withValues(alpha:)`), аппаратная биометрия `HumanActorProof` (без `local_auth` bool!), `pdfrx ^3.2.0` / `printing ^5.15.0` / `share_plus ^12.0.2` / `cunning_document_scanner ^1.4.0`. |
 | **Thin React 19 Web** (`apps/aifina-web`) | `src/shell/AfDualPersonaShell.tsx`, `src/cockpit/AfOwnerCockpitView.tsx`, `src/workbench/{chiefShortcutRouter.ts,CtrlKPalette.tsx,DetailSplitDocWorkbench.tsx,prefetchRingBuffer.ts}`, `src/App.tsx`, `src/__tests__/dualPersonaParity.test.tsx` | 100% паритет по тому же `UiSchemaV2` JSON, CSS `oklch(...)` брендинг, `GridNavMode`/`CellEditMode`, `detail-split` + `ocr_bbox_json`, `PrefetchRingBuffer(depth: 3)` `<= 50 ms`, `PENDING_SERVER_ACK -> POSTED`. |
 
@@ -26,7 +26,7 @@
 
 ## 2. Готовые контракты, структуры и алгоритмы (Blueprint)
 
-### 2.1 `crates/aifina-studio/src/axf_compiler.rs` — 2D-бюджет `AXF v1`, YAML с защитой от alias-bomb и переключение персон
+### 2.1 `crates/studio/src/axf_compiler.rs` — 2D-бюджет `AXF v1`, YAML с защитой от alias-bomb и переключение персон
 
 ```rust
 #![forbid(unsafe_code)]
@@ -196,7 +196,7 @@ pub fn validate_brand_oklch_strings(triple: &[String; 3]) -> Result<(), AxfCompi
 ### 2.2 Кокпит Владельца (`owner_cockpit_schema.rs`): 5 сигналов, формула `Free Cash` и нейтральная семантика ЕНП
 
 ```rust
-// crates/aifina-rs/crates/aifina-studio/src/personas/owner_cockpit_schema.rs
+// crates/aifina-rs/crates/studio/src/personas/owner_cockpit_schema.rs
 use serde::{Deserialize, Serialize};
 use aifina_core::Money;
 use crate::axf_compiler::AxIntent;
@@ -599,8 +599,8 @@ test ! -f apps/aifina-client/web/flutter_bootstrap.js
 ! grep -rnE '(dart:js\b|dart:html\b|package:js/|dart2js|dart2wasm|skwasm|HtmlElementView|PointerInterceptor)' apps/aifina-client/lib
 ! grep -rnE ':\s*any\b|as\s+any\b|minor[[:space:]]*:[[:space:]]*number' apps/aifina-web/src
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
-cargo clippy --manifest-path "$MANIFEST" -p aifina-studio -p aifina-api --all-targets -- -D warnings
-cargo test --manifest-path "$MANIFEST" -p aifina-studio --test dual_persona_axf_budget_and_neutral_tax_test
+cargo clippy --manifest-path "$MANIFEST" -p studio -p api --all-targets -- -D warnings
+cargo test --manifest-path "$MANIFEST" -p studio --test dual_persona_axf_budget_and_neutral_tax_test
 (cd apps/aifina-client && flutter analyze --fatal-infos --fatal-warnings && flutter test)
 (cd apps/aifina-web && npx tsc --noEmit && npm test)
 ```

@@ -11,12 +11,12 @@
 ### 1.1. Синхронизация с `§2 Locked Write Set` (`P8.3`) и швом `aifina-authz`
 | Операция | Путь файла | Роль модуля |
 |---|---|---|
-| Create | `crates/aifina-rs/crates/aifina-api/src/copilots/mod.rs` | Публичный модуль ко-пилотов и саг (`#![forbid(unsafe_code)]`, `#![deny(clippy::float_arithmetic)]`) |
-| Create | `crates/aifina-rs/crates/aifina-api/src/copilots/sagas/{mod,accounting_saga_orchestrator,canonical_sagas_s01_s06}.rs` | Персистентный исполнитель саг `StepSemantics::Compensable \| Pivot \| Retriable`, JCS-ключи `K_exec`/`K_comp`, красное сторно, `S01..S06` |
-| Create | `crates/aifina-rs/crates/aifina-api/src/copilots/bank_autopilot/{mod,payment_purpose_extractor,tenant_categorization_memory_rrf,tier3_nine_gates_evaluator,morning_post_hoc_review_digest}.rs` | Парсер назначений через `.atcp`, изолированная память RRF (`k=60`, `FORCE RLS`), 9 конъюнктивных гейтов `Tier 3`, утренний дайджест пакетного сторно |
+| Create | `crates/aifina-rs/crates/api/src/copilots/mod.rs` | Публичный модуль ко-пилотов и саг (`#![forbid(unsafe_code)]`, `#![deny(clippy::float_arithmetic)]`) |
+| Create | `crates/aifina-rs/crates/api/src/copilots/sagas/{mod,accounting_saga_orchestrator,canonical_sagas_s01_s06}.rs` | Персистентный исполнитель саг `StepSemantics::Compensable \| Pivot \| Retriable`, JCS-ключи `K_exec`/`K_comp`, красное сторно, `S01..S06` |
+| Create | `crates/aifina-rs/crates/api/src/copilots/bank_autopilot/{mod,payment_purpose_extractor,tenant_categorization_memory_rrf,tier3_nine_gates_evaluator,morning_post_hoc_review_digest}.rs` | Парсер назначений через `.atcp`, изолированная память RRF (`k=60`, `FORCE RLS`), 9 конъюнктивных гейтов `Tier 3`, утренний дайджест пакетного сторно |
 | Create | `packs/ru/atcp/rules/bank_payment_purpose_patterns.json` | Декларативные паттерны РФ (КБК/УИН, НДС `22/122`, `10/110`, `7/107`, `5/105`) — строго в `packs/ru`, 0 страновых токенов в Core |
-| Reference | `crates/aifina-rs/crates/aifina-authz/src/xpia/three_layer_xpia_barrier.rs` | Граница доверия `SpotlightingEncoder` + HMAC `x-provenance` + `FrozenPlanBounds` (создаётся в `P8.2`, используется на Gate 1 & сагах `P8.3`) |
-| Modify | `crates/aifina-rs/crates/aifina-api/src/{lib,router}.rs`, `aifina-store-pg/src/rls_manifest.rs` | Маршруты саг/автопилота/дайджеста и парный `ENABLE + FORCE RLS` для `org_categorization_memory`, `agt_scenario_runs`, `agt_idempotency_records`, `agt_events` |
+| Reference | `crates/aifina-rs/crates/authz/src/xpia/three_layer_xpia_barrier.rs` | Граница доверия `SpotlightingEncoder` + HMAC `x-provenance` + `FrozenPlanBounds` (создаётся в `P8.2`, используется на Gate 1 & сагах `P8.3`) |
+| Modify | `crates/aifina-rs/crates/api/src/{lib,router}.rs`, `aifina-store-pg/src/rls_manifest.rs` | Маршруты саг/автопилота/дайджеста и парный `ENABLE + FORCE RLS` для `org_categorization_memory`, `agt_scenario_runs`, `agt_idempotency_records`, `agt_events` |
 
 ### 1.2. Ключевые зависимости (`Cargo.workspace.toml`)
 - `serde_json_canonicalizer = "=0.4.1"` (RFC 8785 JCS для `FrozenPlanBounds` и 5-полевого ключа `agt_step_*`), `hmac = "0.12"`, `sha2 = "0.10"`, `subtle = "2.6"`, `hex = "0.4"`, `unicode-normalization = "0.1"` (NFKC перед нейтрализацией разделителей), `jiff = "0.2"` (0 `chrono`), `aifina-core` (`Money`, `RationalRate`, `RoundingMode`), `aifina-ports` (`CommandBus`, `BankConnectorPort` с **0** методами авто-списания), `aifina-authz`, `aifina-ledger`, `aifina-treasury`, `aifina-tax`.
@@ -407,7 +407,7 @@ impl CanonicalFrozenPlan {
 
 ### 2.2. Девять конъюнктивных гейтов банк-автопилота `Tier 3` (`tier3_nine_gates_evaluator.rs`, 0 float)
 ```rust
-// crates/aifina-rs/crates/aifina-api/src/copilots/bank_autopilot/tier3_nine_gates_evaluator.rs
+// crates/aifina-rs/crates/api/src/copilots/bank_autopilot/tier3_nine_gates_evaluator.rs
 #![forbid(unsafe_code)]
 
 use serde::Serialize;
@@ -573,7 +573,7 @@ pub fn evaluate_tier3_nine_gates(i: &Tier3GateInput) -> Tier3Decision {
 
 ### 2.3. Компенсационные саги (`accounting_saga_orchestrator.rs`) и 5-полевой JCS-ключ (`K_exec` / `K_comp`)
 ```rust
-// crates/aifina-rs/crates/aifina-api/src/copilots/sagas/accounting_saga_orchestrator.rs
+// crates/aifina-rs/crates/api/src/copilots/sagas/accounting_saga_orchestrator.rs
 #![forbid(unsafe_code)]
 
 use serde::Serialize;
@@ -694,9 +694,9 @@ pub fn compute_step_idempotency_key(
 ### Исполняемые команды проверки
 ```bash
 MANIFEST="crates/aifina-rs/Cargo.toml"
-! grep -rnE 'DELETE[[:space:]]+FROM[[:space:]]+(fin_|doc_|tax_)' crates/aifina-rs/crates/aifina-api/src/copilots/sagas
-! grep -rnE '(^|[^[:alnum:]_])(f32|f64)([^[:alnum:]_]|$)' crates/aifina-rs/crates/aifina-api/src/copilots/{sagas,bank_autopilot}
+! grep -rnE 'DELETE[[:space:]]+FROM[[:space:]]+(fin_|doc_|tax_)' crates/aifina-rs/crates/api/src/copilots/sagas
+! grep -rnE '(^|[^[:alnum:]_])(f32|f64)([^[:alnum:]_]|$)' crates/aifina-rs/crates/api/src/copilots/{sagas,bank_autopilot}
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
-cargo clippy --manifest-path "$MANIFEST" -p aifina-api -p aifina-store-pg --all-targets -- -D warnings
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- zero-skip --package aifina-api --test scenario_runner_red_storno_and_tombstone --test cross_lang_step_key_jcs_conformance --test tier3_all_9_conjunctive_gates --test categorization_memory_rls_zero_cross_tenant
+cargo clippy --manifest-path "$MANIFEST" -p api -p store-pg --all-targets -- -D warnings
+cargo run --manifest-path "$MANIFEST" -p ci -- zero-skip --package api --test scenario_runner_red_storno_and_tombstone --test cross_lang_step_key_jcs_conformance --test tier3_all_9_conjunctive_gates --test categorization_memory_rls_zero_cross_tenant
 ```

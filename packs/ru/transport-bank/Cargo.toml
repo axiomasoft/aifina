@@ -13,9 +13,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-aifina-authz.workspace = true
-aifina-core.workspace = true
-aifina-ports.workspace = true
+authz.workspace = true
+kernel.workspace = true
+ports.workspace = true
 axioma-banking.workspace = true
 jiff.workspace = true
 serde.workspace = true

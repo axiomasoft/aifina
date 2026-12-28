@@ -9,16 +9,16 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-aifina-core.workspace = true
-aifina-ports.workspace = true
+kernel.workspace = true
+ports.workspace = true
 aifina-sdk-contracts.workspace = true
-aifina-docs.workspace = true
-aifina-ledger.workspace = true
-aifina-schema-gen.workspace = true
-aifina-studio.workspace = true
-aifina-store-sqlite.workspace = true
-aifina-tax.workspace = true
-aifina-wasm-host.workspace = true
+docs.workspace = true
+ledger.workspace = true
+schema-gen.workspace = true
+studio.workspace = true
+store-sqlite.workspace = true
+tax.workspace = true
+wasm-host.workspace = true
 cel.workspace = true
 hex.workspace = true
 sha2.workspace = true

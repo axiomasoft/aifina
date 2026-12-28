@@ -8,7 +8,7 @@
 
 ## 1. Эталонная структура каталогов монорепозитория (`/home/vostrikov/projects/aifina`)
 
-В таблицах ниже сокращение `crates/aifina-<name>` отсчитывается от Cargo workspace `crates/aifina-rs/`. На HEAD `fca1b7d` в P3.1 добавляются `aifina-parties`, `aifina-studio`, `aifina-ledger`. Публичный keyed Hamilton для `MoneyAllocation` добавляется в P3.4 поверх эталона `crates/aifina-rs/crates/aifina-ports/tests/golden_vectors_parity.rs`.
+В таблицах ниже сокращение `crates/aifina-<name>` отсчитывается от Cargo workspace `crates/aifina-rs/`. На HEAD `fca1b7d` в P3.1 добавляются `aifina-parties`, `aifina-studio`, `aifina-ledger`. Публичный keyed Hamilton для `MoneyAllocation` добавляется в P3.4 поверх эталона `crates/aifina-rs/crates/ports/tests/golden_vectors_parity.rs`.
 
 Любой файл создаётся **строго** по этой карте. Создание произвольных корневых каталогов или дублирование бизнес-логики в `apps/` / `packages/` запрещено CI (`aifina-ci`).
 
@@ -166,23 +166,23 @@
 
 | # | Старый Dart-пакет (`../packages/erp-sdk/packages/*`) | Целевой Rust-крейт / UI-слой в AiFina 2.0 | Что переносится / переписывается начисто | Карточка создания |
 |---|---|---|---|---|
-| 1 | `axioma_utils` | `crates/aifina-core` | `PrefixedUlid`, `Money`, `RationalRate`, `RoundingMode`, `BusinessDate`, RFC 8785 JCS (440 векторов), `Failure` → RFC 9457 (+ `hint`) | **`P1.5`** |
-| 2 | `axioma_core` | `crates/aifina-core` + `crates/aifina-ports` | `CommandBus`, `SemanticQuery`, `UnitOfWork`, `TenantCtx`, `KernelReadiness`, `KernelShutdown`, `RingBuffer`, `HumanActorProof` | **`P1.5`** |
-| 3 | `axioma_router` | `crates/aifina-api` (`Axum 0.8` + `utoipa 6`) | 9-барьерный Tower-конвейер, OpenAPI 3.1, тикетный WS `/ws/v1/intents` | **`P1.5`** |
-| 4 | `axioma_mcp` | `crates/aifina-api` (`rmcp = "=3.12.1"` без `chrono` и без `auth`) | Stateless `POST /mcp/v1` (MCP `2026-07-28`), `405` на GET/DELETE | **`P1.5`** |
-| 5 | `axioma_data` (SQLite) | `crates/aifina-store-sqlite` | `rusqlite` + `sqlite3mc 2.7.1` (SQLite ≥ 3.54), 3-слотовый keystore, `StorageSafetyGate`, `seal.jcs`, CAS, `.aifina-backup` | **`P1.6`** |
-| 6 | `axioma_data` (PG 19 & RLS) | `crates/aifina-store-pg` | `sqlx 0.9` + `TenantTx` (1-RTT 8-GUC + shared org lock), Paired `FORCE RLS`, `cmd_receipt`, `Outbox`, Dual-DB генератор DDL | **`P2.1`–`P2.2`** |
-| 7 | `axioma_authz` | `crates/aifina-authz` | 8 ролей, `ActivePersona`, PDP, Adaptive SoD, Sensitive FLS, `Boundary-Free Payload Law`, `ai_forbidden` | **`P2.4`** |
-| 8 | `axioma_events` | `crates/aifina-store-pg` + `crates/aifina-store-sqlite` | Transactional Outbox, монотонные события `event_id`, Standard Webhooks dispatcher | **`P2.1` / `P3.1`** |
-| 9 | `axioma_finance` | `crates/aifina-core` (`MoneyAllocation`, `CumulativeTargetPoster`) + `crates/aifina-ledger` | Golden-векторы `MoneyAllocation`/`CumulativeTargetPoster` переносятся в **`P1.7`**, Universal Journal + мультикнижность + красное сторно — в **`P3.3`–`P3.7`** | **`P1.7` / `P3.3`** |
-| 10 | `axioma_tax` | `crates/aifina-tax` + `packs/ru` | Универсальный 10-табличный движок (0% страновых токенов, CEL, `.atcp`) + `packs/ru.wasm` (см. `v2/02`) | **`P4.1`–`P4.5`** |
-| 11 | `axioma_regcontent` | `crates/aifina-tax` (`AtcpLoader`) + `crates/aifina-launcher` (TUF) | Подписанные `.atcp` v2 (SHA-256 + Ed25519), staging/activation без перезаписи истории | **`P1.6` / `P4.1`** |
-| 12 | `axioma_receipt` | `crates/aifina-api` (`cmd_receipt`) + `packs/ru` (ККТ 54-ФЗ) | Идемпотентность `cmd_receipt` в `P1.5`; фискальные чеки ККТ в `packs/ru` (`P5.4`/`P6.1`) | **`P1.5` / `P5.4`** |
+| 1 | `axioma_utils` | `crates/kernel` | `PrefixedUlid`, `Money`, `RationalRate`, `RoundingMode`, `BusinessDate`, RFC 8785 JCS (440 векторов), `Failure` → RFC 9457 (+ `hint`) | **`P1.5`** |
+| 2 | `axioma_core` | `crates/kernel` + `crates/ports` | `CommandBus`, `SemanticQuery`, `UnitOfWork`, `TenantCtx`, `KernelReadiness`, `KernelShutdown`, `RingBuffer`, `HumanActorProof` | **`P1.5`** |
+| 3 | `axioma_router` | `crates/api` (`Axum 0.8` + `utoipa 6`) | 9-барьерный Tower-конвейер, OpenAPI 3.1, тикетный WS `/ws/v1/intents` | **`P1.5`** |
+| 4 | `axioma_mcp` | `crates/api` (`rmcp = "=3.12.1"` без `chrono` и без `auth`) | Stateless `POST /mcp/v1` (MCP `2026-07-28`), `405` на GET/DELETE | **`P1.5`** |
+| 5 | `axioma_data` (SQLite) | `crates/store-sqlite` | `rusqlite` + `sqlite3mc 2.7.1` (SQLite ≥ 3.54), 3-слотовый keystore, `StorageSafetyGate`, `seal.jcs`, CAS, `.aifina-backup` | **`P1.6`** |
+| 6 | `axioma_data` (PG 19 & RLS) | `crates/store-pg` | `sqlx 0.9` + `TenantTx` (1-RTT 8-GUC + shared org lock), Paired `FORCE RLS`, `cmd_receipt`, `Outbox`, Dual-DB генератор DDL | **`P2.1`–`P2.2`** |
+| 7 | `axioma_authz` | `crates/authz` | 8 ролей, `ActivePersona`, PDP, Adaptive SoD, Sensitive FLS, `Boundary-Free Payload Law`, `ai_forbidden` | **`P2.4`** |
+| 8 | `axioma_events` | `crates/store-pg` + `crates/store-sqlite` | Transactional Outbox, монотонные события `event_id`, Standard Webhooks dispatcher | **`P2.1` / `P3.1`** |
+| 9 | `axioma_finance` | `crates/kernel` (`MoneyAllocation`, `CumulativeTargetPoster`) + `crates/ledger` | Golden-векторы `MoneyAllocation`/`CumulativeTargetPoster` переносятся в **`P1.7`**, Universal Journal + мультикнижность + красное сторно — в **`P3.3`–`P3.7`** | **`P1.7` / `P3.3`** |
+| 10 | `axioma_tax` | `crates/tax` + `packs/ru` | Универсальный 10-табличный движок (0% страновых токенов, CEL, `.atcp`) + `packs/ru.wasm` (см. `v2/02`) | **`P4.1`–`P4.5`** |
+| 11 | `axioma_regcontent` | `crates/tax` (`AtcpLoader`) + `crates/launcher` (TUF) | Подписанные `.atcp` v2 (SHA-256 + Ed25519), staging/activation без перезаписи истории | **`P1.6` / `P4.1`** |
+| 12 | `axioma_receipt` | `crates/api` (`cmd_receipt`) + `packs/ru` (ККТ 54-ФЗ) | Идемпотентность `cmd_receipt` в `P1.5`; фискальные чеки ККТ в `packs/ru` (`P5.4`/`P6.1`) | **`P1.5` / `P5.4`** |
 | 13 | `axioma_fiscal` | `packs/ru/connector` | Асинхронные адаптеры ФНС/ТКС/ОФД/ЦПРР за трейтом `TaxSubmissionPort` | **`P4.7` / `P6.3`** |
-| 14 | `axioma_plugins` | `crates/aifina-wasm-host` + `crates/aifina-studio` | Wasmtime WASI 0.2 (WIT, AOT `.cwasm`, Pooling, Fuel+Mem+Epoch), KillSwitch, `RegHub` | **`P1.5` / `P7.6` / `P12.4`** |
-| 15 | `axioma_sync` | `crates/aifina-store-sqlite` + `crates/aifina-store-pg` | `LocalAuthorityAnchor` (`seal.jcs`), `Online ModeMigration` 4s cutover, `sync_inbox` | **`P1.6` / `P2.3`** |
-| 16 | `axioma_agentools` + `axioma_assistant` | `crates/aifina-authz` + `crates/aifina-api` (`rmcp`) | `SpotlightingEncoder`, `FrozenPlanBounds`, 2-TX `Prepare->Edit->Approve->Commit`, `aifina-dev-mcp` | **`P8.1`–`P8.6`** |
-| 17 | `axioma_ui` | `apps/aifina-client` (Flutter) + `apps/aifina-web` (React 19) + `crates/aifina-studio` | Единые renderer-agnostic схемы Управляемых форм 2.0 в Rust + два ультра-тонких рендерера (см. `v2/03`) | **`P1.6` / `P7.3`–`P7.5`** |
+| 14 | `axioma_plugins` | `crates/wasm-host` + `crates/studio` | Wasmtime WASI 0.2 (WIT, AOT `.cwasm`, Pooling, Fuel+Mem+Epoch), KillSwitch, `RegHub` | **`P1.5` / `P7.6` / `P12.4`** |
+| 15 | `axioma_sync` | `crates/store-sqlite` + `crates/store-pg` | `LocalAuthorityAnchor` (`seal.jcs`), `Online ModeMigration` 4s cutover, `sync_inbox` | **`P1.6` / `P2.3`** |
+| 16 | `axioma_agentools` + `axioma_assistant` | `crates/authz` + `crates/api` (`rmcp`) | `SpotlightingEncoder`, `FrozenPlanBounds`, 2-TX `Prepare->Edit->Approve->Commit`, `aifina-dev-mcp` | **`P8.1`–`P8.6`** |
+| 17 | `axioma_ui` | `apps/aifina-client` (Flutter) + `apps/aifina-web` (React 19) + `crates/studio` | Единые renderer-agnostic схемы Управляемых форм 2.0 в Rust + два ультра-тонких рендерера (см. `v2/03`) | **`P1.6` / `P7.3`–`P7.5`** |
 
 ---
 
@@ -229,7 +229,7 @@
 Исполнитель `P1.5` реализует ровно эти публичные сигнатуры (без переименования полей и без ослабления типов):
 
 ```rust
-// crates/aifina-core/src/money.rs  (#![forbid(unsafe_code)])
+// crates/kernel/src/money.rs  (#![forbid(unsafe_code)])
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Money {
     pub minor: i64,               // ISO 4217 minor units; GL invariant: |minor| <= 999_999_999_999_999
@@ -252,7 +252,7 @@ pub enum RoundingMode {           // NO Default impl! Every tax/finance rule spe
     WholeUnitHalfUp,              // Full ruble rounding for RU tax returns (НК РФ п.6 ст.52)
 }
 
-// crates/aifina-ports/src/cqrs.rs  (0 axum / sqlx / rusqlite / tokio!)
+// crates/ports/src/cqrs.rs  (0 axum / sqlx / rusqlite / tokio!)
 pub trait CommandBus: Send + Sync {
     fn dispatch(&self, ctx: &TenantCtx, cmd: CommandEnvelope)
         -> BoxFuture<'_, Result<CommandReceipt, ProblemDetails>>;
@@ -263,7 +263,7 @@ pub trait SemanticQuery: Send + Sync {
         -> BoxFuture<'_, Result<QueryPage, ProblemDetails>>;
 }
 
-// crates/aifina-ports/src/crypto.rs
+// crates/ports/src/crypto.rs
 pub trait CryptoProvider: Send + Sync {
     fn sign_detached(&self, req: SignRequest, proof: &HumanActorProof) -> Result<CmsSignature, ProblemDetails>;
     fn verify_detached(&self, payload: &[u8], sig: &CmsSignature) -> Result<VerificationReport, ProblemDetails>;
@@ -271,13 +271,13 @@ pub trait CryptoProvider: Send + Sync {
     fn inspect_cms_metadata(&self, sig: &CmsSignature) -> Result<CmsMetadata, ProblemDetails>; // RustCrypto cms + x509-cert
 }
 
-// crates/aifina-ports/src/xsd.rs
+// crates/ports/src/xsd.rs
 pub trait XsdValidator: Send + Sync {
     fn validate(&self, xml_bytes: &[u8], schema_id: &str) -> Result<XsdValidationReport, ProblemDetails>;
 }
 ```
 
-### Полный список 10 портов в `crates/aifina-ports` (перенос из `packages/aifina_ports`, без `RustComputePort`)
+### Полный список 10 портов в `crates/ports` (перенос из `packages/aifina_ports`, без `RustComputePort`)
 1. `GostSignerPort` (абстрагирован поверх `CryptoProvider`, требует `HumanActorProof`)
 2. `TaxSubmissionPort` (`submit_signed_container` требует `HumanActorProof`, 0 авто-подписи)
 3. `EdoProviderPort` (`send_signed_upd` требует `HumanActorProof`)

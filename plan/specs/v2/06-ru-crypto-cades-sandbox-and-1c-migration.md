@@ -8,9 +8,9 @@
 
 ## 1. `CryptoProvider`: `libcades` FFI (`<= 200 LOC`), `CAdES-E-A` и сертификационный гейт ФСБ
 
-### 1.1. Единственный `unsafe`-модуль `crates/aifina-crypto-gost/src/libcades_ffi.rs`
+### 1.1. Единственный `unsafe`-модуль `crates/crypto-gost/src/libcades_ffi.rs`
 
-1. Весь домен остаётся `#![forbid(unsafe_code)]`; динамическая загрузка `libcades.so` / `cades.dll` / `libcades.dylib` изолирована в одном файле `crates/aifina-crypto-gost/src/libcades_ffi.rs` (`<= 200 LOC`):
+1. Весь домен остаётся `#![forbid(unsafe_code)]`; динамическая загрузка `libcades.so` / `cades.dll` / `libcades.dylib` изолирована в одном файле `crates/crypto-gost/src/libcades_ffi.rs` (`<= 200 LOC`):
    - **Однократная загрузка `OnceLock<CadesSymbols>`:** закрывает баг **CPCSP-15604** (запрет `dlclose`/`FreeLibrary` на библиотеках КриптоПро до завершения процесса).
    - **ABI и кодировка строк:** вызовы строго `extern "system"`; тип широкого символа `WChar = u16` на Windows и `u32` на Unix (проверяется в `build.rs` через `sizeof(wchar_t)` против локального `cades.h`).
    - **RAII-обёртки без утечек:** `BlobGuard` (`CadesFreeBlob`) и `InfoGuard` (`CadesFreeVerificationInfo`) освобождают память КриптоПро при любом раннем `return`/`?`.
@@ -35,7 +35,7 @@
    - `cadesplugin_api.js >= 2.4.2` хранится локально (vendored + Subresource Integrity `sha384-...`, 0 внешних CDN).
    - Route-scoped CSP на `/edo/sign/*` разрешает расширение КриптоПро Browser Plug-in: MV3 `chrome-extension://pfhgbfnnjiafkhfdkmpiflachepdcjod`, MV2 `iifchhfnnmpdbibifmljnfjhpififfog`, `epebfcehmdedogndhlcacafjaacknbcm`, `moz-extension:`; заголовок **`COEP: require-corp` ЗАПРЕЩЁН** на этом маршруте (ломает расширение); включена Trusted Types политика `default`.
    - Клиент вычисляет хэш (или получает дайджест от сервера с отображением суммы/контрагента для `HumanActorProof`) и создаёт откреплённый **`CAdES-BES`** через `SignHash`.
-3. **Серверное усовершенствование (`CAdES-XLT1`, `0x5d`):** `crates/aifina-crypto-gost` через `libcades` (`CadesMsgEnhanceSignature`) добавляет штамп времени TSP и полные данные отзыва OCSP/CRL, доводя подпись до `CAdES-XLT1`.
+3. **Серверное усовершенствование (`CAdES-XLT1`, `0x5d`):** `crates/crypto-gost` через `libcades` (`CadesMsgEnhanceSignature`) добавляет штамп времени TSP и полные данные отзыва OCSP/CRL, доводя подпись до `CAdES-XLT1`.
 4. **Архивный формат `CAdES-E-A` (`0xdd`, `archive-time-stamp-v3` + `ATSHashIndexV3`):**
    - **Enterprise Cloud/On-Prem:** через REST API **КриптоПро DSS 2.0 (`>= 2.0.5153`) + SVS**.
    - **Standalone / автономный сервер без DSS:** через CLI **`CryptCP 5.0` (`>= 5.0.13600 Wyvern` / `5.0.13800`, флаги `-enhance -cadesa`)** либо низкоуровневый `CadesMsgEnhanceSignature` (`0xdd`).
@@ -77,7 +77,7 @@
 
 ### 3.2. OS-изоляция одноразового процесса-воркера (`1 документ = 1 fresh worker`)
 
-Все недоверенные входные файлы (входящие XML ЭДО, `.xsd`, Excel `calamine`, 1С `.afmig`, OCR-изображения) разбираются **строго внутри отдельного процесса `aifina-parser-worker`**, порождаемого `crates/aifina-parser-sandbox` с обменом через безымянный pipe / `memfd`:
+Все недоверенные входные файлы (входящие XML ЭДО, `.xsd`, Excel `calamine`, 1С `.afmig`, OCR-изображения) разбираются **строго внутри отдельного процесса `aifina-parser-worker`**, порождаемого `crates/parser-sandbox` с обменом через безымянный pipe / `memfd`:
 
 | ОС | Механизм изоляции и квоты ресурсов |
 | --- | --- |
@@ -92,7 +92,7 @@
 
 ---
 
-## 4. Миграция из 1С (`crates/aifina-migration`, `0 DuckDB`): `.epf` → `.afmig` → `Dual-000` → `3-Gate`
+## 4. Миграция из 1С (`crates/migration`, `0 DuckDB`): `.epf` → `.afmig` → `Dual-000` → `3-Gate`
 
 ### 4.1. Потоковый формат `.afmig` v1 и `AiFina_Export_v2.epf`
 

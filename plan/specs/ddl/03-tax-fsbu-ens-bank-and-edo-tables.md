@@ -1,4 +1,4 @@
-# DDL 03: Универсальное налоговое ядро `crates/aifina-tax` (`10` таблиц `v2/02`), Прикладные регистры `packs/ru` (НДС 22%, КУДиР УСН 15%, ЕНС `68.90 / 68.90.R / 68.90.P`), `aifina-assets` (ФСБУ), `aifina-treasury` (Банк `L2/L4`) и `aifina-docs` + `packs/ru/connector` (ЮЗЭДО / `CryptoProvider` CAdES-A)
+# DDL 03: Универсальное налоговое ядро `crates/tax` (`10` таблиц `v2/02`), Прикладные регистры `packs/ru` (НДС 22%, КУДиР УСН 15%, ЕНС `68.90 / 68.90.R / 68.90.P`), `aifina-assets` (ФСБУ), `aifina-treasury` (Банк `L2/L4`) и `aifina-docs` + `packs/ru/connector` (ЮЗЭДО / `CryptoProvider` CAdES-A)
 
 > **Ось спецификации:** [S01 — Матрица паритета схем БД и RLS](../S01-database-schema-parity-and-rls-matrix.md) · [**Оверрайд 2.0**](../../00-ARCHITECTURE-OVERRIDE.md) · [**Rust ERP SDK & Pins `v2/01`**](../v2/01-rust-erp-sdk-structure-naming-and-pins.md) · [**Universal Tax Engine `v2/02`**](../v2/02-universal-tax-engine-and-packs.md)
 > **Эталонные миграции и схемы:** [0001..0004.sql](../../examples/migrations/0001_pg19_roles_gucs_and_paired_rls_helpers.sql) · [atcp-v2-xsd-mapping.schema.json](../../examples/schemas/atcp-v2-xsd-mapping.schema.json)
@@ -6,9 +6,9 @@
 
 ---
 
-## 0. Универсальное налоговое ядро `crates/aifina-tax` — 10 канонических таблиц (`v2/02 §2`, `0%` страновых токенов)
+## 0. Универсальное налоговое ядро `crates/tax` — 10 канонических таблиц (`v2/02 §2`, `0%` страновых токенов)
 
-В AiFina 2.0 налоговое ядро **`crates/aifina-tax`** на `100%` агностично к юрисдикции (CI-бан страновых токенов `RU`, `ФНС`, `КНД`, `76.АВ`, `68.90`, `УСН`, `КУДиР` в `crates/aifina-tax/src/**`). Хранилища **`crates/aifina-store-pg`** (`sqlx 0.9`, PG 19 `BIGINT` / `JSONB` / `TEXT COLLATE "C"` / Paired `FORCE RLS`) и **`crates/aifina-store-sqlite`** (`rusqlite` + `sqlite3mc 2.7.1`, SQLite `>= 3.54`, `INTEGER` / `TEXT CHECK (json_valid(col)=1)` / `STRICT` / `length(id) BETWEEN 30 AND 31`) гарантируют побайтовый Dual-DB паритет всех 10 таблиц ядра:
+В AiFina 2.0 налоговое ядро **`crates/tax`** на `100%` агностично к юрисдикции (CI-бан страновых токенов `RU`, `ФНС`, `КНД`, `76.АВ`, `68.90`, `УСН`, `КУДиР` в `crates/tax/src/**`). Хранилища **`crates/store-pg`** (`sqlx 0.9`, PG 19 `BIGINT` / `JSONB` / `TEXT COLLATE "C"` / Paired `FORCE RLS`) и **`crates/store-sqlite`** (`rusqlite` + `sqlite3mc 2.7.1`, SQLite `>= 3.54`, `INTEGER` / `TEXT CHECK (json_valid(col)=1)` / `STRICT` / `length(id) BETWEEN 30 AND 31`) гарантируют побайтовый Dual-DB паритет всех 10 таблиц ядра:
 
 - Все первичные и внешние ключи — **Префиксные ULID** (`tax_01J...`, `org_01J...`, `ten_01J...`, `doc_01J...`, `^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$`).
 - Все ставки строго рациональные `(rate_num, rate_den)` (`rate_den > 0`), а колонка **`rounding_mode` НЕ имеет `DEFAULT`** (явный `RoundingMode` в каждом правиле).
@@ -16,7 +16,7 @@
 
 ```sql
 -- ============================================================================
--- AiFina 2.0 :: crates/aifina-tax :: 10 Universal Tables (PG 19 / SQLite 3.54+ Parity)
+-- AiFina 2.0 :: crates/tax :: 10 Universal Tables (PG 19 / SQLite 3.54+ Parity)
 -- В SQLite STRICT: BIGINT -> INTEGER, JSONB -> TEXT CHECK (json_valid(col) = 1),
 -- CHECK (id ~ ...) -> CHECK (length(id) BETWEEN 30 AND 31), суффикс ) STRICT;
 -- ============================================================================
@@ -164,7 +164,7 @@ CREATE TABLE tax_unit_period_lock (
     UNIQUE (org_id, filing_unit_id, reporting_period),
     FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id) ON DELETE RESTRICT
 );
--- Примечание: в crates/aifina-tax каноническое имя этой таблицы — `tax_period_lock` (см. v2/02 §2),
+-- Примечание: в crates/tax каноническое имя этой таблицы — `tax_period_lock` (см. v2/02 §2),
 -- согласованное с многомерным замком ГК (`fin_period_lock` / `tax_period_lock` в DDL 02 §2.3).
 
 -- 7. Неизменяемые налоговые события (Quote -> Commit -> Reverse / Adjust с крипто-провенансом)
@@ -270,7 +270,7 @@ CREATE INDEX idx_tax_tag_agg       ON tax_entry_tag (org_id, tag_code, ledger_en
 
 ## 1. Прикладные регистры пакета `packs/ru` (`tax_vat_ledger_entry`, `tax_usn_lot_event` -> КУДиР 15%, ТКС и ЕНС `68.90 / 68.90.R / 68.90.P`)
 
-Все страновые таблицы РФ ниже принадлежат изолированному пакету **`packs/ru`** (не смешиваются с ядром `crates/aifina-tax`). Налоговые ставки (`22/100`, `22/122`, `20/120`, `10/100`, `7/100`, `7/107`, `5/100`, `5/105`, `25/100`), КВО `01..61`, КБК и контрольные соотношения (Google CEL / `KsRuleAst`) резолвятся исключительно из подписанного TUF-пакета `ru.atcp` v2, а периодические процедуры со сложным состоянием (ЕНС 7 очередей/пени, КУДиР, ст. 170 5%, ПБУ 18/02, сборка XML КНД) исполняются в `packs/ru.wasm` через `crates/aifina-wasm-host` (`Wasmtime >= 49.0.3 / 51.x`, batch prefetch). Все таблицы несут `org_id TEXT COLLATE "C" NOT NULL`, Префиксные ULID (`30–31` симв.) и защищены 8-параметрическим установщиком `axioma.install_paired_force_rls(...)` (`DDL 00 §4`).
+Все страновые таблицы РФ ниже принадлежат изолированному пакету **`packs/ru`** (не смешиваются с ядром `crates/tax`). Налоговые ставки (`22/100`, `22/122`, `20/120`, `10/100`, `7/100`, `7/107`, `5/100`, `5/105`, `25/100`), КВО `01..61`, КБК и контрольные соотношения (Google CEL / `KsRuleAst`) резолвятся исключительно из подписанного TUF-пакета `ru.atcp` v2, а периодические процедуры со сложным состоянием (ЕНС 7 очередей/пени, КУДиР, ст. 170 5%, ПБУ 18/02, сборка XML КНД) исполняются в `packs/ru.wasm` через `crates/wasm-host` (`Wasmtime >= 49.0.3 / 51.x`, batch prefetch). Все таблицы несут `org_id TEXT COLLATE "C" NOT NULL`, Префиксные ULID (`30–31` симв.) и защищены 8-параметрическим установщиком `axioma.install_paired_force_rls(...)` (`DDL 00 §4`).
 
 ```mermaid
 erDiagram
@@ -882,7 +882,7 @@ CREATE TABLE ens_reconciliation_run (
 
 ---
 
-## 2. Контур ФСБУ 2025–2027 (`crates/aifina-assets`: ФСБУ 6/26/14 ОС и НМА, ФСБУ 25 Модификации п. 21 -> `91`, ФСБУ 28 Инвентаризация по партиям)
+## 2. Контур ФСБУ 2025–2027 (`crates/assets`: ФСБУ 6/26/14 ОС и НМА, ФСБУ 25 Модификации п. 21 -> `91`, ФСБУ 28 Инвентаризация по партиям)
 
 ```sql
 -- =============================================================================
@@ -1042,7 +1042,7 @@ CREATE TABLE inv_stocktake_doc (
 
 ---
 
-## 3. Банк и Казначейство (`crates/aifina-treasury`: `bnk_statement_observation` + `L2/L4` дедуп, `fin_cash_scope`, Эквайринг `57.03`, Приказ № 58н, 0 auto-debit, `OPUS-Z6-01..05, 14`)
+## 3. Банк и Казначейство (`crates/treasury`: `bnk_statement_observation` + `L2/L4` дедуп, `fin_cash_scope`, Эквайринг `57.03`, Приказ № 58н, 0 auto-debit, `OPUS-Z6-01..05, 14`)
 
 ```sql
 -- =============================================================================
@@ -1269,7 +1269,7 @@ CREATE TABLE trs_cash_forecast_snap (
 
 ---
 
-## 4. Первичка РФ (`crates/aifina-docs` + `packs/ru/connector`: `N(26.11)`, ЮЗЭДО, Доверенное время `[t_precheck, T_tsp]`, МЧД `003 <= 250 LOC` и Архив `CryptoProvider` `doc_archive_evidence`, `OPUS-Z6-06..11`)
+## 4. Первичка РФ (`crates/docs` + `packs/ru/connector`: `N(26.11)`, ЮЗЭДО, Доверенное время `[t_precheck, T_tsp]`, МЧД `003 <= 250 LOC` и Архив `CryptoProvider` `doc_archive_evidence`, `OPUS-Z6-06..11`)
 
 ```sql
 -- =============================================================================

@@ -7,7 +7,7 @@
 
 ## 1. Карта файлов, крейтов и точных пинов
 
-**Абсолютный запрет (`D6-2`):** в `P4.5` не изменяется ни одного байта в `crates/aifina-rs/crates/aifina-tax/**`, `packs/ru/wasm/src/**` и `packs/ru/connector/src/{vat,usn,regimes}/**`. Добавление полноценного второго государства **`packs/ae`** и прогон **`324` эталонных векторов** доказывают нулевую подгонку движка и 100% юрисдикционную универсальность `aifina-tax`.
+**Абсолютный запрет (`D6-2`):** в `P4.5` не изменяется ни одного байта в `crates/aifina-rs/crates/tax/**`, `packs/ru/wasm/src/**` и `packs/ru/connector/src/{vat,usn,regimes}/**`. Добавление полноценного второго государства **`packs/ae`** и прогон **`324` эталонных векторов** доказывают нулевую подгонку движка и 100% юрисдикционную универсальность `aifina-tax`.
 
 | Путь файла | Ответственность |
 |---|---|
@@ -19,7 +19,7 @@
 | `tools/statutory_harness/schema/statutory_vector.v1.schema.json` | JSON Schema Draft 2020-12 для `aifina.statutory.vector.v1` (строгие decimal string суммы, `legal_provenance`, RFC 8785 JCS) |
 | `tools/statutory_harness/vectors/01..12/*.json` + `vectors.lock.json` | Запечатанный корпус ровно **324** провенансных векторов + Merkle-корень (`EXIT 42` при любой модификации в `P4.6..P12.6`) |
 | `tools/statutory_harness/xsd_mirror/**` + `xsd_manifest.lock.json` | Офлайн-зеркало XSD РФ (`0` `http://`/`https://`, `0` `<!DOCTYPE`/`<!ENTITY`) |
-| `crates/aifina-rs/crates/aifina-ci/src/{corpus_and_writeset.rs,statutory_gate.rs}` | `verify-corpus-lock` (`EXIT 42`, `act.date <= pack.published_at`) + `statutory-gate` (`--up-to-phase P04 --dbs sqlite,pg --offline-xsd`) |
+| `crates/aifina-rs/crates/ci/src/{corpus_and_writeset.rs,statutory_gate.rs}` | `verify-corpus-lock` (`EXIT 42`, `act.date <= pack.published_at`) + `statutory-gate` (`--up-to-phase P04 --dbs sqlite,pg --offline-xsd`) |
 
 ---
 
@@ -255,18 +255,18 @@
 |---|---|---|
 | `verify-corpus-lock --expect-total 324` | 12 квот, JCS, Schema 2020-12, `act.date <= pack.published_at`, `merkleRootSha256` | Pass; 5 негативных атак тамперинга/анахронизма -> `EXIT 42` |
 | `aifina-ci statutory-gate --up-to-phase P04 --dbs sqlite,pg --offline-xsd` | Прогон `136` активных векторов (`01..04` + JCS `12`), `0` skipped, офлайн `libxml2` XSD | `0` копеек дельты на SQLite `STRICT` и PG 19 `FORCE RLS` |
-| `holding_ru_ae_golden_parity::t06_t14_ru_ae_simultaneous_holding_parity` | Холдинг `RU + AE` (7 эмиратов, RCM Box 3/10, CT 0%/9%, SBR храповик, QFZP de minimis) + реплей всех RU-векторов | `0` бит дельты по RU-векторам, `0` филсов ошибки по AE, `git diff crates/aifina-tax == 0` |
+| `holding_ru_ae_golden_parity::t06_t14_ru_ae_simultaneous_holding_parity` | Холдинг `RU + AE` (7 эмиратов, RCM Box 3/10, CT 0%/9%, SBR храповик, QFZP de minimis) + реплей всех RU-векторов | `0` бит дельты по RU-векторам, `0` филсов ошибки по AE, `git diff crates/tax == 0` |
 | `holding_ru_ae_golden_parity::all_15_v2_02_metamorphic_and_property_invariants` | `T01..T15` из `v2/02 §5` (Zero-Float CEL/WASM, 5 RoundingMode, DoS, `FILED_LOCKED`, `RU+AE`, ENS p.10, пени, КУДиР, ст.170, ПБУ 18/02, XML chunk-invariance, x86/ARM+PG/SQLite parity, AE RCM/SBR, ст.81 interlock) | `15/15` зелёные на SQLite и PG 19 |
 | `ru_baseline_2026_corpus::build_atcp_reproducible_ru_and_ae` | Два независимых прогона `build_atcp_pack --pack ru` и `--pack ae` + `SAVEPOINT sp_atcp_golden` | Идентичные `SHA-256`, установка `< 5 с`, `golden_passed == true` |
 
 ### Команды приёмки
 ```bash
-cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-ci -- lint --check-country-ban crates/aifina-rs/crates/aifina-tax/src
-cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-ci -- verify-corpus-lock --manifest tools/statutory_harness/vectors.lock.json --expect-total 324
+cargo run --manifest-path crates/aifina-rs/Cargo.toml -p ci -- lint --check-country-ban crates/aifina-rs/crates/tax/src
+cargo run --manifest-path crates/aifina-rs/Cargo.toml -p ci -- verify-corpus-lock --manifest tools/statutory_harness/vectors.lock.json --expect-total 324
 cargo build --manifest-path packs/ru/wasm/Cargo.toml --target wasm32-wasip2 --release
 cargo build --manifest-path packs/ae/wasm/Cargo.toml --target wasm32-wasip2 --release
 cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connector --bin build_atcp_pack -- --pack ru --verify-reproducible
 cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connector --bin build_atcp_pack -- --pack ae --verify-reproducible
-cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-ci -- statutory-gate --up-to-phase P04 --dbs sqlite,pg --offline-xsd
-cargo test --manifest-path crates/aifina-rs/Cargo.toml -p aifina-ci --test holding_ru_ae_golden_parity
+cargo run --manifest-path crates/aifina-rs/Cargo.toml -p ci -- statutory-gate --up-to-phase P04 --dbs sqlite,pg --offline-xsd
+cargo test --manifest-path crates/aifina-rs/Cargo.toml -p ci --test holding_ru_ae_golden_parity
 ```

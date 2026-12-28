@@ -10,7 +10,7 @@
    - **Опция B (Чистый Peer-to-Peer LAN без главного сервера):** клиенты ищут друг друга в локальной сети через mDNS/UDP-broadcast, выбирают временного лидера (Raft/Bully) и делят лимит `50` мест;
    - **Опция C (Гибридный Office Hub):** 1 место = Standalone `SQLite3MC`; при активации сетевого ключа `N >= 2` один выбранный ПК в 1 клик включается в режим «Офисный LAN Hub» (встроенный `aifina-server` + единая БД + `LanSeatCoordinator` с mDNS-обнаружением и ручным IP fallback + опциональный Stand-by Hub в Волне 2), а остальные `N-1` ПК работают как тонкие клиенты по LAN HTTPS/mTLS.
 2. **`DF-03` — Анти-клонирование и определение «именно этой локальной сети» (Online / Periodic Online / 100% Air-Gap):** как технически гарантировать, что купленный ключ на `50` пользователей нельзя активировать параллельно в 10 разных офисах (500 человек) — в т.ч. без постоянного интернета и против атак **VM Snapshot Clone** — при этом не ломая работу честного офиса при замене SSD/сетевой карты, смене Wi-Fi роутера или подсети DHCP.
-3. **`C-01` — Закрытие живого пробела `max_concurrent_seats` в `axioma-licensing` и `aifina-store-{pg,sqlite}`:** сейчас `max_concurrent_seats` хранится в `.axlic` и таблице `cp_account_entitlement`, **но в рантайме никогда не проверяется** (`crates/aifina-store-pg/src/licensing/credits_types.rs:89` возвращает `allowed: true, limit: i64::MAX`), а механизма аренды рабочих мест (`SeatLeasePort`), heartbeats, освобождения зависших сессий и политики подсчёта «1 пользователь × 2 вкладки/устройства» в коде нет.
+3. **`C-01` — Закрытие живого пробела `max_concurrent_seats` в `axioma-licensing` и `aifina-store-{pg,sqlite}`:** сейчас `max_concurrent_seats` хранится в `.axlic` и таблице `cp_account_entitlement`, **но в рантайме никогда не проверяется** (`crates/store-pg/src/licensing/credits_types.rs:89` возвращает `allowed: true, limit: i64::MAX`), а механизма аренды рабочих мест (`SeatLeasePort`), heartbeats, освобождения зависших сессий и политики подсчёта «1 пользователь × 2 вкладки/устройства» в коде нет.
 
 ---
 
@@ -83,7 +83,7 @@
   - Команды: `acquire_seat`, `heartbeat_seat`, `release_seat`, `list_active_seats`, `force_evict_seat` (для админа), `reserve_priority_seat` (защищённый слот главбуха при 50/50!).
   - Атомарная SQL-механика на PostgreSQL 19 (исключающая гонку за 50-е место: `SELECT ... FOR UPDATE` строки пула или serializable/advisory lock + детерминированный `expires_at` sweep).
   - Параметры таймеров: `lease_ttl` (напр. 120–180с), `heartbeat_interval` (30–45с), `client_grace_window` при кратковременной потере связи с Hub.
-  - Точное устранение дефекта `crates/aifina-store-pg/src/licensing/credits_types.rs:89`.
+  - Точное устранение дефекта `crates/store-pg/src/licensing/credits_types.rs:89`.
 - **Обязательный артефакт:** SQL DDL таблиц `lic_seat_pools`, `lic_seat_leases`, `lic_lan_nodes` + Rust-трейт `SeatLeasePort` + JSON-контракты API + Mermaid `sequenceDiagram` (вход 50-го и 51-го пользователя + отключение света + автоосвобождение).
 
 ## Блок 3. Криптографическое анти-клонирование и определение «одной LAN» (`DF-03`)

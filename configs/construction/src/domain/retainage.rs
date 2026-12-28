@@ -1,6 +1,6 @@
 //! Guarantee retainage lifecycle and four statutory settlement outcomes.
 
-use aifina_core::{
+use kernel::{
     BusinessDate, DocumentId, Money, ProblemDetails, RationalRate, RoundingMode,
     apply_rational_rate,
 };

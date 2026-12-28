@@ -1,0 +1,79 @@
+[package]
+name = "store-pg"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+test-support = []
+
+[dependencies]
+assets.workspace = true
+bridges.workspace = true
+aifina-config-construction.workspace = true
+aifina-config-enterprise.workspace = true
+aifina-config-payroll.workspace = true
+migration = { workspace = true, features = ["opening"] }
+parser-worker.workspace = true
+analytics.workspace = true
+docs.workspace = true
+treasury.workspace = true
+axioma-mode-migration.workspace = true
+axioma-store-pg.workspace = true
+tax.workspace = true
+tax-host.workspace = true
+ledger.workspace = true
+stock.workspace = true
+parties.workspace = true
+studio.workspace = true
+kernel = { workspace = true }
+licensing = { workspace = true }
+org = { workspace = true }
+partners = { workspace = true }
+reghub = { workspace = true }
+ports = { workspace = true }
+authz = { workspace = true }
+schema-gen = { workspace = true }
+store-sqlite = { workspace = true }
+sqlx = { workspace = true }
+rusqlite = { workspace = true }
+jiff = { workspace = true }
+base64.workspace = true
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_json_canonicalizer = { workspace = true }
+blake3 = { workspace = true }
+hmac = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+ed25519-dalek = { workspace = true }
+getrandom = { workspace = true }
+zeroize = { workspace = true }
+tokio = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+jsonschema.workspace = true
+sea-query = { workspace = true }
+sea-query-sqlx = { workspace = true }
+client-bridge.workspace = true
+tempfile.workspace = true
+store-sqlite = { workspace = true, features = ["finbridge-test-fixtures"] }
+zip = { workspace = true }
+testkit = { workspace = true, features = ["finbridge", "ru-harness"] }
+api = { workspace = true }
+schema-gen = { workspace = true }
+axum = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+proptest = { workspace = true }
+tokio-util = { workspace = true }
+
+[lints]
+workspace = true

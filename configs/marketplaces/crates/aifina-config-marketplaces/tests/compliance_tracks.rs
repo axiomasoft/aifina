@@ -1,6 +1,6 @@
 //! Seeded track partition, deadline and calendar invariants.
 use aifina_config_marketplaces::compliance::*;
-use aifina_core::{BusinessDate, RoundingMode};
+use kernel::{BusinessDate, RoundingMode};
 use proptest::{
     prelude::*,
     test_runner::{RngSeed, TestRunner},
@@ -37,7 +37,7 @@ fn duplicate_buyout_is_a_conflict() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn fault<T>(result: Result<T, aifina_core::ProblemDetails>) -> Option<(u16, String)> {
+fn fault<T>(result: Result<T, kernel::ProblemDetails>) -> Option<(u16, String)> {
     result.err().map(|e| (e.status, e.code))
 }
 

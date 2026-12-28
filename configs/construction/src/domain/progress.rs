@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use aifina_core::{
+use kernel::{
     CurrencyCode, Money, MoneyAllocation, PlannedTargetDelta, ProblemDetails, RationalRate,
     RoundingMode, TargetBucket, apply_rational_rate, div_rounded,
 };

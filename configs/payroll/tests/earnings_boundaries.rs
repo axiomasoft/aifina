@@ -2,11 +2,11 @@
 #![cfg(test)]
 #![forbid(unsafe_code)]
 use aifina_config_payroll::application::earnings::*;
-use aifina_core::{
+use kernel::{
     BusinessDate, CurrencyCode, DateRange, Money, PrefixedUlid, RationalRate, RoundingMode,
 };
-use aifina_ports::ports::payroll::adjustment::CatalogAttributes;
-#[path = "../../../crates/aifina-testkit/fixtures/payroll/earnings.rs"]
+use ports::ports::payroll::adjustment::CatalogAttributes;
+#[path = "../../../crates/testkit/fixtures/payroll/earnings.rs"]
 mod fixture;
 
 fn rub(n: i64) -> Money {

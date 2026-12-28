@@ -1,7 +1,7 @@
 //! Boundary matrices for Tochka rails, T-Bank nightly window, Alfa types, Modulbank, Sber, PKCE, and NSPK QR.
 
-use aifina_core::{BusinessDate, CurrencyCode, Money};
 use axioma_banking::{BankDataError, StatementEntryStatus, compute_pkce_s256_challenge};
+use kernel::{BusinessDate, CurrencyCode, Money};
 use serde_json::{Value, json};
 
 use crate::tests::sample_line;

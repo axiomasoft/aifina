@@ -2,14 +2,14 @@
 
 use std::{collections::BTreeSet, error::Error};
 
-use aifina_core::{canonicalize_jcs_bytes, scan_json_strict};
 use aifina_pack_ru_pack_builder::{
     BUNDLED_MANIFEST_JCS, BUNDLED_MANIFEST_SIG, RU_PACK_PUBLISHER_PUBKEY_HEX, bundled_archive,
 };
-use aifina_wasm_host::validate_wasm_policy;
 use ed25519_dalek::{Signature, VerifyingKey};
+use kernel::{canonicalize_jcs_bytes, scan_json_strict};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use wasm_host::validate_wasm_policy;
 
 #[derive(Deserialize)]
 struct File {
@@ -39,7 +39,7 @@ pub(super) fn verify_release_archive(
     pubkey_hex: &str,
     source: &[u8],
     signature: &[u8],
-    archive: &aifina_tax::domain::pack::Archive,
+    archive: &tax::domain::pack::Archive,
 ) -> Result<String, Box<dyn Error>> {
     let mut key = [0; 32];
     hex::decode_to_slice(pubkey_hex, &mut key)?;

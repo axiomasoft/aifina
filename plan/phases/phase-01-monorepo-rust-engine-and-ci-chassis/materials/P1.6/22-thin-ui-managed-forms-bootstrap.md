@@ -12,14 +12,14 @@
 
 | Слой / директория | Файлы из `Locked Write Set` | Роль в стартовом каркасе Управляемых форм 2.0 |
 | --- | --- | --- |
-| **Rust ↔ Flutter Native Bridge** (`crates/aifina-rs/crates/aifina-client-bridge/`) | `Cargo.toml`, `src/lib.rs`, `src/api.rs` | Единственный владелец `frb_generated.rs` (`#![deny(unsafe_code)]` + `#[allow(unsafe_code)]` строго на `mod frb_generated;`). Тонкий FFI-фасад над `CommandBus`, `SemanticQuery`, `UiSchemaV2`, `FormSession`, `GridSession` и `shutdown_graceful`. |
+| **Rust ↔ Flutter Native Bridge** (`crates/aifina-rs/crates/client-bridge/`) | `Cargo.toml`, `src/lib.rs`, `src/api.rs` | Единственный владелец `frb_generated.rs` (`#![deny(unsafe_code)]` + `#[allow(unsafe_code)]` строго на `mod frb_generated;`). Тонкий FFI-фасад над `CommandBus`, `SemanticQuery`, `UiSchemaV2`, `FormSession`, `GridSession` и `shutdown_graceful`. |
 | **Thin Flutter Native** (`apps/aifina-client/`) | `pubspec.yaml`, `packages/aifina_bridge/hook/build.dart`, `flutter_rust_bridge.yaml`, `windows/runner/main.cpp`, `lib/aifina_client.dart`, `lib/main_desktop.dart`, `lib/src/transport/aifina_transport.dart`, `test/thin_client_transport_test.dart` | Dart Pub Workspace (`aifina_contracts`, `aifina_ui`, `aifina_bridge`, `aifina_client`). Транспорт `FrbNativeTransport` (офлайн Desktop/Mobile) и `HttpWsTransport` (облако), DTO `MoneyDto`, 31-рёберный `CatalogGuard`, безопасное закрытие окна без `destroy()`. |
 | **Thin React 19 Web** (`apps/aifina-web/`) | `package.json`, `tsconfig.json`, `src/transport/apiClient.ts`, `src/App.tsx` | Vite + React 19 + TS `strict`, брендированный `MoneyDto` на `BigInt`, типизированный HTTP/WS транспорт к `aifina-api`, зеркальный `CatalogGuard` и рендерер `UiSchemaV2` (`0%` бизнес-логики). |
 
 ### 1.2 Точные пины зависимостей (синхронизировано с `v2/01`, `v2/07`, `v2/08`, `Cargo.workspace.toml`)
 
 ```toml
-# crates/aifina-rs/crates/aifina-client-bridge/Cargo.toml
+# crates/aifina-rs/crates/client-bridge/Cargo.toml
 [package]
 name = "aifina-client-bridge"
 edition.workspace = true       # "2024"
@@ -76,7 +76,7 @@ dependencies:
 ```yaml
 # apps/aifina-client/flutter_rust_bridge.yaml
 rust_input: crate::api
-rust_root: ../../crates/aifina-rs/crates/aifina-client-bridge
+rust_root: ../../crates/aifina-rs/crates/client-bridge
 dart_output: packages/aifina_bridge/lib/src/rust
 dart_entrypoint_class_name: AifinaRustLib
 full_dep: true
@@ -135,12 +135,12 @@ web: false
 
 ## 2. Готовые контракты, структуры и алгоритмы (Blueprint)
 
-### 2.1 Изоляция `unsafe` FRB и фасад `crates/aifina-client-bridge/src/{lib,api}.rs`
+### 2.1 Изоляция `unsafe` FRB и фасад `crates/client-bridge/src/{lib,api}.rs`
 
-В Rust Edition 2024 `#[no_mangle]` и C-ABI требуют явного `unsafe`, поэтому `crates/aifina-core`, `crates/aifina-ports` и `crates/aifina-studio` компилируются под `#![forbid(unsafe_code)]`, а `crates/aifina-client-bridge` является единственной границей `frb_generated.rs`. Запрещены `#[frb(opaque)]` и `RustAutoOpaque` — используются строго явные `crate::frb_generated::RustOpaque<T>` (`T: Send + Sync`).
+В Rust Edition 2024 `#[no_mangle]` и C-ABI требуют явного `unsafe`, поэтому `crates/kernel`, `crates/ports` и `crates/studio` компилируются под `#![forbid(unsafe_code)]`, а `crates/client-bridge` является единственной границей `frb_generated.rs`. Запрещены `#[frb(opaque)]` и `RustAutoOpaque` — используются строго явные `crate::frb_generated::RustOpaque<T>` (`T: Send + Sync`).
 
 ```rust
-// crates/aifina-rs/crates/aifina-client-bridge/src/lib.rs
+// crates/aifina-rs/crates/client-bridge/src/lib.rs
 #![deny(unsafe_code)]
 
 #[allow(unsafe_code, clippy::all)]
@@ -149,7 +149,7 @@ pub mod api;
 ```
 
 ```rust
-// crates/aifina-rs/crates/aifina-client-bridge/src/api.rs
+// crates/aifina-rs/crates/client-bridge/src/api.rs
 use std::sync::{Arc, OnceLock};
 use flutter_rust_bridge::frb;
 use crate::frb_generated::{RustOpaque, StreamSink};
@@ -719,7 +719,7 @@ export class AifinaApiClient {
 | Инвариант / баг | Обязательное решение в `P1.6` | Что категорически запрещено |
 | --- | --- | --- |
 | **RUSTSEC-2026-0543 (`chrono`)** | В `aifina-client-bridge/Cargo.toml` строго `flutter_rust_bridge = { version = "=2.13.0", default-features = false, features = ["rust-async", "thread-pool", "backtrace", "log"] }`. | Включение дефолтных фич FRB или прямое добавление `chrono`. |
-| **Rust Edition 2024 `unsafe` C-ABI** | `crates/aifina-studio` и `aifina-core` держат `#![forbid(unsafe_code)]`; автогенерированный `frb_generated.rs` изолирован строго в `crates/aifina-client-bridge`. | `#[allow(unsafe_code)]` в доменных крейтах или ручной C11 FFI `aifina-ffi/src/lib.rs`. |
+| **Rust Edition 2024 `unsafe` C-ABI** | `crates/studio` и `aifina-core` держат `#![forbid(unsafe_code)]`; автогенерированный `frb_generated.rs` изолирован строго в `crates/client-bridge`. | `#[allow(unsafe_code)]` в доменных крейтах или ручной C11 FFI `aifina-ffi/src/lib.rs`. |
 | **Паники на C-ABI границе** | Во всех профилях (`dev`, `release`) `panic = "unwind"`, `strip = "none"` (символы выносятся в `.pdb`/`.dSYM`/`.debug` для Windows `#2200`). | `panic = "abort"` (убивает процесс Flutter без `CatchUnwindWithBacktrace`). |
 | **FRB Issue #3296 + `flutter test` без Cargo** | Dart Pub Workspace (`aifina_contracts` / `aifina_ui` / `aifina_bridge`), `target-dir = "target/frb-native"` вне Dart-пакета, `hooks.user_defines.aifina_bridge.prebuilt_lib_dir`. | Запуск Cargo при каждом `flutter test` в `aifina_ui`. |
 | **Утечка Rust Heap через `RustOpaque`** | `Dart GC` не отслеживает размер памяти в Rust: `dispose()` вызывается детерминированно в `State.dispose()` и при закрытии окна. | `#[frb(opaque)]` / `RustAutoOpaque` или оставление `RustOpaque` на откуп финализатору GC. |
@@ -756,8 +756,8 @@ MANIFEST="$REPO_DIR/crates/aifina-rs/Cargo.toml"
 ! grep -rnE '(dart:js\b|dart:html\b|package:js/|package:sqlite3|package:drift|package:postgres|litestream)' "$REPO_DIR/apps/aifina-client/lib"
 ! grep -rnF 'windowManager.destroy(' "$REPO_DIR/apps/aifina-client/lib"
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
-cargo clippy --manifest-path "$MANIFEST" -p aifina-client-bridge --all-targets -- -D warnings
-cargo test --manifest-path "$MANIFEST" -p aifina-client-bridge
+cargo clippy --manifest-path "$MANIFEST" -p client-bridge --all-targets -- -D warnings
+cargo test --manifest-path "$MANIFEST" -p client-bridge
 (cd "$REPO_DIR/apps/aifina-client" && flutter analyze --fatal-infos --fatal-warnings && flutter test)
 (cd "$REPO_DIR/apps/aifina-web" && npx tsc --noEmit)
 ```

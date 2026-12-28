@@ -1,6 +1,6 @@
 //! Bitemporal price register, price-list installation document, and CEL discount evaluation.
 use super::*;
-use aifina_core::{
+use kernel::{
     BusinessDate, CurrencyCode, RationalRate, RoundingMode, WireMoney, apply_rational_rate,
     canonicalize_jcs_string, jcs_sha256_hex,
 };

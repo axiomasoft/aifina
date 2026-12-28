@@ -1,0 +1,279 @@
+use super::journal_host::{envelope, initialize};
+use crate::{
+    adapters::{NativeSemanticQuery, with_local_egress_port},
+    api::{dispatch_command, query_metadata},
+};
+use axum::{
+    body::{Body, to_bytes},
+    http::Request,
+};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use ed25519_dalek::{Signer, SigningKey};
+use kernel::{CommandReceiptId, OrgId, PartyId, canonicalize_jcs_bytes, canonicalize_jcs_string};
+use ports::{CustodyBlobRef, FileCustodyPort, QueryRequest, SemanticQuery};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::sync::{Arc, atomic::Ordering};
+use store_sqlite::{adapters::legal_evidence::*, rusqlite::params};
+use testkit::document_scenario::Call;
+use tower::ServiceExt;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const SEARCH_TOOL: &str = "aifina_skd_close_search_legal_rag_r0";
+const CHECK_TOOL: &str = "aifina_edo_check_counterparty_54_1";
+const CRM_TOOL: &str = "aifina_federation_check_counterparty_compliance_54_1";
+
+#[path = "../../tests/support/legal_publisher.rs"]
+mod legal_publisher;
+use legal_publisher::{Gateway, REGISTER, packages};
+#[tokio::test]
+async fn legal_evidence_native_command_custody_and_tools() -> Result<()> {
+    if std::env::var_os("AIFINA_DILIGENCE_SMOKE_CHILD").is_none() {
+        legal_publisher::configured_child("legal_evidence_native_command_custody_and_tools")?;
+        return Ok(());
+    }
+    let (_dir, _db, _seal, org, init) = initialize().await?;
+    let engine = &init.core.engine;
+    let ctx = engine.local_tenant_context(CommandReceiptId::generate())?;
+    let party = PartyId::generate();
+    let foreign = OrgId::generate();
+    let [pack, _] = packages()?;
+    let tx = engine.host.begin_immediate_write().await?;
+    let db = tx.conn()?;
+    for o in [&org, &foreign] {
+        db.execute("INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,?2,1,'Company','RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{}')",params![o.as_str(),ctx.tenant_id.as_str()])?;
+    }
+    db.execute("INSERT INTO party_party(org_id,id,created_at,kind,name,name_sort_key,ext,is_active,is_folder,hierarchy_path) VALUES(?1,?2,1,'org','Company','company','{}',1,0,'/')",[org.as_str(),party.as_str()])?;
+    db.execute(REGISTER, params![pack.id, pack.metadata, pack.hash])?;
+    tx.commit()?;
+    let gateway = Arc::new(Gateway::default());
+    let send = async |k: &'static str, tag: &str, v: Value| {
+        with_local_egress_port(
+            gateway.clone(),
+            dispatch_command(
+                &init.core,
+                envelope(&org, Call::new(k, tag, v)).expect("fixture envelope"),
+            ),
+        )
+        .await
+    };
+    send(IMPORT, "signed-law", pack.payload).await?;
+    let tool = async |name: &str, args: Value| -> Result<Value> {
+        let req = json!({"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":name,"arguments":args}});
+        let reply: Value = serde_json::from_str(
+            &query_metadata(&init.core, "/mcp/v1".into(), canonicalize_jcs_string(&req)?).await?,
+        )?;
+        Ok(match reply["result"]["content"][0]["text"].as_str() {
+            Some(s) => serde_json::from_str(s)?,
+            None => reply,
+        })
+    };
+    for (date, quote) in [("2026-02-28", "Clause 17"), ("2026-03-01", "Clause 23")] {
+        let r = tool(SEARCH_TOOL, json!({"query":"Clause","economic_date":date})).await?;
+        assert_eq!(r["cards"][0]["quote"], quote, "{r}");
+    }
+    assert_eq!(
+        tool(
+            SEARCH_TOOL,
+            json!({"query":"Clause","economic_date":"2026-03-01","knowledge_date":"2026-03-09"})
+        )
+        .await?["status"],
+        "AbstainInsufficientEvidence"
+    );
+    assert!(tool(SEARCH_TOOL, json!({"query":"Clause"})).await?["status"].is_number());
+    let mut deal = json!({"as_of":"2026-03-15","party_id":party,"amount":{"minor":"43","currency":"RUB"},"prepayment":true});
+    let successful = send(REFRESH, "registry", deal.clone()).await?;
+    let replay = send(REFRESH, "registry", deal.clone()).await?;
+    assert_eq!(successful.aggregate_id, replay.aggregate_id);
+    assert!(replay.idempotency_replayed);
+    deal["as_of"] = json!("2026-03-16");
+    assert_eq!(
+        send(REFRESH, "registry", deal.clone())
+            .await
+            .unwrap_err()
+            .status,
+        409
+    );
+    assert_eq!(
+        send(REFRESH, "failed-registry", deal)
+            .await
+            .unwrap_err()
+            .status,
+        503
+    );
+    assert_eq!(gateway.calls.load(Ordering::Relaxed), 2);
+    let args = json!({"party_id":party});
+    let full = tool(CHECK_TOOL, args.clone()).await?;
+    let crm = tool(CRM_TOOL, args.clone()).await?;
+    assert_eq!(full["disposition"], "Green", "{full}");
+    assert_eq!(full["score"], 100);
+    assert_eq!(crm["disposition"], full["disposition"]);
+    assert_eq!(crm.as_object().map(|o| o.len()), Some(3));
+    let mut state = api::ApiState::new(Default::default(), Default::default());
+    let now = 1_800_000_000;
+    state.set_clock_override_epoch_secs(Some(now));
+    state.command_bus = engine.command_bus.clone();
+    state.custody = engine.cas.clone();
+    state.semantic_query = Arc::new(NativeSemanticQuery(engine.host.clone()));
+    let placements = serde_json::from_value(json!([{
+        "account_id":"01963a80-7c10-7000-8000-112233445566","company_id":"01963a80-7c10-7000-8000-aabbccddeeff",
+        "tenant_id":ctx.tenant_id,"org_id":org,"principals":[{"actor_id":ctx.actor_id,"actor_kind":"human",
+        "role":"chief_accountant","persona":"chief_accountant","staff_epoch":1}]
+    }]))?;
+    state
+        .configure_sibling_sqlite(engine.host.clone(), placements)
+        .await?;
+    let signer = SigningKey::from_bytes(&[55; 32]);
+    state
+        .sibling_verifying_keys
+        .insert("crm".into(), signer.verifying_key());
+    state.authz.grant_role(
+        authz::UserRoleAssignment {
+            id: ctx.session_id.to_string(),
+            org_id: org.clone(),
+            user_id: ctx.actor_id.to_string(),
+            role_id: authz::PersonaId::ChiefAccountant.builtin_role_key().into(),
+            valid_from_secs: 0,
+            valid_to_secs: None,
+            granted_by: "test-host".into(),
+            grant_reason: "Legal evidence transport".into(),
+        },
+        authz::SodGovernanceMode::SoloFasttrack,
+    )?;
+    let vk = signer.verifying_key();
+    state.oidc_jwks.register_verifying_key("legal-k1", vk);
+    let cl = json!({"sub":ctx.actor_id.as_str(),"ten":ctx.tenant_id.as_str(),"org":org.as_str(),"sid":ctx.session_id.as_str(),"role":"chief_accountant","actor_kind":"human","exp":4_102_444_800i64});
+    let bearer =
+        api::sign_ed25519_jws("legal-k1", Some("at+jwt"), &cl, &signer).map_err(|e| e.detail)?;
+    let app = api::build_router(Arc::new(state));
+    let report =
+        json!({"name":"aifina_skd_close_export_osv_xlsx","arguments":{"period":"2026-03"}});
+    let direct = async || -> Result<Value> {
+        let req = Request::post("/api/v1/assistant/report")
+            .header("Authorization", format!("Bearer {bearer}"))
+            .header("Content-Type", "application/json")
+            .header("Idempotency-Key", "assistant-march-report");
+        let reply = app
+            .clone()
+            .oneshot(req.body(Body::from(canonicalize_jcs_bytes(&report)?))?)
+            .await?;
+        Ok(serde_json::from_slice(
+            &to_bytes(reply.into_body(), 1 << 20).await?,
+        )?)
+    };
+    let first = direct().await?;
+    assert_eq!(first["result"]["isError"], false, "{first}");
+    assert_eq!(direct().await?, first);
+    let search = json!({"query":"Clause","economic_date":"2026-03-01"});
+    for (name, arguments, expected) in [
+        (CHECK_TOOL, args.clone(), full.clone()),
+        (CRM_TOOL, args.clone(), crm.clone()),
+        (
+            SEARCH_TOOL,
+            search.clone(),
+            tool(SEARCH_TOOL, search).await?,
+        ),
+    ] {
+        let mut req = Request::post("/mcp/v1")
+            .header("Content-Type", "application/json")
+            .header("MCP-Protocol-Version", "2026-07-28")
+            .header("Mcp-Method", "tools/call")
+            .header("Mcp-Name", name);
+        if name == CRM_TOOL {
+            use base64::engine::general_purpose::URL_SAFE_NO_PAD as URL;
+            let h = json!({"alg":"EdDSA","crv":"Ed25519","typ":"axioma.sibling+jwt","kid":"crm"});
+            let c = json!({"iss":"urn:axioma:sibling","aud":"urn:axioma:aifina","jti":"legal-smoke","iat":now,"exp":now+40,"account_id":ctx.tenant_id,"company_id":org,"subject_id":ctx.actor_id,"active_role_id":"chief_accountant","sibling_policy_epoch":1,"aifina_policy_epoch":1,"actor_kind":"human"});
+            let signed = format!(
+                "{}.{}",
+                URL.encode(canonicalize_jcs_bytes(&h)?),
+                URL.encode(canonicalize_jcs_bytes(&c)?)
+            );
+            req = req.header(
+                "X-Sibling-Token",
+                format!(
+                    "{signed}.{}",
+                    URL.encode(signer.sign(signed.as_bytes()).to_bytes())
+                ),
+            );
+        } else {
+            req = req.header("Authorization", format!("Bearer {bearer}"));
+        }
+        let rpc = json!({"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":name,"arguments":arguments}});
+        let reply = app
+            .clone()
+            .oneshot(req.body(Body::from(canonicalize_jcs_bytes(&rpc)?))?)
+            .await?;
+        let body: Value = serde_json::from_slice(&to_bytes(reply.into_body(), 1 << 20).await?)?;
+        let value: Value = serde_json::from_str(
+            body["result"]["content"][0]["text"]
+                .as_str()
+                .ok_or_else(|| body.to_string())?,
+        )?;
+        assert_eq!(value, expected, "{name}");
+    }
+    let id = CustodyBlobRef(full["dossierRef"].as_str().ok_or("missing dossier")?.into());
+    let pdf = engine.cas.get_blob_stream(&org, &id, None, None).await?;
+    let document = lopdf::Document::load_mem(&pdf)?;
+    let stream = document
+        .objects
+        .values()
+        .filter_map(|o| o.as_stream().ok())
+        .find(|s| s.dict.get(b"Type").and_then(|v| v.as_name()).ok() == Some(b"EmbeddedFile"))
+        .ok_or("missing dossier attachment")?;
+    let xml = String::from_utf8(
+        stream
+            .decompressed_content()
+            .unwrap_or_else(|_| stream.content.clone()),
+    )?;
+    let element = |tag: &str| -> Result<Vec<u8>> {
+        let (_, after) = xml
+            .split_once(&format!("<{tag} "))
+            .ok_or("missing evidence")?;
+        let (_, data) = after.split_once('>').ok_or("bad element")?;
+        Ok(STANDARD.decode(data.split('<').next().ok_or("missing bytes")?)?)
+    };
+    let manifest = element("manifest")?;
+    let signature = ed25519_dalek::Signature::from_slice(&element("signature")?)?;
+    SigningKey::from_bytes(&[29; 32])
+        .verifying_key()
+        .verify_strict(&manifest, &signature)?;
+    let signed: Value = serde_json::from_slice(&manifest)?;
+    assert_eq!(canonicalize_jcs_bytes(&signed)?, manifest);
+    assert_eq!(
+        signed["manifest"]["status"]["Observed"]["extract"]["sha256"],
+        json!(Sha256::digest(element("extract")?).to_vec())
+    );
+    assert_eq!(
+        engine.cas.delete_blob(&org, &id).await.unwrap_err().status,
+        423
+    );
+    let mut other = ctx.clone();
+    other.org_id = foreign;
+    let query = QueryRequest {
+        view_key: CHECK.into(),
+        filters: args,
+        limit: 1,
+        cursor: None,
+    };
+    assert_eq!(
+        NativeSemanticQuery(engine.host.clone())
+            .execute(&other, query.clone())
+            .await?
+            .data["disposition"],
+        "Incomplete"
+    );
+    other.active_role_id = "unassigned".into();
+    assert_eq!(
+        NativeSemanticQuery(engine.host.clone())
+            .execute(&other, query)
+            .await
+            .unwrap_err()
+            .status,
+        403
+    );
+    let tx = engine.host.begin_immediate_write().await?;
+    let (count,edges):(i64,i64)=tx.conn()?.query_row("SELECT (SELECT count(*) FROM pty_due_diligence_check),(SELECT count(*) FROM kk_legal_cross_ref_edges)",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    assert_eq!((count, edges), (1, 1));
+    tx.commit()?;
+    Ok(())
+}

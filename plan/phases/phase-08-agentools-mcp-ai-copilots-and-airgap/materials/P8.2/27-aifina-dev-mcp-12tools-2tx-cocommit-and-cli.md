@@ -1,4 +1,4 @@
-# P8.2 · Материал #27 — Локальный `aifina-dev-mcp` (12 тулов), `crates/aifina-cli` (`<= 2 s`), 2-TX Co-Commit и RFC 9457 `hint`
+# P8.2 · Материал #27 — Локальный `aifina-dev-mcp` (12 тулов), `crates/cli` (`<= 2 s`), 2-TX Co-Commit и RFC 9457 `hint`
 
 > **Карточка задачи:** [`P8.2-prepare-edit-approve-commit-2tx-cocommit-and-dev-mcp.md`](../../P8.2-prepare-edit-approve-commit-2tx-cocommit-and-dev-mcp.md)  
 > **Нормативные спеки:** [`v2/01 Rust ERP SDK & Pins`](../../../../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md) · [`v2/03 Studio 2.0 & AI-First AX §5`](../../../../specs/v2/03-studio-managed-forms-and-3level-sdk.md) · [`aifina-dev-mcp-tools.v1.schema.json`](../../../../examples/schemas/aifina-dev-mcp-tools.v1.schema.json) · [`Cargo.workspace.toml`](../../../../examples/rust/Cargo.workspace.toml)  
@@ -11,16 +11,16 @@
 ### 1.1. Синхронизация с `§2 Locked Write Set` (`P8.2`)
 | Операция | Путь файла | Роль модуля |
 |---|---|---|
-| Create | `crates/aifina-rs/crates/aifina-api/src/mcp/hitl/{mod,structured_diff_preview,aead_mrtr_state_codec,two_tx_cocommit,pdp_period_commit_authorizer}.rs` | Раунд 1 `Prepare`, AEAD `XChaCha20-Poly1305` `requestState`, `edit_and_commit < 10 ms` (0 LLM), `TX1 Lease Claim + TX2 Atomic Co-Commit` с каноном блокировок |
-| Create | `crates/aifina-rs/crates/aifina-api/src/ax_discovery.rs` | `GET /llms.txt`, `GET /llms-full.txt`, `.md` суффиксы, `GET /.well-known/api-catalog` (RFC 9727) |
-| Create | `crates/aifina-rs/crates/aifina-authz/src/xpia/{mod,three_layer_xpia_barrier}.rs` | `SpotlightingEncoder` + HMAC `x-provenance`, `FrozenPlanBounds` (`plan_sha256` JCS), `TwoSessionTaintAirlock` |
-| Create | `crates/aifina-rs/crates/aifina-cli/Cargo.toml` + `src/main.rs` + `src/commands/{mod,init,add,dev,check,test,replay,inspect,pack,publish,upgrade}.rs` | Единый нативный Rust CLI `aifina` (0 подпроцессов Node/Python/JVM) |
-| Create | `crates/aifina-rs/crates/aifina-cli/src/dev_mcp/{mod,tools_12}.rs` | Локальный `aifina-dev-mcp` (`aifina mcp dev` по `stdio`, 0 auth, ровно 12 тулов) |
+| Create | `crates/aifina-rs/crates/api/src/mcp/hitl/{mod,structured_diff_preview,aead_mrtr_state_codec,two_tx_cocommit,pdp_period_commit_authorizer}.rs` | Раунд 1 `Prepare`, AEAD `XChaCha20-Poly1305` `requestState`, `edit_and_commit < 10 ms` (0 LLM), `TX1 Lease Claim + TX2 Atomic Co-Commit` с каноном блокировок |
+| Create | `crates/aifina-rs/crates/api/src/ax_discovery.rs` | `GET /llms.txt`, `GET /llms-full.txt`, `.md` суффиксы, `GET /.well-known/api-catalog` (RFC 9727) |
+| Create | `crates/aifina-rs/crates/authz/src/xpia/{mod,three_layer_xpia_barrier}.rs` | `SpotlightingEncoder` + HMAC `x-provenance`, `FrozenPlanBounds` (`plan_sha256` JCS), `TwoSessionTaintAirlock` |
+| Create | `crates/aifina-rs/crates/cli/Cargo.toml` + `src/main.rs` + `src/commands/{mod,init,add,dev,check,test,replay,inspect,pack,publish,upgrade}.rs` | Единый нативный Rust CLI `aifina` (0 подпроцессов Node/Python/JVM) |
+| Create | `crates/aifina-rs/crates/cli/src/dev_mcp/{mod,tools_12}.rs` | Локальный `aifina-dev-mcp` (`aifina mcp dev` по `stdio`, 0 auth, ровно 12 тулов) |
 | Create | `docs/llms.txt`, `docs/llms-full.txt`, `docs/skills/aifina-sdk/SKILL.md` | AI-First поверхности обнаружения (`llms.txt <= 50 000` симв.) |
 | Create | `apps/aifina-client/lib/src/renderers/af_hitl_approval_drawer.dart`, `apps/aifina-web/src/components/AfHitlApprovalDrawer.tsx` | Тонкие рендереры `StructuredDiffPreview` (0% бизнес-логики, строковый `minor`) |
 | Modify | `crates/aifina-rs/Cargo.toml`, `aifina-api/src/{mcp/stateless_handler,router}.rs`, `aifina-authz/src/lib.rs`, `aifina-studio/src/builtin_schemas.rs` | Подключение `aifina-cli`, `TwoTxCoCommitOrchestrator`, `hitl.approval_drawer` |
 
-### 1.2. Точные зависимости (`crates/aifina-rs/crates/aifina-cli/Cargo.toml`)
+### 1.2. Точные зависимости (`crates/aifina-rs/crates/cli/Cargo.toml`)
 ```toml
 [package]
 name = "aifina-cli"
@@ -81,7 +81,7 @@ tracing-subscriber = { workspace = true }
 | 12 | `aifina_generate_fixture` | `fixtureKind` (`sales_invoice\|advance_receipt\|upd_503\|tax_quote_ru\|tax_quote_ae\|studio_record`), `currency`, опц. `seed` | `fixture_id`, `seed`, `minted_ulids[]`, `canonical_json`, `sha256`, `expected_invariants[]` |
 
 ```rust
-// crates/aifina-rs/crates/aifina-cli/src/dev_mcp/mod.rs
+// crates/aifina-rs/crates/cli/src/dev_mcp/mod.rs
 #![forbid(unsafe_code)]
 
 use rmcp::{ServerHandler, ServiceExt, transport::io::stdio};
@@ -105,7 +105,7 @@ where
 }
 ```
 
-### 2.2. Единый Rust CLI `crates/aifina-cli` и конвейер `aifina check --json` (`SLA <= 2 000 мс`)
+### 2.2. Единый Rust CLI `crates/cli` и конвейер `aifina check --json` (`SLA <= 2 000 мс`)
 Все 11 подкоманд CLI (`init`, `add page|hook`, `dev`, `check --json`, `test [--dual-db]`, `replay <doc_id>`, `inspect sdk`, `pack`, `publish`, `upgrade <from> <to> --explain`, `mcp dev`) работают без Node.js/Python/JVM. Команда `aifina check --json` исполняет 6 независимых фаз параллельно через `rayon` поверх контентно-адресуемого кэша `.aifina/cache/blake3/`:
 
 | Параллельная фаза `aifina check --json` | Движок в `aifina-cli` | Проверяемые инварианты | Бюджет p99 (cold / warm) |
@@ -127,7 +127,7 @@ where
 На Раунде 1 (`Prepare`) генерируется одноразовый `raw_token` (`32 B` CSPRNG в `Zeroizing<Vec<u8>>`), в `agt_pending_approval` сохраняется **только** `token_sha256_hex = SHA256(server_pepper || raw_token)` (`0` сырых токенов в БД и памяти!), а клиенту возвращается `resultType: "input_required"` + AEAD `XChaCha20-Poly1305` `requestState` с AAD `(org_id, principal_user_id, active_persona, policy_epoch, engagement_epoch, schema_pin, tool_name, args_fingerprint_sha256)`.
 
 ```rust
-// crates/aifina-rs/crates/aifina-api/src/mcp/hitl/two_tx_cocommit.rs
+// crates/aifina-rs/crates/api/src/mcp/hitl/two_tx_cocommit.rs
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
@@ -506,10 +506,10 @@ pub fn hash_confirmation_token(server_pepper: &[u8; 32], raw_token: &[u8]) -> St
 MANIFEST="crates/aifina-rs/Cargo.toml"
 test "$(wc -m < docs/llms.txt)" -le 50000
 test -f docs/skills/aifina-sdk/SKILL.md
-! cargo tree --manifest-path "$MANIFEST" -p aifina-cli -e normal,build -i chrono >/dev/null 2>&1
+! cargo tree --manifest-path "$MANIFEST" -p cli -e normal,build -i chrono >/dev/null 2>&1
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
-cargo clippy --manifest-path "$MANIFEST" -p aifina-api -p aifina-authz -p aifina-cli -p aifina-studio --all-targets -- -D warnings
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- zero-skip --package aifina-api --package aifina-authz --package aifina-cli
+cargo clippy --manifest-path "$MANIFEST" -p api -p authz -p cli -p studio --all-targets -- -D warnings
+cargo run --manifest-path "$MANIFEST" -p ci -- zero-skip --package api --package authz --package cli
 (cd apps/aifina-client && flutter analyze --fatal-infos --fatal-warnings && flutter test)
 (cd apps/aifina-web && npx tsc --noEmit)
 ```

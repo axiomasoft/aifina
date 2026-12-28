@@ -227,8 +227,8 @@ fn unescape_xml(raw: &str) -> Result<String, PackErr> {
 mod tests {
     use super::*;
     use UniversalMessageCode::*;
-    use aifina_ports::XsdValidator;
-    use aifina_xml_xsd::{Libxml2XsdValidator, transcode_cp1251_xml};
+    use ports::XsdValidator;
+    use xml_xsd::{Libxml2XsdValidator, transcode_cp1251_xml};
 
     #[test]
     fn universal_message_roundtrip_and_xsd_validation() {

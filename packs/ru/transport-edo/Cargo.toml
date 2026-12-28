@@ -13,8 +13,8 @@ description = "RU EDO operator transport plugins (Diadoc V8, Saby 4-Tuple, GIS E
 workspace = true
 
 [dependencies]
-aifina-core = { workspace = true }
-aifina-ports = { workspace = true }
+kernel = { workspace = true }
+ports = { workspace = true }
 axioma-edo = { workspace = true }
 base64 = { workspace = true }
 encoding_rs = { workspace = true }

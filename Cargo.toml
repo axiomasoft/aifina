@@ -9,58 +9,58 @@
 resolver = "3"
 members = [
     # --- Layer 0: Core Foundation (`unsafe_code = "forbid"`, 0 I/O, 0 runtime deps) ---
-    "crates/aifina-core",
-    "crates/aifina-ports",
-    "crates/aifina-authz",
+    "crates/kernel",
+    "crates/ports",
+    "crates/authz",
 
     # --- Layer 1: Infrastructure Runtime & Thin Adapters (<=250 LOC per wrapper) ---
-    "crates/aifina-schema-gen",
-    "crates/aifina-store-pg",
-    "crates/aifina-store-sqlite",
-    "crates/aifina-launcher",
-    "crates/aifina-client-bridge",
-    "crates/aifina-oem-uniffi",
-    "crates/aifina-app-mcp",
-    "crates/aifina-cloud-mcp",
-    "crates/aifina-api",
-    "crates/aifina-server",
-    "crates/aifina-wasm-host",
-    "crates/aifina-parser-sandbox",
-    "crates/aifina-host-deployer",
-    "crates/aifina-parser-worker",
-    "crates/aifina-tax-host",
-    "crates/aifina-render",
-    "crates/aifina-xml-xsd",
-    "crates/aifina-crypto-gost",
-    "crates/aifina-olap",
-    "crates/aifina-ci",
-    "crates/aifina-qualification",
-    "crates/aifina-release-gate",
-    "crates/aifina-ctx",
-    "crates/aifina-cli",
-    "crates/aifina-vopr",
-    "crates/aifina-chaos",
+    "crates/schema-gen",
+    "crates/store-pg",
+    "crates/store-sqlite",
+    "crates/launcher",
+    "crates/client-bridge",
+    "crates/oem-uniffi",
+    "crates/app-mcp",
+    "crates/cloud-mcp",
+    "crates/api",
+    "crates/server",
+    "crates/wasm-host",
+    "crates/parser-sandbox",
+    "crates/host-deployer",
+    "crates/parser-worker",
+    "crates/tax-host",
+    "crates/render",
+    "crates/xml-xsd",
+    "crates/crypto-gost",
+    "crates/olap",
+    "crates/ci",
+    "crates/qualification",
+    "crates/release-gate",
+    "crates/ctx",
+    "crates/cli",
+    "crates/vopr",
+    "crates/chaos",
 
     # --- Layer 2A: Core SDK Modules (Strict Acyclic DAG, 0% country code) ---
-    "crates/aifina-org",
-    "crates/aifina-parties",
-    "crates/aifina-ledger",
-    "crates/aifina-analytics",
-    "crates/aifina-assets",
-    "crates/aifina-stock",
-    "crates/aifina-docs",
-    "crates/aifina-tax",
-    "crates/aifina-treasury",
-    "crates/aifina-studio",
-    "crates/aifina-testkit",
+    "crates/org",
+    "crates/parties",
+    "crates/ledger",
+    "crates/analytics",
+    "crates/assets",
+    "crates/stock",
+    "crates/docs",
+    "crates/tax",
+    "crates/treasury",
+    "crates/studio",
+    "crates/testkit",
 
 
     # --- Layer 2B: Platform Modules ---
-    "crates/aifina-licensing",
-    "crates/aifina-partners",
-    "crates/aifina-bridges",
-    "crates/aifina-migration",
-    "crates/aifina-reghub",
+    "crates/licensing",
+    "crates/partners",
+    "crates/bridges",
+    "crates/migration",
+    "crates/reghub",
 
     # --- Layer 8: Industry Configurations & Country Packs ---
     "configs/construction",
@@ -103,7 +103,7 @@ libsqlite3-sys = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8
 unsafe_code = "forbid"
 missing_docs = "warn"
 unreachable_pub = "warn"
-# flutter_rust_bridge macros emit `cfg(frb_expand)` in aifina-client-bridge.
+# flutter_rust_bridge macros emit `cfg(frb_expand)` in client-bridge.
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }
 
 [workspace.lints.clippy]
@@ -172,47 +172,47 @@ axioma-release-gate   = { git = "https://github.com/axiomasoft/erp-sdk.git", rev
 aifina-sdk-contracts  = { git = "file:///home/vostrikov/projects/packages/aifina-sdk", rev = "b8637fda26e7c3c74be927edff9d8d76bd3b86ce", default-features = false }
 
 # 0b. Internal workspace crates
-aifina-core           = { path = "crates/aifina-core", default-features = false }
-aifina-ports          = { path = "crates/aifina-ports", default-features = false }
-aifina-authz          = { path = "crates/aifina-authz", default-features = false }
-aifina-schema-gen     = { path = "crates/aifina-schema-gen", default-features = false }
-aifina-store-pg       = { path = "crates/aifina-store-pg", default-features = false }
-aifina-store-sqlite   = { path = "crates/aifina-store-sqlite", default-features = false }
-aifina-launcher       = { path = "crates/aifina-launcher", default-features = false }
-aifina-org            = { path = "crates/aifina-org", default-features = false }
-aifina-client-bridge  = { path = "crates/aifina-client-bridge", default-features = false }
-aifina-app-mcp        = { path = "crates/aifina-app-mcp" }
-aifina-cloud-mcp      = { path = "crates/aifina-cloud-mcp" }
-aifina-api            = { path = "crates/aifina-api", default-features = false }
-aifina-wasm-host      = { path = "crates/aifina-wasm-host", default-features = false }
-aifina-parser-sandbox = { path = "crates/aifina-parser-sandbox", default-features = false }
-aifina-parser-worker  = { path = "crates/aifina-parser-worker", default-features = false }
-aifina-tax-host       = { path = "crates/aifina-tax-host", default-features = false }
-aifina-render         = { path = "crates/aifina-render", default-features = false }
-aifina-xml-xsd        = { path = "crates/aifina-xml-xsd", default-features = false }
-aifina-crypto-gost    = { path = "crates/aifina-crypto-gost", default-features = false }
-aifina-olap           = { path = "crates/aifina-olap", default-features = false }
-aifina-ci             = { path = "crates/aifina-ci", default-features = false }
-aifina-vopr           = { path = "crates/aifina-vopr", default-features = false }
-aifina-release-gate   = { path = "crates/aifina-release-gate", default-features = false }
-aifina-chaos          = { path = "crates/aifina-chaos", default-features = false }
-aifina-ctx            = { path = "crates/aifina-ctx", default-features = false }
-aifina-licensing      = { path = "crates/aifina-licensing", default-features = false }
-aifina-partners       = { path = "crates/aifina-partners", default-features = false }
-aifina-bridges        = { path = "crates/aifina-bridges", default-features = false }
-aifina-migration      = { path = "crates/aifina-migration", default-features = false }
-aifina-reghub         = { path = "crates/aifina-reghub", default-features = false }
+kernel           = { path = "crates/kernel", default-features = false }
+ports          = { path = "crates/ports", default-features = false }
+authz          = { path = "crates/authz", default-features = false }
+schema-gen     = { path = "crates/schema-gen", default-features = false }
+store-pg       = { path = "crates/store-pg", default-features = false }
+store-sqlite   = { path = "crates/store-sqlite", default-features = false }
+launcher       = { path = "crates/launcher", default-features = false }
+org            = { path = "crates/org", default-features = false }
+client-bridge  = { path = "crates/client-bridge", default-features = false }
+app-mcp        = { path = "crates/app-mcp" }
+cloud-mcp      = { path = "crates/cloud-mcp" }
+api            = { path = "crates/api", default-features = false }
+wasm-host      = { path = "crates/wasm-host", default-features = false }
+parser-sandbox = { path = "crates/parser-sandbox", default-features = false }
+parser-worker  = { path = "crates/parser-worker", default-features = false }
+tax-host       = { path = "crates/tax-host", default-features = false }
+render         = { path = "crates/render", default-features = false }
+xml-xsd        = { path = "crates/xml-xsd", default-features = false }
+crypto-gost    = { path = "crates/crypto-gost", default-features = false }
+olap           = { path = "crates/olap", default-features = false }
+ci             = { path = "crates/ci", default-features = false }
+vopr           = { path = "crates/vopr", default-features = false }
+release-gate   = { path = "crates/release-gate", default-features = false }
+chaos          = { path = "crates/chaos", default-features = false }
+ctx            = { path = "crates/ctx", default-features = false }
+licensing      = { path = "crates/licensing", default-features = false }
+partners       = { path = "crates/partners", default-features = false }
+bridges        = { path = "crates/bridges", default-features = false }
+migration      = { path = "crates/migration", default-features = false }
+reghub         = { path = "crates/reghub", default-features = false }
 
-aifina-parties        = { path = "crates/aifina-parties", default-features = false }
-aifina-stock          = { path = "crates/aifina-stock", default-features = false }
-aifina-assets         = { path = "crates/aifina-assets", default-features = false }
-aifina-ledger         = { path = "crates/aifina-ledger", default-features = false }
-aifina-analytics      = { path = "crates/aifina-analytics", default-features = false }
-aifina-docs           = { path = "crates/aifina-docs", default-features = false }
-aifina-treasury       = { path = "crates/aifina-treasury", default-features = false }
-aifina-tax            = { path = "crates/aifina-tax", default-features = false }
-aifina-studio         = { path = "crates/aifina-studio", default-features = false }
-aifina-testkit        = { path = "crates/aifina-testkit", default-features = false }
+parties        = { path = "crates/parties", default-features = false }
+stock          = { path = "crates/stock", default-features = false }
+assets         = { path = "crates/assets", default-features = false }
+ledger         = { path = "crates/ledger", default-features = false }
+analytics      = { path = "crates/analytics", default-features = false }
+docs           = { path = "crates/docs", default-features = false }
+treasury       = { path = "crates/treasury", default-features = false }
+tax            = { path = "crates/tax", default-features = false }
+studio         = { path = "crates/studio", default-features = false }
+testkit        = { path = "crates/testkit", default-features = false }
 aifina-config-construction = { path = "configs/construction", default-features = false }
 aifina-config-enterprise = { path = "configs/enterprise" }
 aifina-config-holding = { path = "configs/holding", default-features = false }
@@ -247,7 +247,7 @@ futures-util       = "0.3"
 rcgen             = "0.14"
 tokio-rustls       = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 
-# 2. Deterministic WASI 0.2 Plugin & Country Pack Sandbox (`aifina-wasm-host`)
+# 2. Deterministic WASI 0.2 Plugin & Country Pack Sandbox (`wasm-host`)
 wasmtime           = { version = "=51.0.1", default-features = false, features = ["std", "runtime", "cranelift", "component-model", "pooling-allocator", "parallel-compilation"] }
 wasmtime-wasi      = { version = "=51.0.1", default-features = false, features = ["p2"] }
 wasmparser         = "0.263"
@@ -256,7 +256,7 @@ wit-bindgen        = { version = "0.57.1", default-features = false, features = 
 dlmalloc           = { version = "0.2", features = ["global"] }
 rlibc              = "1"
 
-# 3. Document Rendering (`aifina-render`): Typst 0.15.1 PDF/A-2u/3u + lopdf XMP + rust_xlsxwriter
+# 3. Document Rendering (`render`): Typst 0.15.1 PDF/A-2u/3u + lopdf XMP + rust_xlsxwriter
 typst              = "=0.15.1"
 typst-layout       = "=0.15.1"
 typst-pdf          = "=0.15.1"
@@ -267,18 +267,18 @@ rxing              = { version = "0.9", default-features = false, features = ["e
 rust_decimal       = { version = "1.36", features = ["serde-with-str", "maths"] }
 rustix             = { version = "1.0", features = ["fs"] }
 
-# 4. XML/XSD & Tabular Parsing (`aifina-xml-xsd` inside `aifina-parser-sandbox`)
+# 4. XML/XSD & Tabular Parsing (`xml-xsd` inside `parser-sandbox`)
 quick-xml          = { version = "0.41.0", features = ["serialize"] }
 encoding_rs        = "0.8"
 uppsala            = "=0.12.1"
 calamine           = "0.39.0"
 zip                = { version = "9", default-features = false, features = ["deflate"] }
 
-# 5. Arrow / Parquet Vectorized Analytics (`aifina-olap` + `aifina-migration`)
+# 5. Arrow / Parquet Vectorized Analytics (`olap` + `migration`)
 arrow              = { version = "60.2", default-features = false, features = ["ipc", "ipc_compression"] }
 parquet            = { version = "60.2", default-features = false, features = ["arrow", "zstd"] }
 
-# 6. Cryptography 63-FZ & PKI (`aifina-crypto-gost` behind `CryptoProvider`)
+# 6. Cryptography 63-FZ & PKI (`crypto-gost` behind `CryptoProvider`)
 cryptoki           = "0.12.1"
 streebog           = "0.11"
 sha1               = "0.11"
@@ -313,7 +313,7 @@ unicode-normalization    = "0.1.26"
 tracing                  = "0.1"
 tracing-subscriber       = { version = "0.3", features = ["env-filter", "json"] }
 
-# 8. OS Sandboxing (`aifina-parser-sandbox`), Keyring, SQLite3MC, FRB & TUF Launcher
+# 8. OS Sandboxing (`parser-sandbox`), Keyring, SQLite3MC, FRB & TUF Launcher
 nix                          = { version = "0.32", features = ["process", "signal", "fs"] }
 seccompiler                  = "0.5"
 libc                         = "0.2"
@@ -360,11 +360,11 @@ wit-parser                   = "0.263"
 # -----------------------------------------------------------------------------
 [workspace.metadata.aifina.feature_gates]
 libsqlite3-sys        = ["default = [\"sqlite3mc\"]", "fallback-sqlcipher = [\"dep:sqlcipher-src\"]"]
-aifina-store-sqlite   = ["default = [\"storage-safety-gate\"]"]
-aifina-crypto-gost    = ["default = [\"rustcrypto-inspect\"]", "pkcs11-hardware = [\"dep:cryptoki\"]", "cryptopro-libcades = []"]
-aifina-xml-xsd        = ["default = [\"libxml2-sandboxed\"]", "ci-shadow-uppsala = [\"dep:uppsala\"]"]
-aifina-client-bridge  = ["default = [\"native-c-abi\"]"]
-aifina-parser-sandbox = ["bwrap-mandatory-args = [\"--die-with-parent\", \"--new-session\", \"--unshare-all\", \"--unshare-net\", \"--cap-drop\", \"ALL\", \"--tmpfs\", \"/tmp\", \"--tmpfs\", \"/run\"]"]
+store-sqlite   = ["default = [\"storage-safety-gate\"]"]
+crypto-gost    = ["default = [\"rustcrypto-inspect\"]", "pkcs11-hardware = [\"dep:cryptoki\"]", "cryptopro-libcades = []"]
+xml-xsd        = ["default = [\"libxml2-sandboxed\"]", "ci-shadow-uppsala = [\"dep:uppsala\"]"]
+client-bridge  = ["default = [\"native-c-abi\"]"]
+parser-sandbox = ["bwrap-mandatory-args = [\"--die-with-parent\", \"--new-session\", \"--unshare-all\", \"--unshare-net\", \"--cap-drop\", \"ALL\", \"--tmpfs\", \"/tmp\", \"--tmpfs\", \"/run\"]"]
 banned_crates         = ["serde_jcs", "chrono", "duckdb", "gost3410", "sea-orm", "rquickjs", "cel-interpreter", "serde_yaml", "serde_yml"]
 
 # -----------------------------------------------------------------------------

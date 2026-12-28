@@ -69,16 +69,16 @@ if [[ "$PROFILE" == wave1 ]]; then
   fi
   source "$SCRIPT_DIR/../build-cache-lock.sh"
   echo "[wave1/1] Canary, workspace lint and corpus invariants..."
-  cargo run --locked --manifest-path "$MANIFEST" -p aifina-ci -- canary-gate --expect=17
-  cargo run --locked --manifest-path "$MANIFEST" -p aifina-ci -- lint-workspace
-  cargo run --locked --manifest-path "$MANIFEST" -p aifina-ci -- verify-corpus-lock --manifest=tools/statutory_harness/vectors.lock.json
-  cargo run --locked --manifest-path "$MANIFEST" -p aifina-ci -- ddl-parity --check-idempotent
-  cargo run --locked --manifest-path "$MANIFEST" -p aifina-ci -- pooler-tx-lint
-  cargo run --locked --manifest-path "$MANIFEST" -p aifina-ci -- workspace-boundaries
-  cargo run --locked --manifest-path "$MANIFEST" -p aifina-ci -- json-schema-gate
-  cargo run --locked --manifest-path "$MANIFEST" -p aifina-ci -- jcs-gate --vectors=440
-  cargo run --locked --manifest-path "$MANIFEST" -p aifina-ci -- pii-ledger-leak-gate
-  cargo run --locked --manifest-path "$MANIFEST" -p aifina-ctx -- verify-freshness
+  cargo run --locked --manifest-path "$MANIFEST" -p ci -- canary-gate --expect=17
+  cargo run --locked --manifest-path "$MANIFEST" -p ci -- lint-workspace
+  cargo run --locked --manifest-path "$MANIFEST" -p ci -- verify-corpus-lock --manifest=tools/statutory_harness/vectors.lock.json
+  cargo run --locked --manifest-path "$MANIFEST" -p ci -- ddl-parity --check-idempotent
+  cargo run --locked --manifest-path "$MANIFEST" -p ci -- pooler-tx-lint
+  cargo run --locked --manifest-path "$MANIFEST" -p ci -- workspace-boundaries
+  cargo run --locked --manifest-path "$MANIFEST" -p ci -- json-schema-gate
+  cargo run --locked --manifest-path "$MANIFEST" -p ci -- jcs-gate --vectors=440
+  cargo run --locked --manifest-path "$MANIFEST" -p ci -- pii-ledger-leak-gate
+  cargo run --locked --manifest-path "$MANIFEST" -p ctx -- verify-freshness
 
   echo "[wave1/2] Rust and client static analysis..."
   cargo fmt --manifest-path "$MANIFEST" --all -- --check
@@ -91,12 +91,12 @@ if [[ "$PROFILE" == wave1 ]]; then
   fi
 
   if [[ -d apps/aifina-client ]]; then
-    cargo build --manifest-path "$MANIFEST" --locked -p aifina-client-bridge
+    cargo build --manifest-path "$MANIFEST" --locked -p client-bridge
     bridge_lib=""
     for candidate in \
       "${CARGO_TARGET_DIR:-$REPO_DIR/target}/debug/libaifina_client_bridge.so" \
       "${CARGO_TARGET_DIR:-$REPO_DIR/target}/debug/libaifina_client_bridge.dylib" \
-      "${CARGO_TARGET_DIR:-$REPO_DIR/target}/debug/aifina_client_bridge.dll"; do
+      "${CARGO_TARGET_DIR:-$REPO_DIR/target}/debug/client_bridge.dll"; do
       if [[ -f "$candidate" ]]; then bridge_lib="$candidate"; break; fi
     done
     if [[ -n "$bridge_lib" ]]; then export AIFINA_NATIVE_BRIDGE_LIB="$bridge_lib"; fi
@@ -113,7 +113,7 @@ if [[ "$PROFILE" == wave1 ]]; then
   fi
 
   echo "[wave1/3] Full zero-skip workspace test suite..."
-  cargo run --locked --manifest-path "$MANIFEST" -p aifina-ci -- test-zero-skip --mode=full --suite=all
+  cargo run --locked --manifest-path "$MANIFEST" -p ci -- test-zero-skip --mode=full --suite=all
   echo "AIFINA GATE wave1 [FULL]: REQUIRED CHECKS PASSED (EXIT 0)"
   exit 0
 fi
@@ -169,8 +169,8 @@ fi
 if [[ "$MODE" == "--print-plan" ]]; then
   echo "AIFINA_GATE_PLAN card=$task mode=$MODE"
   echo "  [1/6] canary-gate (EXIT 11), lint-workspace (L01..L17 + Country-Token Ban + Reuse First + Thin UI)"
-  echo "  [2/6] verify-corpus-lock, verify-write-set (if card provided), ddl-parity, pooler-tx-lint (T13), workspace-boundaries (R1..R8), json-schema-gate, jcs-gate (440), aifina-ctx verify-freshness"
-  echo "  [3/6] cargo fmt --check, cargo clippy -D warnings, cargo-deny / aifina-ci deny-check, Thin UI (Flutter Native + Vue 3.5 TS)"
+  echo "  [2/6] verify-corpus-lock, verify-write-set (if card provided), ddl-parity, pooler-tx-lint (T13), workspace-boundaries (R1..R8), json-schema-gate, jcs-gate (440), ctx verify-freshness"
+  echo "  [3/6] cargo fmt --check, cargo clippy -D warnings, cargo-deny / ci deny-check, Thin UI (Flutter Native + Vue 3.5 TS)"
   echo "  [4/6] test-zero-skip --suite=dual-db (EXIT 12)"
   echo "  [5/6] test-zero-skip --suite=property (EXIT 12)$(ready P4.5 && echo ', statutory-gate' || true)"
   if ready P12.5; then
@@ -189,33 +189,33 @@ if [[ "$PROFILE" == m1-core ]]; then
   : "${CANDIDATE_SHA:?m1-core requires the sealed candidate SHA}"
   : "${SLICE_BASE:?m1-core requires the slice base}"
   if [[ -n "$CARD_MANIFEST" ]]; then
-    cargo run --manifest-path "$MANIFEST" -p aifina-ci -- verify-write-set --card="$CARD_MANIFEST"
+    cargo run --manifest-path "$MANIFEST" -p ci -- verify-write-set --card="$CARD_MANIFEST"
   fi
-  "$SCRIPT_DIR/card-gate.sh" -p aifina-qualification --base "$SLICE_BASE" --max-added-loc 1200 --max-file-loc 480
-  cargo run --manifest-path "$MANIFEST" -p aifina-ctx -- verify-freshness
-  cargo run --manifest-path "$MANIFEST" -p aifina-qualification -- m1-qualify \
+  "$SCRIPT_DIR/card-gate.sh" -p qualification --base "$SLICE_BASE" --max-added-loc 1200 --max-file-loc 480
+  cargo run --manifest-path "$MANIFEST" -p ctx -- verify-freshness
+  cargo run --manifest-path "$MANIFEST" -p qualification -- m1-qualify \
     --candidate-sha "$CANDIDATE_SHA" --emit-evidence build/m1-qualification/evidence-report.jcs.json
   exit 0
 fi
 
 echo "[1/6] Canary Gate (EXIT 11), Country-Token Ban, Reuse First (>250 LOC) & Thin UI Guards..."
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- canary-gate --expect=17
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- lint-workspace
+cargo run --manifest-path "$MANIFEST" -p ci -- canary-gate --expect=17
+cargo run --manifest-path "$MANIFEST" -p ci -- lint-workspace
 
-echo "[2/6] Write Set Lock, DDL Parity, pooler_tx_lint, jsonschema >=0.28, JCS 440 & aifina-ctx..."
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- verify-corpus-lock --manifest=tools/statutory_harness/vectors.lock.json
+echo "[2/6] Write Set Lock, DDL Parity, pooler_tx_lint, jsonschema >=0.28, JCS 440 & ctx..."
+cargo run --manifest-path "$MANIFEST" -p ci -- verify-corpus-lock --manifest=tools/statutory_harness/vectors.lock.json
 if [[ -n "$CARD_MANIFEST" ]]; then
-  cargo run --manifest-path "$MANIFEST" -p aifina-ci -- verify-write-set --card="$CARD_MANIFEST"
+  cargo run --manifest-path "$MANIFEST" -p ci -- verify-write-set --card="$CARD_MANIFEST"
 fi
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- ddl-parity --check-idempotent
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- pooler-tx-lint
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- workspace-boundaries
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- json-schema-gate
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- jcs-gate --vectors=440
+cargo run --manifest-path "$MANIFEST" -p ci -- ddl-parity --check-idempotent
+cargo run --manifest-path "$MANIFEST" -p ci -- pooler-tx-lint
+cargo run --manifest-path "$MANIFEST" -p ci -- workspace-boundaries
+cargo run --manifest-path "$MANIFEST" -p ci -- json-schema-gate
+cargo run --manifest-path "$MANIFEST" -p ci -- jcs-gate --vectors=440
 if ready P2.5; then
-  cargo run --manifest-path "$MANIFEST" -p aifina-ci -- pii-ledger-leak-gate
+  cargo run --manifest-path "$MANIFEST" -p ci -- pii-ledger-leak-gate
 fi
-cargo run --manifest-path "$MANIFEST" -p aifina-ctx -- verify-freshness
+cargo run --manifest-path "$MANIFEST" -p ctx -- verify-freshness
 
 echo "[3/6] Static Analysis (Rust Edition 2024 + deny policy + Thin Flutter Native + Thin Vue 3.5 Web)..."
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
@@ -227,7 +227,7 @@ else
     echo "cargo-deny binary is required in full mode" >&2
     exit 1
   fi
-  cargo run --manifest-path "$MANIFEST" -p aifina-ci -- deny-check
+  cargo run --manifest-path "$MANIFEST" -p ci -- deny-check
 fi
 
 if [[ -d apps/aifina-client ]]; then
@@ -244,15 +244,15 @@ if [[ -d apps/aifina-web ]]; then
       echo "apps/aifina-web node_modules / vue-tsc is required in full mode" >&2
       exit 1
     fi
-    echo "Note: apps/aifina-web/node_modules not present in fast mode; TS/UI invariants enforced via aifina-ci lint-workspace."
+    echo "Note: apps/aifina-web/node_modules not present in fast mode; TS/UI invariants enforced via ci lint-workspace."
   fi
 fi
 
 echo "[4/6] Dual-DB Parity Zero-Skip (EXIT 12)..."
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- test-zero-skip --mode="${MODE}" --suite=dual-db
+cargo run --manifest-path "$MANIFEST" -p ci -- test-zero-skip --mode="${MODE}" --suite=dual-db
 
 echo "[5/6] Stateful Property Suite Zero-Skip (EXIT 12)..."
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- test-zero-skip --mode="${MODE}" --suite=property
+cargo run --manifest-path "$MANIFEST" -p ci -- test-zero-skip --mode="${MODE}" --suite=property
 if ready P4.5; then
   targets=P04
   if ready P5.4; then targets+=,P05; fi
@@ -261,15 +261,15 @@ if ready P4.5; then
   if ready P10.6; then targets+=,P10; fi
   if ready P11.6; then targets+=,P11; fi
   if ready P12.2; then targets+=,P12; fi
-  cargo run --manifest-path "$MANIFEST" -p aifina-ci -- statutory-gate \
+  cargo run --manifest-path "$MANIFEST" -p ci -- statutory-gate \
     --target-phases="$targets" --mode="${MODE}" --offline-xsd --shadow-uppsala --parity-pack=ae
 fi
 
 if [[ "$MODE" == "full" ]] && ready P12.5; then
   echo "[6/6] Full Qualification: VOPR 10 000 traces + Chaos F01..F15 + H10 Coverage..."
-  cargo run --manifest-path "$MANIFEST" -p aifina-ci -- vopr --traces=10000 --steps=500
-  cargo run --manifest-path "$MANIFEST" -p aifina-ci -- chaos --scenarios=F01..F15
-  cargo run --manifest-path "$MANIFEST" -p aifina-ci -- h10-coverage-gate --min-coverage=0.90
+  cargo run --manifest-path "$MANIFEST" -p ci -- vopr --traces=10000 --steps=500
+  cargo run --manifest-path "$MANIFEST" -p ci -- chaos --scenarios=F01..F15
+  cargo run --manifest-path "$MANIFEST" -p ci -- h10-coverage-gate --min-coverage=0.90
 fi
 
 echo "AIFINA GATE $task [${MODE^^}]: REQUIRED CHECKS PASSED (EXIT 0)"

@@ -11,8 +11,8 @@
 ### 1.1. Синхронизация с `§2 Locked Write Set` (`P8.4`)
 | Операция | Путь файла | Роль модуля |
 |---|---|---|
-| Create | `crates/aifina-rs/crates/aifina-api/src/copilots/month_close/{mod,mc_predicates_01_to_15_gl_ar_ap,mc_predicates_16_to_26_tax_pack_bridge,mc_predicates_27_to_36_fsbu_pbu18_flux,month_close_copilot_service,osv_before_after_simulator}.rs` | 36 детерминированных предикатов `MC-01..MC-36` (`0` LLM), топологическая свёртка первопричин, `SAVEPOINT sp_close_preview` («ОСВ до / Дельта / ОСВ после») |
-| Create | `crates/aifina-rs/crates/aifina-api/src/copilots/cfo_whatif/{mod,ephemeral_ledger_overlay,whatif_shocks_and_tax_matrix,verified_narrative_assembler}.rs` | Copy-on-Write `EphemeralLedgerOverlay` (`0` записей в БД), 4 шока `What-If`, `NumberSlot` + `ZeroRawNumberValidator` |
+| Create | `crates/aifina-rs/crates/api/src/copilots/month_close/{mod,mc_predicates_01_to_15_gl_ar_ap,mc_predicates_16_to_26_tax_pack_bridge,mc_predicates_27_to_36_fsbu_pbu18_flux,month_close_copilot_service,osv_before_after_simulator}.rs` | 36 детерминированных предикатов `MC-01..MC-36` (`0` LLM), топологическая свёртка первопричин, `SAVEPOINT sp_close_preview` («ОСВ до / Дельта / ОСВ после») |
+| Create | `crates/aifina-rs/crates/api/src/copilots/cfo_whatif/{mod,ephemeral_ledger_overlay,whatif_shocks_and_tax_matrix,verified_narrative_assembler}.rs` | Copy-on-Write `EphemeralLedgerOverlay` (`0` записей в БД), 4 шока `What-If`, `NumberSlot` + `ZeroRawNumberValidator` |
 | Create | `packs/ru/atcp/rules/month_close_mc16_mc26_cel.json` | Декларативные налоговые предикаты `MC-16..MC-26` РФ 2026+ на Zero-Float `cel = "=0.16.1"` и параметрах `ru.atcp` |
 | Create | `apps/aifina-client/lib/src/renderers/af_month_close_and_whatif_view.dart`, `apps/aifina-web/src/components/AfMonthCloseAndWhatIfView.tsx` | Тонкие рендереры `UiSchemaV2` (12 компонентов `CatalogGuard`, `0%` бизнес-логики, строковый `minor`) |
 | Modify | `aifina-api/src/copilots/mod.rs`, `aifina-api/src/mcp/{catalog/domain_128_tools,stateless_handler}.rs`, `aifina-studio/src/builtin_schemas.rs` | Привязка тулов `117 run_month_checks_36`, `118 preview_month_close_osv`, `123 simulate_what_if` и схем `analytics.month_close_copilot` / `analytics.cfo_whatif` |
@@ -29,7 +29,7 @@
 Каждый из 36 предикатов исполняется поверх `SemanticQuery` (`0` токенов LLM) и при нарушении возвращает нормализованную карточку RFC 9457 с машиночитаемым `hint` и `suggested_tool` для автономного формирования `Proposal` (`prepare()`):
 
 ```rust
-// crates/aifina-rs/crates/aifina-api/src/copilots/month_close/mc_predicates_16_to_26_tax_pack_bridge.rs
+// crates/aifina-rs/crates/api/src/copilots/month_close/mc_predicates_16_to_26_tax_pack_bridge.rs
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
@@ -150,7 +150,7 @@ pub fn evaluate_atcp_cel_rule(
 - **Изоляция `AI CFO What-If` (`ephemeral_ledger_overlay.rs`):** работает строго в RAM как Copy-on-Write оверлей над read-only снимком `SemanticQuery` и `tax_payer_state` (при вызове БД-движка выставляется контекст `axioma.sandbox = true`, `SET TRANSACTION READ ONLY` → **физически `0` `INSERT/UPDATE/DELETE`**).
 
 ```rust
-// crates/aifina-rs/crates/aifina-api/src/copilots/cfo_whatif/ephemeral_ledger_overlay.rs
+// crates/aifina-rs/crates/api/src/copilots/cfo_whatif/ephemeral_ledger_overlay.rs
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
@@ -217,7 +217,7 @@ impl EphemeralLedgerOverlay {
 
 ### 2.4. `VerifiedNarrativeAssembler` (`NumberSlot`) и `ZeroRawNumberValidator` (`INV-ASSIST-2`)
 ```rust
-// crates/aifina-rs/crates/aifina-api/src/copilots/cfo_whatif/verified_narrative_assembler.rs
+// crates/aifina-rs/crates/api/src/copilots/cfo_whatif/verified_narrative_assembler.rs
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
@@ -286,7 +286,7 @@ pub fn render_verified_narrative(
 | `422` | `urn:aifina:problem:month-close:mc-xx-*` | `aifina.month_close.mc_xx_*` | Провал предиката `MC-01..MC-36` | Вызовите `suggested_tool` через `prepare()` для исправления первопричины. |
 | `403` | `urn:aifina:problem:whatif:db-write-forbidden` | `aifina.whatif.db_write_forbidden` | Попытка записи в физическую БД из `EphemeralLedgerOverlay` | Все мутации What-If выполняются только в `EphemeralLedgerOverlay` под `SET TRANSACTION READ ONLY`. |
 
-- **Чистота ядра (L03):** запрещено упоминание числовых констант вроде `27093` (МРОТ) или `2979000` в Rust-коде `crates/aifina-api/src/copilots/` — все параметры РФ загружаются из `packs/ru/atcp/`.
+- **Чистота ядра (L03):** запрещено упоминание числовых констант вроде `27093` (МРОТ) или `2979000` в Rust-коде `crates/api/src/copilots/` — все параметры РФ загружаются из `packs/ru/atcp/`.
 - **4 шока `What-If`:** `HireStaffShock` (5 ступеней НДФЛ + ЕПБ + МСП/ИТ из `.atcp`), `PriceVolumeShock` (`bps: i64`, `CM1`, `EBITDA`, кассовый минимум `30/90` дн.), `LeaseCapexShock` (ФСБУ 25 vs ФСБУ 6), `TaxRegimeMatrixShock` (ОСНО 25%+22%, УСН 6%/15% + НДС 0/5/7/22%, АУСН 8%/20%).
 
 ---
@@ -303,9 +303,9 @@ pub fn render_verified_narrative(
 ### Исполняемые команды проверки
 ```bash
 MANIFEST="crates/aifina-rs/Cargo.toml"
-! grep -rnE '(^|[^[:alnum:]_])(f32|f64)([^[:alnum:]_]|$)' crates/aifina-rs/crates/aifina-api/src/copilots/{month_close,cfo_whatif}
-! grep -rnE '27093|2979000' crates/aifina-rs/crates/aifina-api/src/copilots
+! grep -rnE '(^|[^[:alnum:]_])(f32|f64)([^[:alnum:]_]|$)' crates/aifina-rs/crates/api/src/copilots/{month_close,cfo_whatif}
+! grep -rnE '27093|2979000' crates/aifina-rs/crates/api/src/copilots
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
-cargo clippy --manifest-path "$MANIFEST" -p aifina-api -p aifina-studio --all-targets -- -D warnings
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- zero-skip --package aifina-api --test mc_all_36_predicates_zero_llm --test osv_before_after_and_close_note --test cfo_whatif_ephemeral_zero_db_write --test zero_raw_number_validator_adversarial
+cargo clippy --manifest-path "$MANIFEST" -p api -p studio --all-targets -- -D warnings
+cargo run --manifest-path "$MANIFEST" -p ci -- zero-skip --package api --test mc_all_36_predicates_zero_llm --test osv_before_after_and_close_note --test cfo_whatif_ephemeral_zero_db_write --test zero_raw_number_validator_adversarial
 ```

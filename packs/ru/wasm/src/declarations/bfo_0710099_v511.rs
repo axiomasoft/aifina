@@ -214,9 +214,9 @@ pub fn build_bfo_511(input: &Bfo511Input) -> Result<Vec<u8>, PackErr> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aifina_ports::XsdValidator;
-    use aifina_xml_xsd::Libxml2XsdValidator;
+    use ports::XsdValidator;
     use std::io::Read;
+    use xml_xsd::Libxml2XsdValidator;
 
     #[test]
     fn bfo_511_xml_validates_against_bundled_xsd() {

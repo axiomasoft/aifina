@@ -2,12 +2,12 @@
 
 use std::sync::Arc;
 
-use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx};
-use aifina_ports::{BoxFuture, EgressPort};
 use axioma_submission::{
     DeliveryEndpoint, SubmissionGatewayPlugin, SubmissionGatewayReceipt, SubmissionGatewayRegistry,
     SubmissionGatewayRequest,
 };
+use kernel::{PrefixedUlid, ProblemDetails, TenantCtx};
+use ports::{BoxFuture, EgressPort};
 
 use crate::invalid;
 
@@ -18,7 +18,7 @@ pub struct RuGovGatewayConfig {
     pub gateway_code: &'static str,
     /// Protocol family (`tks`, `sedo`, `eaeu`).
     pub protocol_family: &'static str,
-    /// Upstream connector key passed on [`aifina_ports::EgressRequest`].
+    /// Upstream connector key passed on [`ports::EgressRequest`].
     pub connector_key: &'static str,
     /// Supported statutory form codes.
     pub supported_forms: &'static [&'static str],

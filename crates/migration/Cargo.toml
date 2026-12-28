@@ -1,0 +1,39 @@
+[package]
+name = "migration"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+opening = ["dep:render", "dep:ed25519-dalek", "dep:hex"]
+
+[dependencies]
+render = { workspace = true, optional = true }
+ed25519-dalek = { workspace = true, optional = true }
+hex = { workspace = true, optional = true }
+ledger.workspace = true
+authz.workspace = true
+ports.workspace = true
+tax.workspace = true
+org.workspace = true
+kernel = { workspace = true }
+xml-xsd.workspace = true
+quick-xml.workspace = true
+jsonschema.workspace = true
+zip.workspace = true
+olap = { workspace = true }
+arrow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+testkit = { workspace = true, features = ["migration-archive"] }
+regex.workspace = true
+
+[lints]
+workspace = true

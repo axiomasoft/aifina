@@ -657,7 +657,7 @@ class AfWebViewSlotController {
 
 ### 2.4. 4-барьерный Kill-Switch `RegHub` (`< 5 ms`), БД-фенсинг `plg_module_epoch`, `work_step_log` и Apps 2B (`Standard Webhooks` + `CircuitBreaker`)
 
-#### SQL DDL (`crates/aifina-reghub/src/schema.rs` — PG 19 `FORCE RLS` + эквивалент SQLite `STRICT`)
+#### SQL DDL (`crates/reghub/src/schema.rs` — PG 19 `FORCE RLS` + эквивалент SQLite `STRICT`)
 
 ```sql
 -- 1. Реестр релизов RegHub с жёстким CHECK против third-party Module Federation 2.0
@@ -699,7 +699,7 @@ CREATE TABLE work_step_log (
 );
 ```
 
-#### Координатор 4-барьерного Kill-Switch, `Standard Webhooks` и `Apps2bCircuitBreaker` (`crates/aifina-reghub/src/killswitch.rs`)
+#### Координатор 4-барьерного Kill-Switch, `Standard Webhooks` и `Apps2bCircuitBreaker` (`crates/reghub/src/killswitch.rs`)
 
 ```rust
 use std::collections::{HashMap, VecDeque};
@@ -1072,18 +1072,18 @@ impl Apps2bCircuitBreaker {
 MANIFEST="crates/aifina-rs/Cargo.toml"
 
 # 1. Механические инварианты: --tmpfs /run, 0 allow-same-origin, 0 webview_cef, 0 unwrap/f32/f64
-rg -n -- '--tmpfs /run' crates/aifina-rs/crates/aifina-parser-sandbox/src/sandbox_runner.rs >/dev/null
+rg -n -- '--tmpfs /run' crates/aifina-rs/crates/parser-sandbox/src/sandbox_runner.rs >/dev/null
 ! rg -n -- 'allow-same-origin' apps/aifina-web/src/extensions/AfIframeSandboxHost.tsx
 ! rg -n -- 'webview_cef' apps/aifina-client/pubspec.yaml
 ! rg -n -- '\b(f32|f64)\b|\.unwrap\(' \
-  crates/aifina-rs/crates/aifina-reghub/src \
-  crates/aifina-rs/crates/aifina-wasm-host/src \
-  crates/aifina-rs/crates/aifina-parser-sandbox/src
+  crates/aifina-rs/crates/reghub/src \
+  crates/aifina-rs/crates/wasm-host/src \
+  crates/aifina-rs/crates/parser-sandbox/src
 
 # 2. Rust Core: fmt, Clippy -D warnings и Dual-DB тесты RegHub / Kill-Switch / Sandbox / API
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
-cargo clippy --manifest-path "$MANIFEST" -p aifina-reghub -p aifina-wasm-host -p aifina-parser-sandbox -p aifina-api -p aifina-store-pg --all-targets -- -D warnings
-cargo test --manifest-path "$MANIFEST" -p aifina-reghub -p aifina-wasm-host -p aifina-parser-sandbox -p aifina-api --all-targets
+cargo clippy --manifest-path "$MANIFEST" -p reghub -p wasm-host -p parser-sandbox -p api -p store-pg --all-targets -- -D warnings
+cargo test --manifest-path "$MANIFEST" -p reghub -p wasm-host -p parser-sandbox -p api --all-targets
 
 # 3. UI-изоляция SEP-1865: Thin React 19 Web + Thin Flutter Native
 (cd apps/aifina-web && npx tsc --noEmit && npm test -- src/extensions/__tests__/AfIframeSandboxHost.test.tsx)

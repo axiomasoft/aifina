@@ -5,14 +5,14 @@ use super::{
     delivery::{self, DeliveryStore, Operators},
     forbidden,
 };
-use aifina_authz::TrustedMfaEvidence;
-use aifina_core::{
+use authz::TrustedMfaEvidence;
+use axioma_submission::SubmissionApprovalGuard;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use kernel::{
     BusinessDate, OrgId, PrefixedUlid, ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_bytes,
     jcs_sha256_hex,
 };
-use aifina_ports::*;
-use axioma_submission::SubmissionApprovalGuard;
-use base64::{Engine, engine::general_purpose::STANDARD};
+use ports::*;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -130,7 +130,7 @@ impl<S: DeliveryStore + Send + Sync> TaxSubmissionPort for TksOperator<'_, S> {
             Ok(PreparedTksSubmission {
                 submission_id: self.snapshot.as_prefixed().clone(),
                 transport_container_bytes: xml.to_vec(),
-                digest_to_sign_bytes: aifina_crypto_gost::streebog_256(xml).to_vec(),
+                digest_to_sign_bytes: crypto_gost::streebog_256(xml).to_vec(),
                 digest_algorithm_oid: "1.2.643.7.1.1.2.2".into(),
             })
         })

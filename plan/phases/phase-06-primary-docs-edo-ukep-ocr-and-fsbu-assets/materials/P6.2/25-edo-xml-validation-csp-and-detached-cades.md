@@ -11,13 +11,13 @@
 ### 1.1. Соответствие `§2 Locked Write Set` карточки `P6.2`
 | Файл | Назначение | Инвариант |
 |---|---|---|
-| `crates/aifina-rs/crates/aifina-ports/src/edo.rs` | Чистый Rust-трейт `EdoProviderPort`, `UniversalMessageCode`, требование `&HumanActorProof` на `send_signed_upd` | `#![forbid(unsafe_code)]`; `0` `axum`/`sqlx`/`rusqlite`/`tokio` |
+| `crates/aifina-rs/crates/ports/src/edo.rs` | Чистый Rust-трейт `EdoProviderPort`, `UniversalMessageCode`, требование `&HumanActorProof` на `send_signed_upd` | `#![forbid(unsafe_code)]`; `0` `axum`/`sqlx`/`rusqlite`/`tokio` |
 | `packs/ru/connector/src/universal_messages_us.rs` | Сериализатор и парсер безподписных XML УС (`1999`, `2007`, `2999`, `3999`, `4002`, `4003`, `BLRAPN`) по Приказу ФНС № ЕД-7-26/546@ | `quick-xml = "0.41.0"` + `encoding_rs = "0.8"` + `transcode_cp1251_xml` + `XsdValidator` (`libxml2 2.15.4` sandbox) |
 | `packs/ru/connector/src/diadoc_v8_adapter.rs` | `GetNewEvents V8`, `PostMessage V3` / `Patch V4`, `Shelf > 512_000 B`, карантин `HTTP 410 Gone` (`QUARANTINED_BY_OPERATOR`) | Входящие XML валидируются в `aifina-parser-sandbox` до записи конверта |
 | `packs/ru/connector/src/saby_4tuple_adapter.rs` | `СБИС.СписокИзменений` с 4-компонентным курсором JCS + `60 s` overlap + `FileCustodyPort::put_immutable_blob` ДО сдвига курсора (`INV-EDO-02`) | `0` временных URL `online.sbis.ru` в БД |
 | `packs/ru/connector/src/gis_epd_adapter.rs` & `offline_zip_edo_adapter.rs` | ЭТрН `Т1–Т6` и Air-Gap `.zip` криптопакеты | Все XML проверяются через `aifina-parser-sandbox` |
 | `packs/ru/connector/src/universal_message_cutoff_policy.rs` | `DualReceiptUntilCutoff = '2027-01-11'`, роуминг `1 УПД = 1 конверт`, карантин входящих `551@`/`552@` | Детерминированный переход `DualReceipt -> UsOnly` |
-| `crates/aifina-rs/crates/aifina-api/src/routes/edo.rs` | Маршруты `/api/v1/edo/*` + middleware **Route-Scoped CSP** для `/edo/sign/*` (без `COEP: require-corp`!) | Строгие заголовки + `cadesplugin_api.js >= 2.4.2` локально с SRI |
+| `crates/aifina-rs/crates/api/src/routes/edo.rs` | Маршруты `/api/v1/edo/*` + middleware **Route-Scoped CSP** для `/edo/sign/*` (без `COEP: require-corp`!) | Строгие заголовки + `cadesplugin_api.js >= 2.4.2` локально с SRI |
 
 ---
 
@@ -101,7 +101,7 @@ pub fn ingest_and_validate_edo_xml(
 Разрешения для расширений КриптоПро Browser Plug-in (`nmcades`) выставляются **ТОЛЬКО** на маршруте подписания `/edo/sign/*` (на остальных маршрутах SPA действует глобальный строгий CSP без `chrome-extension:`):
 
 ```rust
-// crates/aifina-rs/crates/aifina-api/src/routes/edo.rs (Axum middleware для /edo/sign/*)
+// crates/aifina-rs/crates/api/src/routes/edo.rs (Axum middleware для /edo/sign/*)
 use axum::http::{HeaderName, HeaderValue};
 
 /// Нормативные заголовки безопасности для маршрута подписания `/edo/sign/*` (specs/v2/06 §1.3).
@@ -243,7 +243,7 @@ pub fn must_split_single_envelopes(sender_edo_id: &str, recipient_edo_id: &str) 
 ```bash
 # Команды верификации P6.2
 MANIFEST="crates/aifina-rs/Cargo.toml"
-cargo clippy --manifest-path "$MANIFEST" -p aifina-ports -p aifina-pack-ru-connector -p aifina-api --all-targets -- -D warnings
+cargo clippy --manifest-path "$MANIFEST" -p ports -p aifina-pack-ru-connector -p api --all-targets -- -D warnings
 cargo test --manifest-path "$MANIFEST" -p aifina-pack-ru-connector universal_messages
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- zero-skip --packages aifina-ports,aifina-pack-ru-connector,aifina-api
+cargo run --manifest-path "$MANIFEST" -p ci -- zero-skip --packages aifina-ports,aifina-pack-ru-connector,aifina-api
 ```

@@ -2,7 +2,7 @@
 
 > **Карточка задачи:** [`P7.2-statutory-and-mgmt-reports-osv-chess-cf-and-drilldown.md`](../../P7.2-statutory-and-mgmt-reports-osv-chess-cf-and-drilldown.md)
 > **Нормативные спеки:** [`00-ARCHITECTURE-OVERRIDE.md`](../../../../00-ARCHITECTURE-OVERRIDE.md) · [`v2/01 Rust ERP SDK & Pins`](../../../../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md) · [`v2/05 Dual-DB, СКД 2.0 & VOPR`](../../../../specs/v2/05-dual-db-sqlite3mc-offline-sync-and-vopr.md) · [`Cargo.workspace.toml`](../../../../examples/rust/Cargo.workspace.toml)
-> **Закон Reuse First & Чистота ядра:** Самописный `xlsx_zip64_stream.rs` удалён навсегда; `skd_pivot_xlsx.rs <= 250 LOC` поверх **`rust_xlsxwriter = "=0.105.0"`** (`constant_memory` + `zmij`, 0 `chrono`, 0 `DuckDB`); `0` `f32`/`f64` в `aifina-analytics/src` и `skd_pivot_xlsx.rs`; `0` `unwrap()`/`expect()`; `0` страновых токенов РФ в `crates/aifina-analytics/src` (Акт сверки `5.01` и маппинг ФСБУ 4/2023 строго в `packs/ru/`).
+> **Закон Reuse First & Чистота ядра:** Самописный `xlsx_zip64_stream.rs` удалён навсегда; `skd_pivot_xlsx.rs <= 250 LOC` поверх **`rust_xlsxwriter = "=0.105.0"`** (`constant_memory` + `zmij`, 0 `chrono`, 0 `DuckDB`); `0` `f32`/`f64` в `aifina-analytics/src` и `skd_pivot_xlsx.rs`; `0` `unwrap()`/`expect()`; `0` страновых токенов РФ в `crates/analytics/src` (Акт сверки `5.01` и маппинг ФСБУ 4/2023 строго в `packs/ru/`).
 
 ---
 
@@ -12,25 +12,25 @@
 
 | Файл (`§2 Locked Write Set`) | Действие | Точная зона ответственности |
 |---|---|---|
-| `crates/aifina-rs/crates/aifina-analytics/src/reports/trial_balance_osv.rs` | Create | Общая ОСВ (разделы плана счетов из `.atcp`, забаланс `I1b`, `ExpandBifurcateRollup`, флаги `SYS_ACTIVE_RED_SALDO` / `SYS_PASSIVE_RED_SALDO`, `__SEALED__` по `INV-SEM-2`). |
-| `crates/aifina-rs/crates/aifina-analytics/src/reports/account_osv_and_card.rs` | Create | ОСВ по счёту и Карточка счёта с keyset-курсором `(occurred_on, entry_seq, line_id)` на `pinned_watermark` без скана с начала года. |
-| `crates/aifina-rs/crates/aifina-analytics/src/reports/account_analysis_and_chess.rs` | Create | Анализ счёта и Шахматка строго из `rpt_rollup_corr_month` (`fin_journal_corr_pair`) + `Lambda Tail Merge`, исключение `is_internal_reclass = true` по умолчанию. |
-| `crates/aifina-rs/crates/aifina-analytics/src/reports/general_ledger_official.rs` | Create | Официальная Главная книга (помесячные обороты с корреспонденциями) → `DocumentRenderPort` (`Typst 0.15.1` `PDF/A-2u`). |
-| `crates/aifina-rs/crates/aifina-analytics/src/reports/mgmt_cascade_pnl_and_bridge.rs` | Create | Каскадный P&L (`Revenue -> CM1 -> CM2 -> OPEX -> EBITDA -> EBIT -> Net Profit`) + мост сверки `MGMT <-> RSBU` по 9 кодам `ReconBridgeCode` (`unexplained_residual_minor == 0`). |
-| `crates/aifina-rs/crates/aifina-analytics/src/reports/mgmt_balance_and_cashflow.rs` | Create | Управленческий Баланс (`Assets === Liabilities + Equity`) и ДДС `Direct === Indirect === ClosingCash - OpeningCash`. |
-| `crates/aifina-rs/crates/aifina-analytics/src/reports/plan_fact_and_unit_economics.rs` | Create | План-Факт БДР/БДДС (`Money` + `bps` на `RationalRate` + `RoundingMode::HalfUp`) и Unit-экономика. |
-| `crates/aifina-rs/crates/aifina-analytics/src/drilldown/uri_codec.rs` | Create | Подписанный HMAC-SHA256 `DrilldownToken` (`aifina://drilldown/v1?payload=...&sig=...`) поверх RFC 8785 JCS (`INV-DRILL-1`). |
-| `crates/aifina-rs/crates/aifina-analytics/src/export/skd_export_service.rs` | Create | Двухфазный потоковый экспорт (`export_ro_pool` → `mpsc(256)` → `spawn_blocking` → закрытие соединения БД → `FileCustodyPort` `BLAKE3`/`SHA-256`). |
-| `crates/aifina-rs/crates/aifina-render/src/skd_pivot_xlsx.rs` | Create | Тонкая обёртка `<= 250 LOC` над `rust_xlsxwriter = "=0.105.0"` (`constant_memory`, `statfs != TMPFS_MAGIC`, 3-уровневые шапки, барьер `10^15-1`, формульный escape, `< 32 MiB` RAM). |
-| `crates/aifina-rs/crates/aifina-render/src/lib.rs` | Modify | Экспорт `skd_pivot_xlsx`, единый числовой мост Excel для `<= 10^15-1`, рендерер `Typst 0.15.1` (`PDF/A-2u`/`Ua_1`/`A_3u`, тома `1 500` строк + `comemo::evict(0)` + `Semaphore::new(2)`). |
+| `crates/aifina-rs/crates/analytics/src/reports/trial_balance_osv.rs` | Create | Общая ОСВ (разделы плана счетов из `.atcp`, забаланс `I1b`, `ExpandBifurcateRollup`, флаги `SYS_ACTIVE_RED_SALDO` / `SYS_PASSIVE_RED_SALDO`, `__SEALED__` по `INV-SEM-2`). |
+| `crates/aifina-rs/crates/analytics/src/reports/account_osv_and_card.rs` | Create | ОСВ по счёту и Карточка счёта с keyset-курсором `(occurred_on, entry_seq, line_id)` на `pinned_watermark` без скана с начала года. |
+| `crates/aifina-rs/crates/analytics/src/reports/account_analysis_and_chess.rs` | Create | Анализ счёта и Шахматка строго из `rpt_rollup_corr_month` (`fin_journal_corr_pair`) + `Lambda Tail Merge`, исключение `is_internal_reclass = true` по умолчанию. |
+| `crates/aifina-rs/crates/analytics/src/reports/general_ledger_official.rs` | Create | Официальная Главная книга (помесячные обороты с корреспонденциями) → `DocumentRenderPort` (`Typst 0.15.1` `PDF/A-2u`). |
+| `crates/aifina-rs/crates/analytics/src/reports/mgmt_cascade_pnl_and_bridge.rs` | Create | Каскадный P&L (`Revenue -> CM1 -> CM2 -> OPEX -> EBITDA -> EBIT -> Net Profit`) + мост сверки `MGMT <-> RSBU` по 9 кодам `ReconBridgeCode` (`unexplained_residual_minor == 0`). |
+| `crates/aifina-rs/crates/analytics/src/reports/mgmt_balance_and_cashflow.rs` | Create | Управленческий Баланс (`Assets === Liabilities + Equity`) и ДДС `Direct === Indirect === ClosingCash - OpeningCash`. |
+| `crates/aifina-rs/crates/analytics/src/reports/plan_fact_and_unit_economics.rs` | Create | План-Факт БДР/БДДС (`Money` + `bps` на `RationalRate` + `RoundingMode::HalfUp`) и Unit-экономика. |
+| `crates/aifina-rs/crates/analytics/src/drilldown/uri_codec.rs` | Create | Подписанный HMAC-SHA256 `DrilldownToken` (`aifina://drilldown/v1?payload=...&sig=...`) поверх RFC 8785 JCS (`INV-DRILL-1`). |
+| `crates/aifina-rs/crates/analytics/src/export/skd_export_service.rs` | Create | Двухфазный потоковый экспорт (`export_ro_pool` → `mpsc(256)` → `spawn_blocking` → закрытие соединения БД → `FileCustodyPort` `BLAKE3`/`SHA-256`). |
+| `crates/aifina-rs/crates/render/src/skd_pivot_xlsx.rs` | Create | Тонкая обёртка `<= 250 LOC` над `rust_xlsxwriter = "=0.105.0"` (`constant_memory`, `statfs != TMPFS_MAGIC`, 3-уровневые шапки, барьер `10^15-1`, формульный escape, `< 32 MiB` RAM). |
+| `crates/aifina-rs/crates/render/src/lib.rs` | Modify | Экспорт `skd_pivot_xlsx`, единый числовой мост Excel для `<= 10^15-1`, рендерер `Typst 0.15.1` (`PDF/A-2u`/`Ua_1`/`A_3u`, тома `1 500` строк + `comemo::evict(0)` + `Semaphore::new(2)`). |
 | `packs/ru/src/reports/reconciliation_act_501.rs` + `packs/ru/src/lib.rs` | Create / Modify | РФ-специфичный Акт сверки `5.01` (Приказ ФНС № ЕД-7-26/405@, `windows-1251` через `encoding_rs 0.8`) и маппинг ФСБУ 4/2023. |
-| `crates/aifina-rs/crates/aifina-xml-xsd/src/lib.rs` | Modify | Регистрация XSD-схемы Акта сверки `5.01` через `libxml2 2.15.4` (`NONET`, 0 `NOENT`/`DTD`) внутри `aifina-parser-sandbox`. |
-| `crates/aifina-rs/crates/aifina-api/src/routes/reports.rs` | Modify | `POST /api/v1/reports/export/{xlsx,pdf}` (`streaming_artifact`, отпечаток `{b,m,o,p,q,r}`, `lease_token` CAS) + `GET /api/v1/reports/artifacts/{id}` (`axum-range = "1.0.0"`, `HTTP 206`/`416`). |
+| `crates/aifina-rs/crates/xml-xsd/src/lib.rs` | Modify | Регистрация XSD-схемы Акта сверки `5.01` через `libxml2 2.15.4` (`NONET`, 0 `NOENT`/`DTD`) внутри `aifina-parser-sandbox`. |
+| `crates/aifina-rs/crates/api/src/routes/reports.rs` | Modify | `POST /api/v1/reports/export/{xlsx,pdf}` (`streaming_artifact`, отпечаток `{b,m,o,p,q,r}`, `lease_token` CAS) + `GET /api/v1/reports/artifacts/{id}` (`axum-range = "1.0.0"`, `HTTP 206`/`416`). |
 
 ### 1.2 Точные пины зависимостей (`aifina-render/Cargo.toml` и `aifina-api/Cargo.toml`)
 
 ```toml
-# crates/aifina-rs/crates/aifina-render/Cargo.toml
+# crates/aifina-rs/crates/render/Cargo.toml
 [dependencies]
 aifina-core.workspace = true
 aifina-ports.workspace = true
@@ -51,7 +51,7 @@ thiserror.workspace = true          # "2.0"
 [dev-dependencies]
 calamine.workspace = true           # "0.39.0" (закрывает RUSTSEC-2026-0628; верификация валидности .xlsx в тестах)
 
-# В crates/aifina-rs/crates/aifina-api/Cargo.toml дополнительно:
+# В crates/aifina-rs/crates/api/Cargo.toml дополнительно:
 # axum-range.workspace = true       # "1.0.0" (HTTP 206 Partial Content / 416 / If-Range)
 ```
 
@@ -72,7 +72,7 @@ calamine.workspace = true           # "0.39.0" (закрывает RUSTSEC-2026-
 
 ## 2. Готовые контракты, структуры и алгоритмы (Blueprint)
 
-### 2.1 `crates/aifina-render/src/skd_pivot_xlsx.rs` (`<= 250 LOC`, `0` `f32`/`f64`, `0` `unsafe`, `0` `unwrap`)
+### 2.1 `crates/render/src/skd_pivot_xlsx.rs` (`<= 250 LOC`, `0` `f32`/`f64`, `0` `unsafe`, `0` `unwrap`)
 
 ```rust
 #![forbid(unsafe_code)]
@@ -330,7 +330,7 @@ fn write_money_cell(
 }
 ```
 
-### 2.2 `crates/aifina-render/src/lib.rs`: Числовой мост Excel и Архивный PDF/A (`Typst 0.15.1` + `comemo::evict(0)`)
+### 2.2 `crates/render/src/lib.rs`: Числовой мост Excel и Архивный PDF/A (`Typst 0.15.1` + `comemo::evict(0)`)
 
 ```rust
 #![forbid(unsafe_code)]
@@ -428,7 +428,7 @@ impl TypstPdfArchiver {
 ### 2.3 Двухфазный экспорт `SkdExportService` и `HTTP 206` докачка на `axum-range = "1.0.0"`
 
 ```rust
-// crates/aifina-analytics/src/export/skd_export_service.rs  (#![forbid(unsafe_code)])
+// crates/analytics/src/export/skd_export_service.rs  (#![forbid(unsafe_code)])
 use std::fs::File;
 use std::path::PathBuf;
 use aifina_core::{BusinessDate, Money, PrefixedUlid, ProblemDetails, TenantCtx};
@@ -600,7 +600,7 @@ pub async fn export_account_card_xlsx(
 }
 ```
 
-**Выдача через `axum-range = "1.0.0"` (`crates/aifina-api/src/routes/reports.rs`):**
+**Выдача через `axum-range = "1.0.0"` (`crates/api/src/routes/reports.rs`):**
 
 ```rust
 use axum::http::header;
@@ -630,7 +630,7 @@ pub async fn download_export_artifact(
 }
 ```
 
-### 2.4 Подписанный `DrilldownToken` (`crates/aifina-analytics/src/drilldown/uri_codec.rs`, `INV-DRILL-1`)
+### 2.4 Подписанный `DrilldownToken` (`crates/analytics/src/drilldown/uri_codec.rs`, `INV-DRILL-1`)
 
 ```rust
 #![forbid(unsafe_code)]
@@ -767,7 +767,7 @@ impl DrilldownUriCodec {
    - *Косвенный метод:* `NetProfit + D&A - ΔWorkingCapital(из rpt_rollup_corr_month / fin_journal_corr_pair) - NonCashNetting(AP<->AR) - UnpaidCapEx - InternalReclass(is_internal_reclass=true) + FxEffect(4490) == NetCashFlow_Direct_minor == ClosingCash_minor - OpeningCash_minor` (`Δ == 0` коп.).
 3. **Граница РФ (`packs/ru/src/reports/reconciliation_act_501.rs`):**
    - Генерация XML формата `5.01` (Приказ ФНС № ЕД-7-26/405@) в кодировке `windows-1251` через `encoding_rs = "0.8"` (`WINDOWS_1251.encode`).
-   - Валидация строго через `XsdValidator` (`crates/aifina-xml-xsd` → `libxml2 2.15.4` `NONET`, без `NOENT`/`DTDLOAD`/`<!DOCTYPE>` внутри `aifina-parser-sandbox`).
+   - Валидация строго через `XsdValidator` (`crates/xml-xsd` → `libxml2 2.15.4` `NONET`, без `NOENT`/`DTDLOAD`/`<!DOCTYPE>` внутри `aifina-parser-sandbox`).
    - Маппинг Баланса ФСБУ 4/2023 (Приказ № 157н: `1105` Гудвил, `1110` НМА, `1150` ОС, `1160` Инвестнедвижимость, `1210` Запасы, `1230` ДЗ, `1250` ДС, `1310`/`1340`/`1350`/`1370`, `1410`/`1510`/`1520`, разделы `1100..1700`) загружается как данные в `rpt_statement_line_map` из `packs/ru`.
 
 ---
@@ -828,10 +828,10 @@ stateDiagram-v2
 
 ```bash
 MANIFEST="$PWD/crates/aifina-rs/Cargo.toml"
-test ! -e crates/aifina-rs/crates/aifina-render/src/xlsx_zip64_stream.rs
+test ! -e crates/aifina-rs/crates/render/src/xlsx_zip64_stream.rs
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
-cargo clippy --manifest-path "$MANIFEST" -p aifina-analytics -p aifina-render -p aifina-xml-xsd -p aifina-api --all-targets -- -D warnings
-cargo test --manifest-path "$MANIFEST" -p aifina-render -p aifina-xml-xsd
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- zero-skip -- -p aifina-analytics
+cargo clippy --manifest-path "$MANIFEST" -p analytics -p render -p xml-xsd -p api --all-targets -- -D warnings
+cargo test --manifest-path "$MANIFEST" -p render -p xml-xsd
+cargo run --manifest-path "$MANIFEST" -p ci -- zero-skip -- -p analytics
 bash tools/bin/aifina-gate.sh fast
 ```

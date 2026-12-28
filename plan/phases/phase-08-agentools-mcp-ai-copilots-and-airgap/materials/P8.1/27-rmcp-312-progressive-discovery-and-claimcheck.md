@@ -11,22 +11,22 @@
 ### 1.1. Синхронизация с `§2 Locked Write Set` (`P8.1`)
 | Операция | Путь файла | Роль модуля |
 |---|---|---|
-| Create | `crates/aifina-rs/crates/aifina-api/src/mcp/mod.rs` | Публичный экспорт MCP-подсистемы (`#![forbid(unsafe_code)]`) |
-| Create | `crates/aifina-rs/crates/aifina-api/src/mcp/stateless_handler.rs` | `POST /mcp/v1` (`Axum 0.8` + `rmcp = "=3.12.1"`), `405` на `GET/DELETE`/`Mcp-Session-Id`, зеркальный анти-спуфинг `-32020`/`-32022`, `server/discover` |
-| Create | `crates/aifina-rs/crates/aifina-api/src/mcp/legacy_2025_11_25_shim.rs` | 12-месячный stateless-шим для `MCP-Protocol-Version: 2025-11-25` (`0` байт состояния) |
-| Create | `crates/aifina-rs/crates/aifina-api/src/mcp/catalog/mod.rs` | `CanonicalToolRegistry`, проверка коллизий `__`, JCS `schemaPin`, `catalogMerkleRoot` |
-| Create | `crates/aifina-rs/crates/aifina-api/src/mcp/catalog/domain_128_tools.rs` | Реестр 128 доменных тулов (`8 × 16`: `gl`, `bank`, `edo`, `tax`, `fa`, `inv`, `payroll`, `skd_close`) + `ai_forbidden` |
-| Create | `crates/aifina-rs/crates/aifina-api/src/mcp/catalog/federation_6_tools.rs` | 6 федеративных фасадов `F01..F06` (`aifina_federation__*`) под `X-Flex-Sibling-Token` |
-| Create | `crates/aifina-rs/crates/aifina-api/src/mcp/disclosure/progressive_router.rs` | 3-ступенчатый `ProgressiveDisclosureRouter` (`128 -> 8..15` тулов, 4 якоря `113..116`, UTF-16BE сортировка) + Progressive Discovery мета-тулы (`<= 12`, экономия `89.6%` контекста) |
-| Create | `crates/aifina-rs/crates/aifina-api/src/mcp/pagination/safe_page_builder_768k.rs` | Потоковый сборщик страниц с отсечкой `768 KiB` (`786 432 B`) и HMAC-SHA256 keyset-курсором |
-| Create | `crates/aifina-rs/crates/aifina-api/src/mcp/claim_check/vaulter_claim_check.rs` | `Vaulter Claim-Check` (`> 32 KiB` → CAS handle `vault://sha256/{hex64}` / `mcp://aifina/exports/{ulid}`, проверка `org_id`) |
-| Create | `crates/aifina-rs/crates/aifina-authz/src/mcp_context_guard.rs` | `ForbiddenContextArgumentGuard` (`FORBIDDEN_CONTEXT_ARG_RE`) и Zero-Trust Context Injection |
-| Create | `crates/aifina-rs/crates/aifina-client-bridge/src/mcp_loopback.rs` | Внутрипроцессный `EmbeddedLoopbackMcpHost` для Standalone Desktop/Mobile (`0` TCP-портов) |
-| Modify | `crates/aifina-rs/Cargo.toml`, `crates/aifina-rs/crates/aifina-api/Cargo.toml` | Пин `rmcp = "=3.12.1"` без `chrono` и без `auth` |
-| Modify | `crates/aifina-rs/crates/aifina-api/src/router.rs` | Монтирование `/mcp/v1` с middleware Zero-Trust + `405` |
-| Modify | `crates/aifina-rs/crates/aifina-authz/src/lib.rs`, `aifina-client-bridge/src/lib.rs` | Экспорты `ForbiddenContextArgumentGuard` и `EmbeddedLoopbackMcpHost` |
+| Create | `crates/aifina-rs/crates/api/src/mcp/mod.rs` | Публичный экспорт MCP-подсистемы (`#![forbid(unsafe_code)]`) |
+| Create | `crates/aifina-rs/crates/api/src/mcp/stateless_handler.rs` | `POST /mcp/v1` (`Axum 0.8` + `rmcp = "=3.12.1"`), `405` на `GET/DELETE`/`Mcp-Session-Id`, зеркальный анти-спуфинг `-32020`/`-32022`, `server/discover` |
+| Create | `crates/aifina-rs/crates/api/src/mcp/legacy_2025_11_25_shim.rs` | 12-месячный stateless-шим для `MCP-Protocol-Version: 2025-11-25` (`0` байт состояния) |
+| Create | `crates/aifina-rs/crates/api/src/mcp/catalog/mod.rs` | `CanonicalToolRegistry`, проверка коллизий `__`, JCS `schemaPin`, `catalogMerkleRoot` |
+| Create | `crates/aifina-rs/crates/api/src/mcp/catalog/domain_128_tools.rs` | Реестр 128 доменных тулов (`8 × 16`: `gl`, `bank`, `edo`, `tax`, `fa`, `inv`, `payroll`, `skd_close`) + `ai_forbidden` |
+| Create | `crates/aifina-rs/crates/api/src/mcp/catalog/federation_6_tools.rs` | 6 федеративных фасадов `F01..F06` (`aifina_federation__*`) под `X-Flex-Sibling-Token` |
+| Create | `crates/aifina-rs/crates/api/src/mcp/disclosure/progressive_router.rs` | 3-ступенчатый `ProgressiveDisclosureRouter` (`128 -> 8..15` тулов, 4 якоря `113..116`, UTF-16BE сортировка) + Progressive Discovery мета-тулы (`<= 12`, экономия `89.6%` контекста) |
+| Create | `crates/aifina-rs/crates/api/src/mcp/pagination/safe_page_builder_768k.rs` | Потоковый сборщик страниц с отсечкой `768 KiB` (`786 432 B`) и HMAC-SHA256 keyset-курсором |
+| Create | `crates/aifina-rs/crates/api/src/mcp/claim_check/vaulter_claim_check.rs` | `Vaulter Claim-Check` (`> 32 KiB` → CAS handle `vault://sha256/{hex64}` / `mcp://aifina/exports/{ulid}`, проверка `org_id`) |
+| Create | `crates/aifina-rs/crates/authz/src/mcp_context_guard.rs` | `ForbiddenContextArgumentGuard` (`FORBIDDEN_CONTEXT_ARG_RE`) и Zero-Trust Context Injection |
+| Create | `crates/aifina-rs/crates/client-bridge/src/mcp_loopback.rs` | Внутрипроцессный `EmbeddedLoopbackMcpHost` для Standalone Desktop/Mobile (`0` TCP-портов) |
+| Modify | `crates/aifina-rs/Cargo.toml`, `crates/aifina-rs/crates/api/Cargo.toml` | Пин `rmcp = "=3.12.1"` без `chrono` и без `auth` |
+| Modify | `crates/aifina-rs/crates/api/src/router.rs` | Монтирование `/mcp/v1` с middleware Zero-Trust + `405` |
+| Modify | `crates/aifina-rs/crates/authz/src/lib.rs`, `aifina-client-bridge/src/lib.rs` | Экспорты `ForbiddenContextArgumentGuard` и `EmbeddedLoopbackMcpHost` |
 
-### 1.2. Точные зависимости (`crates/aifina-rs/crates/aifina-api/Cargo.toml`)
+### 1.2. Точные зависимости (`crates/aifina-rs/crates/api/Cargo.toml`)
 ```toml
 [package]
 name = "aifina-api"
@@ -70,11 +70,11 @@ tracing = { workspace = true }
 
 ## 2. Готовые контракты, структуры и алгоритмы (Blueprint)
 
-### 2.1. Zero-Trust Context Injection и `ForbiddenContextArgumentGuard` (`crates/aifina-authz/src/mcp_context_guard.rs`)
+### 2.1. Zero-Trust Context Injection и `ForbiddenContextArgumentGuard` (`crates/authz/src/mcp_context_guard.rs`)
 `tenant_id`, `org_id`, `actor_id`, `active_persona`, `policy_epoch`, `placement_epoch` **физически отсутствуют** в `inputSchema` любого MCP-тула и инжектируются исключительно в `http::request::Parts::extensions` на слое Axum middleware.
 
 ```rust
-// crates/aifina-rs/crates/aifina-authz/src/mcp_context_guard.rs
+// crates/aifina-rs/crates/authz/src/mcp_context_guard.rs
 #![forbid(unsafe_code)]
 
 use regex::Regex;
@@ -214,7 +214,7 @@ impl ForbiddenContextArgumentGuard {
 - Бизнес-ошибки возвращаются через `Ok(CallToolResult::structured_error(rfc9457_json))` (а не непрозрачный `Err(McpError)`).
 
 ```rust
-// crates/aifina-rs/crates/aifina-api/src/mcp/stateless_handler.rs
+// crates/aifina-rs/crates/api/src/mcp/stateless_handler.rs
 #![forbid(unsafe_code)]
 
 use std::{borrow::Cow, sync::Arc, time::Duration};
@@ -565,7 +565,7 @@ where
 Для экономии **~89.6%** контекстного окна (без мутации префиксного кэша LLM) наружу публикуются либо стабильные мета-тулы Progressive Discovery (`erp_search_operations`, `erp_get_operation_schema`, `erp_prepare_operation`, `erp_edit_prepared_plan`, `erp_commit_operation`, `erp_get_plan_status`), либо детерминированный срез `8..15` доменных тулов через 3-ступенчатый роутер с обязательными 4 якорями `113..116` и UTF-16BE сортировкой:
 
 ```rust
-// crates/aifina-rs/crates/aifina-api/src/mcp/disclosure/progressive_router.rs
+// crates/aifina-rs/crates/api/src/mcp/disclosure/progressive_router.rs
 #![forbid(unsafe_code)]
 
 use aifina_authz::mcp_context_guard::{ActorKind, VerifiedMcpActor};
@@ -679,7 +679,7 @@ pub fn disclose_tools_slice(
 
 ### 2.4. `SafePageBuilder` (`768 KiB`) и `Vaulter Claim-Check` (`> 32 KiB`)
 ```rust
-// crates/aifina-rs/crates/aifina-api/src/mcp/pagination/safe_page_builder_768k.rs
+// crates/aifina-rs/crates/api/src/mcp/pagination/safe_page_builder_768k.rs
 #![forbid(unsafe_code)]
 
 use hmac::{Hmac, Mac};
@@ -834,9 +834,9 @@ impl SafePageBuilder {
 ### Исполняемые команды проверки
 ```bash
 MANIFEST="crates/aifina-rs/Cargo.toml"
-! cargo tree --manifest-path "$MANIFEST" -p aifina-api -e features -i chrono 2>/dev/null | grep -q 'rmcp'
+! cargo tree --manifest-path "$MANIFEST" -p api -e features -i chrono 2>/dev/null | grep -q 'rmcp'
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
-cargo clippy --manifest-path "$MANIFEST" -p aifina-api -p aifina-authz -p aifina-client-bridge --all-targets -- -D warnings
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- json-schema
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- zero-skip --package aifina-api --package aifina-authz --package aifina-client-bridge
+cargo clippy --manifest-path "$MANIFEST" -p api -p authz -p client-bridge --all-targets -- -D warnings
+cargo run --manifest-path "$MANIFEST" -p ci -- json-schema
+cargo run --manifest-path "$MANIFEST" -p ci -- zero-skip --package api --package authz --package client-bridge
 ```

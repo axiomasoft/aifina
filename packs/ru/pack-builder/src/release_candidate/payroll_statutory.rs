@@ -1,10 +1,8 @@
 //! Inject signed payroll statutory XSD schemas, `KsRuleAst` rules, and form mappings into `.atcp`.
 
-use aifina_core::{
-    ProblemDetails, canonicalize_jcs_bytes, canonicalize_jcs_string, scan_json_strict,
-};
-use aifina_tax::domain::pack::Archive;
+use kernel::{ProblemDetails, canonicalize_jcs_bytes, canonicalize_jcs_string, scan_json_strict};
 use serde_json::{Map, Value, json};
+use tax::domain::pack::Archive;
 
 use crate::bad_pack;
 

@@ -16,16 +16,16 @@ use std::io::{Read, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
-use aifina_core::{ActorId, BusinessDate, OrgId, canonicalize_jcs_bytes, scan_json_strict};
-use aifina_parser_sandbox::atcp_archive::decode_archive;
-use aifina_ports::FileCustodyPort;
-use aifina_store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter;
-use aifina_tax::{application::trust::TrustState, ports::contracts::InstallRequest};
 use axioma_content_watch::*;
 use ed25519_dalek::{Signature, VerifyingKey};
+use kernel::{ActorId, BusinessDate, OrgId, canonicalize_jcs_bytes, scan_json_strict};
+use parser_sandbox::atcp_archive::decode_archive;
+use ports::FileCustodyPort;
 use sandbox::Tool;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
+use store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter;
+use tax::{application::trust::TrustState, ports::contracts::InstallRequest};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -202,8 +202,7 @@ pub async fn run() -> Result<()> {
         &archive.archive.manifest,
         &archive.archive.signature,
     )?;
-    let manifest: aifina_tax::domain::pack::Manifest =
-        serde_json::from_slice(&archive.archive.manifest)?;
+    let manifest: tax::domain::pack::Manifest = serde_json::from_slice(&archive.archive.manifest)?;
     if manifest.wasm_module_sha256 != archive.module.as_deref().map(hash) {
         return Err("component digest mismatch".into());
     }
@@ -244,7 +243,7 @@ pub async fn run() -> Result<()> {
         published_on: passage.published_on,
         extractor_provider: &policy.extractor.provider,
         verifier_provider: &policy.verifier.provider,
-        verification_jcs: aifina_core::canonicalize_jcs_string(&NormChange::deserialize(
+        verification_jcs: kernel::canonicalize_jcs_string(&NormChange::deserialize(
             &verification,
         )?)?,
         source_sha256: hash(&raw),

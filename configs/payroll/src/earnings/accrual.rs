@@ -3,14 +3,14 @@ use super::{active, history, tariff};
 use crate::application::earnings::{
     EarningsPlan, Event, ReserveBasis, SickCase, Snapshot, WorkingYear, calculate,
 };
-use aifina_core::{
+use kernel::{
     BusinessDate, CurrencyCode, DateRange, Money, PrefixedUlid, ProblemDetails, RationalRate,
     TenantCtx,
 };
-use aifina_ports::ports::payroll::{HrEmploymentRecord, SensitivePayrollPosting};
-use aifina_tax::{domain::pack::PackData, ports::TaxStorePort};
+use ports::ports::payroll::{HrEmploymentRecord, SensitivePayrollPosting};
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use tax::{domain::pack::PackData, ports::TaxStorePort};
 
 pub(super) type Result<T> = std::result::Result<T, ProblemDetails>;
 pub(super) fn invalid(e: impl ToString) -> ProblemDetails {

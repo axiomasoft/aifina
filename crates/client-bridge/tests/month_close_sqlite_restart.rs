@@ -1,0 +1,402 @@
+//! Native encrypted SQLite3MC restart, redacted HR PII, license epoch separation, EgressPort
+//! NPD & bound EFS-1 delivery, restricted direction payroll summary, late Stage 9 rollback,
+//! DB guards, and real P3.6 predecessor upgrade tests.
+
+#[path = "month_close_sqlite_restart/guards_and_upgrade.rs"]
+mod guards_and_upgrade;
+
+use std::path::Path;
+use std::sync::Arc;
+
+use aifina_config_payroll::application::egress_verify::issue_efs1_step_up_proof;
+use aifina_config_payroll::application::hr::HrVaultKeys;
+use client_bridge::api::*;
+use client_bridge::with_local_egress_port;
+use guards_and_upgrade::{
+    assert_restricted_direction_payroll_summary, assert_sqlite_guards_and_fk,
+    assert_zero_raw_pii_outside_vault, capture_rollback_snap, verify_p36_sqlite_upgrade,
+};
+use kernel::{
+    ActorId, ActorKind, CommandReceiptId, OrgId, PrefixedUlid, SessionId, TenantCtx, TenantId,
+    canonicalize_jcs_string,
+};
+use serde_json::{Value, json};
+use store_sqlite::rusqlite::params;
+use testkit::document_scenario::Call;
+use testkit::month_close_fixtures::{
+    march_stage_data, rub_json, seed_weekday_production_calendar_sql, valid_snils,
+};
+use testkit::month_close_scenario::{
+    exercise_month_close_and_payroll, seed_month_close_tax_pack_sql,
+};
+
+#[macro_use]
+#[path = "support/journal_host.rs"]
+mod journal_host;
+use journal_host::*;
+
+const PASSWORD: &str = "StoreTesting#2026!";
+
+#[path = "support/encrypted_connection.rs"]
+mod encrypted_connection;
+use encrypted_connection::with_encrypted_conn;
+
+fn load_host_vault_keys(seal_dir: &Path) -> Result<HrVaultKeys, String> {
+    let raw = std::fs::read_to_string(seal_dir.join("authority.key")).map_err(|e| e.to_string())?;
+    let bytes = hex::decode(raw.trim()).map_err(|e| e.to_string())?;
+    let sec: [u8; 32] = bytes
+        .try_into()
+        .map_err(|_| "authority.key len != 32".to_owned())?;
+    Ok(HrVaultKeys::derive_from_host_secret(&sec))
+}
+
+fn local_ctx_for(org: &OrgId) -> Result<TenantCtx, String> {
+    let suf = &org.as_str()[4..];
+    Ok(TenantCtx {
+        tenant_id: TenantId::parse(&format!("ten_{suf}")).map_err(|e| e.to_string())?,
+        org_id: org.clone(),
+        actor_id: ActorId::parse(&format!("usr_{suf}")).map_err(|e| e.to_string())?,
+        actor_kind: ActorKind::Human,
+        session_id: SessionId::parse(&format!("ses_{suf}")).map_err(|e| e.to_string())?,
+        active_role_id: "owner".into(),
+        policy_epoch: 1,
+        staff_epoch: 1,
+        visible_direction_ids: "*".into(),
+        read_sensitive: true,
+        correlation_id: CommandReceiptId::generate(),
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
+    })
+}
+
+async fn verify_payroll_replay_role(
+    store: &Path,
+    keys: &HrVaultKeys,
+    ctx: &TenantCtx,
+    confirmed: &Call,
+) -> Result<(), String> {
+    use store_sqlite::{
+        adapters::payroll::delivery::SqliteDeliveryClaims,
+        standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
+        three_slot_keystore::ThreeSlotKeystoreFile,
+    };
+    let keystore = ThreeSlotKeystoreFile::read_from_file(&store.join("standalone.aifina.keystore"))
+        .map_err(|e| e.to_string())?;
+    let bundle = keystore
+        .unlock_with_master_password(PASSWORD.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let host = SqliteLifecycleHost::open(
+        store.join("standalone.aifina"),
+        &bundle.dek_zeroizing(),
+        SyncProfile::Normal,
+        DeviceProfile::Desktop,
+        0,
+    )
+    .map_err(|e| e.to_string())?;
+    let handler = aifina_config_payroll::adapters::PayrollHandler::for_local_core(keys.clone());
+    for (role, allowed) in [("standalone_owner", true), ("owner", false)] {
+        let mut current = ctx.clone();
+        current.active_role_id = role.into();
+        let claims = SqliteDeliveryClaims::new(&host, &current, &confirmed.idempotency);
+        let result = claims
+            .preflight(
+                &handler,
+                None,
+                confirmed.key,
+                &confirmed.body,
+                jiff::Timestamp::now().as_second(),
+            )
+            .await;
+        if allowed {
+            assert!(result.map_err(|e| e.to_string())?);
+        } else {
+            let denied = result
+                .err()
+                .ok_or("revoked payroll role replayed a completed local NPD receipt")?;
+            assert_eq!(denied.status, 403);
+            assert_eq!(denied.code, "aifina.authz.access_denied");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn month_close_pbu18_and_hr_lite_survive_encrypted_sqlite_restart() -> Result<(), String> {
+    let (root, dir, seal, org, init) = initialize().await?;
+    shutdown_graceful(&init.core, 5000)
+        .await
+        .map_err(|e| e.to_string())?;
+    drop(init);
+
+    // Seed verified tax pack, `core_organization` (`RUB`), and deliberately distinct period lock epoch (7 vs license epoch 1).
+    let period_epoch_before = 7_i64;
+    let lic_epoch: i64 = with_encrypted_conn(&root.path().join("store"), |conn| {
+        conn.execute_batch(&seed_month_close_tax_pack_sql())
+            .map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT OR REPLACE INTO core_organization (id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,tenant_account_id,placement_epoch,write_fence_state,settings) \
+             VALUES (?1,1000,'Local Org','RU','RUB','LEGAL_ENTITY',NULL,1,'ACTIVE','{}')",
+            params![org.as_str()],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute_batch(&seed_weekday_production_calendar_sql("RU", 2026)?)
+            .map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT OR REPLACE INTO fin_period_lock (org_id,book_code,period_id,lock_status,lock_epoch,updated_by,updated_at) \
+             VALUES (?1,'RSBU','2026-03','OPEN',?2,'usr_01J00000000000000000000001',1000)",
+            params![org.as_str(), period_epoch_before],
+        )
+        .map_err(|e| e.to_string())?;
+        let ep: i64 = conn
+            .query_row(
+                "SELECT s.last_accepted_envelope_seq FROM lic_org_scope_binding b JOIN lic_scope_state s ON s.scope_key=b.scope_key WHERE b.org_id=?1 LIMIT 1",
+                params![org.as_str()],
+                |r| r.get(0),
+            )
+            .unwrap_or(1);
+        Ok(ep)
+    })?;
+
+    let core = open_local_core(
+        dir.clone(),
+        org.to_string(),
+        "in_memory_empty_test".into(),
+        KeystoreUnlockCredential::master_password(PASSWORD.into(), false),
+        seal.clone(),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let scenario =
+        exercise_month_close_and_payroll(callbacks!(dispatch, core, org), callbacks!(query, core))
+            .await?;
+
+    // Exercise EgressPort-verified NPD confirmation + payout AND bound-proof SFR EFS-1 delivery!
+    let keys = load_host_vault_keys(&root.path().join("seal"))?;
+    let ctx = local_ctx_for(&org)?;
+    let now_s = jiff::Timestamp::now().as_second();
+    let efs_id = PrefixedUlid::parse(&scenario.first_efs1_id).map_err(|e| e.to_string())?;
+    let proof = issue_efs1_step_up_proof(&keys, &ctx, &efs_id, "sfr-vault-001", now_s - 2, 300)
+        .map_err(|e| e.detail)?;
+    let egress = Arc::new(testkit::payroll_egress::ReceiptJournal::default());
+    // Without egress bound, EFS-1 submit fails closed (503).
+    assert!(
+        dispatch_command(
+            &core,
+            envelope(
+                &org,
+                Call::new(
+                    "hr.efs1.submit_signed",
+                    "efs1-no-egress",
+                    json!({"efs1Id": scenario.first_efs1_id, "xmlVaulterRef": "sfr-vault-001", "humanActorProof": proof}),
+                ),
+            )?
+        )
+        .await
+        .is_err()
+    );
+    let confirmed = with_local_egress_port(
+        egress.clone(),
+        testkit::payroll_egress::exercise(
+            &scenario,
+            serde_json::to_value(proof).map_err(|e| e.to_string())?,
+            callbacks!(dispatch, core, org),
+            callbacks!(query, core),
+        ),
+    )
+    .await?;
+
+    assert_eq!(egress.npd_calls(), 2);
+
+    // Seed two independently publishable departments (`dir_a`, `dir_b`, k=3 each in 2026-04) for Blocker 11!
+    let (dir_a, dir_b) = (
+        PrefixedUlid::generate("dir")
+            .map_err(|e| e.to_string())?
+            .to_string(),
+        PrefixedUlid::generate("dir")
+            .map_err(|e| e.to_string())?
+            .to_string(),
+    );
+    for (tag, did, name) in [("dir-a", &dir_a, "DeptA"), ("dir-b", &dir_b, "DeptB")] {
+        dispatch_command(
+            &core,
+            envelope(
+                &org,
+                Call::new(
+                    "org.direction.create",
+                    tag,
+                    json!({"id": did, "name": name}),
+                ),
+            )?,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    for (di, did) in [&dir_a, &dir_b].into_iter().enumerate() {
+        for pi in 0..3u32 {
+            let snils = valid_snils(200_100_200 + (di as u32) * 10_000 + pi);
+            let h = dispatch_command(
+                &core,
+                envelope(
+                    &org,
+                    Call::new(
+                        "hr.order.hire",
+                        &format!("dept-{di}-hire-{pi}"),
+                        json!({
+                            "signedEventId": format!("ORD-D{di}-{pi}"), "snilsRaw": snils,
+                            "fullNamePii": format!("Worker {di}-{pi}"), "directionId": did,
+                            "employmentKind": "PRIMARY_TD", "fteFractionBps": 10000, "hiredOn": "2026-04-01"
+                        }),
+                    ),
+                )?,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            let emps_raw = query_metadata(&core, "hr.employment.list".into(), "{}".into())
+                .await
+                .map_err(|e| e.to_string())?;
+            let emps: Value = serde_json::from_str(&emps_raw).map_err(|e| e.to_string())?;
+            let emp = emps["employments"]
+                .as_array()
+                .and_then(|a| a.iter().find(|e| e["id"] == json!(h.aggregate_id)))
+                .ok_or("missing dept emp")?;
+            let pid = emp["personId"]
+                .as_str()
+                .ok_or("missing dept pid")?
+                .to_owned();
+            dispatch_command(
+                &core,
+                envelope(
+                    &org,
+                    Call::new(
+                        "payroll.run.post",
+                        &format!("dept-{di}-pay-{pi}"),
+                        json!({
+                            "personId": pid, "employmentId": h.aggregate_id,
+                            "inPeriodMonth": "2026-04", "forPeriodMonth": "2026-04",
+                            "forStartDate": "2026-04-01", "forEndDate": "2026-04-30",
+                            "kind": "ONE_TIME_BONUS", "currency": "RUB", "costAccountCode": "20.01",
+                            "flatGross": rub_json(100_000), "articleId": scenario.article_id
+                        }),
+                    ),
+                )?,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+    }
+
+    // Full shutdown & reopen on the same encrypted SQLite3MC file!
+    shutdown_graceful(&core, 5000)
+        .await
+        .map_err(|e| e.to_string())?;
+    drop(core);
+
+    verify_payroll_replay_role(&root.path().join("store"), &keys, &ctx, &confirmed).await?;
+    let reopened = open_local_core(
+        dir.clone(),
+        org.to_string(),
+        "in_memory_empty_test".into(),
+        KeystoreUnlockCredential::master_password(PASSWORD.into(), false),
+        seal.clone(),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let result = dispatch_command(&reopened, envelope(&org, confirmed)?)
+        .await
+        .map_err(|e| e.to_string())?;
+    assert!(result.idempotency_replayed);
+    scenario
+        .verify_after_restart(
+            callbacks!(dispatch, reopened, org),
+            callbacks!(query, reopened),
+        )
+        .await?;
+
+    // Late Stage 9 rollback during replacement of EXISTING `SUCCEEDED` run (`2026-03`):
+    let bad_objs = [
+        PrefixedUlid::generate("ast")
+            .map_err(|e| e.to_string())?
+            .to_string(),
+        PrefixedUlid::generate("ast")
+            .map_err(|e| e.to_string())?
+            .to_string(),
+        PrefixedUlid::generate("ast")
+            .map_err(|e| e.to_string())?
+            .to_string(),
+    ];
+    let mut bad_stage = march_stage_data(&scenario.direction_id, &scenario.article_id, &bad_objs)?;
+    bad_stage["deferredTaxObjects"][0]["carryingBuMinor"] = rub_json(2_900_000);
+    dispatch_command(
+        &reopened,
+        envelope(
+            &org,
+            Call::new(
+                "ledger.month_close.inputs.set",
+                "mc-bad-stage9-inputs",
+                json!({"bookCode": "RSBU", "postingPeriod": "2026-03", "stageData": bad_stage}),
+            ),
+        )?,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    shutdown_graceful(&reopened, 5000)
+        .await
+        .map_err(|e| e.to_string())?;
+    drop(reopened);
+    let before_snap = with_encrypted_conn(&root.path().join("store"), |c| {
+        capture_rollback_snap(c, org.as_str(), "2026-03")
+    })?;
+    let reopened = open_local_core(
+        dir,
+        org.to_string(),
+        "in_memory_empty_test".into(),
+        KeystoreUnlockCredential::master_password(PASSWORD.into(), false),
+        seal,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    let failed_replace = dispatch_command(
+        &reopened,
+        envelope(
+            &org,
+            Call::new(
+                "ledger.month_close.run",
+                "mc-bad-stage9-run",
+                json!({"bookCode": "RSBU", "postingPeriod": "2026-03"}),
+            ),
+        )?,
+    )
+    .await;
+    assert!(
+        failed_replace.is_err(),
+        "Stage 9 reconciliation mismatch must abort replacement"
+    );
+    shutdown_graceful(&reopened, 5000)
+        .await
+        .map_err(|e| e.to_string())?;
+    drop(reopened);
+
+    with_encrypted_conn(&root.path().join("store"), |conn| {
+        let after_snap = capture_rollback_snap(conn, org.as_str(), "2026-03")?;
+        assert_eq!(
+            after_snap, before_snap,
+            "failed replacement must leave prior run, period, entries, seals, snapshots, outbox, and receipts untouched"
+        );
+        assert_zero_raw_pii_outside_vault(conn, org.as_str())?;
+        assert_restricted_direction_payroll_summary(conn, &org, &dir_a, &dir_b)?;
+        assert_sqlite_guards_and_fk(conn, org.as_str(), lic_epoch, period_epoch_before)?;
+        Ok(())
+    })?;
+    Ok(())
+}
+
+#[test]
+fn prior_schema_sqlite_upgrade_preserves_seals_fx_and_installs_guards() -> Result<(), String> {
+    verify_p36_sqlite_upgrade()
+}
+
+#[cfg(test)]
+#[path = "month_close_sqlite_restart/insurance.rs"]
+mod insurance;

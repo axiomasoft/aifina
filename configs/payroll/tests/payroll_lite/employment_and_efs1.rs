@@ -7,8 +7,8 @@ use aifina_config_payroll::application::hr::{
     submit_signed_efs1,
 };
 use aifina_config_payroll::domain::compute_efs1_deadline_ms;
-use aifina_core::{OrgTimeZone, PrefixedUlid};
 use futures_util::FutureExt;
+use kernel::{OrgTimeZone, PrefixedUlid};
 use serde_json::{from_value, json};
 
 fn msk() -> OrgTimeZone {
@@ -147,12 +147,11 @@ fn hire_concurrent_dedup_efs1_bound_proof_and_confirmed_egress() -> Result<(), S
         xml_vaulter_ref: "c2-tampered".into(),
         human_actor_proof: Some(valid_proof),
     };
-    let prepare =
-        |egress: Option<&dyn aifina_ports::EgressPort>, command, claims: &mock_repo::Claims| {
-            deliver_efs1_via_egress(egress, &keys, &ctx, command, now_ms, claims)
-                .now_or_never()
-                .ok_or("future unexpectedly pending")
-        };
+    let prepare = |egress: Option<&dyn ports::EgressPort>, command, claims: &mock_repo::Claims| {
+        deliver_efs1_via_egress(egress, &keys, &ctx, command, now_ms, claims)
+            .now_or_never()
+            .ok_or("future unexpectedly pending")
+    };
     assert!(prepare(Some(&ok_eg), command.clone(), &claims)?.is_err());
     command.xml_vaulter_ref = "c1".into();
     assert!(prepare(None, command.clone(), &claims)?.is_err());

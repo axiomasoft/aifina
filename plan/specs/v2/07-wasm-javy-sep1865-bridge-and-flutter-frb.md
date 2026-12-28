@@ -6,7 +6,7 @@
 
 ---
 
-## 1. Песочница `crates/aifina-wasm-host` (`Wasmtime =51.0.1` + Javy Dynamic JS)
+## 1. Песочница `crates/wasm-host` (`Wasmtime =51.0.1` + Javy Dynamic JS)
 
 ### 1.1. Зафиксированные пины и закрытые критические CVE
 
@@ -68,7 +68,7 @@
 
 ---
 
-## 3. `crates/aifina-client-bridge` (`flutter_rust_bridge =2.13.0`), Dart Workspace и обход Issue #3296
+## 3. `crates/client-bridge` (`flutter_rust_bridge =2.13.0`), Dart Workspace и обход Issue #3296
 
 ### 3.1. Структура Dart Pub Workspace и 0 повторных сборок Cargo в `flutter test`
 
@@ -82,7 +82,7 @@
    - В корневом `.cargo/config.toml` прописываются `rustc-wrapper = "sccache"`, `target-dir = "target/frb-native"` (вне дерева Dart-пакета → исключает `"Files modified during build"`) и 16 КБ выравнивание Android ELF (`-Wl,-z,max-page-size=16384`).
    - В корневом `rust-toolchain.toml` фиксируется точная версия `rustc >= 1.99.1` (плавающие каналы `stable`/`beta` запрещены `native_toolchain_rust`) и все 12 целевых триплетов.
    - В корневом `pubspec.yaml` секция `hooks.user_defines.aifina_bridge.prebuilt_lib_dir` позволяет `hook/build.dart` регистрировать предсобранный `CodeAsset(..., linkMode: DynamicLoadingBundled())` напрямую без запуска Cargo.
-4. **Инварианты `crates/aifina-client-bridge/Cargo.toml`:**
+4. **Инварианты `crates/client-bridge/Cargo.toml`:**
    - `crate-type = ["cdylib", "staticlib"]`.
    - Во **ВСЕХ** профилях (`dev`, `release`) строго **`panic = "unwind"`** (при `abort` процесс Flutter падает вместо перехвата `CatchUnwindWithBacktrace` → Dart `PanicException`).
    - В `release`: `strip = "none"` (CI выносит символы во внешние `.pdb`/`.dSYM`/`.debug` для стеков Windows `#2200`).
@@ -134,7 +134,7 @@
 
 ---
 
-## 5. Автообновление Desktop (`crates/aifina-launcher` + TUF `tough >= 0.24.0` + `Slot A / Slot B`)
+## 5. Автообновление Desktop (`crates/launcher` + TUF `tough >= 0.24.0` + `Slot A / Slot B`)
 
 1. **Криптографическая проверка `.aup`:** `tough = ">=0.24.0"` (закрывает `CVE-2025-2885..2888` и `CVE-2026-6966..6968`), `ExpirationEnforcement::Safe`, вшитый `root.json`, `TargetName`.
 2. **Конечный автомат и Watchdog (`15 s`):**

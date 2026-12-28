@@ -1,0 +1,399 @@
+//! SQLite 3.54+ STRICT implementation of `MonthCloseRepository` on [`SqliteSettlementRepository`].
+
+use std::collections::BTreeMap;
+
+use kernel::{BusinessDate, JournalEntryId, PrefixedUlid, ProblemDetails, canonicalize_jcs_string};
+use ledger::domain::coa::BookScope;
+use ledger::domain::dimensions::{ExtraDimTypeCode, canonicalize_extra_dimensions};
+use ledger::domain::month_close::deferred_tax::{DeferredTaxBalanceSnap, DeferredTaxItemSnap};
+use ledger::domain::month_close::inputs::{
+    CostPoolLedgerBalances, PnlAndTaxLedgerFacts, PriorDeferredTaxBalance, Vat170Input,
+};
+use ledger::domain::month_close::stages_tax::{Vat170Plan, Vat170ProportionSnapshot};
+use ledger::domain::month_close::{CloseStage, QuarterVatTurnover};
+use ledger::domain::periods::statutory_policy::{
+    MonthCloseAccountRoles, OrgClosePolicyElections, PinnedMonthClosePolicy,
+};
+use ledger::ports::dimensions::DimensionSetRepository;
+use ledger::ports::month_close::{
+    LoadedCloseBundle, MonthCloseInputs, MonthCloseRepository, MonthCloseRunRecord,
+};
+use rusqlite::params;
+
+use crate::adapters::coa::SqliteCoaRepository;
+use crate::adapters::settlement::SqliteSettlementRepository;
+
+use super::db_err;
+use super::ledger_facts::{
+    load_cost_pool_balances, load_pnl_and_tax_facts, load_prior_deferred_balances,
+    load_year_end_balances,
+};
+use super::policy_loader::{POLICY_KEY, inputs_key, load_org_currency, resolve_policy_from_pack};
+use super::snapshots::{
+    ensure_period_soft_closed, finalize_close_run, persist_deferred_balance_snap,
+    persist_deferred_item_snap, persist_vat_170_snapshot, upsert_setting,
+};
+
+impl MonthCloseRepository for SqliteSettlementRepository<'_> {
+    async fn resolve_month_close_policy(
+        &mut self,
+        book: BookScope,
+        as_of: BusinessDate,
+    ) -> Result<PinnedMonthClosePolicy, ProblemDetails> {
+        resolve_policy_from_pack(self.conn, self.ctx.org_id.as_str(), book, as_of)
+    }
+
+    async fn save_month_close_elections(
+        &mut self,
+        elections: &OrgClosePolicyElections,
+        now_ms: i64,
+    ) -> Result<(), ProblemDetails> {
+        let jcs = canonicalize_jcs_string(elections).map_err(db_err)?;
+        upsert_setting(
+            self.conn,
+            self.ctx.org_id.as_str(),
+            POLICY_KEY,
+            &jcs,
+            now_ms,
+        )
+    }
+
+    async fn save_month_close_stage_data(
+        &mut self,
+        book: BookScope,
+        period: &str,
+        data: MonthCloseInputs,
+        now_ms: i64,
+    ) -> Result<(), ProblemDetails> {
+        let currency = load_org_currency(self.conn, self.ctx.org_id.as_str())?;
+        let jcs = canonicalize_jcs_string(&data).map_err(db_err)?;
+        data.into_minor_units(currency)?;
+        upsert_setting(
+            self.conn,
+            self.ctx.org_id.as_str(),
+            &inputs_key(book, period),
+            &jcs,
+            now_ms,
+        )
+    }
+
+    async fn lock_and_load_active_close_run(
+        &mut self,
+        book: BookScope,
+        period: &str,
+    ) -> Result<Option<MonthCloseRunRecord>, ProblemDetails> {
+        self.active_run(book, period).await
+    }
+    async fn load_month_close_bundle(
+        &mut self,
+        book: BookScope,
+        period: &str,
+        end: BusinessDate,
+    ) -> Result<LoadedCloseBundle, ProblemDetails> {
+        let mut bundle = self.asset_close_bundle(book, period, end).await?;
+        if book == BookScope::Rsbu {
+            let policy = self.resolve_month_close_policy(book, end).await?;
+            crate::adapters::payroll::benefits::load_reserves(
+                &mut crate::adapters::tax::transaction::Transaction(self.conn),
+                self.ctx,
+                period,
+                &mut bundle,
+                &policy,
+            )
+            .await?;
+        }
+        Ok(bundle)
+    }
+    async fn load_cost_pool_ledger_balances(
+        &mut self,
+        book: BookScope,
+        period: &str,
+        roles: &MonthCloseAccountRoles,
+    ) -> Result<CostPoolLedgerBalances, ProblemDetails> {
+        load_cost_pool_balances(self.conn, self.ctx.org_id.as_str(), book, period, roles)
+    }
+
+    async fn load_pnl_and_tax_ledger_facts(
+        &mut self,
+        book: BookScope,
+        period: &str,
+        roles: &MonthCloseAccountRoles,
+        special_tax_regime: bool,
+    ) -> Result<PnlAndTaxLedgerFacts, ProblemDetails> {
+        load_pnl_and_tax_facts(
+            self.conn,
+            self.ctx.org_id.as_str(),
+            book,
+            period,
+            roles,
+            special_tax_regime,
+        )
+    }
+
+    async fn load_year_end_ledger_balances(
+        &mut self,
+        book: BookScope,
+        year: &str,
+        _roles: &MonthCloseAccountRoles,
+    ) -> Result<BTreeMap<String, i64>, ProblemDetails> {
+        load_year_end_balances(self.conn, self.ctx.org_id.as_str(), book, year)
+    }
+
+    async fn load_prior_deferred_balances(
+        &mut self,
+        book: BookScope,
+        period: &str,
+    ) -> Result<Option<Vec<PriorDeferredTaxBalance>>, ProblemDetails> {
+        load_prior_deferred_balances(self.conn, self.ctx.org_id.as_str(), book, period)
+    }
+
+    async fn admit_close_run(&mut self, run: &MonthCloseRunRecord) -> Result<(), ProblemDetails> {
+        self.accrue_assets_for_admitted_run(run.book_code, &run.posting_period)
+            .await?;
+        self.conn
+            .execute(
+                "INSERT INTO fin_month_close_run \
+                 (id,org_id,book_code,posting_period,is_year_reformation,license_admission_epoch,\
+                  input_fingerprint,superseded_run_id,precheck_36_report_jcs,completed_stages_jcs,\
+                  pbu18_rounded_terms_count,pbu18_identity_residual_minor,status,started_at,completed_at) \
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'[]',?10,?11,'RUNNING',?12,NULL)",
+                params![
+                    run.id.as_str(),
+                    self.ctx.org_id.as_str(),
+                    run.book_code.as_str(),
+                    run.posting_period,
+                    i64::from(run.is_year_reformation),
+                    run.license_admission_epoch,
+                    run.input_fingerprint,
+                    run.superseded_run_id.as_ref().map(PrefixedUlid::as_str),
+                    run.precheck_36_report_jcs,
+                    i64::from(run.pbu18_rounded_terms_count),
+                    run.pbu18_identity_residual_minor,
+                    run.started_at,
+                ],
+            )
+            .map_err(db_err)?;
+        self.active_close_run_id = Some(run.id.clone());
+        Ok(())
+    }
+
+    async fn record_precheck_report(
+        &mut self,
+        run_id: &PrefixedUlid,
+        jcs: &str,
+    ) -> Result<(), ProblemDetails> {
+        self.conn
+            .execute(
+                "UPDATE fin_month_close_run SET precheck_36_report_jcs=?3 WHERE org_id=?1 AND id=?2 AND status='RUNNING'",
+                params![self.ctx.org_id.as_str(), run_id.as_str(), jcs],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn record_stage_completed(
+        &mut self,
+        run_id: &PrefixedUlid,
+        stage: CloseStage,
+    ) -> Result<(), ProblemDetails> {
+        let raw: String = self
+            .conn
+            .query_row(
+                "SELECT completed_stages_jcs FROM fin_month_close_run WHERE org_id=?1 AND id=?2 AND status='RUNNING'",
+                params![self.ctx.org_id.as_str(), run_id.as_str()],
+                |r| r.get("completed_stages_jcs"),
+            )
+            .map_err(db_err)?;
+        let mut stages: Vec<String> = serde_json::from_str(&raw).map_err(db_err)?;
+        let code = stage.as_str().to_owned();
+        if !stages.contains(&code) {
+            stages.push(code);
+            let next = canonicalize_jcs_string(&stages).map_err(db_err)?;
+            self.conn
+                .execute(
+                    "UPDATE fin_month_close_run SET completed_stages_jcs=?3 WHERE org_id=?1 AND id=?2 AND status='RUNNING'",
+                    params![self.ctx.org_id.as_str(), run_id.as_str(), next],
+                )
+                .map_err(db_err)?;
+        }
+        Ok(())
+    }
+
+    async fn load_close_run_entry_ids(
+        &mut self,
+        run_id: &PrefixedUlid,
+    ) -> Result<Vec<JournalEntryId>, ProblemDetails> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT MIN(id) AS id FROM fin_journal_entry \
+                 WHERE org_id=?1 AND close_run_id=?2 AND reversal_of_id IS NULL \
+                 GROUP BY posting_group_id ORDER BY MIN(id)",
+            )
+            .map_err(db_err)?;
+        let rows: Vec<String> = stmt
+            .query_map(params![self.ctx.org_id.as_str(), run_id.as_str()], |r| {
+                r.get("id")
+            })
+            .map_err(db_err)?
+            .collect::<Result<_, _>>()
+            .map_err(db_err)?;
+        rows.iter()
+            .map(|s| JournalEntryId::parse(s).map_err(db_err))
+            .collect()
+    }
+
+    async fn mark_close_run_superseded(
+        &mut self,
+        prior_run_id: &PrefixedUlid,
+    ) -> Result<(), ProblemDetails> {
+        self.conn
+            .execute(
+                "UPDATE fin_month_close_run SET status='SUPERSEDED' WHERE org_id=?1 AND id=?2 AND status='SUCCEEDED'",
+                params![self.ctx.org_id.as_str(), prior_run_id.as_str()],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn resolve_stage_6v_vat_plan(
+        &mut self,
+        qtr: &str,
+        input: &Vat170Input,
+        pol: &PinnedMonthClosePolicy,
+        turnover: &QuarterVatTurnover,
+    ) -> Result<Vat170Plan, ProblemDetails> {
+        let (plan, pending) = crate::adapters::ru_vat::stage_6v::resolve_stage_6v_wasm(
+            self.conn,
+            self.ctx.org_id.as_str(),
+            qtr,
+            input,
+            pol,
+            turnover,
+            self.now_ms,
+        )?;
+        self.pending_ru_vat_prop = Some(pending);
+        Ok(plan)
+    }
+
+    async fn resolve_stage_8_current_tax_plan(
+        &mut self,
+        period: &str,
+        pnl: &PnlAndTaxLedgerFacts,
+        ebt_nu: i64,
+        avail_loss: i64,
+        pol: &PinnedMonthClosePolicy,
+        cur: kernel::CurrencyCode,
+    ) -> Result<Option<ledger::domain::month_close::stages_tax::CurrentProfitTaxPlan>, ProblemDetails>
+    {
+        let inp = crate::engines::regimes::osno_close_adapter::Stage8CloseInput {
+            period,
+            pnl,
+            ebt_nu,
+            avail_loss,
+            pol,
+            cur,
+            now: self.now_ms,
+        };
+        crate::adapters::ru_regimes::try_resolve_stage_8_wasm(self.conn, self.ctx, inp)
+    }
+
+    async fn persist_vat_170_snapshot(
+        &mut self,
+        run_id: &PrefixedUlid,
+        s: &Vat170ProportionSnapshot,
+        entry_id: Option<&JournalEntryId>,
+        now_ms: i64,
+    ) -> Result<PrefixedUlid, ProblemDetails> {
+        let id = persist_vat_170_snapshot(
+            self.conn,
+            self.ctx.org_id.as_str(),
+            run_id,
+            s,
+            entry_id,
+            now_ms,
+        )?;
+        if let Some(p) = self.pending_ru_vat_prop.take() {
+            crate::adapters::ru_vat::stage_6v::persist_pending_separate_prop(
+                self.conn, self.ctx, p, &id, entry_id, now_ms,
+            )?;
+        }
+        Ok(id)
+    }
+
+    async fn persist_deferred_item_snap(
+        &mut self,
+        run_id: &PrefixedUlid,
+        it: &DeferredTaxItemSnap,
+        now_ms: i64,
+    ) -> Result<PrefixedUlid, ProblemDetails> {
+        persist_deferred_item_snap(self.conn, self.ctx.org_id.as_str(), run_id, it, now_ms)
+    }
+
+    async fn persist_deferred_balance_snap(
+        &mut self,
+        run_id: &PrefixedUlid,
+        period: &str,
+        b: &DeferredTaxBalanceSnap,
+        entry_id: Option<&JournalEntryId>,
+        now_ms: i64,
+    ) -> Result<PrefixedUlid, ProblemDetails> {
+        persist_deferred_balance_snap(
+            self.conn,
+            self.ctx.org_id.as_str(),
+            run_id,
+            period,
+            b,
+            entry_id,
+            now_ms,
+        )
+    }
+
+    async fn ensure_period_soft_closed(
+        &mut self,
+        book: BookScope,
+        period: &str,
+        now_ms: i64,
+    ) -> Result<(), ProblemDetails> {
+        ensure_period_soft_closed(
+            self.conn,
+            self.ctx.org_id.as_str(),
+            self.ctx.actor_id.as_str(),
+            book.as_str(),
+            period,
+            now_ms,
+        )
+    }
+
+    async fn finalize_close_run(
+        &mut self,
+        run_id: &PrefixedUlid,
+        k: i32,
+        residual: i64,
+        completed_at_ms: i64,
+    ) -> Result<(), ProblemDetails> {
+        finalize_close_run(
+            self.conn,
+            self.ctx.org_id.as_str(),
+            run_id,
+            k,
+            residual,
+            completed_at_ms,
+        )
+    }
+
+    async fn intern_close_extra_dims(
+        &mut self,
+        extra: &BTreeMap<ExtraDimTypeCode, PrefixedUlid>,
+        now_ms: i64,
+    ) -> Result<Option<PrefixedUlid>, ProblemDetails> {
+        let Some(canonical) = canonicalize_extra_dimensions(extra)? else {
+            return Ok(None);
+        };
+        let cand = PrefixedUlid::generate("dim").map_err(db_err)?;
+        let interned = SqliteCoaRepository::new(self.conn)
+            .intern_canonical_set(self.ctx, &canonical, &cand, now_ms)
+            .await?;
+        Ok(Some(interned.dimension_set_id))
+    }
+}

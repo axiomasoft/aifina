@@ -1,7 +1,7 @@
 use super::displacement::{Attributes, attr, rounding};
 use super::{average_earnings::*, invalid};
-use aifina_core::{CurrencyCode, DateRange, Money, WireMoney};
-use aifina_ports::ports::payroll::HrEmploymentRecord;
+use kernel::{CurrencyCode, DateRange, Money, WireMoney};
+use ports::ports::payroll::HrEmploymentRecord;
 
 /// Closed medical certificate, including prior days of the same insured event.
 #[derive(serde::Deserialize)]

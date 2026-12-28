@@ -1,8 +1,8 @@
-# P7.5 · Материал #22 — Ядро `crates/aifina-studio`: `CatalogGuard` (12/31), Zero-Float `cel = 0.16.1`, `OverlaySandbox`, A2UI 1.0 Express, 7-стадийный `PublishGatekeeper` и Zero-DDL `cst_*`
+# P7.5 · Материал #22 — Ядро `crates/studio`: `CatalogGuard` (12/31), Zero-Float `cel = 0.16.1`, `OverlaySandbox`, A2UI 1.0 Express, 7-стадийный `PublishGatekeeper` и Zero-DDL `cst_*`
 
 > **Карточка задачи:** [`P7.5-aifina-studio-ir-v2-zero-ddl-cst-and-overlay-sandbox.md`](../../P7.5-aifina-studio-ir-v2-zero-ddl-cst-and-overlay-sandbox.md)
 > **Нормативные спеки:** [`v2/01`](../../../../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md) · [`v2/03 §1–§2`](../../../../specs/v2/03-studio-managed-forms-and-3level-sdk.md) · [`v2/08 §1–§5`](../../../../specs/v2/08-managed-forms-protocol-and-axdatagrid.md) · [`ui-schema-v2.schema.json`](../../../../examples/schemas/ui-schema-v2.schema.json) · [`Cargo.workspace.toml`](../../../../examples/rust/Cargo.workspace.toml)
-> **Назначение чертежа:** Полная сборка платформенного крейта `crates/aifina-studio` (`#![forbid(unsafe_code)]`, Уровень 2 Базового Platform ERP SDK, **`0%` бухгалтерского и налогового кода!**): 12-компонентный / 31-рёберный `CatalogGuard`, SPI `PublishGateValidator` + `DomainCalculator`, Zero-Float `cel = "=0.16.1"` (`VariableResolver` + `with_max_iterations(1_024)` + Kahn DAG), парсер A2UI 1.0 Express / RFC 6902, `OverlaySandbox` (`axioma.sandbox = true`), 7-стадийный `PublishGatekeeper` (`< 100 ms`, `ArcSwap`, rollback `< 10 ms`) и Zero-DDL `cst_record` / `cst_module_link` без единого `ALTER TABLE`.
+> **Назначение чертежа:** Полная сборка платформенного крейта `crates/studio` (`#![forbid(unsafe_code)]`, Уровень 2 Базового Platform ERP SDK, **`0%` бухгалтерского и налогового кода!**): 12-компонентный / 31-рёберный `CatalogGuard`, SPI `PublishGateValidator` + `DomainCalculator`, Zero-Float `cel = "=0.16.1"` (`VariableResolver` + `with_max_iterations(1_024)` + Kahn DAG), парсер A2UI 1.0 Express / RFC 6902, `OverlaySandbox` (`axioma.sandbox = true`), 7-стадийный `PublishGatekeeper` (`< 100 ms`, `ArcSwap`, rollback `< 10 ms`) и Zero-DDL `cst_record` / `cst_module_link` без единого `ALTER TABLE`.
 
 ---
 
@@ -10,7 +10,7 @@
 
 ### 1.1 Соответствие `§2 Locked Write Set` карточки `P7.5`
 
-| Модуль / файл (`crates/aifina-rs/crates/aifina-studio/`) | Роль и жёсткие инварианты |
+| Модуль / файл (`crates/aifina-rs/crates/studio/`) | Роль и жёсткие инварианты |
 | --- | --- |
 | `Cargo.toml`, `src/lib.rs` | `#![forbid(unsafe_code)]`, `0` зависимостей на `aifina-ledger`/`aifina-tax`/`aifina-assets` (проверяется алгоритмом Кана в `aifina-ci`). |
 | `src/schema_builder.rs` | Rust Builder API (`FormSchema`, `FieldDef`, `TableDef`, `ActionDef`) → канонический RFC 8785 JCS `UiSchemaV2`. |
@@ -24,9 +24,9 @@
 | `src/runtime/overlay_sandbox.rs` | `OverlaySandbox` (`M12` + `OPUS-Z5-21`): `set_config('axioma.sandbox', 'true', true)`, `ERR_SANDBOX_WRITE_FORBIDDEN`, 100% паритет `is_sensitive` (`k >= 3` & `<= 50%`). |
 | `src/query/custom_report_compiler.rs` | Компиляция `SemanticReportSpec` в `SemanticQuery` (`aifina-analytics`) с изолированными CTE (`0` fan-out, `0` `DuckDB`). |
 | `tests/{zero_ddl_publish_rollback_10ms,ir_key_ledger_and_catalog_guard,concurrent_index_lock_timeout,overlay_sandbox_isolation_and_query}_test.rs` | 4 интеграционных и property тест-сьюта (`zero-skip`). |
-| `crates/aifina-api/src/routes/studio.rs`, `src/openapi.rs`, `crates/aifina-server/src/workers/studio_index_worker.rs`, `apps/aifina-client/lib/src/studio/af_studio_canvas_slot.dart`, `apps/aifina-web/src/studio/AfStudioCanvasSlot.tsx` | REST + автоотражение `cst_*` в OpenAPI 3.1, воркер индексов и 2 тонких визуальных холста (`read-only` блоки `ProCodeHookRef`, `0%` бизнес-логики). |
+| `crates/api/src/routes/studio.rs`, `src/openapi.rs`, `crates/server/src/workers/studio_index_worker.rs`, `apps/aifina-client/lib/src/studio/af_studio_canvas_slot.dart`, `apps/aifina-web/src/studio/AfStudioCanvasSlot.tsx` | REST + автоотражение `cst_*` в OpenAPI 3.1, воркер индексов и 2 тонких визуальных холста (`read-only` блоки `ProCodeHookRef`, `0%` бизнес-логики). |
 
-### 1.2 Точные пины `crates/aifina-studio/Cargo.toml` (`Cargo.workspace.toml`)
+### 1.2 Точные пины `crates/studio/Cargo.toml` (`Cargo.workspace.toml`)
 
 ```toml
 [package]
@@ -220,7 +220,7 @@ impl CatalogGuard {
 ### 2.2 Zero-Float `cel = "=0.16.1"` (`VariableResolver` + `with_max_iterations(1_024)` + Kahn DAG)
 
 ```rust
-// crates/aifina-rs/crates/aifina-studio/src/ir/cel_sandbox.rs
+// crates/aifina-rs/crates/studio/src/ir/cel_sandbox.rs
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
@@ -417,7 +417,7 @@ pub fn eval_cel_rule_guarded(
 ### 2.3 7-стадийный `PublishGatekeeper` (`< 100 ms`), SPI `PublishGateValidator` и lock-free `ArcSwap` (`rollback < 10 ms`)
 
 ```rust
-// crates/aifina-rs/crates/aifina-studio/src/ir/publish_gatekeeper.rs
+// crates/aifina-rs/crates/studio/src/ir/publish_gatekeeper.rs
 use std::collections::HashMap;
 use std::sync::Arc;
 use arc_swap::ArcSwap;
@@ -599,7 +599,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS studio_ir_one_active_rev_uq
 ### 3.2 Безопасность AI-соавтора (A2UI 1.0 Express / RFC 6902 — модель Data-over-Code)
 
 1. В контекст LLM передаются **только** схема `UiSchemaV2`, каталог 12 компонентов, список открытых `namedSlots` и метаданные полей — **0 финансовых/ПДн-данных тенанта**.
-2. В компиляторе A2UI 1.0 Express (`crates/aifina-studio`) реализованы Unicode UAX #31 идентификаторы и потоковый построчный парсинг (закрывая ограничения эталонных SDK); жёстко блокируются: `theme`, вымышленные компоненты (`AfRawHtml`), `<script>` / event-атрибуты в `label`, динамическая подстановка `action_id` из пользовательского ввода и фоновый автозапуск `side_effect: true`.
+2. В компиляторе A2UI 1.0 Express (`crates/studio`) реализованы Unicode UAX #31 идентификаторы и потоковый построчный парсинг (закрывая ограничения эталонных SDK); жёстко блокируются: `theme`, вымышленные компоненты (`AfRawHtml`), `<script>` / event-атрибуты в `label`, динамическая подстановка `action_id` из пользовательского ввода и фоновый автозапуск `side_effect: true`.
 3. Все запросы данных привязаны только через JSON Pointer (`bind: "/..."`) и исполняются строго под RBAC текущего зрителя (`viewer RBAC`), никогда от имени автора или AI-агента.
 
 ### 3.3 Коды ошибок RFC 9457 (`aifina-studio`)
@@ -632,13 +632,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS studio_ir_one_active_rev_uq
 
 ```bash
 MANIFEST="$PWD/crates/aifina-rs/Cargo.toml"
-! grep -rnE 'ALTER[[:space:]]+TABLE' crates/aifina-rs/crates/aifina-studio/src
-! grep -rnE '(^|[^[:alnum:]_])(f32|f64)([^[:alnum:]_]|$)' crates/aifina-rs/crates/aifina-studio/src
-! grep -rnE '(^|[^[:alnum:]_])(unwrap|expect)[[:space:]]*\(' crates/aifina-rs/crates/aifina-studio/src
-! grep -rnE '^\s*(duckdb|cel-interpreter|serde_yaml|serde_yml|serde_jcs|chrono)\s*=' crates/aifina-rs/crates/aifina-studio/Cargo.toml
+! grep -rnE 'ALTER[[:space:]]+TABLE' crates/aifina-rs/crates/studio/src
+! grep -rnE '(^|[^[:alnum:]_])(f32|f64)([^[:alnum:]_]|$)' crates/aifina-rs/crates/studio/src
+! grep -rnE '(^|[^[:alnum:]_])(unwrap|expect)[[:space:]]*\(' crates/aifina-rs/crates/studio/src
+! grep -rnE '^\s*(duckdb|cel-interpreter|serde_yaml|serde_yml|serde_jcs|chrono)\s*=' crates/aifina-rs/crates/studio/Cargo.toml
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
-cargo clippy --manifest-path "$MANIFEST" -p aifina-studio -p aifina-api -p aifina-server --all-targets -- -D warnings
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- zero-skip -- -p aifina-studio
+cargo clippy --manifest-path "$MANIFEST" -p studio -p api -p server --all-targets -- -D warnings
+cargo run --manifest-path "$MANIFEST" -p ci -- zero-skip -- -p studio
 (cd apps/aifina-client && flutter analyze --fatal-infos --fatal-warnings && flutter test)
 (cd apps/aifina-web && npx tsc --noEmit && npm test)
 ```

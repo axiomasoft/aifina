@@ -15,7 +15,7 @@
 > **Важно:** У тебя нет доступа к нашему локальному репозиторию, ADR и коду. Ниже приведена полная фактическая картина нашей системы на **2026-12-14**.
 
 ## 1. Существующая экосистема ИИ и безопасности (`[EXISTING]`)
-- **Внутри `aifina` (`crates/aifina-authz`, `crates/aifina-api`, `crates/aifina-licensing`, `[EXISTING]`):**
+- **Внутри `aifina` (`crates/authz`, `crates/api`, `crates/licensing`, `[EXISTING]`):**
   - **`ThreeLayerXpiaBarrier`:** `UntrustedDocumentSanitizer` + `SpotlightingEncoder` (`U+E100..U+E8FF`) + `FrozenPlanBounds` (заморозка границ плана до чтения недоверенного документа) + `Two-Session Taint Airlock` (сессия извлечения без мутирующих тулов изолирована от чистой сессии верификации с `x-provenance: server_resolved`).
   - **`PiiScrubber` (`< 0.4 ms`):** маскирование ФИО/СНИЛС/паспортов/телефонов + защита счёта 70 ФОТ (`k >= 3` и доля `<= 50%`, 6-табличный `PII Vault`).
   - **5 доменных копайлотов в `aifina-api/src/copilots/`:** `bank_autopilot`, `month_close`, `cfo_whatif`, `legal_rag` (`KnowKit R0/R1/R2` + посимвольный страж цитат `R0SubstringGuard`), `sagas`, плюс `assistant_provider.rs`, `assistant_transport.rs`, `local_ai_transport.rs`.

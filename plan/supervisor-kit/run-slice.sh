@@ -306,7 +306,7 @@ PREBUILT_WASM=""
 PREBUILT_PARSER=""
 if (( USES_RUST == 1 && IS_AIFINA_REPO == 1 )); then
   WASM_KEY=$(git -C "$REPO_REAL" rev-parse "${BASE_REF}:packs/ru/wasm" "${BASE_REF}:Cargo.lock" 2>/dev/null | sha256sum | cut -c1-12 || echo "")
-  PW_KEY=$(git -C "$REPO_REAL" rev-parse "${BASE_REF}:crates/aifina-parser-worker" "${BASE_REF}:crates/aifina-xml-xsd" "${BASE_REF}:Cargo.lock" 2>/dev/null | sha256sum | cut -c1-12 || echo "")
+  PW_KEY=$(git -C "$REPO_REAL" rev-parse "${BASE_REF}:crates/parser-worker" "${BASE_REF}:crates/xml-xsd" "${BASE_REF}:Cargo.lock" 2>/dev/null | sha256sum | cut -c1-12 || echo "")
   if (( EDITS_WASM == 0 )) && [[ -n "$WASM_KEY" && -f "$SHARED_BINS/wasm-${WASM_KEY}.wasm" ]]; then
     PREBUILT_WASM="$SHARED_BINS/wasm-${WASM_KEY}.wasm"
   fi

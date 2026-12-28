@@ -75,8 +75,8 @@
    - `cargo fmt --all -- --check`
    - `cargo clippy -p <touched_crates> --all-targets -- -D warnings`
    - `cargo test -p <touched_crates> --lib`
-   - `cargo run -p aifina-schema-gen -- --check` (на любой карточке, затронувшей схемы/DDL)
-   - `cargo run -p aifina-ctx -- build && cargo run -p aifina-ctx -- verify-freshness` (обязательно на `U4.2` и `E3.2`)
+   - `cargo run -p schema-gen -- --check` (на любой карточке, затронувшей схемы/DDL)
+   - `cargo run -p ctx -- build && cargo run -p ctx -- verify-freshness` (обязательно на `U4.2` и `E3.2`)
    - При изменении `apps/aifina-web`: `(cd apps/aifina-web && npx tsc --noEmit)`; при изменении `apps/aifina-client`: `flutter analyze --fatal-infos --fatal-warnings && flutter test`.
    - **СТРОГО ЗАПРЕЩЕНО:**
      - НЕ запускать Docker / PG19 E2E тесты;
@@ -123,5 +123,5 @@
 Начни прямо сейчас:
 1. Прочитай `/home/vostrikov/projects/aifina/plan/pre-pass2-architecture-unification/03-EXECUTION-CARDS-PRE-PASS2.md` и проверь `git status` в обоих репозиториях (`/home/vostrikov/projects/aifina` и `/home/vostrikov/projects/packages/erp-sdk`) короткой командой.
 2. Убедись, что оба working tree чистые. Если есть незакоммиченные изменения — остановись и сообщи владельцу.
-3. Если всё чисто — запускай **Wave P0 → Card `P0.1`** (сначала лёгкий scout на `Hydrogen Low` по текущим публичным символам `crates/aifina-core/src/{ulid,problem,money}`, затем реализация `P0.1` на **Neon High**).
+3. Если всё чисто — запускай **Wave P0 → Card `P0.1`** (сначала лёгкий scout на `Hydrogen Low` по текущим публичным символам `crates/kernel/src/{ulid,problem,money}`, затем реализация `P0.1` на **Neon High**).
 ```

@@ -87,14 +87,14 @@ flowchart TB
 
 | Старое в карточках `P1.5..P12.6` | Новое в AiFina 2.0 |
 |---|---|
-| `apps/aifina-server` (`Dart` + `Relic ^2.0.1` + `dart build cli`) | `crates/aifina-api` + `crates/aifina-server` (`Rust` + `Axum 0.8` + `utoipa 6` + `rmcp >= 3.12.1`) |
-| `packages/aifina_ports` (Dart) | `crates/aifina-ports` (чистый Rust-крейт, 0 `axum`/`sqlx`/`rusqlite`/`tokio`) |
-| `packages/aifina_rust_bridge` + `crates/aifina-ffi/src/lib.rs` (C11 FFI) | Прямые вызовы Rust-крейтов на сервере + `crates/aifina-client-bridge` (`flutter_rust_bridge` v2 Native) для Desktop/Mobile |
-| `crates/aifina-sidecar` (HTTP-маршруты + `bwrap`) | Маршруты слиты в `aifina-api`; `bwrap_runner.rs` + `worker.rs` выделены в `crates/aifina-parser-sandbox` |
-| `apps/aifina-client` SQLite/Keystore/Backup/Anchor на Dart | `crates/aifina-store-sqlite` (`rusqlite` + `sqlite3mc 2.8.0`, SQLite `>= 3.54`) + тонкий Flutter shell |
-| `apps/aifina-launcher` на Dart | `crates/aifina-launcher` (нативный Rust-бинарник TUF + `Slot A / Slot B`) |
-| `modules/tax-statutory-ru` / страновой код в `tax` | Универсальный `crates/aifina-tax` (0% страновых токенов) + `packs/ru` (`.atcp` + `packs/ru.wasm` + Outbox коннекторы) |
-| `tools/axioma_lints` + `tools/ctx/bin/ctx.dart` | Rust Anti-Decay CI (`clippy`/`cargo-audit`/`cargo-deny`/`aifina-ci`) + Flutter UI lints + `crates/aifina-ctx` |
+| `apps/aifina-server` (`Dart` + `Relic ^2.0.1` + `dart build cli`) | `crates/api` + `crates/server` (`Rust` + `Axum 0.8` + `utoipa 6` + `rmcp >= 3.12.1`) |
+| `packages/aifina_ports` (Dart) | `crates/ports` (чистый Rust-крейт, 0 `axum`/`sqlx`/`rusqlite`/`tokio`) |
+| `packages/aifina_rust_bridge` + `crates/aifina-ffi/src/lib.rs` (C11 FFI) | Прямые вызовы Rust-крейтов на сервере + `crates/client-bridge` (`flutter_rust_bridge` v2 Native) для Desktop/Mobile |
+| `crates/aifina-sidecar` (HTTP-маршруты + `bwrap`) | Маршруты слиты в `aifina-api`; `bwrap_runner.rs` + `worker.rs` выделены в `crates/parser-sandbox` |
+| `apps/aifina-client` SQLite/Keystore/Backup/Anchor на Dart | `crates/store-sqlite` (`rusqlite` + `sqlite3mc 2.8.0`, SQLite `>= 3.54`) + тонкий Flutter shell |
+| `apps/aifina-launcher` на Dart | `crates/launcher` (нативный Rust-бинарник TUF + `Slot A / Slot B`) |
+| `modules/tax-statutory-ru` / страновой код в `tax` | Универсальный `crates/tax` (0% страновых токенов) + `packs/ru` (`.atcp` + `packs/ru.wasm` + Outbox коннекторы) |
+| `tools/axioma_lints` + `tools/ctx/bin/ctx.dart` | Rust Anti-Decay CI (`clippy`/`cargo-audit`/`cargo-deny`/`aifina-ci`) + Flutter UI lints + `crates/ctx` |
 | `../packages/erp-sdk` (Dart runtime dep) | Архивная спецификация; golden-векторы переносятся в Rust CI, 0 runtime-зависимости от Dart `erp-sdk` |
 | `DuckDB` в `aifina-olap` на M1 | Отложено на Фазу 3+; на M1 — PostgreSQL 19 `ROLLUP/CUBE` + `FORCE RLS` (`mig_3gate_recon.rs` → `aifina-migration`) |
 
@@ -142,16 +142,16 @@ flowchart TB
 
 ## 6. Универсальный `aifina-tax` vs `packs/ru`
 
-- **`crates/aifina-tax` (ядро):** 10 универсальных таблиц (`INT64`, `JSON_DOC`, `tax_filing_unit` с `parent_filing_unit_id`, `tax_entry_tag`, `tax_event` и `tax_period_lock` с обязательными `pack_sha256` и `rule_snapshot_hash`, необратимый замок `FILED_LOCKED`), 7 публичных методов SDK, рантайм Google CEL, загрузка подписанных `.atcp` (SHA-256 + Ed25519) из БД при регистрации. **CI-бан** на страновые токены (`RU`, `ФНС`, `КНД`, `76.АВ`, `68.90`, хардкод ставок и КБК).
+- **`crates/tax` (ядро):** 10 универсальных таблиц (`INT64`, `JSON_DOC`, `tax_filing_unit` с `parent_filing_unit_id`, `tax_entry_tag`, `tax_event` и `tax_period_lock` с обязательными `pack_sha256` и `rule_snapshot_hash`, необратимый замок `FILED_LOCKED`), 7 публичных методов SDK, рантайм Google CEL, загрузка подписанных `.atcp` (SHA-256 + Ed25519) из БД при регистрации. **CI-бан** на страновые токены (`RU`, `ФНС`, `КНД`, `76.АВ`, `68.90`, хардкод ставок и КБК).
 - **`packs/ru`:** (1) пакет данных `ru.atcp` (ставки `22/100`, `22/122`, `5/105`, `7/107`, пороги УСН 2026–2029, CoA РСБУ, теги КНД 1151001, КС на CEL, шаблоны Typst); (2) `packs/ru.wasm` (ЕНС 7 очередей/пени, КУДиР с категорийными условиями, ст. 170 5%, ПБУ 18/02 №121н, XML КНД); (3) async Outbox RU Connector (КриптоПро/ViPNet, МЧД ЦПРР, ТКС, ЮЗЭДО).
 
 ---
 
 ## 7. План поэтапного перехода (без добавления лишних карточек)
 
-1. **`P1.5` (включая Wave 0):** чистка `Cargo.toml`/`Cargo.lock` (CVE + Reuse First + снос 4 велосипедов), создание `crates/aifina-ports` и `crates/aifina-parser-sandbox`, сборка единого Rust-хоста `crates/aifina-api` + `crates/aifina-server`.
-2. **`P1.6`:** перенос `sqlite3mc 2.8.0` / 3-слотового keystore / `LocalAuthorityAnchor` / `LocalVaultCasAdapter` / `EncryptedVacuumBackup` в `crates/aifina-store-sqlite`, перенос TUF `Slot A / Slot B` в `crates/aifina-launcher`, сборка тонкого нативного Flutter-клиента `apps/aifina-client` (Desktop + Mobile, нативный `flutter_rust_bridge` v2 / HTTPS Cloud) и стартового каркаса тонкого Vue 3.5 Web-клиента `apps/aifina-web` (HTTPS/WS к `aifina-api`).
-3. **`P1.7`:** Rust + Thin Flutter Anti-Decay CI, негативная канарейка, `Zero-Skip`, `pooler_tx_lint`, `crates/aifina-ctx` и `tools/bin/aifina-gate.sh`.
+1. **`P1.5` (включая Wave 0):** чистка `Cargo.toml`/`Cargo.lock` (CVE + Reuse First + снос 4 велосипедов), создание `crates/ports` и `crates/parser-sandbox`, сборка единого Rust-хоста `crates/api` + `crates/server`.
+2. **`P1.6`:** перенос `sqlite3mc 2.8.0` / 3-слотового keystore / `LocalAuthorityAnchor` / `LocalVaultCasAdapter` / `EncryptedVacuumBackup` в `crates/store-sqlite`, перенос TUF `Slot A / Slot B` в `crates/launcher`, сборка тонкого нативного Flutter-клиента `apps/aifina-client` (Desktop + Mobile, нативный `flutter_rust_bridge` v2 / HTTPS Cloud) и стартового каркаса тонкого Vue 3.5 Web-клиента `apps/aifina-web` (HTTPS/WS к `aifina-api`).
+3. **`P1.7`:** Rust + Thin Flutter Anti-Decay CI, негативная канарейка, `Zero-Skip`, `pooler_tx_lint`, `crates/ctx` и `tools/bin/aifina-gate.sh`.
 4. **`P2..P12` (JIT-адаптация):** перед стартом каждой следующей фазы обновляются только §2 (пути) и §5 (команды) её карточек под живой код (без переписки всего плана заранее).
 5. **Единый источник истины по проверкам:** устаревший аудит бумажного плана (`verify.mjs`) удалён; источником истины является живой CI репозитория (`tools/bin/aifina-gate.sh` + `aifina-ci`).
 

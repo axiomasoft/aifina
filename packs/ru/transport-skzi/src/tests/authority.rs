@@ -1,8 +1,8 @@
 //! Registry decisions with fixed trusted references and the existing test provider ports.
 use super::*;
 use crate::{MandateParentRef, MandateRegistryOutcome, TrustedMandateBinding};
-use aifina_crypto_gost::streebog_256;
-use aifina_ports::{
+use crypto_gost::streebog_256;
+use ports::{
     CustodyBlobRef, CustodyHoldMode, CustodyHoldReceipt, CustodyIntegrityVerdict,
     CustodyPutReceipt, FileCustodyPort,
 };

@@ -8,7 +8,7 @@
 
 ## 1. Three-Layer Decomposition & Trust Boundaries
 
-Universal orchestration (`law_watch`, `archive`, `submission_orchestrator`, `release_candidate`, ~15% of `packs/ru/connector`) moves once into `crates/aifina-platform/bridges` and `crates/aifina-core`. Country logic splits into 3 isolated layers:
+Universal orchestration (`law_watch`, `archive`, `submission_orchestrator`, `release_candidate`, ~15% of `packs/ru/connector`) moves once into `crates/aifina-platform/bridges` and `crates/kernel`. Country logic splits into 3 isolated layers:
 
 ```mermaid
 flowchart LR

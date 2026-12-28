@@ -19,11 +19,11 @@ mod provider_fixtures;
 
 use std::sync::Arc;
 
-use aifina_core::{BusinessDate, Money, canonicalize_jcs_bytes};
 use axioma_banking::{
     BankConnectorRouter, BankDataError, BankProviderRegistry, DraftStatus,
     NormalizedStatementEntry, StatementEntryStatus, ValidatedPaymentDraft,
 };
+use kernel::{BusinessDate, Money, canonicalize_jcs_bytes};
 use serde::{Deserialize, Serialize};
 
 pub use alfa::AlfaPlugin;
@@ -174,16 +174,16 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Mutex;
 
-    use aifina_authz::TrustedMfaEvidence;
-    use aifina_core::{
+    use authz::TrustedMfaEvidence;
+    use axioma_banking::{
+        BankAccountRef, BankProviderPlugin, BankTransportCtx, UnsignedPaymentDraft,
+    };
+    use kernel::{
         ActorId, ActorKind, CommandReceiptId, CurrencyCode, OrgId, PartyId, PaymentId,
         ProblemDetails, SessionId, TenantCtx, TenantId,
     };
-    use aifina_ports::{
+    use ports::{
         BankConnectionId, BoxFuture, EgressPort, EgressRequest, EgressResponse, HumanActorProof,
-    };
-    use axioma_banking::{
-        BankAccountRef, BankProviderPlugin, BankTransportCtx, UnsignedPaymentDraft,
     };
     use serde_json::{Value, json};
 

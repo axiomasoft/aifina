@@ -3,11 +3,11 @@
 use std::collections::BTreeMap;
 use std::process::Command;
 
-use aifina_core::{OrgId, ProblemDetails};
-use aifina_ports::{
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use kernel::{OrgId, ProblemDetails};
+use ports::{
     BoxFuture, EgressHttpMethod, EgressPort, EgressRequest, EgressResponse, FileCustodyPort,
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 
 use super::Result;

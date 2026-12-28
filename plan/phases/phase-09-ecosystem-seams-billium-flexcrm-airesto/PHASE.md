@@ -1,6 +1,6 @@
-# Phase 09 — Экосистемные швы (`crates/aifina-bridges`): `Billium` (`FinBridge`), `FlexCRM` (`apps/aifina-web` Web Component + `rmcp`), `AiResto` и `Agelto`
+# Phase 09 — Экосистемные швы (`crates/bridges`): `Billium` (`FinBridge`), `FlexCRM` (`apps/aifina-web` Web Component + `rmcp`), `AiResto` и `Agelto`
 
-> **Архитектурный оверрайд ([`00-ARCHITECTURE-OVERRIDE.md`](../../00-ARCHITECTURE-OVERRIDE.md)):** Вся серверная и доменная логика экосистемных швов реализуется на **Rust** (`Edition 2024`, `#![forbid(unsafe_code)]`) в платформенном крейте **`crates/aifina-rs/crates/aifina-bridges`** (Уровень 7 DAG по [`v2/01`](../../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md)), HTTP/MCP маршруты монтируются в **`crates/aifina-rs/crates/aifina-api`** (`Axum 0.8` + `utoipa 6` + `rmcp >= 3.12.1` без `chrono`), а встраиваемый виджет `<aifina-deal-invoices>` и полноэкранный слот бухгалтерии в `FlexCRM` поставляются как **нативный Web Component и тонкий React 19 / TS рендерер из `apps/aifina-web`** (полный отказ от серверного Dart и Flutter Web). Все страновые ставки и пороги РФ изолированы в `packs/ru` (`.atcp` v2 + `packs/ru.wasm`, `0` страновых токенов в `aifina-tax`).
+> **Архитектурный оверрайд ([`00-ARCHITECTURE-OVERRIDE.md`](../../00-ARCHITECTURE-OVERRIDE.md)):** Вся серверная и доменная логика экосистемных швов реализуется на **Rust** (`Edition 2024`, `#![forbid(unsafe_code)]`) в платформенном крейте **`crates/aifina-rs/crates/bridges`** (Уровень 7 DAG по [`v2/01`](../../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md)), HTTP/MCP маршруты монтируются в **`crates/aifina-rs/crates/api`** (`Axum 0.8` + `utoipa 6` + `rmcp >= 3.12.1` без `chrono`), а встраиваемый виджет `<aifina-deal-invoices>` и полноэкранный слот бухгалтерии в `FlexCRM` поставляются как **нативный Web Component и тонкий React 19 / TS рендерер из `apps/aifina-web`** (полный отказ от серверного Dart и Flutter Web). Все страновые ставки и пороги РФ изолированы в `packs/ru` (`.atcp` v2 + `packs/ru.wasm`, `0` страновых токенов в `aifina-tax`).
 > **Эшелон поставки:** `Stage 2 (M2 Ecosystem Bridges)`
 > **Входной рубеж:** [`P8.7`](../phase-08-agentools-mcp-ai-copilots-and-airgap/P8.7-m1-core-qualification-harness-and-double-review-gate.md) (**M1 Core Release Gate** пройден с двойной подписью `Neon-XHigh + Astra-XHigh`).
 > **Выходной рубеж фазы:** [`P9.6`](./P9.6-agelto-44fz-223fz-igk-treasury-and-55igk-shield.md) + вердикт `Phase GREEN Auditor`.
@@ -10,7 +10,7 @@
 
 ## 1. Цель фазы и незыблемые архитектурные инварианты
 
-**Цель `Phase 09`** — подключить единое Rust-ядро `AiFina 2.0` (`crates/aifina-rs/crates/aifina-bridges`, `crates/aifina-rs/crates/aifina-api`, `apps/aifina-web`, `packs/ru`, `configs/payroll`) к четырём промышленным продуктам экосистемы Axioma (`Billium`, `FlexCRM`, `AiResto`, `Agelto`) по шине `flex-wire` без единого кросс-базового SQL-запроса и без переноса бухгалтерско-налоговой логики во внешние системы или UI.
+**Цель `Phase 09`** — подключить единое Rust-ядро `AiFina 2.0` (`crates/aifina-rs/crates/bridges`, `crates/aifina-rs/crates/api`, `apps/aifina-web`, `packs/ru`, `configs/payroll`) к четырём промышленным продуктам экосистемы Axioma (`Billium`, `FlexCRM`, `AiResto`, `Agelto`) по шине `flex-wire` без единого кросс-базового SQL-запроса и без переноса бухгалтерско-налоговой логики во внешние системы или UI.
 
 ### Сквозные инварианты фазы (`Phase 09 Invariants`)
 
@@ -87,10 +87,10 @@ test -z "$(git status --porcelain)"
 
 # 1. Единый Rust Workspace: fmt, clippy, Anti-Decay CI и свежесть AST-индекса
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
-cargo clippy --manifest-path "$MANIFEST" -p aifina-bridges -p aifina-api -p aifina-treasury -p aifina-docs --all-targets -- -D warnings
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- canary --expect-file "$REPO_DIR/tools/ci_canary_fixtures/expected_canary_hits.json"
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- verify-corpus-lock --manifest "$REPO_DIR/tools/statutory_harness/vectors.lock.json"
-cargo run --manifest-path "$MANIFEST" -p aifina-ctx -- verify-freshness
+cargo clippy --manifest-path "$MANIFEST" -p bridges -p api -p treasury -p docs --all-targets -- -D warnings
+cargo run --manifest-path "$MANIFEST" -p ci -- canary --expect-file "$REPO_DIR/tools/ci_canary_fixtures/expected_canary_hits.json"
+cargo run --manifest-path "$MANIFEST" -p ci -- verify-corpus-lock --manifest "$REPO_DIR/tools/statutory_harness/vectors.lock.json"
+cargo run --manifest-path "$MANIFEST" -p ctx -- verify-freshness
 
 # 2. Тонкий React 19 Web Client + нативный Web Component <aifina-deal-invoices> (<= 25 600 B Brotli, 0 WASM)
 (cd "$REPO_DIR/apps/aifina-web" && npx tsc --noEmit && npm run build:embed && npm test)
@@ -99,10 +99,10 @@ test "$BROTLI_BYTES" -le 25600
 ! find "$REPO_DIR/apps/aifina-web/dist-embed" -type f \( -name '*.wasm' -o -name '*.dart.js' \) | grep -q .
 
 # 3. Dual-DB паритет E2E-21/22/24, Proptest, Golden семейства 09/12, RLS M01..M14 и единый гейт
-cargo test --manifest-path "$MANIFEST" -p aifina-bridges -p aifina-treasury
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- zero-skip --package aifina-bridges
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- statutory-gate --family 12_cross_lang_jcs_billium_seams --offline-xsd
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- statutory-gate --family 09_acquiring_57_03_vat22_sbp --offline-xsd
-cargo test --manifest-path "$MANIFEST" -p aifina-store-pg --test rls_mutation_suite
+cargo test --manifest-path "$MANIFEST" -p bridges -p treasury
+cargo run --manifest-path "$MANIFEST" -p ci -- zero-skip --package bridges
+cargo run --manifest-path "$MANIFEST" -p ci -- statutory-gate --family 12_cross_lang_jcs_billium_seams --offline-xsd
+cargo run --manifest-path "$MANIFEST" -p ci -- statutory-gate --family 09_acquiring_57_03_vat22_sbp --offline-xsd
+cargo test --manifest-path "$MANIFEST" -p store-pg --test rls_mutation_suite
 bash "$REPO_DIR/tools/bin/aifina-gate.sh" fast
 ```

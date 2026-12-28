@@ -1,0 +1,48 @@
+[package]
+name = "cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "aifina"
+path = "src/main.rs"
+
+[dependencies]
+kernel.workspace = true
+docs.workspace = true
+ledger.workspace = true
+ports.workspace = true
+reghub.workspace = true
+render.workspace = true
+schema-gen.workspace = true
+aifina-sdk-contracts.workspace = true
+studio.workspace = true
+tax.workspace = true
+wasm-host.workspace = true
+xml-xsd.workspace = true
+base64.workspace = true
+cel.workspace = true
+ed25519-dalek.workspace = true
+rmcp.workspace = true
+rusqlite.workspace = true
+jsonschema.workspace = true
+semver.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+store-sqlite.workspace = true
+store-pg.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+hex.workspace = true
+getrandom.workspace = true
+walkdir.workspace = true
+wasmparser.workspace = true
+wit-parser.workspace = true
+
+[lints]
+workspace = true

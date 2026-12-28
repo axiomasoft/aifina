@@ -1,0 +1,96 @@
+[package]
+name = "api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+app-mcp.workspace = true
+axioma-api.workspace = true
+assets.workspace = true
+bridges.workspace = true
+migration = { workspace = true, features = ["opening"] }
+studio.workspace = true
+docs.workspace = true
+treasury.workspace = true
+axioma-banking.workspace = true
+axioma-edo.workspace = true
+axioma-submission.workspace = true
+aifina-config-payroll = { workspace = true }
+aifina-config-enterprise.workspace = true
+analytics.workspace = true
+ledger.workspace = true
+kernel = { workspace = true }
+licensing = { workspace = true }
+partners = { workspace = true }
+ports = { workspace = true, features = ["openapi"] }
+authz = { workspace = true }
+org = { workspace = true }
+reghub.workspace = true
+render = { workspace = true }
+store-pg = { workspace = true }
+store-sqlite = { workspace = true }
+tax-host = { workspace = true }
+parser-sandbox = { workspace = true }
+reqwest.workspace = true
+axum = { workspace = true }
+tower = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+utoipa = { workspace = true }
+utoipa-axum = { workspace = true }
+rmcp = { workspace = true }
+arc-swap = { workspace = true }
+base64 = { workspace = true }
+bytes = { workspace = true }
+ed25519-dalek = { workspace = true }
+futures-util = { workspace = true }
+getrandom = { workspace = true }
+hex = { workspace = true }
+hmac.workspace = true
+http-body-util = { workspace = true }
+jiff = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_json_canonicalizer = { workspace = true }
+sha2 = { workspace = true }
+sqlx = { workspace = true }
+subtle.workspace = true
+chacha20poly1305 = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+zeroize = { workspace = true }
+
+tempfile.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+calamine.workspace = true
+aifina-config-trade.workspace = true
+wasm-host.workspace = true
+aifina-pack-ru-transport-bank.workspace = true
+blake3.workspace = true
+jsonschema.workspace = true
+proptest.workspace = true
+xml-xsd.workspace = true
+rcgen.workspace = true
+tokio-rustls.workspace = true
+aifina-pack-ru-pack-builder.workspace = true
+aifina-pack-ru-transport-gov.workspace = true
+testkit = { workspace = true, features = ["ru-harness", "migration-archive", "wasm-guest", "finbridge"] }
+store-pg = { workspace = true, features = ["test-support"] }
+ci = { workspace = true }
+schema-gen = { workspace = true }
+store-sqlite = { workspace = true, features = ["posting-test-fixtures", "sibling-test-fixtures", "finbridge-test-fixtures"] }
+rusqlite = { workspace = true }
+tokio-tungstenite = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+# examples/contract_fuzz_host.rs logs request failures for the Schemathesis job.
+tracing-subscriber = { workspace = true }
+[lints]
+workspace = true

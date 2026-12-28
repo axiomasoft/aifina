@@ -1,7 +1,7 @@
 use super::*;
-#[path = "../../../../../crates/aifina-testkit/fixtures/payroll/earnings.rs"]
+#[path = "../../../../../crates/testkit/fixtures/payroll/earnings.rs"]
 mod fixture;
-use aifina_core::BusinessDate;
+use kernel::BusinessDate;
 #[test]
 fn northern_leave_and_severance() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let source = PrefixedUlid::generate("doc")?;

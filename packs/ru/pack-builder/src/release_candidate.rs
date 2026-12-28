@@ -2,13 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use aifina_core::{ProblemDetails, canonicalize_jcs_bytes};
-use aifina_tax::domain::{
+use kernel::{ProblemDetails, canonicalize_jcs_bytes};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tax::domain::{
     entry_kind::EntryKind,
     pack::{Archive, Manifest},
 };
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::{BUNDLED_MANIFEST_JCS, BUNDLED_VAT_RULES_JSON, bad_pack, bundled_archive};
 
@@ -170,10 +170,10 @@ pub fn prepare_catering_region(
     base: &Manifest,
     region: &str,
     year: i16,
-    benchmark: aifina_core::Money,
+    benchmark: kernel::Money,
     source: &str,
 ) -> Result<Archive, ProblemDetails> {
-    use aifina_core::{BusinessDate, CurrencyCode};
+    use kernel::{BusinessDate, CurrencyCode};
     if !base.extension_slots.contains(WAGE_SLOT)
         || base.jurisdiction != "RU"
         || benchmark.currency != CurrencyCode::RUB

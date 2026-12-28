@@ -11,18 +11,18 @@
 
 ### 1.1. Границы ответственности (`aifina-treasury`, `packs/ru/connector/bank/`, `aifina-ports`, `Proxyma`)
 
-Домен открытого банкинга, эквайрингового клиринга, корпоративного казначейства и прогнозирования ликвидности исполняется в **Unified Rust Core** (`Edition 2024`, `rustc >= 1.99.1`, `#![forbid(unsafe_code)]` в доменных крейтах, `0%` серверного Dart): юрисдикционно-независимое казначейство живёт в **`crates/aifina-treasury`**, российские банковские коннекторы и валидатор 58н/762-П — в **`packs/ru/connector/bank/`**, а криптотранспорт ГОСТ TLS/mTLS, парсинг банковских файлов (`aifina-parser-sandbox`) и сетевое квотирование изолированы за чистыми Rust-портами **`crates/aifina-ports`** без единой ветки `if is_cloud` в доменном коде.
+Домен открытого банкинга, эквайрингового клиринга, корпоративного казначейства и прогнозирования ликвидности исполняется в **Unified Rust Core** (`Edition 2024`, `rustc >= 1.99.1`, `#![forbid(unsafe_code)]` в доменных крейтах, `0%` серверного Dart): юрисдикционно-независимое казначейство живёт в **`crates/treasury`**, российские банковские коннекторы и валидатор 58н/762-П — в **`packs/ru/connector/bank/`**, а криптотранспорт ГОСТ TLS/mTLS, парсинг банковских файлов (`aifina-parser-sandbox`) и сетевое квотирование изолированы за чистыми Rust-портами **`crates/ports`** без единой ветки `if is_cloud` в доменном коде.
 
 | Контур / Крейт / Пакет | Слой DAG AiFina 2.0 | Зона владения и живые точки сцепки |
 |---|---|---|
-| `crates/aifina-treasury` (`#![forbid(unsafe_code)]`) | Уровень 4 Core SDK | Юрисдикционно-независимое ядро казначейства: 4-уровневый `StatementDedup`, `DailyBalanceReconciler`, двухпроходный `AcquiringReconciliationEngine` (`57.03`), `L2RuleEngine`, казначейский автомат `PaymentRequestService`, матричный Платёжный календарь, `TaxPiggyBankService`, `ARCollectionScorer` и `CashGapForecastEngine` (`P10 / P50 / P90`). |
+| `crates/treasury` (`#![forbid(unsafe_code)]`) | Уровень 4 Core SDK | Юрисдикционно-независимое ядро казначейства: 4-уровневый `StatementDedup`, `DailyBalanceReconciler`, двухпроходный `AcquiringReconciliationEngine` (`57.03`), `L2RuleEngine`, казначейский автомат `PaymentRequestService`, матричный Платёжный календарь, `TaxPiggyBankService`, `ARCollectionScorer` и `CashGapForecastEngine` (`P10 / P50 / P90`). |
 | `packs/ru/connector/bank/` | Уровень 8 Country Pack (`packs/ru`) | Адаптеры Топ-6 банков РФ и ЦБ ФАПИ (`TOCHKA`, `TBANK`, `ALFA`, `MODULBANK`, `SBER`, `VTB`, `CBR_OPENAPI`) за `BankConnectorPort`, генератор и валидатор поручений 762-П / 58н `PaymentOrderValidator` (правила из `ru.atcp`), динамические QR СБП / Цифровой рубль (`55.09`) и асинхронные Outbox-воркеры `BankSyncWorker`. |
-| `crates/aifina-ports` (`BankConnectorPort`, `EgressPort`, `TabularParserPort`) | Уровень 1 (`0` `axum`/`sqlx`/`rusqlite`/`tokio`) | Чистые Rust-трейты: контракт чтения выписок, отправки безподписных черновиков строго с **`HumanActorProof`** (**`0` авто-списаний / auto-debit методов!**), регистрации динамических QR СБП и загрузки послиповых реестров эквайринга/BNPL. |
-| `crates/aifina-api` + `crates/aifina-server` (`Axum 0.8` + `utoipa 6` + `rmcp >= 3.12.1` без `chrono`) | Уровень 8 Server Host | Единый Rust HTTP/WS/MCP хост: приём подписанных вебхуков банков `/api/v1/webhooks/bank/{provider}`, исполнение фоновых воркеров `BankSyncWorker` через Outbox / `DurableJobStorage` с защитой от split-brain на `RuntimeAuthority` (`sync_authority`) и экспозиция казначейских команд в OpenAPI 3.1 ([01-rest-openapi-v1-and-relic-wire-envelope.md](../specs/contracts/01-rest-openapi-v1-and-relic-wire-envelope.md)) и Stateless MCP `2026-07-28` ([S03-contracts-rest-wire-mcp-atcp-and-finbridge.md](../specs/S03-contracts-rest-wire-mcp-atcp-and-finbridge.md)). |
-| `crates/aifina-xml-xsd` + `crates/aifina-parser-sandbox` | Слой 1 Инфраструктура | Потоковый парсер и генератор `1CClientBankExchange v1.02 / v1.03` (`kl_to_1c.txt`, `1c_to_kl.txt`) с байтовой автодетекцией кодировки, кодек `ISO 20022` (`camt.053.001.*`, `camt.054`, `pain.001.001.09` на `quick-xml >= 0.41.0` + `encoding_rs 0.8`) и разбор нестандартных `.xlsx/.xls/.csv` на **`calamine >= 0.39.0`** (`128 MiB` лимит против Zip-bomb), строго изолированные в **`aifina-parser-sandbox`** (`bwrap` / `sandbox-exec` / Win `JobObject`). |
-| `crates/aifina-core`, `aifina-authz`, `aifina-org`, `aifina-parties`, `aifina-ledger`, `aifina-tax`, `aifina-store-pg`, `aifina-store-sqlite` | Слои 0–3 Core SDK | Иммутабельная Главная книга `fin_journal_entry` / `fin_journal_line` (`ΣДт == ΣКт` в `i64` minor), `PeriodCloseService`, справочники `party_party` / `party_identifier` / `ref_exchange_rate` (`rate_nano`) / `ref_production_calendar`, универсальный `aifina-tax` (10 таблиц, `.atcp` v2), `aifina-authz` PDP (`2 мкс`, `ai_forbidden`, `authz_sod_rule`, `authz_approval`), `cmd_receipt`, `TenantTx` (PG 19 `FORCE RLS`) и `sqlite3mc 2.7.1` (SQLite `>= 3.54` `STRICT`). |
+| `crates/ports` (`BankConnectorPort`, `EgressPort`, `TabularParserPort`) | Уровень 1 (`0` `axum`/`sqlx`/`rusqlite`/`tokio`) | Чистые Rust-трейты: контракт чтения выписок, отправки безподписных черновиков строго с **`HumanActorProof`** (**`0` авто-списаний / auto-debit методов!**), регистрации динамических QR СБП и загрузки послиповых реестров эквайринга/BNPL. |
+| `crates/api` + `crates/server` (`Axum 0.8` + `utoipa 6` + `rmcp >= 3.12.1` без `chrono`) | Уровень 8 Server Host | Единый Rust HTTP/WS/MCP хост: приём подписанных вебхуков банков `/api/v1/webhooks/bank/{provider}`, исполнение фоновых воркеров `BankSyncWorker` через Outbox / `DurableJobStorage` с защитой от split-brain на `RuntimeAuthority` (`sync_authority`) и экспозиция казначейских команд в OpenAPI 3.1 ([01-rest-openapi-v1-and-relic-wire-envelope.md](../specs/contracts/01-rest-openapi-v1-and-relic-wire-envelope.md)) и Stateless MCP `2026-07-28` ([S03-contracts-rest-wire-mcp-atcp-and-finbridge.md](../specs/S03-contracts-rest-wire-mcp-atcp-and-finbridge.md)). |
+| `crates/xml-xsd` + `crates/parser-sandbox` | Слой 1 Инфраструктура | Потоковый парсер и генератор `1CClientBankExchange v1.02 / v1.03` (`kl_to_1c.txt`, `1c_to_kl.txt`) с байтовой автодетекцией кодировки, кодек `ISO 20022` (`camt.053.001.*`, `camt.054`, `pain.001.001.09` на `quick-xml >= 0.41.0` + `encoding_rs 0.8`) и разбор нестандартных `.xlsx/.xls/.csv` на **`calamine >= 0.39.0`** (`128 MiB` лимит против Zip-bomb), строго изолированные в **`aifina-parser-sandbox`** (`bwrap` / `sandbox-exec` / Win `JobObject`). |
+| `crates/kernel`, `aifina-authz`, `aifina-org`, `aifina-parties`, `aifina-ledger`, `aifina-tax`, `aifina-store-pg`, `aifina-store-sqlite` | Слои 0–3 Core SDK | Иммутабельная Главная книга `fin_journal_entry` / `fin_journal_line` (`ΣДт == ΣКт` в `i64` minor), `PeriodCloseService`, справочники `party_party` / `party_identifier` / `ref_exchange_rate` (`rate_nano`) / `ref_production_calendar`, универсальный `aifina-tax` (10 таблиц, `.atcp` v2), `aifina-authz` PDP (`2 мкс`, `ai_forbidden`, `authz_sod_rule`, `authz_approval`), `cmd_receipt`, `TenantTx` (PG 19 `FORCE RLS`) и `sqlite3mc 2.7.1` (SQLite `>= 3.54` `STRICT`). |
 | `Proxyma` (`32` таблицы `pxm_*`) + ГОСТ-шлюз | Слой внешнего Egress | Управляемый внешний HTTP-egress и приёмник вебхуков: терминация двустороннего mTLS RSA и ГОСТ Р 34.10-2012 на сертификатах НУЦ Минцифры / УЦ НСПК, хранение и ротация OAuth2-токенов в `SecretRef` (`AES-256-GCM`), квотирование GCRA в разрезе `(provider_code, org_id)`, circuit breaker, SSRF IP-pinning, `pxm_webhook_verifier` (ГОСТ JWS + JWK RS256) и **`DraftOnlyPayloadGuard`** (вырезание подписей и блокировка `/sign`), см. [S05-formal-invariants-golden-tax-and-upstream-prs.md](../specs/S05-formal-invariants-golden-tax-and-upstream-prs.md). |
-| `crates/aifina-bridges` (`Billium FinBridge`, `FlexCRM`, `AiResto`, `Agelto`) | Уровень 7 Platform SDK | Приём платёжных фактов `cash_in` / `cash_out` (`Billium`), синхронизация оплат счетов сделок `aifina.deal.invoices` (`FlexCRM`) и закрытых кассовых смен `shift.closed` / `payment.closed` (`AiResto` через `sync_inbox`). |
+| `crates/bridges` (`Billium FinBridge`, `FlexCRM`, `AiResto`, `Agelto`) | Уровень 7 Platform SDK | Приём платёжных фактов `cash_in` / `cash_out` (`Billium`), синхронизация оплат счетов сделок `aifina.deal.invoices` (`FlexCRM`) и закрытых кассовых смен `shift.closed` / `payment.closed` (`AiResto` через `sync_inbox`). |
 
 ```mermaid
 flowchart TB
@@ -32,7 +32,7 @@ flowchart TB
         Desk["Standalone Desktop/Mobile: aifina-client-bridge (FRB v2 Native) + sqlite3mc 2.7.1 (SQLite >=3.54) + 1C 1.03"]
     end
 
-    subgraph BankDomain["crates/aifina-treasury + packs/ru/connector/bank/ (Rust Edition 2024)"]
+    subgraph BankDomain["crates/treasury + packs/ru/connector/bank/ (Rust Edition 2024)"]
         Port["BankConnectorPort (HumanActorProof, 0 auto-debit) + StatementDedup (L0..L4)"]
         Pay["PaymentOrderValidator (762-П / 58н из ru.atcp) + AntiFraud BEC"]
         Acq["AcquiringReconciliationEngine (57.03: Карты 22% НДС, СБП 0%, BNPL)"]
@@ -53,10 +53,10 @@ flowchart TB
     Trs --> Authz & Fin & Tax & Data
 ```
 
-### 1.2. Контракт `BankConnectorPort` (`crates/aifina-ports/src/bank.rs`)
+### 1.2. Контракт `BankConnectorPort` (`crates/ports/src/bank.rs`)
 
 ```rust
-// crates/aifina-ports/src/bank.rs  (#![forbid(unsafe_code)], 0 axum/sqlx/rusqlite/tokio)
+// crates/ports/src/bank.rs  (#![forbid(unsafe_code)], 0 axum/sqlx/rusqlite/tokio)
 pub trait BankConnectorPort: Send + Sync {
     fn fetch_statement(
         &self,
@@ -107,7 +107,7 @@ pub trait BankConnectorPort: Send + Sync {
 | `authz_ability`, `authz_sod_rule`, `authz_approval`, `authz_read_audit` | `aifina-authz` | Барьер `ai_forbidden = true`, правила разделения обязанностей SoD (`block` / `advisory`), кворум `dualControl` и аудит чтения чувствительных статей ФОТ/дивидендов. |
 | `cmd_receipt`, `sync_authority` | `aifina-store-pg` / `aifina-store-sqlite` | Идемпотентность команд пуша черновиков (`cmd_*`, 30 дней) и лизинговый токен `RuntimeAuthority` для фонового поллинга и ротации OAuth2. |
 
-#### Б. Доменные таблицы `crates/aifina-treasury` (префиксы `bnk_` и `trs_`, ID `pay_...`)
+#### Б. Доменные таблицы `crates/treasury` (префиксы `bnk_` и `trs_`, ID `pay_...`)
 
 *Примечание о каноническом именовании:* в физическом `SchemaModule` домена все банковские таблицы несут короткий 4-символьный префикс `bnk_*` (соответствующий логическим именам `bank_*` в `ADR-038..039`), а казначейские — `trs_*`.
 
@@ -153,7 +153,7 @@ pub trait BankConnectorPort: Send + Sync {
 2. **Double-Checked Read после захвата замка:** получив `fencing_token_seq = N`, узел перечитывает `bnk_connection.token_generation`. Если другой воркер уже обновил токен (`token_generation > expected_gen`), повторный HTTP-вызов `/oauth/token` отменяется и используется свежий `SecretRef`.
 3. **CAS-запись с проверкой забора:** после успешного обмена токена в банке запись нового зашифрованного `SecretRef` (`AES-256-GCM`) фиксируется атомарным условием `UPDATE bnk_connection SET oauth_secret_ref = $new, token_generation = token_generation + 1 WHERE id = $id AND fencing_token_seq = $N`. Запаздывающий («зомби») ответ сети со старым `fencing_token_seq < N` детерминированно отбрасывается.
 
-### 2.3. Офлайн-шлюз в `crates/aifina-rs/crates/aifina-xml-xsd` (`1CClientBankExchange 1.03` и `ISO 20022`)
+### 2.3. Офлайн-шлюз в `crates/aifina-rs/crates/xml-xsd` (`1CClientBankExchange 1.03` и `ISO 20022`)
 
 Для контура `Standalone Desktop`, изолированных инсталляций `Air-Gap` и резервной подгрузки выписок при деградации API банка крейт `aifina-xml-xsd` реализует конечный автомат разбора и генерации банковских файлов:
 - **Байтовый автодетектор кодировки `1CClientBankExchange v1.02 / v1.03`:** банковские ДБО систематически выгружают `UTF-8` файл с ложным заголовком `Кодировка=Windows`. До построчного чтения парсер анализирует сырой срез `&[u8]`: (1) префикс BOM `EF BB BF` -> `UTF-8`; (2) строгая проверка `std::str::from_utf8` + поиск байтовых паттернов `СекцияРасчСчет` / `СекцияДокумент` -> `UTF-8`; (3) иначе частотная гистограмма октетов кириллицы выбирает `windows-1251` (`0xC0..0xFF`) против `IBM866` (`0x80..0xAF`, `0xE0..0xEF`).
@@ -204,7 +204,7 @@ flowchart TD
 
 2. **Ступень 2 — Изолированный классификатор `AI Tier 1` (с эскалацией сложных кейсов в `Tier 3`):**
    - Входящая строка со статусом `taint_source = untrusted_external` передаётся в AI-классификатор (`aifina-authz` `SpotlightingEncoder` + `FrozenPlanBounds`) в режиме **Zero-Tool Constrained Decoding (`tools = []`)**: текст назначения оборачивается в блок данных `[[UNTRUSTED_BANK_MEMO]] ... [[/UNTRUSTED_BANK_MEMO]]`, а выходная JSON-схема содержит исключительно классификационные коды (`operation_kind`, `gl_account_code`, `article_id`, `ausn_code`, `confidence_bps`, `explanation_ru`) — в ней **физически нет полей суммы, даты, счёта списания или реквизитов получателя**.
-   - Детерминированный Rust-код (`crates/aifina-treasury`) копирует `amount_minor`, `currency`, `direction` и `value_date` напрямую из `bnk_transaction` в черновик `doc_draft_entry`. Записи с `confidence_bps >= 9200` подаются в пакетное утверждение `ConfirmationService`, записи `< 9200` — в очередь ручной выверки; правка главбуха автоматически создаёт/обновляет правило в `bnk_cat_rule`. Для клиентов на **АУСН** система дополнительно сверяет `ausn_verified_code` с банковским `ausn_bank_code` и сигнализирует о расхождениях до дедлайна **7-го числа следующего месяца**.
+   - Детерминированный Rust-код (`crates/treasury`) копирует `amount_minor`, `currency`, `direction` и `value_date` напрямую из `bnk_transaction` в черновик `doc_draft_entry`. Записи с `confidence_bps >= 9200` подаются в пакетное утверждение `ConfirmationService`, записи `< 9200` — в очередь ручной выверки; правка главбуха автоматически создаёт/обновляет правило в `bnk_cat_rule`. Для клиентов на **АУСН** система дополнительно сверяет `ausn_verified_code` с банковским `ausn_bank_code` и сигнализирует о расхождениях до дедлайна **7-го числа следующего месяца**.
 
 ---
 
@@ -212,7 +212,7 @@ flowchart TD
 
 ### 3.1. Правила генерации и математической валидации платёжных поручений (Приказ № 58н и Положение ЦБ № 762-П)
 
-С `2026-04-01` Приказ Минфина России от 16.05.2025 № 58н полностью заменил Приказ № 107н. Все шаблоны казначейских реквизитов, КБК, кодов ТОФК и региональных ОСФР поставляются через подписанный Ed25519 TUF-пакет `ru.atcp` (`crates/aifina-tax`, CI-бан `L03`), а синхронный сервис `PaymentOrderValidator` (`packs/ru/connector/bank/`) блокирует (`HARD_BLOCK`) любую невалидную платёжку до обращения к сети:
+С `2026-04-01` Приказ Минфина России от 16.05.2025 № 58н полностью заменил Приказ № 107н. Все шаблоны казначейских реквизитов, КБК, кодов ТОФК и региональных ОСФР поставляются через подписанный Ed25519 TUF-пакет `ru.atcp` (`crates/tax`, CI-бан `L03`), а синхронный сервис `PaymentOrderValidator` (`packs/ru/connector/bank/`) блокирует (`HARD_BLOCK`) любую невалидную платёжку до обращения к сети:
 
 | Группа полей поручения | ЕНП за себя (НДС, прибыль, УСН, АУСН, НДФЛ, взносы ФНС) | ЕНП за третье лицо (учредитель / ЮЛ группы) | Взносы СФР от НС и ПЗ («травматизм», вне ЕНП) | Госпошлины в суд и неналоговые платежи по УИН (вне ЕНП) |
 |---|---|---|---|---|
@@ -241,7 +241,7 @@ sequenceDiagram
     participant AI as "AI Agent / MCP (Tier 1..3)"
     participant Human as "Казначей / Главбух (Human Session)"
     participant Pdp as "aifina-authz PDP (2 мкс Rust)"
-    participant Port as "BankConnectorPort (crates/aifina-ports)"
+    participant Port as "BankConnectorPort (crates/ports)"
     participant Pxm as "Proxyma DraftOnlyPayloadGuard"
     participant Dbo as "ДБО Банка РФ (Мобильный / Web)"
 

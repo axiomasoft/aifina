@@ -12,9 +12,9 @@
 
 | Слой | Файлы в `§2 Locked Write Set` | Зона ответственности |
 |---|---|---|
-| **Rust Core — Studio** | `crates/aifina-rs/crates/aifina-studio/src/form_session.rs` | `FormSession`: T0 Sync dirty-cone Kahn DAG (`< 1 ms`), `DomainCalculator` SPI с `O(1)` аккумуляторами, T1 Async `AbortHandle` + `cascade_gen`, RFC 6902 (`json-patch = "5.0.0"`), `ack_client_op_id`, `PasteTsvRange`, `state_token` (`zstd` + `BLAKE3`, TTL `30 min`) |
-| **Rust Bridge (FRB v2.13)** | `crates/aifina-rs/crates/aifina-client-bridge/src/grid_session.rs`, `src/api.rs`, `src/lib.rs`, `tests/grid_session_100k_window_test.rs` | Явный `crate::frb_generated::RustOpaque<GridSession>` (`T: Send + Sync`, `#[frb(serialize)]`), keyset-seek `(sort_key, ulid)` по `80` строк (`0 OFFSET`), `pinned_footer_rows`, `toggle_tree_node`, `grid_export_memento_json`, `aggregate_selection` на `i128` + `RoundingMode::HalfUp`, `StreamSink<IntentEvent>` |
-| **Rust API (Cloud/Web)** | `crates/aifina-rs/crates/aifina-api/src/routes/analytics.rs` | Паритетный `POST /api/v1/analytics/grid-window` (окно `80–200` строк по `(sort_key, ulid)`, серверные `pinned_footer_rows`) |
+| **Rust Core — Studio** | `crates/aifina-rs/crates/studio/src/form_session.rs` | `FormSession`: T0 Sync dirty-cone Kahn DAG (`< 1 ms`), `DomainCalculator` SPI с `O(1)` аккумуляторами, T1 Async `AbortHandle` + `cascade_gen`, RFC 6902 (`json-patch = "5.0.0"`), `ack_client_op_id`, `PasteTsvRange`, `state_token` (`zstd` + `BLAKE3`, TTL `30 min`) |
+| **Rust Bridge (FRB v2.13)** | `crates/aifina-rs/crates/client-bridge/src/grid_session.rs`, `src/api.rs`, `src/lib.rs`, `tests/grid_session_100k_window_test.rs` | Явный `crate::frb_generated::RustOpaque<GridSession>` (`T: Send + Sync`, `#[frb(serialize)]`), keyset-seek `(sort_key, ulid)` по `80` строк (`0 OFFSET`), `pinned_footer_rows`, `toggle_tree_node`, `grid_export_memento_json`, `aggregate_selection` на `i128` + `RoundingMode::HalfUp`, `StreamSink<IntentEvent>` |
+| **Rust API (Cloud/Web)** | `crates/aifina-rs/crates/api/src/routes/analytics.rs` | Паритетный `POST /api/v1/analytics/grid-window` (окно `80–200` строк по `(sort_key, ulid)`, серверные `pinned_footer_rows`) |
 | **Thin Flutter Native UI** | `apps/aifina-client/pubspec.yaml`, `lib/src/grid/{ax_data_grid.dart,editable_sheet_controller.dart,skd_table_view_engine.dart,ax_windowed_grid_source.dart,sticky_totals_and_selection_bar.dart}`, `lib/src/ui_schema/{af_form_renderer.dart,af_money_input.dart}`, `test/{windowed_grid_100k_lru_cap_test.dart,analytical_pivot_multiheader_test.dart,sticky_totals_no_client_sum_test.dart,af_form_renderer_catalog_guard_test.dart}` | `two_dimensional_scrollables: ^0.5.7` (`TableView.builder`, `FixedTableSpanExtent`, `trailingPinnedRowCount: 1`), 3-оконный LRU-кэш (`<= 240` строк ≈ `1.3–1.9 MiB` Dart heap), единый `Focus` узел (Zero Tab-Traps), Epoch-Fenced Echo Suppression (`controller.value = TextEditingValue(...)`), бюджет `<= 8.33 ms/frame` |
 
 ### 1.2. Зафиксированные пины и жёсткие запреты
@@ -50,7 +50,7 @@
 ### 2.2. Явный `RustOpaque<GridSession>` с keyset-seek, `i128` агрегатором и `StreamSink<IntentEvent>` с коалесцированием `16 ms`
 
 ```rust
-// crates/aifina-rs/crates/aifina-client-bridge/src/grid_session.rs
+// crates/aifina-rs/crates/client-bridge/src/grid_session.rs
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -806,7 +806,7 @@ final class FormEditCoalescer {
 
 | Файл теста | Тест-функция / сценарий | Входные данные и проверяемые инварианты |
 |---|---|---|
-| `crates/aifina-client-bridge/tests/grid_session_100k_window_test.rs` | `proptest_150k_account51_keyset_windows_and_i128_selection` | `150 000` строк Карточки счёта `51`, `200` случайных прыжков вверх/вниз/в начало/конец: `0` запросов с `OFFSET`, `0` дублей/пропусков на стыках, `rows.len() <= 80`, `MoneyDto` без `f64`, `pinned_footer_rows` == эталон по всем `150k` строкам, `aggregate_selection` на `i128` + `RoundingMode::HalfUp` |
+| `crates/client-bridge/tests/grid_session_100k_window_test.rs` | `proptest_150k_account51_keyset_windows_and_i128_selection` | `150 000` строк Карточки счёта `51`, `200` случайных прыжков вверх/вниз/в начало/конец: `0` запросов с `OFFSET`, `0` дублей/пропусков на стыках, `rows.len() <= 80`, `MoneyDto` без `f64`, `pinned_footer_rows` == эталон по всем `150k` строкам, `aggregate_selection` на `i128` + `RoundingMode::HalfUp` |
 | `apps/aifina-client/test/windowed_grid_100k_lru_cap_test.dart` | `lru_caps_at_3_windows_240_rows_on_150k_scroll` | Прокрутка `150 000` строк: `source.residentWindowCount <= 3`, `source.residentRowCount <= 240`, смена `AxDensity.compact (28px) <-> comfortable (44px)` без потери активной ячейки; отсутствие `trina_grid`/`pdf`/`rxdart`/`shadcn_ui`/`sqlite3`/`drift`/`postgres` |
 | `apps/aifina-client/test/analytical_pivot_multiheader_test.dart` | `multiheader_bu_nu_pr_vr_red_saldo_and_drilldown` | 3-этажная шапка `БУ/НУ/ПР/ВР`, `SYS_ACTIVE_RED_SALDO`, `toggleTreeNode` в Rust, эмиссия `DrilldownToken` по `Enter` |
 | `apps/aifina-client/test/sticky_totals_no_client_sum_test.dart` | `totals_strictly_from_server_and_sealed_scp` | `pinnedFooterRows` строго из `GridWindowDto`, отображение `__SEALED__`, запрет `null` итогов при `showTotals: true`, `0` клиентской арифметики |
@@ -825,12 +825,12 @@ MANIFEST="$PWD/crates/aifina-rs/Cargo.toml"
 ! grep -rnE '(trina_grid|trina_grid_lean|package:sqlite3|package:drift|package:postgres|dart:js\b|dart:html\b|skwasm)' apps/aifina-client/pubspec.yaml apps/aifina-client/lib
 ! grep -rnE 'controller\.text[[:space:]]*=[^=]' apps/aifina-client/lib/src/ui_schema/
 ! grep -rnE '(BackdropFilter|ShaderMask|saveLayer|withOpacity\()' apps/aifina-client/lib/src/grid/
-! grep -rnE '#\[frb\(opaque\)\]' crates/aifina-rs/crates/aifina-client-bridge/src/
+! grep -rnE '#\[frb\(opaque\)\]' crates/aifina-rs/crates/client-bridge/src/
 
 # 2. Rust форматирование, clippy и тесты
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
-cargo clippy --manifest-path "$MANIFEST" -p aifina-studio -p aifina-client-bridge -p aifina-api --all-targets -- -D warnings
-cargo test --manifest-path "$MANIFEST" -p aifina-studio -p aifina-client-bridge
+cargo clippy --manifest-path "$MANIFEST" -p studio -p client-bridge -p api --all-targets -- -D warnings
+cargo test --manifest-path "$MANIFEST" -p studio -p client-bridge
 
 # 3. Thin Flutter Native + Thin React 19 Web
 (cd apps/aifina-client && flutter analyze --fatal-infos --fatal-warnings && flutter test)

@@ -42,7 +42,7 @@ pub(super) fn verify(packages: &Path, scratch: &Path) -> Check {
     ]))?;
     for name in ["shared.axlic", "enterprise.axlic", "keys.json"] {
         if fs::read(tariff.join("tests/Fixtures/Axlic").join(name))?
-            != fs::read(root().join("crates/aifina-licensing/src/golden").join(name))?
+            != fs::read(root().join("crates/licensing/src/golden").join(name))?
         {
             return Err(format!("issuer fixture drift: {name}").into());
         }

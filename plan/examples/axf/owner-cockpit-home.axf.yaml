@@ -1,7 +1,7 @@
 # =============================================================================
 # AiFina 2.0 — Reference Managed Forms 2.0 (`UiSchemaV2` / AXF) Screen:
 # Owner Cockpit (`<= 10s` Comprehension)
-# Path: `crates/aifina-rs/crates/aifina-studio/schemas/owner-cockpit-home.axf.yaml`
+# Path: `crates/aifina-rs/crates/studio/schemas/owner-cockpit-home.axf.yaml`
 # Renderers: `apps/aifina-client` (Thin Flutter Native Desktop/Mobile) +
 #            `apps/aifina-web`    (Thin React 19 / TypeScript Web)
 # Normative Sources: ADR-012, ADR-032, ADR-040, ADR-052, ADR-053, ADR-069, specs/v2/03

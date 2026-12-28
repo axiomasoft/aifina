@@ -1,7 +1,7 @@
 //! Register maintenance on the order's transaction. No later order is rewritten.
 use super::*;
-use aifina_core::canonicalize_jcs_string;
 use aifina_sdk_contracts::{BusinessDate, QtyScaled11, exact_qty_micro, validate_economic_date};
+use kernel::canonicalize_jcs_string;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -204,8 +204,8 @@ fn arm() -> Result<SqlParam> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aifina_core::{ActorId, CommandReceiptId, OrgId, SessionId, TenantId};
-    use aifina_ports::sql::SqlRow;
+    use kernel::{ActorId, CommandReceiptId, OrgId, SessionId, TenantId};
+    use ports::sql::SqlRow;
     use serde_json::json;
     use std::any::TypeId;
     use std::future::Future;
@@ -285,15 +285,15 @@ mod tests {
     fn economic_date_contract_type_identity_and_descriptor() {
         assert_eq!(
             TypeId::of::<aifina_sdk_contracts::BusinessDate>(),
-            TypeId::of::<aifina_core::BusinessDate>()
+            TypeId::of::<kernel::BusinessDate>()
         );
         assert_eq!(
             TypeId::of::<crate::BusinessDate>(),
-            TypeId::of::<aifina_core::BusinessDate>()
+            TypeId::of::<kernel::BusinessDate>()
         );
         assert_eq!(
             TypeId::of::<aifina_sdk_contracts::QtyScaled11>(),
-            TypeId::of::<aifina_core::QtyScaled11>()
+            TypeId::of::<kernel::QtyScaled11>()
         );
 
         let raw = package::source().expect("embedded enterprise YAML").clone();
@@ -312,7 +312,7 @@ mod tests {
         let payload = sample_order();
         let parsed_host = parse_economic_date(&payload).expect("host parse");
         let legacy_day =
-            aifina_core::BusinessDate::deserialize(&payload["economicDate"]).expect("legacy parse");
+            kernel::BusinessDate::deserialize(&payload["economicDate"]).expect("legacy parse");
         let dto = SalesOrderDraftDto::parse_json(&payload.to_string()).expect("contract DTO parse");
         assert_eq!(parsed_host, legacy_day);
         assert_eq!(parsed_host, dto.dto.economic_date);

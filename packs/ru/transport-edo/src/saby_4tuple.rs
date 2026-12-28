@@ -2,8 +2,6 @@
 
 use std::sync::Arc;
 
-use aifina_core::{DocumentId, PrefixedUlid, ProblemDetails};
-use aifina_ports::{BoxFuture, HumanActorProof};
 use axioma_edo::{
     EdoCursor, EdoOperatorPlugin, EdoPullBatch, EdoTransportCtx, EnvelopeRef, EnvelopeState,
     MailboxId, OperatorDispatchReceipt, OutboundDocumentPackage, PulledEnvelope, ReceiptMode,
@@ -12,6 +10,8 @@ use axioma_edo::{
     ports::require_success,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use kernel::{DocumentId, PrefixedUlid, ProblemDetails};
+use ports::{BoxFuture, HumanActorProof};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

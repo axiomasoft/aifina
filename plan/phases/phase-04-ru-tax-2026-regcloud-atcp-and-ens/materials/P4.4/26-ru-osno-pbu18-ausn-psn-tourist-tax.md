@@ -7,7 +7,7 @@
 
 ## 1. Карта файлов, крейтов и точных пинов
 
-`crates/aifina-rs/crates/aifina-tax/**` **не изменяется (`0` правок)**. В Rust-исходниках `packs/ru/wasm/src/{osno,ausn,psn,local_taxes}` соблюдается `AxiomaNoTaxLiterals`: запрещены литералы `1500000000`, `2000000000`, `2030-12-31` и любые `f32`/`f64` — ставки (`8/100`, `17/100`, `5/100`), лимит убытков (`5000/10000`), кросс-пороги ПСН и `min_amount_minor = 10000` турналога читаются из `packs/ru/atcp/`.
+`crates/aifina-rs/crates/tax/**` **не изменяется (`0` правок)**. В Rust-исходниках `packs/ru/wasm/src/{osno,ausn,psn,local_taxes}` соблюдается `AxiomaNoTaxLiterals`: запрещены литералы `1500000000`, `2000000000`, `2030-12-31` и любые `f32`/`f64` — ставки (`8/100`, `17/100`, `5/100`), лимит убытков (`5000/10000`), кросс-пороги ПСН и `min_amount_minor = 10000` турналога читаются из `packs/ru/atcp/`.
 
 | Путь файла | Ответственность |
 |---|---|
@@ -269,10 +269,10 @@ pub fn evaluate_pbu18_balance_method(snap: &Pbu18BatchSnapshot) -> Result<Pbu18B
 
 ### Команды приёмки
 ```bash
-cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-ci -- lint --check-country-ban crates/aifina-rs/crates/aifina-tax/src
+cargo run --manifest-path crates/aifina-rs/Cargo.toml -p ci -- lint --check-country-ban crates/aifina-rs/crates/tax/src
 ! rg -n '\b(f32|f64)\b|1500000000|2000000000|2030-12-31' packs/ru/wasm/src/osno packs/ru/wasm/src/psn
 cargo build --manifest-path packs/ru/wasm/Cargo.toml --target wasm32-wasip2 --release
 cargo test --manifest-path packs/ru/wasm/Cargo.toml -- osno ausn psn local_taxes
-cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-ci -- zero-skip --packages aifina-pack-ru-connector
-cargo test --manifest-path crates/aifina-rs/Cargo.toml -p aifina-store-pg --test rls_mutation_suite -- ru_ausn_ ru_patent_ ru_tax_loss_
+cargo run --manifest-path crates/aifina-rs/Cargo.toml -p ci -- zero-skip --packages aifina-pack-ru-connector
+cargo test --manifest-path crates/aifina-rs/Cargo.toml -p store-pg --test rls_mutation_suite -- ru_ausn_ ru_patent_ ru_tax_loss_
 ```

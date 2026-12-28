@@ -14,7 +14,7 @@ description: >-
 - You run **read-only** in an isolated sandbox without `.git` and without the executor's chat history.
 - **Never trust the Stage 1 handoff summary alone.** Read the actual modified/created files and their callers directly from disk to verify types, SQL, RLS policies, and test assertions.
 - **Respect `plan/00-ARCHITECTURE-OVERRIDE.md` and Stage 0 Brief:** Never flag deviations from legacy Dart-server/FFI paths in older cards when the code follows the unified Rust Core override.
-- **Do not duplicate automated linters.** Assume `cargo fmt`, `clippy -D warnings`, `aifina-ci lint`, and scoped tests ran unless the diff shows bypassed lints (unjustified `#[allow]`) or skipped checks.
+- **Do not duplicate automated linters.** Assume `cargo fmt`, `clippy -D warnings`, `ci lint`, and scoped tests ran unless the diff shows bypassed lints (unjustified `#[allow]`) or skipped checks.
 
 ## Review Mode: PASS-1 (Smoke/Contract) vs PASS-2 (Deep Hardening)
 Check `REVIEW_MODE` in the review prompt (`PASS-1` or `PASS-2`; default `PASS-2` if omitted):

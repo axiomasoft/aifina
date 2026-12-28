@@ -1,6 +1,6 @@
 # Phase 11 — Конфигурация «Зарплата и Кадры» Stage 2 (`configs/payroll/` + `packs/ru/` — полный ЗУП)
 
-> **Архитектурный оверрайд ([`00-ARCHITECTURE-OVERRIDE.md`](../../00-ARCHITECTURE-OVERRIDE.md)):** Вся бизнес-логика, расчётные регистры, кадровые инварианты, Dual-DB хранилища (`aifina-store-sqlite` / `aifina-store-pg`), схемы Управляемых форм 2.0 (`aifina-studio`) и серверные маршруты/MCP (`aifina-api`) реализованы на 100% в **Unified Rust Core** (`configs/payroll/` поверх `aifina-org`, `aifina-parties`, `aifina-ledger`, `aifina-tax`, `aifina-treasury`, `aifina-licensing`, `aifina-studio`). Все российские зарплатные налоговые/кадровые правила, ставки, пороги, контрольные соотношения (CEL / `KsRuleAst`), генераторы XML (`6-НДФЛ`, `РСВ`, `ПСВ`, `ЕФС-1`, ЭОИ `3.7`) и шлюзы СЭДО СФР/ТКС изолированы в **`packs/ru/`** (`ru.atcp`, `packs/ru.wasm`, `packs/ru/connector`) при `0%` страновых токенов в `crates/aifina-tax`; офлайн XSD-валидация выполняется `libxml2` (`<= 200 LOC`) строго внутри `aifina-parser-sandbox`. Тонкие UI-рендереры (`apps/aifina-client` Native Flutter Desktop/Mobile и `apps/aifina-web` React 19/TS Web) рендерят единые декларативные схемы `UiSchemaV2` без единой строчки бизнес-логики.
+> **Архитектурный оверрайд ([`00-ARCHITECTURE-OVERRIDE.md`](../../00-ARCHITECTURE-OVERRIDE.md)):** Вся бизнес-логика, расчётные регистры, кадровые инварианты, Dual-DB хранилища (`aifina-store-sqlite` / `aifina-store-pg`), схемы Управляемых форм 2.0 (`aifina-studio`) и серверные маршруты/MCP (`aifina-api`) реализованы на 100% в **Unified Rust Core** (`configs/payroll/` поверх `aifina-org`, `aifina-parties`, `aifina-ledger`, `aifina-tax`, `aifina-treasury`, `aifina-licensing`, `aifina-studio`). Все российские зарплатные налоговые/кадровые правила, ставки, пороги, контрольные соотношения (CEL / `KsRuleAst`), генераторы XML (`6-НДФЛ`, `РСВ`, `ПСВ`, `ЕФС-1`, ЭОИ `3.7`) и шлюзы СЭДО СФР/ТКС изолированы в **`packs/ru/`** (`ru.atcp`, `packs/ru.wasm`, `packs/ru/connector`) при `0%` страновых токенов в `crates/tax`; офлайн XSD-валидация выполняется `libxml2` (`<= 200 LOC`) строго внутри `aifina-parser-sandbox`. Тонкие UI-рендереры (`apps/aifina-client` Native Flutter Desktop/Mobile и `apps/aifina-web` React 19/TS Web) рендерят единые декларативные схемы `UiSchemaV2` без единой строчки бизнес-логики.
 
 > **Эшелон поставки:** `Stage 2 (M3 Full Payroll, HR, Statutory 6-NDFL / RSV / EFS-1 & Payroll Secrecy)`
 > **Входной рубеж:** [`P9.4`](../phase-09-ecosystem-seams-billium-flexcrm-airesto/P9.4-flexcrm-attendance-t13-dual-mode-payroll-bridge.md) (двухрежимный мост табеля `FlexCRM Attendance` и базовый M1 HR Lite в `configs/payroll/`).
@@ -16,7 +16,7 @@
 ### Сквозные инварианты фазы (`Phase 11 Invariants`)
 
 1. **`INV-ZUP-ZERO-DDL-SWITCH` (`Stage 1 ⊂ Stage 2`, `ADR-047`):**
-   - таблицы `hr_person`, `hr_employment` и двумерный регистр `pay_calc_register` (`in_period_month × for_period_month`) с префиксными ULID (`org_`, `pty_`, `doc_`, `pay_`, `tax_`) и суммами `i64` minor units не подвергаются ни одному `ALTER TABLE` при включении или отключении слота `conf:payroll_zup` через `EntitlementPort` (`crates/aifina-ports` / `crates/aifina-licensing`);
+   - таблицы `hr_person`, `hr_employment` и двумерный регистр `pay_calc_register` (`in_period_month × for_period_month`) с префиксными ULID (`org_`, `pty_`, `doc_`, `pay_`, `tax_`) и суммами `i64` minor units не подвергаются ни одному `ALTER TABLE` при включении или отключении слота `conf:payroll_zup` через `EntitlementPort` (`crates/ports` / `crates/licensing`);
    - на `hr_staffing_slot` / `hr_position_occupancy` действует защита от превышения лимита ставок ШР (`EXCLUDE USING gist` на `daterange` в PG 19 FORCE RLS и эквивалентный триггер `ERR_STAFFING_FTE_EXCEEDED` в SQLite ≥ 3.54 STRICT, ловушка `T11`), а `hr_efs1_outbox` вычисляет SLA СФР по `ref_production_calendar` из `packs/ru/atcp/` (следующий рабочий день vs 25-е число, без отменённых с 2026 г. кодов `ДИСТ`/`НДОМ`).
 2. **`INV-RETRO-TK137` (Матрица вытеснения `.atcp` и иммутабельный `RetroCalculationEngine`, `ADR-047`, `ADR-048`):**
    - закрытые периоды `in_period_month < p_curr` на 100% иммутабельны (`L04` WORM, `0 UPDATE/DELETE` на `pay_calc_register`);
@@ -26,12 +26,12 @@
    - асинхронный Outbox-автомат СЭДО СФР в `packs/ru/connector/` (`10910 -> 10010 + 32210 -> 32010/32110 -> 10110 -> 10510`, SLA 3 р.д., ГОСТ mTLS через `EgressPort`, подпись `10110` через `CryptoProvider` / `GostSignerPort` строго с `HumanActorProof` и `ai_forbidden = true`) начисляет первые 3 дня за счёт работодателя (код `2300` + `2006`, без СВ по ст. 422 НК РФ), а резерв отпусков `96.01` ведётся в двух контурах (ПБУ 8/2010 vs ст. 324.1 НК РФ + разницы ПБУ 18/02 `25%` через `packs/ru.wasm` + `aifina-ledger`).
 4. **`INV-NDFL-CASH-AND-SV-2026` (Кассовый НДФЛ 2026+ и `WindowedSliceSchedule` в `packs/ru/`, `ADR-049`, `ADR-050`):**
    - строго кассовый НДФЛ по `payout_date` в 3 раздельных базах `hr_person` (5 ступеней `13–22%` основной базы с детскими вычетами до **`450 000 ₽`** без РК/СН; 2 ступени `13–15%` северной базы РК/СН + `2006`; 2 ступени `13–15%` дивидендов), потолок `<= 50%` натурального НДФЛ и 2 окна ЕНС + декабрьский код **`34/13`**;
-   - страховые взносы на `WindowedSliceSchedule` (`MONTH × YEAR`): тариф МСП № 4125-р (`32`/`ПВ`: **`30% <= 40 639,50 ₽`** и **`15% > 40 639,50 ₽`** с приоритетной отдачей остатка ЕПБ `2 979 000 ₽` нижнему срезу по КС `СВ 1.152`), тариф ИТ (`15% / 7.6%`), вменённый МРОТ ЕИО (`27 093 ₽` без счёта `70`, ст. 421 НК РФ) и травматизм `69.11` мимо ЕНС — при **`0%` страновых токенов и налоговых литералов в `crates/aifina-tax` и `configs/payroll/src/`** (все ставки/пороги/КБК/ОКВЭД живут в `packs/ru/atcp/` и чистом compute `packs/ru/wasm/`).
+   - страховые взносы на `WindowedSliceSchedule` (`MONTH × YEAR`): тариф МСП № 4125-р (`32`/`ПВ`: **`30% <= 40 639,50 ₽`** и **`15% > 40 639,50 ₽`** с приоритетной отдачей остатка ЕПБ `2 979 000 ₽` нижнему срезу по КС `СВ 1.152`), тариф ИТ (`15% / 7.6%`), вменённый МРОТ ЕИО (`27 093 ₽` без счёта `70`, ст. 421 НК РФ) и травматизм `69.11` мимо ЕНС — при **`0%` страновых токенов и налоговых литералов в `crates/tax` и `configs/payroll/src/`** (все ставки/пороги/КБК/ОКВЭД живут в `packs/ru/atcp/` и чистом compute `packs/ru/wasm/`).
 5. **`INV-PAY-SECRECY-AND-FSSP` (Двухключевой `hr_pii_vault`, `k >= 3` на счёте `70`, `AuditReadObligation` и 229-ФЗ, `ADR-051`):**
    - разделение `DEK_OP` (шреддинг 152-ФЗ, `XChaCha20-Poly1305`) и `DEK_ARCH` (запечатывание 50/75 лет 125-ФЗ + слепой `HMAC-SHA256` СНИЛС) в `aifina-org` + `configs/payroll/`;
    - сводный постинг счёта `70` через `aifina-ledger` (`SUMMARY`, `party_id = NULL`, когортное укрупнение при `k < 3` или доминировании `> 50%`, липкий `is_sensitive_entry`), fail-closed запись в `authz_read_audit` (`aifina-authz`) до возврата строк ведомости и многоочередной водопад ФССП (`<= 70%` Очередь 1 без ПМ с аванса; `<= 50%` Очереди 2–4 с защитой `max(PM_fed, PM_reg)`; коды поля `20` `1..5`, маркер `//ВЗС//руб-коп//`, черновики `BankConnectorPort::push_payment_order_draft` с `HumanActorProof` и `0` авто-списаний).
 6. **`INV-STATUTORY-XSD-KS` (`6-НДФЛ`, `РСВ`, `ПСВ`, `ЕФС-1`: `packs/ru.wasm` + офлайн `libxml2` XSD в `aifina-parser-sandbox` + CEL/`KsRuleAst` в `packs/ru/`, `ADR-073`):**
-   - 100% детерминированная сборка XML (`windows-1251` для ФНС, `UTF-8` для СФР) в `packs/ru/wasm/` (`contracts/wit/aifina-tax.wit`, batch prefetch), офлайн структурная XSD-проверка (`XML_PARSE_NONET`, 0 `DOCTYPE`/`NOENT`/`DTDLOAD`, shadow CI `uppsala >= 0.12.1`) через `crates/aifina-xml-xsd` (`<= 200 LOC` над `libxml2`) внутри `crates/aifina-parser-sandbox`, и исполнение всех блокирующих КС ФНС/СФР (`7.5`, `1.40–1.45`, `СВ 0.2–0.4` до `0` коп., `СВ 1.152`, `ПСВ 070 === РСВ Р3 140`) через `KsRuleAst` + Google CEL в `packs/ru/`.
+   - 100% детерминированная сборка XML (`windows-1251` для ФНС, `UTF-8` для СФР) в `packs/ru/wasm/` (`contracts/wit/aifina-tax.wit`, batch prefetch), офлайн структурная XSD-проверка (`XML_PARSE_NONET`, 0 `DOCTYPE`/`NOENT`/`DTDLOAD`, shadow CI `uppsala >= 0.12.1`) через `crates/xml-xsd` (`<= 200 LOC` над `libxml2`) внутри `crates/parser-sandbox`, и исполнение всех блокирующих КС ФНС/СФР (`7.5`, `1.40–1.45`, `СВ 0.2–0.4` до `0` коп., `СВ 1.152`, `ПСВ 070 === РСВ Р3 140`) через `KsRuleAst` + Google CEL в `packs/ru/`.
    - Рабочее место зарплатной отчётности описано декларативной схемой **Управляемых форм 2.0** (`configs/payroll/studio/payroll_zup_statutory_workbench.aifina.yaml`) и рендерится без бизнес-логики обоими тонкими клиентами (`apps/aifina-client` Native Flutter Desktop/Mobile и `apps/aifina-web` React 19/TS Web).
 
 ---
@@ -73,7 +73,7 @@ P11.1 задаёт кадровый период, GiST-паритет `T11`, zer
 1. **Квитанции кросс-провайдерного ревью (`ADR-075`):** все 6 карточек `P11.1..P11.6` закрыты валидными `APPROVED` (либо `CONDITIONAL_PASS_MECHANICAL` с подтверждением `Adversarial Verifier`), `round3 == 0`.
 2. **Аудит нулевого `ALTER TABLE` базового ядра (`INV-ZUP-ZERO-DDL-SWITCH`):** Супервизор фиксирует `PHASE_BASE_SHA` перед стартом `P11.1`. Дельта миграций между этим SHA и `P11.6` сохраняется для аудитора. В ней отсутствуют операции `ALTER TABLE` на `hr_person`, `hr_employment`, `pay_calc_register`, `hr_pii_vault`, `pay_ndfl_ledger` и `pay_garnishment_order`. Команда `git diff --exit-code "$PHASE_BASE_SHA" "$CANDIDATE_SHA" -- tools/statutory_harness/vectors tools/statutory_harness/vectors.lock.json` подтверждает неизменность корпуса (`D6-2`).
 3. **Математическая, криптографическая, изоляционная и XSD/КС верификация:**
-   - `0` страновых токенов РФ в `crates/aifina-rs/crates/aifina-tax/src/**` и `0` захардкоженных налоговых литералов (`2709300`, `4063950`, `297900000`, `45000000`, КБК) в `configs/payroll/src/**`;
+   - `0` страновых токенов РФ в `crates/aifina-rs/crates/tax/src/**` и `0` захардкоженных налоговых литералов (`2709300`, `4063950`, `297900000`, `45000000`, КБК) в `configs/payroll/src/**`;
    - все 84 вектора семейств `06_ndfl_5step_rksn_deductions` (32), `07_insurance_sme_4125r_it_eio` (28) и `08_avg_earnings_540_fssp_99` (24) и сквозной поток `E2E-20` проходят с `0` копеек расхождения на SQLite ≥ 3.54 STRICT (`aifina-store-sqlite`) и PG 19 FORCE RLS (`aifina-store-pg`);
    - `aifina-ci pii-ledger-leak-gate` и мутанты `M08`, `M09`, `M10` (`aifina-ci rls-mutation-suite --expect-killed=14`) подтверждают `0` ПДн в леджере, когорту `k >= 3` + доминирование `<= 50%` на счёте `70` и fail-closed `AuditReadObligation`;
    - 100% выгрузок `6-НДФЛ`, `РСВ`, `ПСВ`, `ЕФС-1` и реестров банка ЭОИ `3.7` собираются `packs/ru.wasm`, проходят офлайн `libxml2` XSD в `aifina-parser-sandbox` (`aifina-xml-xsd` `<= 200 LOC` + shadow CI `uppsala`) и контрольные соотношения `KsRuleAst` / CEL в `packs/ru/`;
@@ -99,28 +99,28 @@ test -z "$(git -C "$REPO_DIR" status --porcelain)"
 # 1. Единое форматирование, clippy (-D warnings) и целостность Rust-крейтов Phase 11
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
 cargo clippy --manifest-path "$MANIFEST" \
-  -p aifina-config-payroll -p aifina-pack-ru -p aifina-xml-xsd -p aifina-parser-sandbox -p aifina-api \
+  -p aifina-config-payroll -p aifina-pack-ru -p xml-xsd -p parser-sandbox -p api \
   --all-targets -- -D warnings
 
 # 2. Антидеградационная канарейка, замок векторов D6-2, свежесть AST-индекса и чистота ядра
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- canary \
+cargo run --manifest-path "$MANIFEST" -p ci -- canary \
   --expect-file "$REPO_DIR/tools/ci_canary_fixtures/expected_canary_hits.json"
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- verify-corpus-lock \
+cargo run --manifest-path "$MANIFEST" -p ci -- verify-corpus-lock \
   --manifest "$REPO_DIR/tools/statutory_harness/vectors.lock.json"
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- lint
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- pooler-tx-lint
-cargo run --manifest-path "$MANIFEST" -p aifina-ctx -- verify-freshness
+cargo run --manifest-path "$MANIFEST" -p ci -- lint
+cargo run --manifest-path "$MANIFEST" -p ci -- pooler-tx-lint
+cargo run --manifest-path "$MANIFEST" -p ctx -- verify-freshness
 
 # 3. Dual-DB (SQLite 3.54+ STRICT + PG 19 FORCE RLS), Property, 84 Golden-вектора и E2E-20 (Zero-Skip)
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- zero-skip \
-  --package aifina-config-payroll --package aifina-pack-ru --package aifina-xml-xsd
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- statutory-gate \
+cargo run --manifest-path "$MANIFEST" -p ci -- zero-skip \
+  --package aifina-config-payroll --package aifina-pack-ru --package xml-xsd
+cargo run --manifest-path "$MANIFEST" -p ci -- statutory-gate \
   --families="06_ndfl_5step_rksn_deductions,07_insurance_sme_4125r_it_eio,08_avg_earnings_540_fssp_99" \
   --offline-xsd --expect-vectors=84
 
 # 4. PII Zero-Ledger Gate, RLS-мутанты M01..M14 и проверка тонких UI-рендереров Studio 2.0
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- pii-ledger-leak-gate
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- rls-mutation-suite --expect-killed=14
+cargo run --manifest-path "$MANIFEST" -p ci -- pii-ledger-leak-gate
+cargo run --manifest-path "$MANIFEST" -p ci -- rls-mutation-suite --expect-killed=14
 (cd "$REPO_DIR/apps/aifina-client" && flutter analyze --fatal-infos --fatal-warnings && flutter test)
 (cd "$REPO_DIR/apps/aifina-web" && npx tsc --noEmit)
 

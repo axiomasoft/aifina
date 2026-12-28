@@ -7,7 +7,7 @@
 
 ## 1. Проводной протокол Stateless Streamable HTTP MCP `2026-07-28` (`rmcp >= 3.12.1` без `chrono`, `ADR-062`, `ADR-063`)
 
-Транспортный слой **`crates/aifina-api`** (официальный Rust SDK **`rmcp >= 3.12.1`** с `default-features = false`, `features = ["base64", "macros", "server", "transport-streamable-http-server", "transport-io"]` — **дефолтная фича `chrono` строго отключена** для обхода **RUSTSEC-2026-0543**) и охранный слой **`crates/aifina-authz`** (`SpotlightingEncoder`, `FrozenPlanBounds`, `Boundary-Free Payload Law`, `spec_rev: v1`, `declared_level: L3`, `213/213` векторов конформности и `51/51` отторгнутых мутантов) публикуют единую безсессионную конечную точку **`POST /mcp/v1`** (в Standalone Desktop & Mobile — внутрипроцессный вызов через `crates/aifina-client-bridge` без открытия TCP-порта).
+Транспортный слой **`crates/api`** (официальный Rust SDK **`rmcp >= 3.12.1`** с `default-features = false`, `features = ["base64", "macros", "server", "transport-streamable-http-server", "transport-io"]` — **дефолтная фича `chrono` строго отключена** для обхода **RUSTSEC-2026-0543**) и охранный слой **`crates/authz`** (`SpotlightingEncoder`, `FrozenPlanBounds`, `Boundary-Free Payload Law`, `spec_rev: v1`, `declared_level: L3`, `213/213` векторов конформности и `51/51` отторгнутых мутантов) публикуют единую безсессионную конечную точку **`POST /mcp/v1`** (в Standalone Desktop & Mobile — внутрипроцессный вызов через `crates/client-bridge` без открытия TCP-порта).
 
 ### 1.1 Обязательные заголовки, `server/discover`, анти-спуфинг `-32020` и шим `2025-11-25`
 
@@ -44,7 +44,7 @@
 2. **Кросс-валидация `annotations <-> _meta`, `x-provenance` и воздушный шлюз `Two-Session Taint Airlock`:**
    - Каждый `ToolDescriptor` защищён корневым правилом `allOf`, связывающим стандартные подсказки MCP `annotations` (`readOnlyHint`, `destructiveHint: false`, `idempotentHint`, `openWorldHint: false`) с `_meta["dev.agentools/action"]` (`sideEffect: "none" | "mutation"`, `idempotentCommit`), а каждое поле `inputSchema.properties[*]` несёт обязательную метку происхождения **`x-provenance`**: `"server_resolved"` | `"optimistic_assertion"` | `"enum_closed"` | `"llm_free"`. В частности, инструмент `aifina_edo_post_primary_doc` (`036`) требует поля **`expected_gross_minor`** и **`expected_vat_minor`** (`x-provenance: "optimistic_assertion"`), сверяемые побайтово с подписанным XML в `Vaulter` CAS (`409 DOC_AMOUNT_MISMATCH` при расхождении).
    - **Двухсессионный шлюз `Two-Session Taint Airlock` против `XPIA`:** при разборе внешних недоверенных данных (OCR-сканов первички, входящих писем, поля `[[UNTRUSTED_BANK_MEMO]]` банковской выписки) сначала запускается изолированная сессия-экстрактор со строгим **`tools = []`** и жёсткой JSON-схемой скалярных полей (`inn`, `doc_no`, `minor`), и лишь прошедшие детерминированный парсер скаляры передаются во вторую сессию планировщика с доступом к MCP-тулам.
-3. **Жёсткие байтовые бюджеты JCS UTF-8 (`PayloadLimit` в `crates/aifina-api`):**
+3. **Жёсткие байтовые бюджеты JCS UTF-8 (`PayloadLimit` в `crates/api`):**
    - Входные аргументы `params.arguments`: **`<= 262 144` байт (`256 KiB`)**;
    - Выходной результат `ToolExecutionResult` / ошибка: **`<= 1 048 576` байт (`1 MiB`)** (пагинатор `SafePageBuilder` принудительно закрывает страницу на **`768 KiB`** и выдаёт HMAC-подписанный `next_cursor`);
    - Событие журнала `agt_events`: **`<= 2 097 152` байт (`2 MiB`)**.
@@ -245,7 +245,7 @@ flowchart LR
 | `124` | `aifina.skd_close.search_legal_rag_r0` | `0` | `false` | `read_only` | `sha256:jcs(v1:skd_close.search_legal_rag_r0)` | Битемпоральный поиск НПА в `KnowKit R0/R1/R2` под защитой `R0SubstringGuard` |
 | `125` | `aifina.skd_close.export_osv_xlsx` | `0` | `false` | `read_only` | `sha256:jcs(v1:skd_close.export_osv_xlsx)` | Потоковая выгрузка ОСВ/карточки через `rust_xlsxwriter >= 0.105` (`mcp://axioma/exports/{id}`) |
 | `126` | `aifina.skd_close.unpack_1c_afmig` | `1` | `false` | `prepare_commit` | `sha256:jcs(v1:skd_close.unpack_1c_afmig)` | Распаковка выгрузки `AiFina_Extractor.epf` в `aifina-parser-sandbox` и запуск `AiCoaMapper` |
-| `127` | `aifina.skd_close.verify_1c_3gate` | `0` | `false` | `read_only` | `sha256:jcs(v1:skd_close.verify_1c_3gate)` | 3-Gate сверка `INV-MIG-3` в `crates/aifina-migration` (`mig_3gate_recon.rs`, PG 19 `ROLLUP/CUBE`) |
+| `127` | `aifina.skd_close.verify_1c_3gate` | `0` | `false` | `read_only` | `sha256:jcs(v1:skd_close.verify_1c_3gate)` | 3-Gate сверка `INV-MIG-3` в `crates/migration` (`mig_3gate_recon.rs`, PG 19 `ROLLUP/CUBE`) |
 | `128` | `aifina.skd_close.stage_studio_ir_patch` | `1` | `false` | `prepare_commit` | `sha256:jcs(v1:skd_close.stage_studio_ir_patch)` | Применение патча `StudioVibeAgent` строго в песочницу `OverlaySandbox` (`is_sandbox = 1`) |
 
 ---
@@ -265,7 +265,7 @@ flowchart LR
 
 ---
 
-## 4. Локальный IDE-сервер `aifina-dev-mcp` (`12` тулов + `4` ресурса), `crates/aifina-cli` и `AiFina AgentBench` (`v2/03 §5`, `ADR-059`)
+## 4. Локальный IDE-сервер `aifina-dev-mcp` (`12` тулов + `4` ресурса), `crates/cli` и `AiFina AgentBench` (`v2/03 §5`, `ADR-059`)
 
 Сервер **`aifina-dev-mcp`** (запускается командой **`aifina mcp dev`** поверх `rmcp >= 3.12.1` `transport-io`, stdio без авторизации) предназначен исключительно для локальной среды разработчика и ИИ-агентов IDE и удерживает число активных примитивов строго ниже порога деградации внимания (`12 + 4 = 16 < 20`). В комплекте поставляются `llms.txt` (`<= 50 000` симв.), `llms-full.txt`, `.md` суффиксы, `/.well-known/api-catalog` (RFC 9727), пакеты `SKILL.md` и автогенерация `AGENTS.md` + `CLAUDE.md` (`@AGENTS.md`) командой `aifina init`.
 
@@ -295,16 +295,16 @@ flowchart LR
 | `D11` | `aifina_explain_error` | Расшифровка любого RFC 9457 кода `aifina.*`, `DecisionRef` или ошибки `aifina-ci` с точным планом исправления (`hint`) |
 | `D12` | `aifina_generate_fixture` | Генерация детерминированной Poka-Yoke тестовой фикстуры (`PrefixedUlid`, строковый `Money`, `BusinessDate`, `QtyScaled11`) |
 
-### 4.3 Единый Rust CLI `crates/aifina-cli` (`aifina`) и бенчмарк `AiFina AgentBench`
+### 4.3 Единый Rust CLI `crates/cli` (`aifina`) и бенчмарк `AiFina AgentBench`
 
-- **Команды `crates/aifina-cli` (`aifina`):** `aifina init` (генерирует `AGENTS.md` + `CLAUDE.md`), `aifina add page`, `aifina add hook`, `aifina dev` (локальный `aifina-store-sqlite` + live-reload + инспектор), `aifina check --json` (**SLA `<= 2 с`**: WIT + UI Schema + OpenAPI + scopes + размер бандла), `aifina test` (реальный `.wasm` + нулевой баланс + метрики ресурсов), `aifina replay <doc_id>`, `aifina inspect sdk`, `aifina pack`, `aifina publish`, `aifina upgrade <from> <to> --explain`, `aifina mcp dev`.
+- **Команды `crates/cli` (`aifina`):** `aifina init` (генерирует `AGENTS.md` + `CLAUDE.md`), `aifina add page`, `aifina add hook`, `aifina dev` (локальный `aifina-store-sqlite` + live-reload + инспектор), `aifina check --json` (**SLA `<= 2 с`**: WIT + UI Schema + OpenAPI + scopes + размер бандла), `aifina test` (реальный `.wasm` + нулевой баланс + метрики ресурсов), `aifina replay <doc_id>`, `aifina inspect sdk`, `aifina pack`, `aifina publish`, `aifina upgrade <from> <to> --explain`, `aifina mcp dev`.
 - **Эталонный бенчмарк `AiFina AgentBench` (`P8.6`):** автоматический прогон типовых задач L1/L2/L3 (добавить поле + слот Управляемой формы 2.0 + `cst_module_link`, написать WASM-хук проведения `aifina:docs@1.0.0`, собрать отчёт СКД) с замером `first_pass_rate` и числа шагов исправления.
 
 ---
 
 ## 5. Шесть компенсируемых саг `ScenarioRunner` (`ADR-064`)
 
-Все саги исполняются детерминированным движком `ScenarioRunner` (`crates/aifina-api`, `<= 64` шагов, ациклический DAG; включение любого тула с `ai_forbidden = true` отклоняется компилятором саги) с кросс-языковым 5-полевым ключом идемпотентности каждого шага (`JCS-05`), формирующим раздельные ключи прямого хода **`K_exec` (`phase = "execute"`)** и компенсации **`K_comp` (`phase = "compensate"`)**:
+Все саги исполняются детерминированным движком `ScenarioRunner` (`crates/api`, `<= 64` шагов, ациклический DAG; включение любого тула с `ai_forbidden = true` отклоняется компилятором саги) с кросс-языковым 5-полевым ключом идемпотентности каждого шага (`JCS-05`), формирующим раздельные ключи прямого хода **`K_exec` (`phase = "execute"`)** и компенсации **`K_comp` (`phase = "compensate"`)**:
 `stepIdempotencyKey = "agt_step_" + sha256Hex(utf8.encode(Rfc8785Jcs({"phase": phase, "run_id": runId, "scenario_id": scenarioId, "spec_rev": "v1", "step_id": stepId})))`.
 Каждый шаг в `AxiomaIR` явно объявляет семантику **`stepSemantics: "compensable" | "pivot" | "retriable"`** (после необратимого шага `pivot` допускаются только идемпотентно дожимаемые шаги `retriable`). Откат **никогда не выполняет `DELETE`**: проведённые записи компенсируются строго через `aifina_gl_reverse_entry_red_storno` по политике **`compensationPeriodPolicy = "same_or_next_open_period"`** (если исходный период успел закрыться `HARD_CLOSED` до отката саги, `ReclassDateRouter` проводит компенсацию на дату `max(origin_date, first_open_period)`), а черновики и резервы переводятся в `voided_by_saga` с записью tombstone-квитанции в `agt_idempotency_records`.
 
@@ -313,7 +313,7 @@ sequenceDiagram
     autonumber
     participant CRM as "FlexCRM ScenarioRunner (PHP 8.6)"
     participant MCP as "AiFina POST /mcp/v1 (Rust aifina-api + rmcp)"
-    participant INV as "crates/aifina-stock + doc_draft_entry"
+    participant INV as "crates/stock + doc_draft_entry"
     participant GL as "Очередь Главбуха (Tier 2 HITL)"
 
     CRM->>MCP: "Step 1: aifina.federation.check_counterparty_compliance_54_1"

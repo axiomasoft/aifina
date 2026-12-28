@@ -7,7 +7,7 @@
 
 ## 1. Карта файлов, крейтов и точных пинов
 
-`crates/aifina-rs/crates/aifina-tax/**` и `tools/statutory_harness/vectors/**` **не изменяются (`0` правок)**. Счета `68.90` / `68.90.R` / `68.90.P`, 20-значные КБК и даты (`2026-12-30`) читаются строго из `packs/ru/atcp/` (`AxiomaNoTaxLiterals`: запрещены литералы `18201061201010000510`, `18210102010011000110`, `2026-12-30` и любые `f32`/`f64` в Rust-исходниках `packs/ru/{wasm,connector}/src/ens/`).
+`crates/aifina-rs/crates/tax/**` и `tools/statutory_harness/vectors/**` **не изменяются (`0` правок)**. Счета `68.90` / `68.90.R` / `68.90.P`, 20-значные КБК и даты (`2026-12-30`) читаются строго из `packs/ru/atcp/` (`AxiomaNoTaxLiterals`: запрещены литералы `18201061201010000510`, `18210102010011000110`, `2026-12-30` и любые `f32`/`f64` в Rust-исходниках `packs/ru/{wasm,connector}/src/ens/`).
 
 | Путь файла | Ответственность |
 |---|---|
@@ -19,7 +19,7 @@
 | `packs/ru/connector/src/ens/fns_xml_1160082_parser.rs` | Потоковый парсер Справок `КНД 1160082` (сальдо, 4 приложения) и `КНД 1120502` (принадлежность) на `quick-xml =0.41.0` + `encoding_rs` в `aifina-parser-sandbox` |
 | `packs/ru/connector/src/ens/reconciliation_orchestrator.rs` | Outbox ИОН `КНД 1166101` v5.07 -> batch prefetch -> `packs/ru.wasm` -> безопасные черновики под акцепт Главбуха |
 | `packs/ru/connector/migrations/{pg,sqlite}/0018_ru_ens_6890_and_4pass_reconciler.sql` | `ru_ens_ledger_6890`, `ru_ens_notification_line`, `ru_ens_obligation`, `ru_ens_allocation`, `ru_ens_arrears_tranche`, `ru_ens_advance_notification_plan`, `ru_ens_reconciliation_run`, `ru_ens_discrepancy_item` + Paired `FORCE RLS` / `STRICT` |
-| `crates/aifina-rs/crates/aifina-api/src/routes/tax_ens.rs` | `GET /api/v1/tax/ens/state`, `POST /api/v1/tax/ens/reconcile` (`Axum 0.8` + `utoipa 6` OpenAPI 3.1) |
+| `crates/aifina-rs/crates/api/src/routes/tax_ens.rs` | `GET /api/v1/tax/ens/state`, `POST /api/v1/tax/ens/reconcile` (`Axum 0.8` + `utoipa 6` OpenAPI 3.1) |
 
 ---
 
@@ -210,9 +210,9 @@ pub enum EnsDiscrepancyCode {
 ! rg -n '\b(f32|f64)\b|18201061201010000510|18210102010011000110|2026-12-30' packs/ru/wasm/src/ens packs/ru/connector/src/ens
 cargo build --manifest-path packs/ru/wasm/Cargo.toml --target wasm32-wasip2 --release
 cargo test --manifest-path packs/ru/wasm/Cargo.toml
-cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-ci -- statutory-gate --up-to-phase P04 --dbs sqlite,pg --offline-xsd
-cargo test --manifest-path crates/aifina-rs/Cargo.toml -p aifina-ci --test holding_ru_ae_golden_parity
-cargo test --manifest-path crates/aifina-rs/Cargo.toml -p aifina-store-pg --test rls_mutation_suite -- tax_ ru_ regcloud_
-cargo mutants --manifest-path crates/aifina-rs/Cargo.toml -p aifina-tax --minimum-pass-rate 90.0
+cargo run --manifest-path crates/aifina-rs/Cargo.toml -p ci -- statutory-gate --up-to-phase P04 --dbs sqlite,pg --offline-xsd
+cargo test --manifest-path crates/aifina-rs/Cargo.toml -p ci --test holding_ru_ae_golden_parity
+cargo test --manifest-path crates/aifina-rs/Cargo.toml -p store-pg --test rls_mutation_suite -- tax_ ru_ regcloud_
+cargo mutants --manifest-path crates/aifina-rs/Cargo.toml -p tax --minimum-pass-rate 90.0
 cargo mutants --manifest-path packs/ru/wasm/Cargo.toml --minimum-pass-rate 90.0
 ```

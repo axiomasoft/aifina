@@ -7,12 +7,12 @@
 
 ## 1. Карта файлов, крейтов и точных пинов
 
-**Граница чистоты (`L03`):** `crates/aifina-tax/src/amendment.rs` обязан оставаться **на 100% юрисдикционно-нейтральным (`0` страновых токенов, `0` упоминаний РФ/ФНС/ЕНС/ст. 81 в коде и комментариях крейта `aifina-tax`)**; вся РФ-специфика (6 госканалов, 89 субъектов, расчёт пеней ст. 75 и проверка сальдо ЕНС для `SafeHarborInterlock`) живёт строго в `packs/ru/connector/src/law_watch/`.
+**Граница чистоты (`L03`):** `crates/tax/src/amendment.rs` обязан оставаться **на 100% юрисдикционно-нейтральным (`0` страновых токенов, `0` упоминаний РФ/ФНС/ЕНС/ст. 81 в коде и комментариях крейта `aifina-tax`)**; вся РФ-специфика (6 госканалов, 89 субъектов, расчёт пеней ст. 75 и проверка сальдо ЕНС для `SafeHarborInterlock`) живёт строго в `packs/ru/connector/src/law_watch/`.
 
 | Путь файла | Ответственность |
 |---|---|
-| `crates/aifina-rs/crates/aifina-tax/src/amendment.rs` | Универсальный insert-only `AmendmentProposalEngine` строго по `amendment-proposal.v2.schema.json` + `SafeHarborInterlock` + `RevokedPackImpactScanner` (`0` страновых токенов, `0 DELETE` в `tax_pack_install`) |
-| `crates/aifina-rs/crates/aifina-api/src/routes/tax_regcontent.rs` | `POST /api/v1/tax/regcontent/apply-bundle` (`Axum 0.8` + `utoipa 6` + `CommandBus`, ability `tax.regcontent.manage`) |
+| `crates/aifina-rs/crates/tax/src/amendment.rs` | Универсальный insert-only `AmendmentProposalEngine` строго по `amendment-proposal.v2.schema.json` + `SafeHarborInterlock` + `RevokedPackImpactScanner` (`0` страновых токенов, `0 DELETE` в `tax_pack_install`) |
+| `crates/aifina-rs/crates/api/src/routes/tax_regcontent.rs` | `POST /api/v1/tax/regcontent/apply-bundle` (`Axum 0.8` + `utoipa 6` + `CommandBus`, ability `tax.regcontent.manage`) |
 | `packs/ru/connector/src/law_watch/sps_domain_deny_guard.rs` | Жёсткая блокировка доменов коммерческих СПС (`consultant.ru`, `garant.ru`, `1c.ru`, `its.1c.ru`, `glavbukh.ru`, `klerk.ru` — ст. 1260/1334 ГК РФ) |
 | `packs/ru/connector/src/law_watch/gov_cleanroom_ingestor.rs` | 6 официальных госканалов (пп. 1 п. 6 ст. 1259 ГК РФ): `PRV_GOV`, `SOZD_DUMA`, `REGULATION_ORV`, `FNS_SFND`, `SFR_ROSSTAT_AF`, `FIAS_GAR_KBK` через `EgressPort` + `FileCustodyPort` CAS |
 | `packs/ru/connector/src/law_watch/amending_law_parser.rs` | Структурный накатчик (ссылки глубины до 2, контекст `1..4 KiB`) + флаг `require_exclusion_pair_test` |
@@ -58,7 +58,7 @@
 ///    - на 74 непокрытых регионах региональные слоты ОБЯЗАНЫ возвращать `UnverifiedNoPackCoverage`.
 ```
 
-### 2.2 Универсальный `AmendmentProposal v2` и `SafeHarborInterlock` (`crates/aifina-tax/src/amendment.rs`)
+### 2.2 Универсальный `AmendmentProposal v2` и `SafeHarborInterlock` (`crates/tax/src/amendment.rs`)
 Полностью юрисдикционно-нейтральный код (0 страновых токенов!), 1-в-1 совместимый с `plan/examples/schemas/amendment-proposal.v2.schema.json`.
 
 ```rust
@@ -226,10 +226,10 @@ pub fn assert_amendment_safe_to_submit(proposal: &AmendmentProposalV2) -> Result
 
 ### Команды приёмки
 ```bash
-cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-ci -- lint --check-country-ban crates/aifina-rs/crates/aifina-tax/src
-cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-ci -- verify-corpus-lock --manifest tools/statutory_harness/vectors.lock.json --expect-total 324
-! rg -n '\b(f32|f64)\b' packs/ru/connector/src/law_watch crates/aifina-rs/crates/aifina-tax/src/amendment.rs
-cargo clippy --manifest-path crates/aifina-rs/Cargo.toml -p aifina-tax -p aifina-api -p aifina-pack-ru-connector --all-targets -- -D warnings
-cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-ci -- zero-skip --packages aifina-tax,aifina-pack-ru-connector,aifina-api
-cargo test --manifest-path crates/aifina-rs/Cargo.toml -p aifina-store-pg --test rls_mutation_suite -- regcloud_ tax_amendment_proposal
+cargo run --manifest-path crates/aifina-rs/Cargo.toml -p ci -- lint --check-country-ban crates/aifina-rs/crates/tax/src
+cargo run --manifest-path crates/aifina-rs/Cargo.toml -p ci -- verify-corpus-lock --manifest tools/statutory_harness/vectors.lock.json --expect-total 324
+! rg -n '\b(f32|f64)\b' packs/ru/connector/src/law_watch crates/aifina-rs/crates/tax/src/amendment.rs
+cargo clippy --manifest-path crates/aifina-rs/Cargo.toml -p tax -p api -p aifina-pack-ru-connector --all-targets -- -D warnings
+cargo run --manifest-path crates/aifina-rs/Cargo.toml -p ci -- zero-skip --packages aifina-tax,aifina-pack-ru-connector,aifina-api
+cargo test --manifest-path crates/aifina-rs/Cargo.toml -p store-pg --test rls_mutation_suite -- regcloud_ tax_amendment_proposal
 ```

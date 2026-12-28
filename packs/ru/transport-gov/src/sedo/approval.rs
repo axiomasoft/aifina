@@ -1,14 +1,14 @@
 //! Bind the MFA ceremony, verified mandate and qualified signer to the exact SEDO reply bytes.
 
-use aifina_authz::{HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence};
-use aifina_core::{
+use authz::{HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence};
+use axioma_submission::approval::forbidden;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use crypto_gost::mchd_003::Mchd003Verdict;
+use kernel::{
     ActorKind, BusinessDate, OrgId, PrefixedUlid, ProblemDetails, TenantCtx,
     canonicalize_jcs_string, jcs_sha256_hex,
 };
-use aifina_crypto_gost::mchd_003::Mchd003Verdict;
-use aifina_ports::{GostCertificateSummary, GostSignerPort, HumanActorProof, OneTimeSignChallenge};
-use axioma_submission::approval::forbidden;
-use base64::{Engine, engine::general_purpose::STANDARD};
+use ports::{GostCertificateSummary, GostSignerPort, HumanActorProof, OneTimeSignChallenge};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 

@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use aifina_core::{ProblemDetails, RationalRate, RoundingMode};
-use aifina_tax::domain::pack::{Archive, PackData};
+use kernel::{ProblemDetails, RationalRate, RoundingMode};
+use tax::domain::pack::{Archive, PackData};
 
 use crate::domain::HoldingAccountMap;
 

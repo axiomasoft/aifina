@@ -7,19 +7,19 @@
 
 ## 1. Карта файлов, крейтов и точных пинов
 
-**Reuse First и чистота портов:** `crates/aifina-ports` имеет **`0` зависимостей от `axum`/`sqlx`/`rusqlite`/`tokio`**; `crates/aifina-tax/**` не изменяется; **любой самописный XSD-валидатор запрещён** — используется исключительно тонкая обёртка `<= 200 LOC` над пропатченным `libxml2 2.15.4` в `aifina-parser-sandbox` (+ shadow CI `uppsala = "=0.12.1"`).
+**Reuse First и чистота портов:** `crates/ports` имеет **`0` зависимостей от `axum`/`sqlx`/`rusqlite`/`tokio`**; `crates/tax/**` не изменяется; **любой самописный XSD-валидатор запрещён** — используется исключительно тонкая обёртка `<= 200 LOC` над пропатченным `libxml2 2.15.4` в `aifina-parser-sandbox` (+ shadow CI `uppsala = "=0.12.1"`).
 
 | Путь файла | Ответственность |
 |---|---|
-| `crates/aifina-rs/crates/aifina-ports/src/tax.rs` | Чистый трейт `TaxSubmissionPort`: `prepare_transport_container`, `submit_signed_container(&HumanActorProof)` (`ai_forbidden = true`), `poll_docflow_and_demands`, `request_ens_ion_reconciliation` |
+| `crates/aifina-rs/crates/ports/src/tax.rs` | Чистый трейт `TaxSubmissionPort`: `prepare_transport_container`, `submit_signed_container(&HumanActorProof)` (`ai_forbidden = true`), `poll_docflow_and_demands`, `request_ens_ion_reconciliation` |
 | `packs/ru/wasm/src/declarations/xml_return_compiler.rs` | Реализация WIT ресурса `stream-compiler` (`aifina:tax@1.0.0`) для **КНД 1151001 v5.12** (`windows-1251`, `<= 11 MiB` RAM на 100k СФ) и `compile-return` для `1152017`, `1151006`, `1153008`, `ON_OTTRNDS 5.04` |
-| `crates/aifina-rs/crates/aifina-xml-xsd/src/statutory_profiles.rs` | Профильный драйвер `<= 200 LOC` над `libxml2 2.15.4` (+ 5 CVE-патчей, `--with-minimum --with-schemas`, `XML_PARSE_NONET`, 0 `NOENT`/`DTD`, `transcode_cp1251_xml`) в `aifina-parser-sandbox` + shadow `uppsala = "=0.12.1"` |
-| `crates/aifina-rs/crates/aifina-render/src/statutory_pdf417.rs` | Генерация машиночитаемых бланков `PDF417` через `Typst =0.15.1` (`PdfStandard::A_2u` + `Ua_1`, `comemo::evict(0)`, `PackagePolicy::deny_all()`, `ignore_system_fonts = true`) |
+| `crates/aifina-rs/crates/xml-xsd/src/statutory_profiles.rs` | Профильный драйвер `<= 200 LOC` над `libxml2 2.15.4` (+ 5 CVE-патчей, `--with-minimum --with-schemas`, `XML_PARSE_NONET`, 0 `NOENT`/`DTD`, `transcode_cp1251_xml`) в `aifina-parser-sandbox` + shadow `uppsala = "=0.12.1"` |
+| `crates/aifina-rs/crates/render/src/statutory_pdf417.rs` | Генерация машиночитаемых бланков `PDF417` через `Typst =0.15.1` (`PdfStandard::A_2u` + `Ua_1`, `comemo::evict(0)`, `PackagePolicy::deny_all()`, `ignore_system_fonts = true`) |
 | `packs/ru/connector/src/tks/mchd_envelope.rs` | Обёртка `<= 250 LOC` (`quick-xml =0.41.0` + `libxml2`) для МЧД ФНС `5.03`/`5.02`, универсальной `003` (`EMCHD_1`) и СФР `2.0` |
 | `packs/ru/connector/src/tks/{astral_platform,kontur_extern,standalone_xml_pdf417}_adapter.rs` | 3 асинхронных адаптера ТКС за `OutboxPort` + `EgressPort` (`INV-NO-IO-IN-TX`), горячий failover `Astral -> Kontur` при `5xx`, метрика порога `20 000` юрлиц |
 | `packs/ru/connector/src/tks/{submission_orchestrator,demand_504_builder}.rs` | Оркестратор `compile_return -> CEL КС -> XsdValidator -> Streebog-256 -> Outbox`; таймеры `6` р.д. + `5 / 10` р.д., продление `1125045`, дедупликация п. 5 ст. 93 и `ON_OTTRNDS 5.04` |
 | `packs/ru/connector/migrations/{pg,sqlite}/0017_ru_tks_submission_outbox_docflow_demands.sql` | `ru_tax_submission_outbox`, `ru_tks_docflow`, `ru_tks_demand`, `ru_tks_demand_item_submission` + Paired `FORCE RLS` / SQLite `STRICT` |
-| `crates/aifina-rs/crates/aifina-api/src/routes/tax_returns.rs` | Axum 0.8 + `utoipa 6` OpenAPI 3.1 маршруты (`S03.01 §2.9`) поверх `CommandBus`/`SemanticQuery` |
+| `crates/aifina-rs/crates/api/src/routes/tax_returns.rs` | Axum 0.8 + `utoipa 6` OpenAPI 3.1 маршруты (`S03.01 §2.9`) поверх `CommandBus`/`SemanticQuery` |
 
 ### 1.1 Бюджет линейной памяти КНД 1151001 на 100 000 счетов-фактур (`<= 11 MiB` vs 683.6 MiB OOM)
 Профиль из `image1.png` (Neon, `Wasmtime =51.0.1`, лимит `StoreLimits: 64.0 MiB`):
@@ -353,7 +353,7 @@ fn xml_escape(s: &str) -> String {
 }
 ```
 
-### 2.2 Контракт `TaxSubmissionPort` (`crates/aifina-ports/src/tax.rs`) с `HumanActorProof`
+### 2.2 Контракт `TaxSubmissionPort` (`crates/ports/src/tax.rs`) с `HumanActorProof`
 ```rust
 #![forbid(unsafe_code)]
 // 0 axum, 0 sqlx, 0 rusqlite, 0 tokio!
@@ -421,11 +421,11 @@ pub trait TaxSubmissionPort: Send + Sync {
 
 ### Команды приёмки
 ```bash
-test ! -e crates/aifina-rs/crates/aifina-xml-xsd/src/xsd_offline_validator.rs
-! rg -n '^(axum|sqlx|rusqlite|tokio)\s*=' crates/aifina-rs/crates/aifina-ports/Cargo.toml
-! rg -n '\b(f32|f64)\b' packs/ru/wasm/src/declarations crates/aifina-rs/crates/aifina-ports/src/tax.rs
+test ! -e crates/aifina-rs/crates/xml-xsd/src/xsd_offline_validator.rs
+! rg -n '^(axum|sqlx|rusqlite|tokio)\s*=' crates/aifina-rs/crates/ports/Cargo.toml
+! rg -n '\b(f32|f64)\b' packs/ru/wasm/src/declarations crates/aifina-rs/crates/ports/src/tax.rs
 cargo build --manifest-path packs/ru/wasm/Cargo.toml --target wasm32-wasip2 --release
-cargo test --manifest-path crates/aifina-rs/Cargo.toml -p aifina-xml-xsd -p aifina-parser-sandbox -p aifina-render
-cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-ci -- zero-skip --packages aifina-pack-ru-connector,aifina-api
-cargo test --manifest-path crates/aifina-rs/Cargo.toml -p aifina-store-pg --test rls_mutation_suite -- ru_tax_submission_outbox ru_tks_
+cargo test --manifest-path crates/aifina-rs/Cargo.toml -p xml-xsd -p parser-sandbox -p render
+cargo run --manifest-path crates/aifina-rs/Cargo.toml -p ci -- zero-skip --packages aifina-pack-ru-connector,aifina-api
+cargo test --manifest-path crates/aifina-rs/Cargo.toml -p store-pg --test rls_mutation_suite -- ru_tax_submission_outbox ru_tks_
 ```

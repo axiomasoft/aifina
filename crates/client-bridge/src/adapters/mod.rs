@@ -1,0 +1,282 @@
+//! Native semantic query adapter, host payroll handler wiring, PII receipt redaction,
+//! and pre-TX controlled egress verification for the encrypted standalone store.
+
+use std::future::Future;
+use std::sync::Arc;
+
+use aifina_config_payroll::adapters::PayrollHandler;
+use aifina_config_payroll::application::hr::HrVaultKeys;
+use hmac::{Hmac, Mac};
+use kernel::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use ports::ports::payroll::{PayrollCommandHandler, uses_controlled_egress};
+use ports::{BoxFuture, EgressPort, QueryPage, QueryRequest, SemanticQuery};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use store_sqlite::standalone_db_opener::{SqliteLifecycleHost, SqliteOpenError};
+
+tokio::task_local! {
+    static SCOPED_LOCAL_EGRESS: Arc<dyn EgressPort>;
+}
+
+/// Runs `fut` with a task-scoped controlled [`EgressPort`] for standalone local commands
+/// (e.g. FNS NPD receipt confirmation & SFR EFS-1 delivery). Without a bound egress port,
+/// outbound verification commands fail closed with `503`.
+pub fn with_local_egress_port<F>(
+    egress: Arc<dyn EgressPort>,
+    fut: F,
+) -> impl Future<Output = F::Output>
+where
+    F: Future,
+{
+    SCOPED_LOCAL_EGRESS.scope(egress, fut)
+}
+
+pub(crate) fn current_local_egress() -> Option<Arc<dyn EgressPort>> {
+    SCOPED_LOCAL_EGRESS.try_with(Arc::clone).ok()
+}
+
+/// Derives host-bound HR vault, step-up proof, and egress attestation keys from the standalone authority key.
+#[must_use]
+pub(crate) fn build_payroll_handler(host_secret: &[u8; 32]) -> Arc<dyn PayrollCommandHandler> {
+    let handler = PayrollHandler::for_local_core(HrVaultKeys::derive_from_host_secret(host_secret));
+    match current_local_egress() {
+        Some(eg) => Arc::new(handler.with_egress(eg)),
+        None => Arc::new(handler),
+    }
+}
+
+/// Redacts sensitive HR PII fields before storing `local_cmd_receipt.payload_jcs`, preserving
+/// exact idempotency replay and conflict detection via a host-keyed HMAC-SHA256 digest + opaque IDs.
+pub(crate) fn redact_receipt_payload_jcs<'a>(
+    cmd_key: &str,
+    raw_jcs: &'a str,
+    payload: &Value,
+    host_secret: Option<&[u8; 32]>,
+    org_id: &str,
+) -> Result<std::borrow::Cow<'a, str>, ProblemDetails> {
+    let has_pii = matches!(
+        cmd_key,
+        "hr.order.hire" | "hr.efs1.submit_signed" | "payroll.npd.confirm_receipt"
+    ) || payload.as_object().is_some_and(|m| {
+        m.contains_key("snilsRaw")
+            || m.contains_key("innRaw")
+            || m.contains_key("fullNamePii")
+            || m.contains_key("operationalContactPii")
+    });
+    if !has_pii {
+        return Ok(std::borrow::Cow::Borrowed(raw_jcs));
+    }
+    let Some(sec) = host_secret else {
+        return Err(ProblemDetails::from_code(
+            "aifina.payroll.handler_not_configured",
+            "host authority key required to redact sensitive HR receipt payload",
+        )
+        .with_status(503));
+    };
+    let mut kh = Sha256::new();
+    kh.update(b"aifina.sqlite.receipt_pii_key.v1|");
+    kh.update(sec);
+    kh.update(b"|");
+    kh.update(org_id.as_bytes());
+    let key: [u8; 32] = kh.finalize().into();
+    let mut mac = <Hmac<Sha256>>::new_from_slice(&key).map_err(|e| {
+        ProblemDetails::from_code("aifina.core.crypto_error", e.to_string()).with_status(500)
+    })?;
+    mac.update(org_id.as_bytes());
+    mac.update(b"|");
+    mac.update(cmd_key.as_bytes());
+    mac.update(b"|");
+    mac.update(raw_jcs.as_bytes());
+    let digest = hex::encode(mac.finalize().into_bytes());
+    let mut red = serde_json::Map::new();
+    red.insert("sensitivePayloadRedacted".into(), Value::Bool(true));
+    red.insert("requestDigestHmac".into(), Value::String(digest));
+    if let Some(obj) = payload.as_object() {
+        for k in [
+            "directionId",
+            "staffingSlotId",
+            "signedEventId",
+            "employmentKind",
+            "hiredOn",
+        ] {
+            if let Some(v) = obj.get(k) {
+                red.insert(k.into(), v.clone());
+            }
+        }
+    }
+    canonicalize_jcs_string(&red)
+        .map(std::borrow::Cow::Owned)
+        .map_err(|e| ProblemDetails::from_code("aifina.core.invalid_payload", e.to_string()))
+}
+
+/// Runs optional pre-TX controlled egress verification strictly BEFORE opening SQLite write TX,
+/// skipping outbound egress if `(org_id, idempotency_key)` is already committed in `local_cmd_receipt`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "preparation uses the same host, license, identity and command as the business transaction"
+)]
+pub(crate) async fn pre_tx_prepare_payroll(
+    host: &SqliteLifecycleHost,
+    entitlement: Option<&store_sqlite::licensing::SqliteEntitlementStore>,
+    host_secret: Option<&[u8; 32]>,
+    ctx: &TenantCtx,
+    key: &str,
+    idempotency_key: &str,
+    payload: &Value,
+    payload_jcs: &str,
+    now_ms: i64,
+) -> Result<Option<Value>, ProblemDetails> {
+    if !uses_controlled_egress(key) {
+        return Ok(None);
+    }
+    let Some(sec) = host_secret else {
+        return Err(ProblemDetails::from_code(
+            "aifina.payroll.handler_not_configured",
+            "authority key missing for standalone payroll command",
+        )
+        .with_status(503));
+    };
+    let handler = build_payroll_handler(sec);
+    let claims = store_sqlite::adapters::payroll::delivery::SqliteDeliveryClaims::new(
+        host,
+        ctx,
+        idempotency_key,
+    );
+    if claims
+        .preflight(handler.as_ref(), entitlement, key, payload, now_ms / 1000)
+        .await?
+    {
+        return Ok(None);
+    }
+    match handler
+        .pre_tx_prepare(ctx, key, payload_jcs, now_ms, &claims)
+        .await?
+    {
+        Some(prepared) => Ok(Some(serde_json::from_str(&prepared).map_err(|e| {
+            ProblemDetails::from_code("aifina.payroll.invalid_prepared_payload", e.to_string())
+        })?)),
+        None => Ok(None),
+    }
+}
+
+pub(crate) fn native_request(
+    view_key: String,
+    raw: &str,
+    report: bool,
+) -> Result<QueryRequest, serde_json::Error> {
+    if !report {
+        let limit = if view_key == store_sqlite::adapters::journal::analytics::VIEW {
+            5000
+        } else {
+            1
+        };
+        return Ok(QueryRequest {
+            view_key,
+            filters: serde_json::from_str(raw)?,
+            cursor: None,
+            limit,
+        });
+    }
+    #[derive(serde::Deserialize)]
+    struct Page {
+        limit: Option<u32>,
+        cursor: Option<String>,
+        #[serde(flatten)]
+        filters: serde_json::Map<String, Value>,
+    }
+    let page: Page = serde_json::from_str(raw)?;
+    Ok(QueryRequest {
+        view_key,
+        filters: Value::Object(page.filters),
+        limit: page.limit.unwrap_or(5000),
+        cursor: page.cursor,
+    })
+}
+
+mod semantic_query;
+pub(crate) use semantic_query::NativeSemanticQuery;
+
+pub(crate) fn receipt_data(
+    key: &str,
+    raw: Option<&str>,
+    mut metadata: serde_json::Value,
+) -> Result<serde_json::Value, ProblemDetails> {
+    if let Some(raw) = raw {
+        store_sqlite::adapters::tax::check_receipt(key, raw)?;
+        let result: serde_json::Map<String, serde_json::Value> = serde_json::from_str(raw)
+            .map_err(|e| ProblemDetails::from_code("aifina.tax.invalid_receipt", e.to_string()))?;
+        if let Some(fields) = metadata.as_object_mut() {
+            fields.extend(result);
+        }
+    }
+    Ok(metadata)
+}
+
+/// Process standalone projections while this verified writer is open.
+pub(crate) fn start_rollups(
+    host: &Arc<SqliteLifecycleHost>,
+    org: &kernel::OrgId,
+    authority: &Arc<std::sync::RwLock<store_sqlite::local_authority_anchor::LocalAuthorityAnchor>>,
+) {
+    if host.is_read_only() {
+        return;
+    }
+    let host = Arc::downgrade(host);
+    let authority = Arc::downgrade(authority);
+    let org = org.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            let (Some(host), Some(authority)) = (host.upgrade(), authority.upgrade()) else {
+                break;
+            };
+            let tx = match host.begin_immediate_write().await {
+                Ok(tx) => tx,
+                Err(SqliteOpenError::Unavailable) => continue,
+                Err(error) => {
+                    tracing::warn!(%error,"standalone rollup writer unavailable");
+                    continue;
+                }
+            };
+            let Ok(anchor) = authority.read() else { break };
+            if anchor.assert_write_allowed().is_err() {
+                break;
+            }
+            if let Err(error) = store_sqlite::adapters::journal::analytics::compact(&tx, &org)
+                .and_then(|_| {
+                    store_sqlite::adapters::metadata::studio_index::build(tx.conn()?, org.as_str())
+                        .map_err(|e| SqliteOpenError::Backend(e.to_string()))
+                })
+                .and_then(|_| tx.commit())
+            {
+                tracing::warn!(%error,"standalone rollup compaction failed");
+            }
+        }
+    });
+}
+
+#[test]
+fn receipt_reuses_public_json_and_redacts_sensitive_fields()
+-> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::json;
+    use std::borrow::Cow;
+    let ordinary = json!({"name":"Operations"});
+    let raw = canonicalize_jcs_string(&ordinary)?;
+    let public = redact_receipt_payload_jcs("org.direction.create", &raw, &ordinary, None, "org")?;
+    assert!(matches!(public,Cow::Borrowed(value) if value.as_ptr()==raw.as_ptr()));
+    let private = json!({"directionId":"a","snilsRaw":"private"});
+    let raw = canonicalize_jcs_string(&private)?;
+    let redact = |org: &str| {
+        redact_receipt_payload_jcs("hr.order.hire", &raw, &private, Some(&[57; 32]), org)
+    };
+    let sealed = redact("a")?;
+    assert_eq!(sealed, redact("a")?);
+    assert_ne!(sealed, redact("b")?);
+    let value: Value = serde_json::from_str(&sealed)?;
+    assert_eq!(value["directionId"], "a");
+    assert_eq!(value["sensitivePayloadRedacted"], true);
+    assert_eq!(value["requestDigestHmac"].as_str().map(str::len), Some(64));
+    assert!(value.get("snilsRaw").is_none());
+    assert_eq!(sealed, canonicalize_jcs_string(&value)?);
+    Ok(())
+}

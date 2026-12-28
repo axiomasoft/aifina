@@ -1,6 +1,6 @@
 use super::*;
-use aifina_core::{ProblemDetails, TaxId};
-use aifina_tax::{
+use kernel::{ProblemDetails, TaxId};
+use tax::{
     application::activation::check_overlay,
     domain::pack::{Manifest, ParentPack},
 };

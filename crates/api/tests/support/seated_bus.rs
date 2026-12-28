@@ -1,0 +1,43 @@
+//! A real seat bound to each dispatch, including concurrent and spawned commands.
+#[path = "seat.rs"]
+pub(crate) mod seat;
+use super::licensed_bus::{activate_license, licensed_bus};
+use kernel::{ProblemDetails, TenantCtx};
+use ports::{
+    BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, licensing::seat_lease::SeatLeaseGrant,
+};
+use std::sync::Arc;
+use store_pg::{PgCommandBus, PlacementRouter, licensing::seat_lease_repo::with_seat_grant};
+
+pub(crate) struct SeatedBus {
+    pub(crate) bus: PgCommandBus,
+    pub(crate) grant: SeatLeaseGrant,
+}
+
+impl SeatedBus {
+    pub(crate) async fn open(
+        router: Arc<PlacementRouter>,
+        ctx: &TenantCtx,
+        activate: bool,
+    ) -> Result<Self, String> {
+        let bus = licensed_bus(PgCommandBus::new(router.clone(), Arc::default()), router)?;
+        if activate {
+            activate_license(&bus, ctx, 1).await?;
+        }
+        let grant = seat::acquire(&bus, ctx).await.map_err(|e| e.to_string())?;
+        Ok(Self { bus, grant })
+    }
+}
+
+impl CommandBus for SeatedBus {
+    fn dispatch<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        cmd: CommandEnvelope,
+    ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
+        Box::pin(with_seat_grant(
+            Some(self.grant.clone()),
+            self.bus.dispatch(ctx, cmd),
+        ))
+    }
+}

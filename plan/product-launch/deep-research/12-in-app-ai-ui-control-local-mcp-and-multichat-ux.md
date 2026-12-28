@@ -9,7 +9,7 @@
    - **Опция A (Typed UI Directive Protocol `UiDirectiveV1` поверх MCP Structured Tool Output / AG-UI + `UiManifestIndex` из `aifina-studio`)**;
    - **Опция B (DOM/Widget-tree accessibility scraping / computer-use эмуляция кликов)**;
    - **Опция C (Server-Driven UI Patch через `FormSession` + клиентский UI Action Router)**.
-2. **`C-04` — Эффективное закрытие живого разрыва MCP в `crates/aifina-api` (`8/128` live handlers):** в живом коде `crates/aifina-api/src/mcp/mod.rs:300-405` уже реализованы Stateless HTTP MCP `2026-07-28` (`rmcp =3.12.1`), Progressive Tool Disclosure и каталог из `128` business + `6` federation тулов, **но реальные `tools/call` обработчики подключены только у `8` business + `2` generic + `4/6` federation тулов (остальные `120` возвращают `-32601 no execution handler registered`)!** Как вместо написания 120 однотипных ручных обёрток в Волне 1 построить **компактный универсальный слой из `<= 18` мощных типизированных инструментов** (поверх `CommandBus`, `SemanticQuery` и `UiManifestIndex`), который сразу даёт агенту контроль над 95% программы — включая новые экраны «Предприятия» и сторонних модулей `PubHub`?!
+2. **`C-04` — Эффективное закрытие живого разрыва MCP в `crates/api` (`8/128` live handlers):** в живом коде `crates/api/src/mcp/mod.rs:300-405` уже реализованы Stateless HTTP MCP `2026-07-28` (`rmcp =3.12.1`), Progressive Tool Disclosure и каталог из `128` business + `6` federation тулов, **но реальные `tools/call` обработчики подключены только у `8` business + `2` generic + `4/6` federation тулов (остальные `120` возвращают `-32601 no execution handler registered`)!** Как вместо написания 120 однотипных ручных обёрток в Волне 1 построить **компактный универсальный слой из `<= 18` мощных типизированных инструментов** (поверх `CommandBus`, `SemanticQuery` и `UiManifestIndex`), который сразу даёт агенту контроль над 95% программы — включая новые экраны «Предприятия» и сторонних модулей `PubHub`?!
 
 ---
 
@@ -18,13 +18,13 @@
 > **Важно:** У тебя нет доступа к нашему локальному репозиторию, ADR и коду. Ниже приведена полная фактическая картина нашей системы на **2026-12-14**.
 
 ## 1. Живая инфраструктура MCP и UI в AiFina (`[EXISTING]`)
-- **Ядро `crates/aifina-api/src/mcp/` (`[EXISTING]`):**
+- **Ядро `crates/api/src/mcp/` (`[EXISTING]`):**
   - Протокол: Stateless HTTP MCP `2026-07-28` (`rmcp =3.12.1`, `default-features = false`, 0 `chrono`, 0 `auth`), эндпоинт `POST /mcp/v1`, `server/discover`, `Progressive Tool Disclosure`, `BoundaryFreePayloadValidator` (`tenant_id`, `org_id`, `actor_id` жёстко инъектируются из доверенной сессии — LLM никогда не передаёт их аргументами!), `x-provenance`, `JcsBudget` (`256 KiB / 1 MiB / 2 MiB`), `ClaimCheck` (`mcp://aifina/exports/...`), 2-TX HITL (`Prepare → Edit → Approve → Commit`), `ai_forbidden = true` на 9 платёжных/юридических команд (`HumanActorProof`).
   - Живые рабочие хендлеры сейчас: `aifina.query`, `aifina.payroll.summary`, 8 бизнес-тулов (`bank_post_tx_categorization`, `edo_post_primary_doc`, `edo.check_counterparty_54_1`, `skd_close_run_month_checks_36`, `skd_close_preview_month_close_osv`, `skd_close_simulate_what_if`, `skd_close.search_legal_rag_r0`, `skd_close_export_osv_xlsx`) и 4 federation-тула (`F01..F03`, `F06`).
   - Плюс в ядре уже есть **единые шлюзы для всей программы**:
     - **`CommandBus`** (100% мутаций и черновиков с `Idempotency-Key` и JSON-схемами);
     - **`SemanticQuery { describe, validate, run }`** (100% отчётов СКД 2.0, списков, ОСВ, ДДС, P&L, дебиторки);
-    - **`crates/aifina-studio`** (`UiSchemaV2` всех экранов, `FormSession`, `persona.rs`, `ContributionRegistry` плагинов `DR-09`).
+    - **`crates/studio`** (`UiSchemaV2` всех экранов, `FormSession`, `persona.rs`, `ContributionRegistry` плагинов `DR-09`).
 - **Два тонких UI-клиента (`apps/aifina-client` Flutter Native + `apps/aifina-web` Vue 3.5):**
   - В локальном Standalone Desktop MCP-оркестратор работает прямо внутри Rust (`aifina-client-bridge` ↔ `StreamSink<AiChatEvent>`); в Cloud/LAN — внутри `aifina-api` ↔ SSE/WebSocket!
   - Клиенты обязаны отображать **минималистичную панель мульти-чата в стиле Claude** (несколько независимых веток чата, привязанных к `(org_id, actor_id, active_persona)`), видимую только когда у пользователя включён ИИ-тариф.
@@ -75,7 +75,7 @@
 - **Обязательный артефакт:** Сравнительная таблица `A vs B vs C` + вердикт + JSON Schema `UiDirectiveV1` и `ActiveScreenContext` + Mermaid `sequenceDiagram` выполнения команды *«Выведи неоплаченные счета за Q4 и открой годовой отчёт»*.
 
 ## Блок 2. Компактный слой `<= 18` универсальных инструментов (закрытие `8/128`, `C-04`)
-- Провести инженерный разбор проблемы `8/128` в `crates/aifina-api/src/mcp/mod.rs`: почему 128 статических обёрток — антипаттерн и для точности LLM, и для скорости Волны 1.
+- Провести инженерный разбор проблемы `8/128` в `crates/api/src/mcp/mod.rs`: почему 128 статических обёрток — антипаттерн и для точности LLM, и для скорости Волны 1.
 - Спроектировать **канонический набор из `14–18` инструментов `aifina-app-mcp` для Волны 1**, который покрывает 95% возможностей всей программы (включая «Предприятие» и любые будущие плагины `PubHub` без добавления новых тулов!):
   - Группа Discovery (`2` тула): `app.discover_capabilities` (поиск экранов/отчётов/команд в `UiManifestIndex` с учётом прав), `app.describe_schema` (получение точной JSON-схемы конкретной команды `CommandBus` или отчёта `SemanticQuery`).
   - Группа UI Control (`5` тулов): `ui.navigate`, `ui.open_report`, `ui.apply_filter`, `ui.prefill_form`, `ui.highlight_control`.

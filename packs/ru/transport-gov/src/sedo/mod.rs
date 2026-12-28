@@ -6,6 +6,6 @@ pub mod state;
 
 pub use state::{CaseState, Message, Phase, Transition, transition};
 
-pub(crate) fn conflict(why: &str) -> aifina_core::ProblemDetails {
-    aifina_core::ProblemDetails::from_code("aifina.payroll.sedo_conflict", why).with_status(409)
+pub(crate) fn conflict(why: &str) -> kernel::ProblemDetails {
+    kernel::ProblemDetails::from_code("aifina.payroll.sedo_conflict", why).with_status(409)
 }

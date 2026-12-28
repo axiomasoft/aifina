@@ -13,10 +13,10 @@
 
 | Модуль спецификации | Зона ответственности и ключевые артефакты | Покрываемые `ADR` |
 |---|---|---|
-| [`contracts/01-rest-openapi-v1-and-relic-wire-envelope.md`](./contracts/01-rest-openapi-v1-and-relic-wire-envelope.md) | Единый Rust HTTP/WS/MCP хост `crates/aifina-api` + `crates/aifina-server` (`Axum 0.8 + utoipa 6 + rmcp >= 3.12.1` без `chrono`), 9-барьерный Tower-конвейер (`IdempotencyReplayProbe` до `KillSwitch/LicenseGate`), полный реестр `123` маршрутов OpenAPI 3.1 (`contracts/openapi/aifina-v1.openapi.json`), строковый барьер `Money {"currency":"RUB","minor":"1250050"}` и RFC 8785 JCS (440 тест-векторов, `serde_jcs 0.1` запрещён), идемпотентность `sha256(JCS({b,m,o,p,q,r}))` + `lease_token` CAS + `streaming_artifact`, `40` кодов RFC 9457 (+ `hint`), WS `/ws/v1/intents`, Rust `GracefulShutdown` и мост `crates/aifina-client-bridge` (`flutter_rust_bridge >= 2.13.0` Native Desktop/Mobile ONLY) + `crates/aifina-parser-sandbox` | `ADR-001..005`, `ADR-007`, `ADR-010`, `ADR-012` |
-| [`contracts/02-ecosystem-seams-finbridge-flexcrm-airesto-agelto.md`](./contracts/02-ecosystem-seams-finbridge-flexcrm-airesto-agelto.md) | `crates/aifina-bridges`: `FinBridge` (`billium.accounting.fact.v1` со строгим UTC `'Z'` на `occurredAt`, 10 типов фактов, `spec_revision` и `economicContentSha256` 3-way replay check, `finbridge_acc62_recon` по `origin = 'finbridge'`), `ext_identity_alias` при слиянии карточек, `FlexCRM` (`crm_policy_epoch` / `aifina_policy_epoch`, кластерный `jti` `60s`, `<aifina-deal-invoices>` как **React 19 Web Component** из `apps/aifina-web`, `0%` Flutter Web, PHP↔Rust саги, У.Е. `ADVANCE_LOCK`, `attendance`), `КС-2/КС-3` + `М-15`, `AiResto` (`refunds[]`, ФФД `1215/1216`, `<= 3 млрд ₽` за прошлый год) и `Agelto` (`55.ИГК` детектор выписки) | `ADR-057`, `ADR-066..069` |
-| [`contracts/03-atcp-v2-axioma-ir-and-tks-edo-ports.md`](./contracts/03-atcp-v2-axioma-ir-and-tks-edo-ports.md) | Ацикличный архив `.atcp` v2 (`0 tuf/` внутри, внешний `.atcp-bundle` 4 ролей TUF Ed25519, Google CEL `condition_cel` + КС, мультифайловый `mapping.json` `files[]` и `KsRuleAst`), **Управляемые формы 2.0 (`aifina-studio`)** + `AxiomaIR v2.0` (`cst_record` + `cst_module_link`, `plg_<short>_<uid8> <= 63B`), версионированные WIT-контракты `contracts/wit/aifina-{tax,docs}.wit` (`Wasmtime >= 49.0.3 / 51.x`, WASI 0.2 sync, batch prefetch), `CryptoProvider` + `libxml2 <= 200 LOC` в `aifina-parser-sandbox` и 10 чистых Rust-портов `crates/aifina-ports` | `ADR-006`, `ADR-029..035`, `ADR-038`, `ADR-040`, `ADR-058..061` |
-| [`contracts/04-stateless-mcp-2026-07-28-and-agentools-catalog.md`](./contracts/04-stateless-mcp-2026-07-28-and-agentools-catalog.md) | Протокол Stateless Streamable HTTP MCP `2026-07-28` на **`rmcp >= 3.12.1`** (без `chrono`, `server/discover`, анти-спуфинг `-32020`, токенный `forbiddenContextArgName`, `annotations <-> _meta` `allOf`, `x-provenance`, `Two-Session Taint Airlock`, порядок замков `TX2` + `Proposal v2`), каталог **128** бизнес-тулов + **6** федеративных + биективный `plg_<vendor>__<module>__<action>` + **`aifina-dev-mcp` (`12` тулов)** + **`crates/aifina-cli`** + **`AiFina AgentBench`** + **6** саг `ScenarioRunner` | `ADR-008`, `ADR-059`, `ADR-062..065`, `ADR-067` |
+| [`contracts/01-rest-openapi-v1-and-relic-wire-envelope.md`](./contracts/01-rest-openapi-v1-and-relic-wire-envelope.md) | Единый Rust HTTP/WS/MCP хост `crates/api` + `crates/server` (`Axum 0.8 + utoipa 6 + rmcp >= 3.12.1` без `chrono`), 9-барьерный Tower-конвейер (`IdempotencyReplayProbe` до `KillSwitch/LicenseGate`), полный реестр `123` маршрутов OpenAPI 3.1 (`contracts/openapi/aifina-v1.openapi.json`), строковый барьер `Money {"currency":"RUB","minor":"1250050"}` и RFC 8785 JCS (440 тест-векторов, `serde_jcs 0.1` запрещён), идемпотентность `sha256(JCS({b,m,o,p,q,r}))` + `lease_token` CAS + `streaming_artifact`, `40` кодов RFC 9457 (+ `hint`), WS `/ws/v1/intents`, Rust `GracefulShutdown` и мост `crates/client-bridge` (`flutter_rust_bridge >= 2.13.0` Native Desktop/Mobile ONLY) + `crates/parser-sandbox` | `ADR-001..005`, `ADR-007`, `ADR-010`, `ADR-012` |
+| [`contracts/02-ecosystem-seams-finbridge-flexcrm-airesto-agelto.md`](./contracts/02-ecosystem-seams-finbridge-flexcrm-airesto-agelto.md) | `crates/bridges`: `FinBridge` (`billium.accounting.fact.v1` со строгим UTC `'Z'` на `occurredAt`, 10 типов фактов, `spec_revision` и `economicContentSha256` 3-way replay check, `finbridge_acc62_recon` по `origin = 'finbridge'`), `ext_identity_alias` при слиянии карточек, `FlexCRM` (`crm_policy_epoch` / `aifina_policy_epoch`, кластерный `jti` `60s`, `<aifina-deal-invoices>` как **React 19 Web Component** из `apps/aifina-web`, `0%` Flutter Web, PHP↔Rust саги, У.Е. `ADVANCE_LOCK`, `attendance`), `КС-2/КС-3` + `М-15`, `AiResto` (`refunds[]`, ФФД `1215/1216`, `<= 3 млрд ₽` за прошлый год) и `Agelto` (`55.ИГК` детектор выписки) | `ADR-057`, `ADR-066..069` |
+| [`contracts/03-atcp-v2-axioma-ir-and-tks-edo-ports.md`](./contracts/03-atcp-v2-axioma-ir-and-tks-edo-ports.md) | Ацикличный архив `.atcp` v2 (`0 tuf/` внутри, внешний `.atcp-bundle` 4 ролей TUF Ed25519, Google CEL `condition_cel` + КС, мультифайловый `mapping.json` `files[]` и `KsRuleAst`), **Управляемые формы 2.0 (`aifina-studio`)** + `AxiomaIR v2.0` (`cst_record` + `cst_module_link`, `plg_<short>_<uid8> <= 63B`), версионированные WIT-контракты `contracts/wit/aifina-{tax,docs}.wit` (`Wasmtime >= 49.0.3 / 51.x`, WASI 0.2 sync, batch prefetch), `CryptoProvider` + `libxml2 <= 200 LOC` в `aifina-parser-sandbox` и 10 чистых Rust-портов `crates/ports` | `ADR-006`, `ADR-029..035`, `ADR-038`, `ADR-040`, `ADR-058..061` |
+| [`contracts/04-stateless-mcp-2026-07-28-and-agentools-catalog.md`](./contracts/04-stateless-mcp-2026-07-28-and-agentools-catalog.md) | Протокол Stateless Streamable HTTP MCP `2026-07-28` на **`rmcp >= 3.12.1`** (без `chrono`, `server/discover`, анти-спуфинг `-32020`, токенный `forbiddenContextArgName`, `annotations <-> _meta` `allOf`, `x-provenance`, `Two-Session Taint Airlock`, порядок замков `TX2` + `Proposal v2`), каталог **128** бизнес-тулов + **6** федеративных + биективный `plg_<vendor>__<module>__<action>` + **`aifina-dev-mcp` (`12` тулов)** + **`crates/cli`** + **`AiFina AgentBench`** + **6** саг `ScenarioRunner` | `ADR-008`, `ADR-059`, `ADR-062..065`, `ADR-067` |
 
 ---
 
@@ -32,7 +32,7 @@ flowchart TB
         AGENTS["AI-Копилоты, FlexCRM ScenarioRunner и IDE (rmcp MCP 2026-07-28 + aifina-dev-mcp)"]
     end
 
-    subgraph Edge["Единый Rust API-шлюз crates/aifina-api + crates/aifina-server (Axum 0.8 + utoipa 6)"]
+    subgraph Edge["Единый Rust API-шлюз crates/api + crates/server (Axum 0.8 + utoipa 6)"]
         REST["OpenAPI 3.1 (/api/v1/*) + RFC 9457 (+ hint) + Idempotency-Key"]
         WS["WebSocket (/ws/v1/intents, одноразовый тикет 30s)"]
         MCP["POST /mcp/v1 (rmcp >=3.12.1 без chrono: server/discover, -32020 Guard, 128 + 6 тулов)"]
@@ -42,7 +42,7 @@ flowchart TB
         BUS["CommandBus / SemanticQuery / ToolCoordinator (2-TX Co-Commit -> cmd_receipt)"]
         DOM["9 Core SDK + 5 Platform: org, parties, ledger, tax, stock, assets, treasury, docs, analytics, studio"]
         WASM["aifina-wasm-host (Wasmtime >=49.0.3/51.x): packs/ru.wasm + Level 2A doc hooks"]
-        PORTS["crates/aifina-ports (10 чистых Rust-портов, 0 axum/sqlx/rusqlite/tokio)"]
+        PORTS["crates/ports (10 чистых Rust-портов, 0 axum/sqlx/rusqlite/tokio)"]
     end
 
     subgraph InfraAndExt["Тонкие адаптеры <=250 LOC, aifina-parser-sandbox и Внешние Гос/Фин Шлюзы"]
@@ -65,19 +65,19 @@ flowchart TB
 
 Для предотвращения межпроектных коллизий между `Rust 1.99.1+` (`crates/aifina-rs`, `agenthub`), `PHP ^8.6` (`FlexCRM`, `Billium`, `Agelto`) и `TypeScript` (`apps/aifina-web`) / `Dart` (тонкий UI `apps/aifina-client`) действуют 5 жёстких правил:
 
-| Ось контракта | Внутренний контур `AiFina` (`crates/aifina-core`) | Внешний проводной шов (`Wire / REST / MCP / FRB`) | Механизм защиты от коллизий и потери точности |
+| Ось контракта | Внутренний контур `AiFina` (`crates/kernel`) | Внешний проводной шов (`Wire / REST / MCP / FRB`) | Механизм защиты от коллизий и потери точности |
 |---|---|---|---|
 | **Канонизация JSON** | `Rfc8785Jcs` (440 тест-векторов RFC 8785; `serde_jcs 0.1` запрещён в `deny.toml`; `CanonicalJsonUtf8V1` только для исторических `facts_hash`) | **`Rfc8785Jcs`** (сортировка 16-битных UTF-16 code units по RFC 8785 §3.2.3) | Общий сьют `440` векторов RFC 8785 + `JCS-V1..V5` (`U+1F600` vs `U+E000`, отказ на одиночных суррогатах) в CI `Rust <-> PHP <-> TS` ([`Кластер 01`](../decisions/01-platform-stack-rust-and-3-contours.md), [`S05`](./S05-formal-invariants-golden-tax-and-upstream-prs.md)) |
 | **Числа и деньги** | `Money { minor: i64, currency }` (`i64`), `RationalRate(num, den)` + явный `RoundingMode` (без `Default`), `QtyScaled11` (`i128`, `10^11`), `QtyMicro` (`i64`, `10^6`), `0 f32/f64` | Строго объект **`{"currency":"RUB","minor":"1250050"}`** (десятичная строка без ведущих нулей), `MoneyWire {"amount": "154000.00", "currency": "RUB"}` для `Billium` | Барьер `JcsUnsafeInteger` вне `±(2^53 - 1)`, `0 number` для денег в `apps/aifina-web` (`tsc --strict`), `ES2020 BigInt` в `<aifina-deal-invoices>`, `0` `Int64List` / Flutter Web |
 | **Первичные ключи** | **Префиксный ULID** (`ten_`, `org_`, `pty_`, `usr_`, `acc_`, `jrn_`, `doc_`, `tax_`, `stk_`, `ast_`, `pay_`, `cmd_`, `cst_`, `ext_`, `^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$`, `TEXT COLLATE "C"` в PG 19 / `length BETWEEN 30 AND 31` в SQLite) | `PrefixedUlid` для собственных ресурсов `AiFina`; `UUIDv7` для `FlexCRM`/`Vaulter`/`ir_keys.json`; строковый `BIGINT` для `Billium` | Таблица связей `ext_identity_link` + редиректы слияний `ext_identity_alias` (`UNIQUE (org_id, external_system, entity_kind, external_id)`), полный запрет битового кастинга `PrefixedUlid <-> UUIDv7` |
-| **Имена MCP-тулов** | `CommandSpec` / `rmcp` tool descriptor в `crates/aifina-api` | 4 непересекающихся пространства: `aifina.<domain>.<action>` (`128`), `aifina.federation.<action>` (`6`), `plg_<vendor>__<module>__<action>` (плагины), `aifina_*` в **`aifina-dev-mcp` (`12`)** | Биекция `aifina_<domain>_<action>` и `__` для плагинов (`<= 64` симв.), индивидуальный `schemaPin` и `catalogMerkleRoot` |
-| **Коды ошибок** | `ProblemDetails` в `crates/aifina-core` | `aifina.<domain>.<reason>` (HTTP RFC 9457 + обязательный **`hint`**), `billium.<cat>.<code>` (`FinBridge`), `-32020..-32029` (JSON-RPC MCP) | Строгая дизъюнктность префиксов `urn:aifina:problem:*` vs `urn:billium:*` и выделенный диапазон транспортных кодов MCP |
+| **Имена MCP-тулов** | `CommandSpec` / `rmcp` tool descriptor в `crates/api` | 4 непересекающихся пространства: `aifina.<domain>.<action>` (`128`), `aifina.federation.<action>` (`6`), `plg_<vendor>__<module>__<action>` (плагины), `aifina_*` в **`aifina-dev-mcp` (`12`)** | Биекция `aifina_<domain>_<action>` и `__` для плагинов (`<= 64` симв.), индивидуальный `schemaPin` и `catalogMerkleRoot` |
+| **Коды ошибок** | `ProblemDetails` в `crates/kernel` | `aifina.<domain>.<reason>` (HTTP RFC 9457 + обязательный **`hint`**), `billium.<cat>.<code>` (`FinBridge`), `-32020..-32029` (JSON-RPC MCP) | Строгая дизъюнктность префиксов `urn:aifina:problem:*` vs `urn:billium:*` и выделенный диапазон транспортных кодов MCP |
 
 ---
 
 ## 4. Сводный бесколлизионный реестр всех поверхностей контрактов
 
-### 4.1 Сводка групп маршрутов HTTP / WS / MCP (`crates/aifina-api`)
+### 4.1 Сводка групп маршрутов HTTP / WS / MCP (`crates/api`)
 
 Полные спецификации маршрутов приведены в [`contracts/01-rest-openapi-v1-and-relic-wire-envelope.md`](./contracts/01-rest-openapi-v1-and-relic-wire-envelope.md) (§2):
 
@@ -118,9 +118,9 @@ flowchart TB
 | `agelto.igk_contract.v1` | `Agelto` -> `AiFina` | `contractUuid` + `eventKind` | Спецсчета `55.ИГК` (`is_earmarked_igk`), раздельный учёт `20.01`, строка `8` УПД приёмки ЕИС |
 | `axioma.ir.keys.v2` + `UiSchemaV2` | `aifina-studio` <-> `aifina-cli` | `IrUid` (`UUIDv7`) | Двусторонний синк Управляемых форм 2.0 и публикация в `studio_ir_revision` |
 
-### 4.3 Сводка 10 чистых Rust-портов `crates/aifina-ports` (`0` `axum`/`sqlx`/`rusqlite`/`tokio`, `0` `RustComputePort`)
+### 4.3 Сводка 10 чистых Rust-портов `crates/ports` (`0` `axum`/`sqlx`/`rusqlite`/`tokio`, `0` `RustComputePort`)
 
-| # | Трейт в `crates/aifina-ports` | Инварианты безопасности и реализации по контурам | Спецификация |
+| # | Трейт в `crates/ports` | Инварианты безопасности и реализации по контурам | Спецификация |
 |---|---|---|---|
 | 1 | `GostSignerPort` | Поверх `CryptoProvider` (`aifina-crypto-gost`: КриптоПро `libcades`/DSS + `cryptoki >= 0.12.1` + RustCrypto; CI: OpenSSL 3.5 + `gost-provider`); **требует `HumanActorProof`** | [`contracts/03` §3.3](./contracts/03-atcp-v2-axioma-ir-and-tks-edo-ports.md) |
 | 2 | `TaxSubmissionPort` | `packs/ru/connector`: `AstralPlatformAdapter`, `KonturExternAdapter`, `StandaloneXmlPdf417Adapter`; **`submit_signed_container` требует `HumanActorProof`**, `0` авто-подписи | [`contracts/03` §3.2](./contracts/03-atcp-v2-axioma-ir-and-tks-edo-ports.md) |
@@ -153,7 +153,7 @@ flowchart TB
 
 ### 4.5 Таблица разведения кодов JSON-RPC MCP `2026-07-28` и HTTP RFC 9457
 
-| Код JSON-RPC (MCP `/mcp/v1`) | Символьное имя в `crates/aifina-api` (`rmcp`) | Соответствующий HTTP / RFC 9457 код в REST `/api/v1/*` | Причина отказа |
+| Код JSON-RPC (MCP `/mcp/v1`) | Символьное имя в `crates/api` (`rmcp`) | Соответствующий HTTP / RFC 9457 код в REST `/api/v1/*` | Причина отказа |
 |---|---|---|---|
 | `-32020` | `HeaderMismatch` | `400 aifina.validation.invalid_payload` | Несовпадение `Mcp-Method` или `Mcp-Name` с JSON-RPC телом |
 | `-32022` | `UnsupportedProtocolVersion` | `400 aifina.validation.invalid_payload` | Неизвестное значение заголовка `MCP-Protocol-Version` |
@@ -171,5 +171,5 @@ flowchart TB
 
 1. **Стыковка с [`S01 (Схема БД и RLS)`](./S01-database-schema-parity-and-rls-matrix.md):** все ключи идемпотентности и межсистемные ссылки из `S03` опираются на физические таблицы `cmd_receipt` (`lease_token`), `ext_identity_link`, `ext_identity_alias`, `agt_events`, `agt_idempotency_records`, `agt_confirmation_tokens`, `finbridge_inbox_fact`, `finbridge_quarantine`, `finbridge_acc62_recon`, `tax_pack_install`, `regc_package` и `regc_tuf_state` под защитой парных политик `RESTRICTIVE + PERMISSIVE` PostgreSQL 19 `FORCE RLS` и 8-GUC пролога `TenantTx`.
 2. **Стыковка с [`S02 (Сквозные доменные потоки)`](./S02-e2e-accounting-tax-and-ecosystem-flows.md):** последовательности вызовов REST (`/api/v1/*`), вебхуков швов (`/api/v1/seams/*`), портов `EdoProviderPort` / `TaxSubmissionPort` / `BankConnectorPort` и 6 саг `ScenarioRunner` реализуют пошаговые машины состояний НДС `22%` (строка `5б`), УСН `20 млн ₽`, закрытия месяца `MonthCloseDAG` и сверки ЕНС `68.90 / 68.90.R / 68.90.P`.
-3. **Стыковка с [`S04 (Доступ, Персоны и Лицензии)`](./S04-access-personas-sod-and-3plane-licensing.md):** 9-барьерный Tower-конвейер `crates/aifina-api` и `aifina-authz` проверяют единственную активную персону сессии (`|active_persona| = 1`), эпохи `policy_epoch` / `staff_epoch`, 5-фазную этическую деградацию `.axlic` (`ACTIVE -> WARN_EXPIRING -> GRACE_FULL_ACCESS -> LEGACY_STATUTORY_COMPLETION -> EXPIRED_READ_EXPORT_ONLY`, HTTP `402` на новые мутации после `IdempotencyReplayProbe` при полном сохранении `GET` и экспорта `.xlsx`/XML) и барьер `ai_forbidden` + `HumanActorProof`.
-4. **Стыковка с [`S05 (Инварианты, Golden Tax и Anti-Decay CI)`](./S05-formal-invariants-golden-tax-and-upstream-prs.md):** контракты `Rfc8785Jcs` (440 тест-векторов), `Stateless MCP 2026-07-28` (`rmcp >= 3.12.1`), Управляемые формы 2.0 (`aifina-studio`), валидатор `aifina-xml-xsd` (`libxml2` в `aifina-parser-sandbox` + shadow `uppsala`) для `324` векторов `Statutory Golden Harness`, Golden Parity Gate `packs/ru + packs/ae` и правила `crates/aifina-ci` проверяются блокирующими CI-гейтами `tools/bin/aifina-gate.sh`.
+3. **Стыковка с [`S04 (Доступ, Персоны и Лицензии)`](./S04-access-personas-sod-and-3plane-licensing.md):** 9-барьерный Tower-конвейер `crates/api` и `aifina-authz` проверяют единственную активную персону сессии (`|active_persona| = 1`), эпохи `policy_epoch` / `staff_epoch`, 5-фазную этическую деградацию `.axlic` (`ACTIVE -> WARN_EXPIRING -> GRACE_FULL_ACCESS -> LEGACY_STATUTORY_COMPLETION -> EXPIRED_READ_EXPORT_ONLY`, HTTP `402` на новые мутации после `IdempotencyReplayProbe` при полном сохранении `GET` и экспорта `.xlsx`/XML) и барьер `ai_forbidden` + `HumanActorProof`.
+4. **Стыковка с [`S05 (Инварианты, Golden Tax и Anti-Decay CI)`](./S05-formal-invariants-golden-tax-and-upstream-prs.md):** контракты `Rfc8785Jcs` (440 тест-векторов), `Stateless MCP 2026-07-28` (`rmcp >= 3.12.1`), Управляемые формы 2.0 (`aifina-studio`), валидатор `aifina-xml-xsd` (`libxml2` в `aifina-parser-sandbox` + shadow `uppsala`) для `324` векторов `Statutory Golden Harness`, Golden Parity Gate `packs/ru + packs/ae` и правила `crates/ci` проверяются блокирующими CI-гейтами `tools/bin/aifina-gate.sh`.

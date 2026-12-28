@@ -1,6 +1,6 @@
 # 02. Учётное, метаданное и универсальное налоговое ядро AiFina 2.0
 
-> **Статус:** `Finalized Architecture (AiFina 2.0 Synchronized — Locked in ADR-017..ADR-032 + specs/v2/02)` — сводит замороженную математическую и физическую модель данных учёта (`crates/aifina-org`, `aifina-parties`, `aifina-ledger`, `aifina-stock`, `aifina-assets`), универсального 10-табличного налогового движка (`crates/aifina-tax` с `0%` страновых токенов), российского пакета **`packs/ru`** (налоги РФ 2026–2029 гг., ФСБУ, `.atcp` v2, `packs/ru.wasm`, `packs/ru/connector`) и эталонного пакета **`packs/ae`**.
+> **Статус:** `Finalized Architecture (AiFina 2.0 Synchronized — Locked in ADR-017..ADR-032 + specs/v2/02)` — сводит замороженную математическую и физическую модель данных учёта (`crates/org`, `aifina-parties`, `aifina-ledger`, `aifina-stock`, `aifina-assets`), универсального 10-табличного налогового движка (`crates/tax` с `0%` страновых токенов), российского пакета **`packs/ru`** (налоги РФ 2026–2029 гг., ФСБУ, `.atcp` v2, `packs/ru.wasm`, `packs/ru/connector`) и эталонного пакета **`packs/ae`**.
 > **Нормативные источники:** [`00-ARCHITECTURE-OVERRIDE.md`](00-ARCHITECTURE-OVERRIDE.md), [`specs/v2/02-universal-tax-engine-and-packs.md`](specs/v2/02-universal-tax-engine-and-packs.md), [`specs/ddl/00-conventions-types-triggers-and-rls-templates.md`](specs/ddl/00-conventions-types-triggers-and-rls-templates.md), кластеры [`decisions/03-metadata-ledger-and-zero-reposting.md`](decisions/03-metadata-ledger-and-zero-reposting.md) (`ADR-017..ADR-024`) и [`decisions/04-tax-fsbu-regcloud-and-ens.md`](decisions/04-tax-fsbu-regcloud-and-ens.md) (`ADR-025..ADR-032`).
 
 ---
@@ -22,7 +22,7 @@
 
 ## 2. Мультикнижный Универсальный Журнал, Красное сторно и Zero-Reposting (`ADR-018..ADR-024`)
 
-Архитектура разрешает развилки `DF-04`, `DF-06` и коллизии `C-01`, `C-08`, `C-09`, `C-15` единым `Append-Only` ядром Главной книги (`crates/aifina-ledger`) без каскадного перепроведения:
+Архитектура разрешает развилки `DF-04`, `DF-06` и коллизии `C-01`, `C-08`, `C-09`, `C-15` единым `Append-Only` ядром Главной книги (`crates/ledger`) без каскадного перепроведения:
 
 ```mermaid
 flowchart LR
@@ -82,11 +82,11 @@ flowchart LR
 
 ---
 
-## 3. Универсальный `crates/aifina-tax` (10 таблиц, 0% странового кода) vs `packs/ru` (`specs/v2/02`, `ADR-025..ADR-032`)
+## 3. Универсальный `crates/tax` (10 таблиц, 0% странового кода) vs `packs/ru` (`specs/v2/02`, `ADR-025..ADR-032`)
 
 Налоговая архитектура AiFina 2.0 жёстко разделяет **страно-нейтральное ядро** и **изолированные страновые пакеты** (проверяется CI-баном `aifina-ci L03` и сквозным **Golden Parity Gate `packs/ru + packs/ae`** в `P4.5`):
 
-1. **Слой 1 — Универсальный движок `crates/aifina-tax` (0 страновых токенов, 0 хардкода ставок/КБК/счетов):**
+1. **Слой 1 — Универсальный движок `crates/tax` (0 страновых токенов, 0 хардкода ставок/КБК/счетов):**
    - **10 канонических таблиц (`specs/v2/02 §2`, Dual-DB паритет PG 19 `BIGINT/JSONB/FORCE RLS` === SQLite 3.54+ `STRICT`):** `tax_jurisdiction`, `tax_pack_install` (SHA-256 + Ed25519), `tax_regime`, `tax_filing_unit` (паттерн SAP RITA с `parent_filing_unit_id`), `tax_rule` (рациональные `(rate_num, rate_den)` + `min/max_amount_minor` + **явный `rounding_mode` БЕЗ `DEFAULT`** + `condition_cel` на Google CEL `cel-interpreter`), `tax_period_lock` (`pack_sha256`, `rule_snapshot_hash`, необратимый `FILED_LOCKED`), `tax_event` (`context_snapshot_jcs` в RFC 8785 JCS), `tax_ledger_entry` (WORM), `tax_entry_tag` (теги строк деклараций) и `tax_threshold_state` (пороги и Nexus).
    - **7 публичных методов `TaxEngine`:** `install_pack`, `provision_filing_unit` (транзакционный онбординг `< 1 с` с обязательной проверкой eligibility), `quote`, `commit`, `reverse`, `compile_return`, `evaluate_thresholds`.
 2. **Слой 2 — Подписанные пакеты данных `.atcp` v2 (`packs/ru/atcp/`, `packs/ae/atcp/`):**
@@ -110,11 +110,11 @@ flowchart LR
 3. **ОСНО 25%, АУСН, ПСН и Туристический налог (`ADR-027`):**
    - ОСНО `25%` (`8%` + `17%`, ИТ `5%` + `0%`, лимит убытков `<= 50%` до 2030 г.); банковская авторазметка **АУСН (`8%` / `20%`, порог `60М`, протокол 1.3.3)** до `7-го` числа; ступенчатый кросс-лимит **ПСН** (`20М` в 2026 -> `15М` в 2027 -> `10М` с 2028 г. с ретро-пересчётом с начала патента при пробое); **Туристический налог** (напр. `RU-SPE` 1%/2%) с полом `min_amount_minor = 10000` (`100 ₽ × сутки`, включая ставку `0%`, влекущую минимальный налог по п. 1 ст. 418.7 НК РФ и Письму ФНС № ЕА-4-3/1451@, и 4-статусный реестр покрытия `TerritoryTaxCoverageState`: `VERIFIED_NOT_INTRODUCED`, `VERIFIED_RATE_ACTIVE`, `CONDITIONAL_EXEMPTION`, `UNVERIFIED_NO_PACK_COVERAGE`).
 
-4. **Полный контур ФСБУ 2025–2027 без `float` (`crates/aifina-assets`, `ADR-028`, `C-12`):**
+4. **Полный контур ФСБУ 2025–2027 без `float` (`crates/assets`, `ADR-028`, `C-12`):**
    - Темпоральные ревизии ОС, капвложений (`cip_cost_item_08`), дооценки (`83`), обесценения (`02.03`/`05.03`) и нелинейных пулов НУ (`fa_nu_depreciation_pool`, ст. 259.2 НК РФ); дисконтирование ППА (`01.03`) и ОА (`76.07.1 / .5 / .9`) по **ФСБУ 25/2018** в точной десятичной арифметике (с признанием прибыли/убытка на `91.01`/`91.02` при сужении объёма аренды по п. 21 ФСБУ 25); 4-шаговая инвентаризация **ФСБУ 28/2023**; генератор БФО **ФСБУ 4/2023** (ред. № 159н, XSD 5.11 ГИР БО) с евклидовым знаковым округлением `HALF_UP` (`HALF_AWAY_FROM_ZERO`) для отрицательных строк и иерархическим балансировщиком дерева `Top-Down Tree Largest-Remainder` (`1250 == 4500` по единому `fin_cash_scope`).
 
 5. **Контейнер `.atcp` v2, Clean-Room конвейер `Law Watch Agent`, XSD-валидация и `TaxSubmissionPort` (`ADR-029..ADR-031`):**
-   - Многофайловые маппинги `files[]` (`atcp-v2-xsd-mapping.schema.json`: НДС 5.12 `MAIN_NO_NDS` + `NO_NDS.8..12` с `priznSvedSource: diff_against_base_snapshot`), детерминированные контрольные соотношения на Google CEL / `KsRuleAst` (внутри Rust `aifina-tax`, расчёт в `i64` копейках с `WholeUnitHalfUp` по п. 6 ст. 52 НК РФ), WORM-снимок `tax_declaration_snapshot` (`filing_unit_key`, `ks_critical_refusal_count`), корпус **324 Golden Statutory Tests** внутри `SAVEPOINT` и офлайн-валидация XML/XSD через **`crates/aifina-xml-xsd` (`libxml2 <= 200 LOC` внутри `aifina-parser-sandbox` + shadow CI `uppsala >= 0.12.1`)**.
+   - Многофайловые маппинги `files[]` (`atcp-v2-xsd-mapping.schema.json`: НДС 5.12 `MAIN_NO_NDS` + `NO_NDS.8..12` с `priznSvedSource: diff_against_base_snapshot`), детерминированные контрольные соотношения на Google CEL / `KsRuleAst` (внутри Rust `aifina-tax`, расчёт в `i64` копейках с `WholeUnitHalfUp` по п. 6 ст. 52 НК РФ), WORM-снимок `tax_declaration_snapshot` (`filing_unit_key`, `ks_critical_refusal_count`), корпус **324 Golden Statutory Tests** внутри `SAVEPOINT` и офлайн-валидация XML/XSD через **`crates/xml-xsd` (`libxml2 <= 200 LOC` внутри `aifina-parser-sandbox` + shadow CI `uppsala >= 0.12.1`)**.
    - Конвейер `RegCloud` собирает НПА из 6 госканалов РФ (ст. 1259 ГК РФ), верифицирует патчи парой независимых моделей (`Extractor != Adversarial Verifier`) на полигоне **500 синтетических профилей**, проходит `Side-by-Side HITL` (`1.5 FTE`, `152` аудит-часа) и подписывает релизы на `YubiKey Ed25519` (`TUF 1-of-2 -> 2-of-3` + Air-Gap `.atcp-bundle`).
    - Шлюз **`TaxSubmissionPort`** (`packs/ru/connector`, требует `HumanActorProof`) соблюдает ПП РФ № 313 (`Astral.Platform`, `Контур.Экстерн API`, офлайн XML + `PDF417`, триггер собственного оператора на **20 000 платящих юрлиц**), ведёт единый транспортный статус в `tks_docflow` и дифференцирует таймеры требований `tks_demand`: **6 раб. дней** на квитанцию, **5 раб. дней** по п. 3 ст. 88 / п. 5 ст. 93.1 (сделка) и **10 раб. дней** по п. 3 ст. 93 / встречной проверке.
 

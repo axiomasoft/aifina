@@ -6,7 +6,7 @@ pub mod procurement;
 pub mod stocktake;
 pub mod unbilled;
 
-use aifina_core::{Money, QtyMicro, RationalRate, RoundingMode, apply_rational_rate};
+use kernel::{Money, QtyMicro, RationalRate, RoundingMode, apply_rational_rate};
 use serde::Deserialize;
 
 /// Organization settings stored under the inventory key.

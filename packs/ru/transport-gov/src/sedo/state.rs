@@ -1,9 +1,9 @@
 //! State and effects of authenticated insurance-case messages.
 
 use aifina_config_payroll::application::earnings::{EarningsPlan, Event, Snapshot, calculate};
-use aifina_core::{BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx};
-use aifina_ports::ports::payroll::adjustment::CatalogAttributes;
 use axioma_submission::approval::forbidden;
+use kernel::{BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx};
+use ports::ports::payroll::adjustment::CatalogAttributes;
 
 use super::approval::SignedReply;
 use super::conflict;

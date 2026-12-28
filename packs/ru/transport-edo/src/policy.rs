@@ -4,13 +4,13 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use aifina_core::{BusinessDate, ProblemDetails};
-use aifina_ports::XsdValidator;
 use axioma_edo::{
     OperatorCode, ReceiptCutoffPolicy, ReceiptMode, RoutingPreflight, TechAckKind, TechAckPayload,
     domain::invalid,
 };
 use encoding_rs::WINDOWS_1251;
+use kernel::{BusinessDate, ProblemDetails};
+use ports::XsdValidator;
 use serde::{Deserialize, Serialize};
 
 /// Raw JSON catalog shipped in `packs/ru/atcp/catalogs/edo_policy.json`.

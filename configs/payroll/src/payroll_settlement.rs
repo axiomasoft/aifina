@@ -4,17 +4,17 @@ pub mod retention;
 pub mod summary;
 
 use crate::support::{Installed, field, forbidden, invalid, number, one, parse};
-use aifina_core::{
+use kernel::{
     BusinessDate, CurrencyCode, Money, PrefixedUlid, ProblemDetails, TenantCtx,
     canonicalize_jcs_string,
-};
-use aifina_tax::{
-    adapters::dispatch::PackHost,
-    ports::{CountryTaxPackRunner, Param, TaxStorePort},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use tax::{
+    adapters::dispatch::PackHost,
+    ports::{CountryTaxPackRunner, Param, TaxStorePort},
+};
 
 pub(crate) type Result<T> = std::result::Result<T, ProblemDetails>;
 /// Signed `.atcp` catalog attributes keyed by group, profile, and attribute name.

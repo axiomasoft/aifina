@@ -2,7 +2,7 @@
 
 > **Карточка задачи:** [`P12.5-vopr-10k-stateful-chaos-f01-f15-and-90pct-mutation-suite.md`](../../P12.5-vopr-10k-stateful-chaos-f01-f15-and-90pct-mutation-suite.md)
 > **Нормативные спеки:** [`00-ARCHITECTURE-OVERRIDE.md`](../../../../00-ARCHITECTURE-OVERRIDE.md) · [`v2/01 Rust ERP SDK & Pins`](../../../../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md) · [`v2/05 Dual-DB, СКД 2.0 & VOPR`](../../../../specs/v2/05-dual-db-sqlite3mc-offline-sync-and-vopr.md) · [`S05.01 Инварианты`](../../../../specs/safety/01-formal-accounting-and-tax-invariants.md) · [`S05.04 Anti-Decay & Chaos`](../../../../specs/safety/04-anti-decay-ci-17-lints-canary-and-chaos-suite.md) · [`Cargo.workspace.toml`](../../../../examples/rust/Cargo.workspace.toml)
-> **Жёсткое правило пространств имён (`v2/05 §6.2`):** **`DST-F01..DST-F15`** — 15 детерминированных инжекторов отказов внутри однопоточного симулятора **`crates/aifina-vopr`**; **`F01..F15`** — 15 end-to-end интеграционных хаос-сценариев на реальных процессах ОС в **`crates/aifina-chaos`** (без in-memory фейков!). Оба контура обязательны.
+> **Жёсткое правило пространств имён (`v2/05 §6.2`):** **`DST-F01..DST-F15`** — 15 детерминированных инжекторов отказов внутри однопоточного симулятора **`crates/vopr`**; **`F01..F15`** — 15 end-to-end интеграционных хаос-сценариев на реальных процессах ОС в **`crates/chaos`** (без in-memory фейков!). Оба контура обязательны.
 
 ---
 
@@ -12,22 +12,22 @@
 
 | Файл (`§2 Locked Write Set`) | Действие | Точная зона ответственности |
 |---|---|---|
-| `crates/aifina-rs/crates/aifina-vopr/Cargo.toml` | Create | Однопоточный DST-симулятор (`#![forbid(unsafe_code)]`, `0` `f32`/`f64`, `0` `HashMap`/`HashSet`, `0` `#[ignore]`). |
-| `crates/aifina-rs/crates/aifina-vopr/src/lib.rs` и `src/main.rs` | Create | `VoprSeed` (`vopr1:<16-hex>:<steps>` в `stderr` ДО шага 0), `SwarmWeights`, `BinaryHeap<Reverse<ScheduledEvent>>`, цикл `10 000` трасс × `500` шагов + `Heal Window`. |
-| `crates/aifina-rs/crates/aifina-vopr/src/trace_arbitrary.rs` | Create | `SimClock` (`±30 000 ms` skew + HLC), `ChaCha8Rng` (3 потока `set_stream(0..2)`), `FixedPrefixedUlidGenerator`, виртуальная сеть/диск (`fsync`-reordering, power-loss, 1-bit flip), `DstFaultCode` (`DST-F01..DST-F15`), `AccountingCommandStrategy` (`proptest`). |
-| `crates/aifina-rs/crates/aifina-vopr/src/dual_dialect_harness.rs` | Create | `VoprDualDialectHarness`: побайтовая сверка `aifina-store-sqlite` (`SQLite 3.54.1 STRICT`) === `aifina-store-pg` (`PG 19.0 FORCE RLS`) по ловушкам `T01..T14`. |
-| `crates/aifina-rs/crates/aifina-vopr/src/genesis_and_4laws_oracle.rs` | Create | White-Box `ShadowOracle`: проверка **12 инвариантов `INV-01..INV-12`** на каждом шаге + 4 метаморфических закона (`VOPR-01`, обратимость красного сторно, самостабилизация налоговых шкал, перестановочная инвариантность). |
-| `crates/aifina-rs/crates/aifina-vopr/tests/vopr_shrinking_and_determinism.rs` | Create | Тест побайтового детерминизма по `--seed` и shrinking дефекта потери `1` копейки с `500` до `<= 7` шагов. |
-| `crates/aifina-rs/crates/aifina-chaos/Cargo.toml`, `src/{lib,main}.rs` | Create | CLI-раннер `aifina-chaos --all` на реальных процессах ОС (`sqlite3mc 2.7.1`, `PG 19 + Odyssey`, `Wasmtime =51.0.1`, `bwrap`). |
-| `crates/aifina-rs/crates/aifina-chaos/src/f01_to_f05_ledger_wal.rs` | Create | Интеграционные сценарии `F01..F05` (аванс `62.02`, потолок частичного сторно `fin_storno_ceiling`, `Hard Close` `FOR SHARE`, `SIGKILL` `sqlite3mc` WAL, дефектный `.atcp`). |
-| `crates/aifina-rs/crates/aifina-chaos/src/f06_to_f10_pitr_authority_killswitch.rs` | Create | Интеграционные сценарии `F06..F10` (PITR `DF-18` `RuntimeAuthority`, `SMB/NFS` `StorageSafetyGate`, отзыв сотрудника `< 1 s`, обрыв TCP банка/ЭДО, 4-барьерный `KillSwitch < 5 ms` + `PARKED_IN_DOUBT`). |
-| `crates/aifina-rs/crates/aifina-chaos/src/f11_to_f15_wasm_migration_seam_xpia.rs` | Create | Интеграционные сценарии `F11..F15` (вредоносный WASM + матрица 3 ОС песочниц, резюм 1С `.epf` на 35k/100k, `OnlineOrgMover <= 4 s`, карантин `billium`, XPIA PDF + `.xlsx` Zip-bomb `128 MiB`). |
-| `crates/aifina-rs/crates/aifina-ci/src/mutation_gate.rs` | Create | Оркестратор `cargo-mutants >= 27.1` с `--config .config/mutants.toml`, изолированный worktree, парсер `outcomes.json`, `EXIT 14` при `< 90.0%` (`< 95.0%` на `aifina-authz`). |
-| `crates/aifina-rs/crates/aifina-ci/src/h10_coverage_gate.rs` | Create | Фиксация `SHA-256` дерева `src/` до/после `cargo llvm-cov`, `zero-skip` (`EXIT 12`), порог покрытия `>= 90.0%`. |
+| `crates/aifina-rs/crates/vopr/Cargo.toml` | Create | Однопоточный DST-симулятор (`#![forbid(unsafe_code)]`, `0` `f32`/`f64`, `0` `HashMap`/`HashSet`, `0` `#[ignore]`). |
+| `crates/aifina-rs/crates/vopr/src/lib.rs` и `src/main.rs` | Create | `VoprSeed` (`vopr1:<16-hex>:<steps>` в `stderr` ДО шага 0), `SwarmWeights`, `BinaryHeap<Reverse<ScheduledEvent>>`, цикл `10 000` трасс × `500` шагов + `Heal Window`. |
+| `crates/aifina-rs/crates/vopr/src/trace_arbitrary.rs` | Create | `SimClock` (`±30 000 ms` skew + HLC), `ChaCha8Rng` (3 потока `set_stream(0..2)`), `FixedPrefixedUlidGenerator`, виртуальная сеть/диск (`fsync`-reordering, power-loss, 1-bit flip), `DstFaultCode` (`DST-F01..DST-F15`), `AccountingCommandStrategy` (`proptest`). |
+| `crates/aifina-rs/crates/vopr/src/dual_dialect_harness.rs` | Create | `VoprDualDialectHarness`: побайтовая сверка `aifina-store-sqlite` (`SQLite 3.54.1 STRICT`) === `aifina-store-pg` (`PG 19.0 FORCE RLS`) по ловушкам `T01..T14`. |
+| `crates/aifina-rs/crates/vopr/src/genesis_and_4laws_oracle.rs` | Create | White-Box `ShadowOracle`: проверка **12 инвариантов `INV-01..INV-12`** на каждом шаге + 4 метаморфических закона (`VOPR-01`, обратимость красного сторно, самостабилизация налоговых шкал, перестановочная инвариантность). |
+| `crates/aifina-rs/crates/vopr/tests/vopr_shrinking_and_determinism.rs` | Create | Тест побайтового детерминизма по `--seed` и shrinking дефекта потери `1` копейки с `500` до `<= 7` шагов. |
+| `crates/aifina-rs/crates/chaos/Cargo.toml`, `src/{lib,main}.rs` | Create | CLI-раннер `aifina-chaos --all` на реальных процессах ОС (`sqlite3mc 2.7.1`, `PG 19 + Odyssey`, `Wasmtime =51.0.1`, `bwrap`). |
+| `crates/aifina-rs/crates/chaos/src/f01_to_f05_ledger_wal.rs` | Create | Интеграционные сценарии `F01..F05` (аванс `62.02`, потолок частичного сторно `fin_storno_ceiling`, `Hard Close` `FOR SHARE`, `SIGKILL` `sqlite3mc` WAL, дефектный `.atcp`). |
+| `crates/aifina-rs/crates/chaos/src/f06_to_f10_pitr_authority_killswitch.rs` | Create | Интеграционные сценарии `F06..F10` (PITR `DF-18` `RuntimeAuthority`, `SMB/NFS` `StorageSafetyGate`, отзыв сотрудника `< 1 s`, обрыв TCP банка/ЭДО, 4-барьерный `KillSwitch < 5 ms` + `PARKED_IN_DOUBT`). |
+| `crates/aifina-rs/crates/chaos/src/f11_to_f15_wasm_migration_seam_xpia.rs` | Create | Интеграционные сценарии `F11..F15` (вредоносный WASM + матрица 3 ОС песочниц, резюм 1С `.epf` на 35k/100k, `OnlineOrgMover <= 4 s`, карантин `billium`, XPIA PDF + `.xlsx` Zip-bomb `128 MiB`). |
+| `crates/aifina-rs/crates/ci/src/mutation_gate.rs` | Create | Оркестратор `cargo-mutants >= 27.1` с `--config .config/mutants.toml`, изолированный worktree, парсер `outcomes.json`, `EXIT 14` при `< 90.0%` (`< 95.0%` на `aifina-authz`). |
+| `crates/aifina-rs/crates/ci/src/h10_coverage_gate.rs` | Create | Фиксация `SHA-256` дерева `src/` до/после `cargo llvm-cov`, `zero-skip` (`EXIT 12`), порог покрытия `>= 90.0%`. |
 | `crates/aifina-rs/.config/mutants.toml` + `.cargo/mutants.toml` (симлинк) | Create | Детерминированный профиль мутаций без исключения расчётов денег/НДС/RLS/эпох/подписей. |
 | `crates/aifina-rs/Cargo.toml`, `aifina-ci/src/{main,lib}.rs`, `tools/bin/aifina-gate.sh` | Modify | Регистрация `[profile.mutants]`, `aifina-vopr`, `aifina-chaos`, подкоманд `mutation-gate` / `h10-coverage` и шага `[6/6] Full Qualification`. |
 
-### 1.2 Манифест `crates/aifina-rs/crates/aifina-vopr/Cargo.toml`
+### 1.2 Манифест `crates/aifina-rs/crates/vopr/Cargo.toml`
 
 ```toml
 [package]
@@ -81,7 +81,7 @@ thiserror.workspace = true
 8. **`proptest` без скрытого состояния:** `TestRunner::new_with_rng(Config { failure_persistence: None, cases: 1, ..Config::default() }, TestRng::from_seed(RngAlgorithm::ChaCha, blake3::hash(&trace_seed.to_le_bytes()).as_bytes()))` — файлы `proptest-regressions/` и env `PROPTEST_*` не влияют на последовательность кейсов (иначе два прогона с одним seed расходятся).
 
 ```rust
-// crates/aifina-rs/crates/aifina-vopr/src/trace_arbitrary.rs  (#![forbid(unsafe_code)], Zero-Float!)
+// crates/aifina-rs/crates/vopr/src/trace_arbitrary.rs  (#![forbid(unsafe_code)], Zero-Float!)
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 use rand_chacha::ChaCha8Rng;
@@ -342,7 +342,7 @@ pub type DeterministicEventQueue<Op> = BinaryHeap<Reverse<ScheduledEvent<Op>>>;
 
 ### 2.2 Полная матрица 15 DST-инжекторов (`DST-F01..DST-F15` в `aifina-vopr`) и разведение с `F01..F15` (`aifina-chaos`)
 
-#### Контур 1: Однопоточные DST-инжекторы `DST-F01..DST-F15` (`crates/aifina-vopr`, `v2/05 §6.2`)
+#### Контур 1: Однопоточные DST-инжекторы `DST-F01..DST-F15` (`crates/vopr`, `v2/05 §6.2`)
 
 | Код DST | Инъецируемый отказ | Точка перехвата (Seam) | Ожидаемая реакция и проверяемые инварианты |
 |---|---|---|---|
@@ -362,9 +362,9 @@ pub type DeterministicEventQueue<Op> = BinaryHeap<Reverse<ScheduledEvent<Op>>>;
 | **`DST-F14`** | Активация `KillSwitch` посреди пакета операций | `SimKillSwitchSeam::trip` | Незакоммиченные мутации откатываются атомарно; баланс зафиксированных книг неизменен (`INV-01`, `INV-06`). |
 | **`DST-F15`** | Обрыв записи `Slot B` (power-loss torn write / truncation) до `fsync` | `SimDisk::simulate_power_loss` | Несовпадение TUF Ed25519 подписи/хэша `Slot B` оставляет активным рабочий `Slot A` (`INV-09`). |
 
-#### Контур 2: Интеграционный хаос-сьют `F01..F15` на реальных процессах ОС (`crates/aifina-chaos`, `P12.5 §3 Шаг 2`)
+#### Контур 2: Интеграционный хаос-сьют `F01..F15` на реальных процессах ОС (`crates/chaos`, `P12.5 §3 Шаг 2`)
 
-| Код Chaos | Файл в `crates/aifina-chaos/src/` | Реальный процесс/ресурс ОС и проверяемый SLO |
+| Код Chaos | Файл в `crates/chaos/src/` | Реальный процесс/ресурс ОС и проверяемый SLO |
 |---|---|---|
 | `F01` | `f01_to_f05_ledger_wal.rs` | 20 параллельных воркеров против PG 19 на 1 аванс `62.02` (`122 000,00 ₽`) → `lock_ordered_keys()`, `100%` зачёт, `0` минуса и `0` дедлоков. |
 | `F02` | `f01_to_f05_ledger_wal.rs` | 10 конкурентных полных `reverse` (ровно `1 Ok / 9 UNIQUE`) + 10 конкурентных частичных сторно против `fin_storno_ceiling` (`FOR UPDATE`, `0` пере-сторно `I3`). |
@@ -385,7 +385,7 @@ pub type DeterministicEventQueue<Op> = BinaryHeap<Reverse<ScheduledEvent<Op>>>;
 ### 2.3 12 проверяемых инвариантов бухучёта/БД (`INV-01..INV-12`) и 4 метаморфических закона (`genesis_and_4laws_oracle.rs`)
 
 ```rust
-// crates/aifina-rs/crates/aifina-vopr/src/genesis_and_4laws_oracle.rs (#![forbid(unsafe_code)], Zero-Float!)
+// crates/aifina-rs/crates/vopr/src/genesis_and_4laws_oracle.rs (#![forbid(unsafe_code)], Zero-Float!)
 use std::collections::{BTreeMap, BTreeSet};
 use sha2::{Digest, Sha256};
 
@@ -555,7 +555,7 @@ impl ShadowOracle {
 1. Проверяет, что исходная трасса `T[0..N]` воспроизводит ровно ту же ошибку `err_tag`.
 2. Выполняет первичный shrinking `proptest` `ValueTree` (правило 8 §2.1, `failure_persistence: None`), затем двоичное дельта-сжатие post-pass (ddmin: чанки `len/2, len/4, ... -> 1`), удаляя независимые команды и сохраняя только префикс/зависимые операции, при которых `run_trace(candidate) == Err(err_tag)`.
 3. Фиксирует минимальный контрпример (`<= 7` команд) и печатает баннер воспроизведения:
-   `AIFINA_VOPR_SEED=vopr1:<16-hex-seed>:<steps> cargo test -p aifina-vopr -- --nocapture`.
+   `AIFINA_VOPR_SEED=vopr1:<16-hex-seed>:<steps> cargo test -p vopr -- --nocapture`.
 
 ### 2.5 Готовый конфиг `crates/aifina-rs/.config/mutants.toml`, `[profile.mutants]` и `aifina-ci` гейты
 
@@ -582,13 +582,13 @@ test_workspace = false
 
 # Критические финансово-налоговые и security-крейты AiFina 2.0 (порог >= 90.0%, authz >= 95.0%)
 examine_globs = [
-    "crates/aifina-core/src/**/*.rs",
-    "crates/aifina-ledger/src/**/*.rs",
-    "crates/aifina-tax/src/**/*.rs",
-    "crates/aifina-authz/src/**/*.rs",
-    "crates/aifina-stock/src/**/*.rs",
-    "crates/aifina-reghub/src/mor_billing.rs",
-    "crates/aifina-reghub/src/npd_reconciler.rs",
+    "crates/kernel/src/**/*.rs",
+    "crates/ledger/src/**/*.rs",
+    "crates/tax/src/**/*.rs",
+    "crates/authz/src/**/*.rs",
+    "crates/stock/src/**/*.rs",
+    "crates/reghub/src/mor_billing.rs",
+    "crates/reghub/src/npd_reconciler.rs",
 ]
 
 exclude_globs = [
@@ -625,7 +625,7 @@ debug = "none"
 incremental = false
 ```
 
-**Оркестратор `crates/aifina-rs/crates/aifina-ci/src/mutation_gate.rs` (`EXIT 14`):**
+**Оркестратор `crates/aifina-rs/crates/ci/src/mutation_gate.rs` (`EXIT 14`):**
 
 ```rust
 #![forbid(unsafe_code)]
@@ -751,7 +751,7 @@ pub fn evaluate_outcomes(
 }
 ```
 
-**Страж покрытия `H10` (`crates/aifina-ci/src/h10_coverage_gate.rs`):**
+**Страж покрытия `H10` (`crates/ci/src/h10_coverage_gate.rs`):**
 1. Рекурсивно вычисляет канонический `SHA-256` дерева всех `crates/*/src/**/*.rs` (отсортированных лексикографически по относительному пути) **до** прогона тестов.
 2. Запускает `aifina-ci zero-skip` (любой `#[ignore]` или `skipped > 0` → немедленный **`EXIT 12`**) и `cargo llvm-cov nextest --lcov --output-path target/lcov.info --fail-under-lines 90`.
 3. Повторно вычисляет `SHA-256` дерева `src/` **после** прогона и роняет сборку при малейшем расхождении (защита от `Premortem К5` — временного ослабления проверок или подмены исходников).
@@ -821,26 +821,26 @@ set -euo pipefail
 MANIFEST="crates/aifina-rs/Cargo.toml"
 
 # 1. Канарейка, замок корпуса, запрет #[ignore] и f32/f64 в aifina-vopr/src
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- canary --expect-file tools/ci_canary_fixtures/expected_canary_hits.json
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- verify-corpus-lock --manifest tools/statutory_harness/vectors.lock.json
+cargo run --manifest-path "$MANIFEST" -p ci -- canary --expect-file tools/ci_canary_fixtures/expected_canary_hits.json
+cargo run --manifest-path "$MANIFEST" -p ci -- verify-corpus-lock --manifest tools/statutory_harness/vectors.lock.json
 # `! cmd` НЕ роняет скрипт под `set -e` (bash игнорирует errexit для инвертированных команд) -> явный `exit 1`.
 # rg: 0 = найдено (FAIL), 1 = не найдено (OK), >1 = ошибка поиска (FAIL).
 forbid() { local rc=0; rg -n -- "$1" "${@:2}" || rc=$?; [[ "$rc" -eq 1 ]] || { echo "FORBIDDEN/SEARCH ERROR: $1" >&2; exit 1; }; }
 forbid '^\s*#\[ignore' crates/aifina-rs/crates configs packs
-forbid '\b(f32|f64)\b' crates/aifina-rs/crates/aifina-vopr/src
+forbid '\b(f32|f64)\b' crates/aifina-rs/crates/vopr/src
 # Детерминизм VOPR: 0 HashMap/HashSet/RandomState, 0 системных часов и энтропии ОС
-forbid '\b(HashMap|HashSet|RandomState|SystemTime|Instant::now|thread_rng|OsRng|from_entropy)\b' crates/aifina-rs/crates/aifina-vopr/src
+forbid '\b(HashMap|HashSet|RandomState|SystemTime|Instant::now|thread_rng|OsRng|from_entropy)\b' crates/aifina-rs/crates/vopr/src
 
 # 2. Форматирование, Clippy (-D warnings), самотест детерминизма/shrinking и свежесть aifina-ctx
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
-cargo clippy --manifest-path "$MANIFEST" -p aifina-vopr -p aifina-chaos -p aifina-ci --all-targets -- -D warnings
-cargo test --manifest-path "$MANIFEST" -p aifina-vopr --test vopr_shrinking_and_determinism
-cargo run --manifest-path "$MANIFEST" -p aifina-ctx -- verify-freshness
+cargo clippy --manifest-path "$MANIFEST" -p vopr -p chaos -p ci --all-targets -- -D warnings
+cargo test --manifest-path "$MANIFEST" -p vopr --test vopr_shrinking_and_determinism
+cargo run --manifest-path "$MANIFEST" -p ctx -- verify-freshness
 
 # 3. Полная квалификация VOPR 10k, Chaos F01..F15, Mutation >= 90%, H10 >= 90% и Full Gate
-cargo run --release --manifest-path "$MANIFEST" -p aifina-vopr -- --traces 10000 --steps 500
-cargo run --release --manifest-path "$MANIFEST" -p aifina-chaos -- --all
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- mutation-gate --min-score 0.90
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- h10-coverage --min-coverage 0.90
+cargo run --release --manifest-path "$MANIFEST" -p vopr -- --traces 10000 --steps 500
+cargo run --release --manifest-path "$MANIFEST" -p chaos -- --all
+cargo run --manifest-path "$MANIFEST" -p ci -- mutation-gate --min-score 0.90
+cargo run --manifest-path "$MANIFEST" -p ci -- h10-coverage --min-coverage 0.90
 bash tools/bin/aifina-gate.sh full
 ```

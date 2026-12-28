@@ -25,48 +25,48 @@
 resolver = "3"
 members = [
     # --- Layer 0: Core Foundation (`unsafe_code = "forbid"`, 0 I/O, 0 axum/sqlx/rusqlite/tokio) ---
-    "crates/aifina-core",
-    "crates/aifina-ports",
-    "crates/aifina-authz",
+    "crates/kernel",
+    "crates/ports",
+    "crates/authz",
 
     # --- Layer 1: Infrastructure Runtime & Thin Adapters (<=250 LOC per wrapper) ---
     "crates/aifina-libsqlite3-sys",
-    "crates/aifina-schema-gen",
-    "crates/aifina-store-pg",
-    "crates/aifina-store-sqlite",
-    "crates/aifina-api",
-    "crates/aifina-server",
-    "crates/aifina-launcher",
-    "crates/aifina-client-bridge",
-    "crates/aifina-oem-uniffi",
-    "crates/aifina-wasm-host",
-    "crates/aifina-parser-sandbox",
-    "crates/aifina-render",
-    "crates/aifina-xml-xsd",
-    "crates/aifina-crypto-gost",
-    "crates/aifina-chaos",
-    "crates/aifina-vopr",
-    "crates/aifina-ci",
-    "crates/aifina-ctx",
-    "crates/aifina-cli",
+    "crates/schema-gen",
+    "crates/store-pg",
+    "crates/store-sqlite",
+    "crates/api",
+    "crates/server",
+    "crates/launcher",
+    "crates/client-bridge",
+    "crates/oem-uniffi",
+    "crates/wasm-host",
+    "crates/parser-sandbox",
+    "crates/render",
+    "crates/xml-xsd",
+    "crates/crypto-gost",
+    "crates/chaos",
+    "crates/vopr",
+    "crates/ci",
+    "crates/ctx",
+    "crates/cli",
 
     # --- Layer 2A: 9 Core SDK Modules (Strict 8-Level Acyclic DAG, 0% country code) ---
-    "crates/aifina-org",
-    "crates/aifina-parties",
-    "crates/aifina-ledger",
-    "crates/aifina-tax",
-    "crates/aifina-stock",
-    "crates/aifina-assets",
-    "crates/aifina-treasury",
-    "crates/aifina-docs",
-    "crates/aifina-analytics",
+    "crates/org",
+    "crates/parties",
+    "crates/ledger",
+    "crates/tax",
+    "crates/stock",
+    "crates/assets",
+    "crates/treasury",
+    "crates/docs",
+    "crates/analytics",
 
     # --- Layer 2B: 5 Platform Modules ---
-    "crates/aifina-studio",
-    "crates/aifina-licensing",
-    "crates/aifina-partners",
-    "crates/aifina-bridges",
-    "crates/aifina-migration",
+    "crates/studio",
+    "crates/licensing",
+    "crates/partners",
+    "crates/bridges",
+    "crates/migration",
 ]
 
 [workspace.package]
@@ -119,37 +119,37 @@ undocumented_unsafe_blocks = "deny"
 # -----------------------------------------------------------------------------
 [workspace.dependencies]
 # 0. Internal workspace crates (8-level acyclic DAG enforced by `aifina-ci`)
-aifina-core           = { path = "crates/aifina-core", default-features = false }
-aifina-ports          = { path = "crates/aifina-ports", default-features = false }
-aifina-authz          = { path = "crates/aifina-authz", default-features = false }
+aifina-core           = { path = "crates/kernel", default-features = false }
+aifina-ports          = { path = "crates/ports", default-features = false }
+aifina-authz          = { path = "crates/authz", default-features = false }
 # `crates/aifina-libsqlite3-sys` publishes `[package] name = "libsqlite3-sys"` (see `[patch.crates-io]` above)
-aifina-schema-gen     = { path = "crates/aifina-schema-gen", default-features = false }
-aifina-store-pg       = { path = "crates/aifina-store-pg", default-features = false }
-aifina-store-sqlite   = { path = "crates/aifina-store-sqlite", default-features = false }
-aifina-api            = { path = "crates/aifina-api", default-features = false }
-aifina-client-bridge  = { path = "crates/aifina-client-bridge", default-features = false }
-aifina-oem-uniffi     = { path = "crates/aifina-oem-uniffi", default-features = false }
-aifina-wasm-host      = { path = "crates/aifina-wasm-host", default-features = false }
-aifina-parser-sandbox = { path = "crates/aifina-parser-sandbox", default-features = false }
-aifina-render         = { path = "crates/aifina-render", default-features = false }
-aifina-xml-xsd        = { path = "crates/aifina-xml-xsd", default-features = false }
-aifina-crypto-gost    = { path = "crates/aifina-crypto-gost", default-features = false }
-aifina-chaos          = { path = "crates/aifina-chaos", default-features = false }
-aifina-vopr           = { path = "crates/aifina-vopr", default-features = false }
-aifina-org            = { path = "crates/aifina-org", default-features = false }
-aifina-parties        = { path = "crates/aifina-parties", default-features = false }
-aifina-ledger         = { path = "crates/aifina-ledger", default-features = false }
-aifina-tax            = { path = "crates/aifina-tax", default-features = false }
-aifina-stock          = { path = "crates/aifina-stock", default-features = false }
-aifina-assets         = { path = "crates/aifina-assets", default-features = false }
-aifina-treasury       = { path = "crates/aifina-treasury", default-features = false }
-aifina-docs           = { path = "crates/aifina-docs", default-features = false }
-aifina-analytics      = { path = "crates/aifina-analytics", default-features = false }
-aifina-studio         = { path = "crates/aifina-studio", default-features = false }
-aifina-licensing      = { path = "crates/aifina-licensing", default-features = false }
-aifina-partners       = { path = "crates/aifina-partners", default-features = false }
-aifina-bridges        = { path = "crates/aifina-bridges", default-features = false }
-aifina-migration      = { path = "crates/aifina-migration", default-features = false }
+aifina-schema-gen     = { path = "crates/schema-gen", default-features = false }
+aifina-store-pg       = { path = "crates/store-pg", default-features = false }
+aifina-store-sqlite   = { path = "crates/store-sqlite", default-features = false }
+aifina-api            = { path = "crates/api", default-features = false }
+aifina-client-bridge  = { path = "crates/client-bridge", default-features = false }
+aifina-oem-uniffi     = { path = "crates/oem-uniffi", default-features = false }
+aifina-wasm-host      = { path = "crates/wasm-host", default-features = false }
+aifina-parser-sandbox = { path = "crates/parser-sandbox", default-features = false }
+aifina-render         = { path = "crates/render", default-features = false }
+aifina-xml-xsd        = { path = "crates/xml-xsd", default-features = false }
+aifina-crypto-gost    = { path = "crates/crypto-gost", default-features = false }
+aifina-chaos          = { path = "crates/chaos", default-features = false }
+aifina-vopr           = { path = "crates/vopr", default-features = false }
+aifina-org            = { path = "crates/org", default-features = false }
+aifina-parties        = { path = "crates/parties", default-features = false }
+aifina-ledger         = { path = "crates/ledger", default-features = false }
+aifina-tax            = { path = "crates/tax", default-features = false }
+aifina-stock          = { path = "crates/stock", default-features = false }
+aifina-assets         = { path = "crates/assets", default-features = false }
+aifina-treasury       = { path = "crates/treasury", default-features = false }
+aifina-docs           = { path = "crates/docs", default-features = false }
+aifina-analytics      = { path = "crates/analytics", default-features = false }
+aifina-studio         = { path = "crates/studio", default-features = false }
+aifina-licensing      = { path = "crates/licensing", default-features = false }
+aifina-partners       = { path = "crates/partners", default-features = false }
+aifina-bridges        = { path = "crates/bridges", default-features = false }
+aifina-migration      = { path = "crates/migration", default-features = false }
 
 # 1. Runtime, Time (`jiff 0.2`, 0 `chrono`), HTTP/WS Server, OpenAPI 3.1 & Stateless MCP
 tokio              = { version = "1.43", features = ["full"] }

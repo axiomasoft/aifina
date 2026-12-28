@@ -1,18 +1,6 @@
 //! Signed host HTTP entrypoint, PG19 recovery and Caddy on a private Docker network.
 mod deploy_identifiers;
 mod recovery;
-use aifina_host_deployer::router;
-use aifina_licensing::{PlaneAState, TrustedKeyRing, verify_installed_axlic};
-use aifina_store_pg::{
-    apply_control_plane_migrations,
-    licensing::state_cp::{CpApplyEnvelopeOutcome, apply_envelope_to_cp},
-    metadata_database::{apply_dp_ddl, seed_pg_org_and_accounts},
-};
-use aifina_store_sqlite::rusqlite;
-use aifina_testkit::{
-    TestPg19, human_ctx,
-    license::{signed_license_for_account, test_signing_key},
-};
 use axioma_core::{PrefixedUlid, TenantCtx, canonicalize_jcs_bytes, jcs_sha256_hex};
 use axum::{
     Router,
@@ -21,9 +9,21 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
+use host_deployer::router;
+use licensing::{PlaneAState, TrustedKeyRing, verify_installed_axlic};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::{os::unix::fs::MetadataExt, process::Command, sync::OnceLock};
+use store_pg::{
+    apply_control_plane_migrations,
+    licensing::state_cp::{CpApplyEnvelopeOutcome, apply_envelope_to_cp},
+    metadata_database::{apply_dp_ddl, seed_pg_org_and_accounts},
+};
+use store_sqlite::rusqlite;
+use testkit::{
+    TestPg19, human_ctx,
+    license::{signed_license_for_account, test_signing_key},
+};
 use tower::ServiceExt;
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -71,7 +71,7 @@ async fn activate(cp: &PgPool, tenant: &str, seq: i64) -> Res<String> {
     };
     payload["planeCTariffler"]["activeSlots"] = json!(["app:accounting", plan]);
     payload["planeCTariffler"]["tarifflerPolicyEpoch"] = json!(seq);
-    let envelope = aifina_licensing::axlic_issuer::sign_payload_value_as_axlic(
+    let envelope = licensing::axlic_issuer::sign_payload_value_as_axlic(
         KEY_ID,
         &test_signing_key(),
         &payload,

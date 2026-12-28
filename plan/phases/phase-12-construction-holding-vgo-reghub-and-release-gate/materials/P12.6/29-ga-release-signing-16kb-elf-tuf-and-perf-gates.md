@@ -13,7 +13,7 @@
 | Слой / Артефакт | Файлы в `§2 Locked Write Set` | Роль в финальном гейте M4 GA |
 |---|---|---|
 | **Приёмочный харнесс** | `tools/bin/aifina-acceptance.sh` (`--stage=candidate|premerge|postmerge`) | 6 квалификационных блоков, генерация RFC 8785 JCS `build/release-evidence/ga-evidence-manifest.jcs.json` + `evidence_digest` (SHA-256) |
-| **Rust Release Gate CLI** | `crates/aifina-rs/crates/aifina-release-gate/{Cargo.toml,src/{lib.rs,main.rs,e2e_ga_3contour_runner.rs,oci_reproducible_builder.rs,sbom_and_license_auditor.rs,slsa_provenance_attester.rs,ancestor_and_double_review_verifier.rs},tests/sbom_slsa_and_ancestor_chain_verifier.rs}` | `#![forbid(unsafe_code)]`, двойная побайтово-воспроизводимая сборка, аудит `CycloneDX 1.6` + `SPDX 2.3` + `cargo-auditable` + `cargo-deny`, `in-toto` + `SLSA v1.0` + 4-ролевой TUF `.aup`, `git merge-base --is-ancestor` + `Mandatory Double Review` (`D6-4`) |
+| **Rust Release Gate CLI** | `crates/aifina-rs/crates/release-gate/{Cargo.toml,src/{lib.rs,main.rs,e2e_ga_3contour_runner.rs,oci_reproducible_builder.rs,sbom_and_license_auditor.rs,slsa_provenance_attester.rs,ancestor_and_double_review_verifier.rs},tests/sbom_slsa_and_ancestor_chain_verifier.rs}` | `#![forbid(unsafe_code)]`, двойная побайтово-воспроизводимая сборка, аудит `CycloneDX 1.6` + `SPDX 2.3` + `cargo-auditable` + `cargo-deny`, `in-toto` + `SLSA v1.0` + 4-ролевой TUF `.aup`, `git merge-base --is-ancestor` + `Mandatory Double Review` (`D6-4`) |
 | **Rootless OCI образы** | `deploy/oci/{Containerfile.aifina-server,Containerfile.aifina-parser-sandbox,Containerfile.aifina-web}` | `USER 65532:65532`, `readOnlyRootFilesystem`, `cargo auditable build --release --locked`, `SOURCE_DATE_EPOCH`, `bwrap --tmpfs /run`, жёсткий CSP + `<iframe sandbox="allow-scripts">` |
 | **Индекс и манифест** | `crates/aifina-rs/{Cargo.toml,Cargo.lock}`, `architecture/generated/ast-facts.json` | Регистрация `aifina-release-gate`, пересборка `aifina-ctx build` |
 
@@ -139,7 +139,7 @@ ENTRYPOINT ["/usr/local/bin/aifina-server"]
 ```
 
 ```rust
-// crates/aifina-rs/crates/aifina-release-gate/src/slsa_provenance_attester.rs
+// crates/aifina-rs/crates/release-gate/src/slsa_provenance_attester.rs
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
@@ -222,7 +222,7 @@ pub fn verify_slsa_jcs(env: &SignedJcsEnvelope, verifying_key: &VerifyingKey) ->
 ### 2.3. Верификатор родословной и `Mandatory Double Review` (`ancestor_and_double_review_verifier.rs`)
 
 ```rust
-// crates/aifina-rs/crates/aifina-release-gate/src/ancestor_and_double_review_verifier.rs
+// crates/aifina-rs/crates/release-gate/src/ancestor_and_double_review_verifier.rs
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeSet;
@@ -329,7 +329,7 @@ pub fn verify_p12_6_double_review(
 
 | Файл / Стадия | Тест-функция / проверка | Входные данные и ожидаемые ассерты |
 |---|---|---|
-| `crates/aifina-release-gate/tests/sbom_slsa_and_ancestor_chain_verifier.rs` | `sbom_rejects_agpl_banned_crate_and_missing_cargo_auditable` | Инжекция синтетического пакета `AGPL-3.0-only`, `serde_jcs 0.1` или бинарника без секции `cargo-auditable` → жёсткий `FAIL` |
+| `crates/release-gate/tests/sbom_slsa_and_ancestor_chain_verifier.rs` | `sbom_rejects_agpl_banned_crate_and_missing_cargo_auditable` | Инжекция синтетического пакета `AGPL-3.0-only`, `serde_jcs 0.1` или бинарника без секции `cargo-auditable` → жёсткий `FAIL` |
 | `sbom_slsa_and_ancestor_chain_verifier.rs` | `slsa_v1_jcs_ed25519_detects_single_bit_flip` | Изменение 1 бита бинарника или `evidence_digest` → `verify_slsa_jcs` возвращает `Err(aifina.release.ed25519_invalid)` |
 | `sbom_slsa_and_ancestor_chain_verifier.rs` | `ancestor_chain_fails_exit62_on_rebased_phase_sha` | Временный Git-репозиторий с переписанным SHA фазы → `EXIT 62` |
 | `sbom_slsa_and_ancestor_chain_verifier.rs` | `double_review_rejects_single_conditional_mismatch_and_d64` | (a) 1 `APPROVED` → `FAIL`; (b) `CONDITIONAL_PASS_MECHANICAL` → `FAIL`; (c) разные `candidate_sha`/`evidence_digest` у Astra и Carbon → `FAIL`; (d) совпадение ревьюера с `author_history` → `EXIT 64 (D6-4)` |
@@ -344,9 +344,9 @@ cd "${AIFINA_REPO_DIR:?candidate checkout required}"
 MANIFEST="crates/aifina-rs/Cargo.toml"
 
 # 1. Канарейка L01..L17, замок 324 векторов, 8-уровневый Rust DAG, аудит зависимостей и профиля
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- canary --expect-file tools/ci_canary_fixtures/expected_canary_hits.json
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- verify-corpus-lock --manifest tools/statutory_harness/vectors.lock.json
-cargo run --manifest-path "$MANIFEST" -p aifina-ci -- dep-graph --verify-8-levels
+cargo run --manifest-path "$MANIFEST" -p ci -- canary --expect-file tools/ci_canary_fixtures/expected_canary_hits.json
+cargo run --manifest-path "$MANIFEST" -p ci -- verify-corpus-lock --manifest tools/statutory_harness/vectors.lock.json
+cargo run --manifest-path "$MANIFEST" -p ci -- dep-graph --verify-8-levels
 cargo deny --manifest-path "$MANIFEST" check
 cargo audit -f crates/aifina-rs/Cargo.lock
 grep -F 'panic = "unwind"' "$MANIFEST" >/dev/null
@@ -355,9 +355,9 @@ test ! -d apps/aifina-client/web
 # 2. Гигиена приёмочного скрипта, Rust форматирование/clippy/тесты, ctx freshness, Flutter Native и React 19 Web
 bash -n tools/bin/aifina-acceptance.sh
 cargo fmt --manifest-path "$MANIFEST" --all -- --check
-cargo clippy --manifest-path "$MANIFEST" -p aifina-release-gate --all-targets -- -D warnings
-cargo test --manifest-path "$MANIFEST" -p aifina-release-gate --all-targets
-cargo run --manifest-path "$MANIFEST" -p aifina-ctx -- verify-freshness
+cargo clippy --manifest-path "$MANIFEST" -p release-gate --all-targets -- -D warnings
+cargo test --manifest-path "$MANIFEST" -p release-gate --all-targets
+cargo run --manifest-path "$MANIFEST" -p ctx -- verify-freshness
 (cd apps/aifina-client && flutter analyze --fatal-infos --fatal-warnings && flutter test)
 (cd apps/aifina-web && npx tsc --noEmit && npm test && npm run build)
 

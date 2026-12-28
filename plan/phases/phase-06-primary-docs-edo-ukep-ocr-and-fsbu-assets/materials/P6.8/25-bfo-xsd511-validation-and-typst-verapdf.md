@@ -2,7 +2,7 @@
 
 > **Карточка задачи:** [`P6.8-fsbu-4-2023-bfo-xsd511-and-thousand-rub-balancer.md`](../../P6.8-fsbu-4-2023-bfo-xsd511-and-thousand-rub-balancer.md)  
 > **Нормативные спеки:** [`specs/v2/01`](../../../../specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md) · [`specs/v2/06`](../../../../specs/v2/06-ru-crypto-cades-sandbox-and-1c-migration.md) (§3.1, §3.3) · [`Cargo.workspace.toml`](../../../../examples/rust/Cargo.workspace.toml)  
-> **Архитектурный закон:** `0` страновых токенов РФ (`0710099`, `ГИР БО`, `ФСБУ`, `КНД`) в `crates/aifina-tax`, `0` `f32`/`f64`, `0` `.unwrap()`/`.expect()`, `1600 === 1700`, `1250 === 4500 ОДДС`, `1300 === 3300 ОИК`, `BFO_APPROVED_SEALED` необратим (`I2`).
+> **Архитектурный закон:** `0` страновых токенов РФ (`0710099`, `ГИР БО`, `ФСБУ`, `КНД`) в `crates/tax`, `0` `f32`/`f64`, `0` `.unwrap()`/`.expect()`, `1600 === 1700`, `1250 === 4500 ОДДС`, `1300 === 3300 ОИК`, `BFO_APPROVED_SEALED` необратим (`I2`).
 
 ---
 
@@ -12,9 +12,9 @@
 | Файл | Назначение | Жёсткий пин / инвариант |
 |---|---|---|
 | `packs/ru/connector/src/bfo_0710099_v511.rs` | Сериализатор `NO_BUHOTCH_1_..._05_11_xx.xml` (`КНД 0710099` v`5.11`, Приказ ФНС № ЕД-1-1/326@, `windows-1251`, ОКЕИ `384`, полная и упрощённая БФО `0710096` + аудиторское заключение) + вызов `XsdValidator` в `aifina-parser-sandbox` | `quick-xml = "0.41.0"`, `encoding_rs = "0.8"`, `transcode_cp1251_xml`, `libxml2 2.15.4` (+5 CVE-патчей) |
-| `crates/aifina-rs/crates/aifina-xml-xsd/tests/xsd_shadow_uppsala.rs` | Добавление БФО `5.11` (`NO_BUHOTCH`) в CI shadow diff-тест против `uppsala = "=0.12.1"` | Проверка `DEFAULT_MAX_DEPTH = 128`, отрицательных значений, `-0`, `xs:key`/`xs:unique` |
-| `crates/aifina-rs/crates/aifina-render/src/bfo_fsbu4_print_pdf417.rs` | Печатная машиночитаемая форма БФО ФСБУ 4/2023 (ред. № 159н) в `PDF/A-2u` (`PdfStandard::A_2u` + `Ua_1`) с двумерным штрихкодом `PDF417` и `comemo::evict(0)` | `typst = "=0.15.1"`, `typst-pdf = "=0.15.1"`, `comemo = "0.4"`, `ignore_system_fonts = true`, прохождение `veraPDF --flavour 2u` |
-| `crates/aifina-rs/crates/aifina-assets/src/bfo_balancer/thousand_rub_balancer.rs` | Целочисленный балансировщик `LARGEST_REMAINDER_WITH_PLUG` (`UNIT = 100_000` коп., `div_euclid`/`rem_euclid`, заморозка `1250`/`1300`, 2D ОИК) | `#![forbid(unsafe_code)]`; `0` `f32`/`f64` |
+| `crates/aifina-rs/crates/xml-xsd/tests/xsd_shadow_uppsala.rs` | Добавление БФО `5.11` (`NO_BUHOTCH`) в CI shadow diff-тест против `uppsala = "=0.12.1"` | Проверка `DEFAULT_MAX_DEPTH = 128`, отрицательных значений, `-0`, `xs:key`/`xs:unique` |
+| `crates/aifina-rs/crates/render/src/bfo_fsbu4_print_pdf417.rs` | Печатная машиночитаемая форма БФО ФСБУ 4/2023 (ред. № 159н) в `PDF/A-2u` (`PdfStandard::A_2u` + `Ua_1`) с двумерным штрихкодом `PDF417` и `comemo::evict(0)` | `typst = "=0.15.1"`, `typst-pdf = "=0.15.1"`, `comemo = "0.4"`, `ignore_system_fonts = true`, прохождение `veraPDF --flavour 2u` |
+| `crates/aifina-rs/crates/assets/src/bfo_balancer/thousand_rub_balancer.rs` | Целочисленный балансировщик `LARGEST_REMAINDER_WITH_PLUG` (`UNIT = 100_000` коп., `div_euclid`/`rem_euclid`, заморозка `1250`/`1300`, 2D ОИК) | `#![forbid(unsafe_code)]`; `0` `f32`/`f64` |
 | `packs/ru/wasm/src/bfo_fsbu4.rs` & `packs/ru/atcp/forms/fns/0710099_511/{mapping.json,ks_girbo_511.json}` | Сборка через `SemanticQuery { statutory_safe: true, policy: RejectOnPartial }`, Google CEL КС (`cel = "=0.16.1"`), перевод в `BFO_APPROVED_SEALED` | `CHECK (status IN ('DRAFT_CHECKED','REJECTED') OR ks_critical_refusal_count = 0)` |
 
 ---
@@ -211,7 +211,7 @@ fn xml_err(e: std::io::Error) -> Failure {
 
 ### 2.2. Печатная форма `PDF/A-2u` (`Typst 0.15.1` + `Ua_1` + `PDF417` + `comemo::evict(0)` + `veraPDF`)
 ```rust
-// crates/aifina-rs/crates/aifina-render/src/bfo_fsbu4_print_pdf417.rs (#![forbid(unsafe_code)])
+// crates/aifina-rs/crates/render/src/bfo_fsbu4_print_pdf417.rs (#![forbid(unsafe_code)])
 use aifina_core::Failure;
 use typst_pdf::{PdfOptions, PdfStandard, PdfStandards};
 
@@ -278,7 +278,7 @@ pub fn render_bfo_pdfa2u_with_pdf417(
 # Команды верификации P6.8
 MANIFEST="crates/aifina-rs/Cargo.toml"
 cargo test --manifest-path "$MANIFEST" -p aifina-pack-ru-connector bfo_0710099_v511
-cargo test --manifest-path "$MANIFEST" -p aifina-xml-xsd --features ci-shadow-uppsala xsd_shadow_uppsala
-cargo test --manifest-path "$MANIFEST" -p aifina-render bfo_fsbu4_print_pdf417
-cargo test --manifest-path "$MANIFEST" -p aifina-render verapdf_pdfa
+cargo test --manifest-path "$MANIFEST" -p xml-xsd --features ci-shadow-uppsala xsd_shadow_uppsala
+cargo test --manifest-path "$MANIFEST" -p render bfo_fsbu4_print_pdf417
+cargo test --manifest-path "$MANIFEST" -p render verapdf_pdfa
 ```

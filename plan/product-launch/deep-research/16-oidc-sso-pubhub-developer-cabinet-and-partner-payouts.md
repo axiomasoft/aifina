@@ -5,7 +5,7 @@
 Провести предельно глубокое инженерно-правовое исследование по теме **«Production OIDC/Ed25519 SSO (`portal-kit → aifina-api / FlexCRM / Flutter Desktop`), единый профиль "Покупатель + Разработчик", стык общего `PubHub` с живым `aifina-reghub` и экономика/выплаты партнёрам в `billium-rust`»** для экосистемы **Axioma**.
 
 Исследование должно **разблокировать конкретные решения** для `ADR-PL-07` (часть AuthN/SSO и Marketplace Economy) и вех `W1-M2` / `W1-M8` / `W2-07`, закрыв следующие развилки и коллизии:
-1. **`C-06` — Замена тестового in-memory `bearer_sessions` в `crates/aifina-api/src/middleware/authentication.rs` на production OIDC/Ed25519 SSO:** сейчас `aifina-server` вообще не имеет OIDC/JWKS верификатора и `/auth/login` (проверяет токены только по тестовой in-memory `HashMap`!). Нужно спроектировать **единый production-протокол входа** для:
+1. **`C-06` — Замена тестового in-memory `bearer_sessions` в `crates/api/src/middleware/authentication.rs` на production OIDC/Ed25519 SSO:** сейчас `aifina-server` вообще не имеет OIDC/JWKS верификатора и `/auth/login` (проверяет токены только по тестовой in-memory `HashMap`!). Нужно спроектировать **единый production-протокол входа** для:
    - Web Cloud (`portal.aifina.ru → <slug>.aifina.ru` с полной защитой от кражи куки через XSS с соседнего клиентского поддомена!);
    - Native Flutter Desktop & Mobile (`apps/aifina-client` через OAuth 2.1 PKCE + loopback/custom scheme + `OsSecretStorePort`);
    - Внутренней верификации в Rust (`aifina-api`: Ed25519 JWT + JWKS с ротацией `kid`, мгновенный отзыв `< 1с` по `staff_epoch`/`membership_revoked`, стык с `HumanActorProof` step-up MFA/WebAuthn для платежей и УКЭП!).
@@ -21,9 +21,9 @@
 > **Важно:** У тебя нет доступа к нашему локальному репозиторию, ADR и коду. Ниже приведена полная фактическая картина экосистемы Axioma на **2026-12-14**.
 
 ## 1. Живое состояние AuthN, `aifina-reghub`, `PubHub` и `billium-rust` (`[EXISTING]` vs `[PLAN-ONLY]`)
-- **`crates/aifina-api/src/middleware/authentication.rs` (`[STUB]`):**
+- **`crates/api/src/middleware/authentication.rs` (`[STUB]`):**
   - Сейчас `Bearer` токен ищется в `ApiState::bearer_sessions: Mutex<HashMap<String, BearerSession>>` (заполняется только в тестах). Зато уже работают внешние криптопроверки `X-Sibling-Token` (Ed25519 JWS для FlexCRM) и `X-Axioma-Wire-Signature`, 9-барьерный Tower-конвейер, `PartnerStaffEpochCache` (`pg_notify('aifina_partner_invalidation')` + WS kick за `< 1с`), `HumanActorProofVerifier` (step-up для 9 `ai_forbidden` команд).
-- **`crates/aifina-reghub` → `axioma_marketplace` (`[EXISTING]` домен + схема, `[STUB]` API):**
+- **`crates/reghub` → `axioma_marketplace` (`[EXISTING]` домен + схема, `[STUB]` API):**
   - В `aifina-schema-gen/src/reghub_tables.rs` уже сгенерированы 10 таблиц (`reghub_package_catalog`, `reghub_package_release`, `plg_module_epoch`, `reghub_vendor_tax_profiles`, `reghub_org_installation`, `work_step_log`, `reghub_mor_order_ledger`, `reghub_fee_layer`, `reghub_vendor_settlement`, `reghub_payout_holdback`).
   - В `aifina-api/src/routes/reghub.rs` работают `af_cap_` mint/verify и Kill-Switch `plg_module_epoch` (хотя `CapabilityTokenStore` сейчас in-memory `Mutex<Vec>` — нужно перевести на БД/Redis!).
   - **Но у MoR/выплат/модерации/установок в `aifina-reghub` 0 HTTP-роутов и 0 SQL-адаптеров!**
@@ -65,12 +65,12 @@
   1. **Web Cloud (`portal.aifina.ru → romashka.aifina.ru`):** одноразовый подписанный exchange ticket (TTL `30s`, bound to `instance_id` + `pkce_challenge`) → `aifina-server` (или BFF) обменивает его на host-only `HttpOnly` cookie / короткоживущий Ed25519 JWT.
   2. **Native Flutter Desktop / Mobile (`apps/aifina-client`):** RFC 8252 (системный браузер + PKCE S256 + `127.0.0.1` loopback listener с fallback на `aifina://auth/callback`) + привязка `device_id` + хранение `refresh_token` строго в `OsSecretStorePort` (`DPAPI`/`Keychain`/`libsecret`).
   3. **Step-Up `HumanActorProof`:** как `aifina-api` инициирует свежую MFA/WebAuthn проверку для конкретной операции (напр., `action_hash = SHA256(JCS(payment_order))`) и получает короткоживущий `step_up_jwt` (`TTL 120s`, одноразовый `jti` в `auth_jti_seen`).
-- Расписать **точные изменения в `crates/aifina-api/src/middleware/authentication.rs`**: структура `JwtClaimsV1` (`iss`, `sub`, `aud`, `exp`, `iat`, `jti`, `tenant_id`, `instance_id`, `org_ids`, `staff_epoch`, `policy_epoch`, `amr`), кэширование и фоновая ротация JWKS (`kid`), fail-closed поведение и сохранение тестового `InMemoryAuthVerifier` строго под `#[cfg(test)]`.
+- Расписать **точные изменения в `crates/api/src/middleware/authentication.rs`**: структура `JwtClaimsV1` (`iss`, `sub`, `aud`, `exp`, `iat`, `jti`, `tenant_id`, `instance_id`, `org_ids`, `staff_epoch`, `policy_epoch`, `amr`), кэширование и фоновая ротация JWKS (`kid`), fail-closed поведение и сохранение тестового `InMemoryAuthVerifier` строго под `#[cfg(test)]`.
 - **Обязательный артефакт:** Сравнительная таблица IdP (встроенный `portal-kit` OIDC vs Ory Hydra vs Zitadel vs Keycloak) + спецификация `JwtClaimsV1` + Mermaid `sequenceDiagram` (Web SSO + Desktop PKCE + Step-Up `HumanActorProof`).
 
 ## Блок 2. Единый профиль «Покупатель + Разработчик» и чёткое разделение `PubHub` vs `aifina-reghub` (`DF-24`)
 - Спроектировать **модель ролей `AzGuard` в портале** для двуликого пользователя (Покупатель своих инстансов + Участник/Владелец студии-разработчика в `PubHub` + Партнёр-внедренец) с 0 смешиванием контекстов.
-- Провести **потабличную дедупликацию `crates/aifina-reghub` (10 таблиц) vs общий `PubHub`**:
+- Провести **потабличную дедупликацию `crates/reghub` (10 таблиц) vs общий `PubHub`**:
   - Что **остаётся в `aifina-reghub`** (host-side runtime: `reghub_org_installation`, `plg_module_epoch`, `work_step_log`, постоянный `af_cap_` store взамен in-memory `Mutex<Vec>`, TUF-верификатор артефакта);
   - Что **выводится из `aifina-reghub` и консолидируется в общем `PubHub` + `billium-rust`** (`reghub_package_catalog`, модерация, `reghub_mor_order_ledger`, `reghub_fee_layer`, `reghub_vendor_settlement`, `reghub_payout_holdback`, `reghub_vendor_tax_profiles` — с сохранением чистых Rust-библиотек расчёта MoR/НПД для переиспользования в `PubHub`/`billium-rust`!).
 - **Обязательный артефакт:** Таблица разграничения 10 таблиц `aifina-reghub` vs `PubHub` + матрица ролей `AzGuard` в портале + Mermaid `erDiagram` связей `Identity ↔ Vendor ↔ Listing ↔ Order (Billium) ↔ Installation (Host)`.

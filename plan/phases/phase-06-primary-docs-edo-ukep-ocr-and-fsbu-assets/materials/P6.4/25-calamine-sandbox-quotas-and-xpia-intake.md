@@ -11,12 +11,12 @@
 ### 1.1. Соответствие `§2 Locked Write Set` карточки `P6.4`
 | Файл | Назначение | Жёсткий инвариант |
 |---|---|---|
-| `crates/aifina-rs/crates/aifina-xml-xsd/src/tabular_calamine_sandbox.rs` | Потоковый разбор `.xlsx`/`.xls`/`.xlsb`/`.ods` на **`calamine >= 0.39.0`** внутри одноразового воркера с жёсткими квотами и пре-проверкой Zip-ratio `<= 50x` | Закрывает **RUSTSEC-2026-0628** (CVSS 7.5) и **RUSTSEC-2026-0436** (`zip 9`, закрывает `RUSTSEC-2026-0367..0369`) |
-| `crates/aifina-rs/crates/aifina-parser-sandbox/src/worker.rs` | Одноразовый воркер (`1 doc = 1 fresh worker`: Linux `bwrap + seccomp-bpf + RLIMIT_CPU=5s + pids.max=1`, macOS `(deny default)` Seatbelt, Win AppContainer+JobObject) | Обмен строго `length-prefixed` `stdin/stdout`, `0` сети, `0` записи на диск |
-| `crates/aifina-rs/crates/aifina-docs/src/ocr/xpia_orchestrator.rs` | `stage_ocr_document`: `ClamAV >= 1.5.5 == CLEAN` -> `UntrustedData` -> `session.mark_tainted(UntrustedExternal)` -> `FrozenPlanBounds` ДО чтения байтов -> QR `ST00012`/ККТ fast-path -> `SpotlightingEncoder` | `write_scope = [DocDraftEntryCreate]`, `tools = []`, `allow_party_mutation = false`, `allow_bank_account_mutation = false` (`L14`) |
-| `crates/aifina-rs/crates/aifina-docs/src/ocr/pdf_hidden_span_sanitizer.rs` | Вырезание скрытых PDF-спанов (контраст `< 1.08`, `opacity == 0`, шрифт `< 3 pt`, render mode `3`, вне `CropBox`) + запись `PROMPT_INJECTION_ATTEMPT` в `sys_audit_record` | Хаос-сценарий `F15` |
-| `crates/aifina-rs/crates/aifina-render/src/hsv_stamp_filter.rs` | Целочисленный HSV-фильтр синих/фиолетовых печатей (`Hue ∈ [195°, 265°]`, `S > 71`, `V > 64` -> белый, чёрный тонер `V <= 64` сохраняется на 100%) | `0` `f32`/`f64`, `0` `.unwrap()`/`.expect()` |
-| `crates/aifina-rs/crates/aifina-docs/src/ocr/bec_antifraud.rs` | Сверка ключа ЦБ № 515 (`bik_9`, `account_20`) с `party_party` и историей проводок `Дт 60 Кт 51` -> `BEC_BANK_ACCOUNT_MISMATCH` | `bec_quarantine_hold = true` до УКЭП-письма в ЭДО или `dual_control` CFO |
+| `crates/aifina-rs/crates/xml-xsd/src/tabular_calamine_sandbox.rs` | Потоковый разбор `.xlsx`/`.xls`/`.xlsb`/`.ods` на **`calamine >= 0.39.0`** внутри одноразового воркера с жёсткими квотами и пре-проверкой Zip-ratio `<= 50x` | Закрывает **RUSTSEC-2026-0628** (CVSS 7.5) и **RUSTSEC-2026-0436** (`zip 9`, закрывает `RUSTSEC-2026-0367..0369`) |
+| `crates/aifina-rs/crates/parser-sandbox/src/worker.rs` | Одноразовый воркер (`1 doc = 1 fresh worker`: Linux `bwrap + seccomp-bpf + RLIMIT_CPU=5s + pids.max=1`, macOS `(deny default)` Seatbelt, Win AppContainer+JobObject) | Обмен строго `length-prefixed` `stdin/stdout`, `0` сети, `0` записи на диск |
+| `crates/aifina-rs/crates/docs/src/ocr/xpia_orchestrator.rs` | `stage_ocr_document`: `ClamAV >= 1.5.5 == CLEAN` -> `UntrustedData` -> `session.mark_tainted(UntrustedExternal)` -> `FrozenPlanBounds` ДО чтения байтов -> QR `ST00012`/ККТ fast-path -> `SpotlightingEncoder` | `write_scope = [DocDraftEntryCreate]`, `tools = []`, `allow_party_mutation = false`, `allow_bank_account_mutation = false` (`L14`) |
+| `crates/aifina-rs/crates/docs/src/ocr/pdf_hidden_span_sanitizer.rs` | Вырезание скрытых PDF-спанов (контраст `< 1.08`, `opacity == 0`, шрифт `< 3 pt`, render mode `3`, вне `CropBox`) + запись `PROMPT_INJECTION_ATTEMPT` в `sys_audit_record` | Хаос-сценарий `F15` |
+| `crates/aifina-rs/crates/render/src/hsv_stamp_filter.rs` | Целочисленный HSV-фильтр синих/фиолетовых печатей (`Hue ∈ [195°, 265°]`, `S > 71`, `V > 64` -> белый, чёрный тонер `V <= 64` сохраняется на 100%) | `0` `f32`/`f64`, `0` `.unwrap()`/`.expect()` |
+| `crates/aifina-rs/crates/docs/src/ocr/bec_antifraud.rs` | Сверка ключа ЦБ № 515 (`bik_9`, `account_20`) с `party_party` и историей проводок `Дт 60 Кт 51` -> `BEC_BANK_ACCOUNT_MISMATCH` | `bec_quarantine_hold = true` до УКЭП-письма в ЭДО или `dual_control` CFO |
 
 ### 1.2. Зафиксированные пины
 ```toml
@@ -31,7 +31,7 @@ rust_decimal = { version = "1.36", features = ["serde-with-str", "maths"] }
 
 ### 2.1. Песочный парсер таблиц `calamine >= 0.39.0` с квотами `128 MiB / 500_000 cells / 5 s / 50x`
 ```rust
-// crates/aifina-rs/crates/aifina-xml-xsd/src/tabular_calamine_sandbox.rs (#![forbid(unsafe_code)])
+// crates/aifina-rs/crates/xml-xsd/src/tabular_calamine_sandbox.rs (#![forbid(unsafe_code)])
 use std::io::Cursor;
 use aifina_core::Failure;
 use aifina_ports::tabular::{ParsedTabularSheet, SandboxQuota};
@@ -143,7 +143,7 @@ fn bomb_err(msg: &str) -> Failure {
 
 ### 2.2. Порядок XPIA-защиты (`UntrustedData` + `SpotlightingEncoder` + `FrozenPlanBounds`)
 ```rust
-// crates/aifina-rs/crates/aifina-docs/src/ocr/xpia_orchestrator.rs (#![forbid(unsafe_code)])
+// crates/aifina-rs/crates/docs/src/ocr/xpia_orchestrator.rs (#![forbid(unsafe_code)])
 use aifina_authz::{FrozenPlanBounds, SpotlightingEncoder, TaintSource, UntrustedData, WriteScope};
 use aifina_core::{Failure, PrefixedUlid};
 use aifina_ports::custody::{AvScanStatus, FileCustodyPort};
@@ -201,7 +201,7 @@ pub fn encode_sanitized_text_for_vlm(sanitized_text: &UntrustedData<String>) -> 
 
 ### 2.3. Целочисленный HSV-фильтр синих печатей (`hsv_stamp_filter.rs`, `0` `f32`/`f64`)
 ```rust
-// crates/aifina-rs/crates/aifina-render/src/hsv_stamp_filter.rs (#![forbid(unsafe_code)])
+// crates/aifina-rs/crates/render/src/hsv_stamp_filter.rs (#![forbid(unsafe_code)])
 /// Удаляет синие/фиолетовые оттиски печатей (H in [195, 265], S > 71 (~28%), V > 64 (~25%)),
 /// на 100% сохраняя чёрный тонер печатных цифр (V <= 64). Строго целочисленная арифметика (0 f32/f64).
 pub fn strip_blue_stamp_rgb_in_place(rgb: &mut [u8]) {
@@ -240,7 +240,7 @@ pub fn strip_blue_stamp_rgb_in_place(rgb: &mut [u8]) {
 
 ### 2.4. Анти-BEC сверка реквизитов (`bec_antifraud.rs`)
 ```rust
-// crates/aifina-rs/crates/aifina-docs/src/ocr/bec_antifraud.rs (#![forbid(unsafe_code)])
+// crates/aifina-rs/crates/docs/src/ocr/bec_antifraud.rs (#![forbid(unsafe_code)])
 use aifina_core::Failure;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -308,8 +308,8 @@ pub fn check_supplier_bank_details(
 # Команды верификации P6.4
 MANIFEST="crates/aifina-rs/Cargo.toml"
 ! rg -n 'calamine\s*=\s*"(=)?0\.(2[0-9]|3[0-8])\.' crates/aifina-rs/Cargo.toml
-cargo test --manifest-path "$MANIFEST" -p aifina-render hsv_stamp_filter
-cargo test --manifest-path "$MANIFEST" -p aifina-xml-xsd tabular_calamine
-cargo test --manifest-path "$MANIFEST" -p aifina-parser-sandbox
-cargo test --manifest-path "$MANIFEST" -p aifina-docs xpia_ocr_and_dedup
+cargo test --manifest-path "$MANIFEST" -p render hsv_stamp_filter
+cargo test --manifest-path "$MANIFEST" -p xml-xsd tabular_calamine
+cargo test --manifest-path "$MANIFEST" -p parser-sandbox
+cargo test --manifest-path "$MANIFEST" -p docs xpia_ocr_and_dedup
 ```

@@ -4,10 +4,10 @@ mod history;
 mod tariff;
 use crate::application::earnings::{EarningsPlan, Snapshot, calculate};
 use crate::support::{bad_pack, conflict, forbidden};
-use aifina_core::{CurrencyCode, ProblemDetails, TenantCtx};
-use aifina_tax::{adapters::dispatch::verify_org, domain::pack::PackData, ports::TaxStorePort};
+use kernel::{CurrencyCode, ProblemDetails, TenantCtx};
+use tax::{adapters::dispatch::verify_org, domain::pack::PackData, ports::TaxStorePort};
 
-use aifina_ports::ports::payroll::HrEmploymentRecord;
+use ports::ports::payroll::HrEmploymentRecord;
 
 /// Assemble the dated earnings effects from the verified snapshot and pinned installation.
 pub async fn plan(

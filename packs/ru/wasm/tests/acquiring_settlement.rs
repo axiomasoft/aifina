@@ -1,7 +1,7 @@
 //! Statutory registers through the same localization entry point as the guest.
 #![forbid(unsafe_code)]
-use aifina_core::canonicalize_jcs_string;
 use aifina_pack_ru_wasm::{LocalizationBatchRequest, evaluate_localization_batch};
+use kernel::canonicalize_jcs_string;
 use proptest::{prelude::*, test_runner::RngSeed};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

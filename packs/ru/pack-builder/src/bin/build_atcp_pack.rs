@@ -2,13 +2,9 @@
 //! Run with --pack ru|ae [--verify-reproducible] from any working directory.
 #![forbid(unsafe_code)]
 
-use aifina_core::{canonicalize_jcs_bytes, scan_json_strict};
-use aifina_parser_sandbox::atcp_archive::read_pack;
-use aifina_tax::{
-    application::trust::{BundleMetadata, TrustState},
-    domain::pack::Archive,
-};
 use ed25519_dalek::{Signer, SigningKey};
+use kernel::{canonicalize_jcs_bytes, scan_json_strict};
+use parser_sandbox::atcp_archive::read_pack;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -18,6 +14,10 @@ use std::{
     fs,
     io::{Cursor, Write},
     path::{Component, Path, PathBuf},
+};
+use tax::{
+    application::trust::{BundleMetadata, TrustState},
+    domain::pack::Archive,
 };
 use zip::{CompressionMethod, DateTime, ZipWriter, write::SimpleFileOptions};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -245,7 +245,7 @@ fn companion(country: &str, packs: &Path) -> Result<String> {
             .join("wasm32-wasip2/release/aifina_pack_ae_wasm.wasm")
     };
     let bytes = fs::read(file)?;
-    aifina_wasm_host::validate_wasm_policy(&bytes, 16 << 20, true)?;
+    wasm_host::validate_wasm_policy(&bytes, 16 << 20, true)?;
     let digest = sha(&bytes);
     if country == "ae" && fs::read(packs.join("ae/ae.wasm"))? != bytes {
         return Err(format!("AE detached component differs from build {digest}").into());

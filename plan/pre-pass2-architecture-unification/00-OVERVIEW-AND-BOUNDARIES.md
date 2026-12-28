@@ -19,11 +19,11 @@ An exhaustive live-code audit of `packs/ru/connector/` (`aifina-pack-ru-connecto
    Only **~11–13%** of this code (~4,100 LOC) is genuinely country-specific transport/SKZI glue. The remaining **~87%** mixes universal platform engines (`edo_commands`, `edo_sync_worker`, `archive`, `ocr`, `law_watch`, `tks/delivery`, `bank/storage`, `bank/statement`, `bank/treasury_requests`, `bank/acquiring`), product-level accounting repositories (`assets_repo`, `bfo`, `primary_print`, `payroll_*`, `earnings`, `procurement`, `holding`, `construction`, `catering`, `marketplaces`), and deterministic RU tax/statutory logic (`vat/`, `usn/`, `regimes/`, XML builders) that belongs in `.atcp` data + `.atcp` WASM.
 2. **Inverted Dependency Graph (Core Depends on Country Pack):**  
    Live `Cargo.toml` audit confirms that **5 core/host crates depend directly on `aifina-pack-ru-connector` and `aifina-pack-ru-bank`**:
-   - `crates/aifina-rs/crates/aifina-store-pg/Cargo.toml`
-   - `crates/aifina-rs/crates/aifina-store-sqlite/Cargo.toml`
-   - `crates/aifina-rs/crates/aifina-api/Cargo.toml`
-   - `crates/aifina-rs/crates/aifina-client-bridge/Cargo.toml`
-   - `crates/aifina-rs/crates/aifina-testkit/Cargo.toml`
+   - `crates/aifina-rs/crates/store-pg/Cargo.toml`
+   - `crates/aifina-rs/crates/store-sqlite/Cargo.toml`
+   - `crates/aifina-rs/crates/api/Cargo.toml`
+   - `crates/aifina-rs/crates/client-bridge/Cargo.toml`
+   - `crates/aifina-rs/crates/testkit/Cargo.toml`
    This makes it impossible to build a non-RU deployment (`packs/ae`, `packs/kz`) or extract `axioma-store-{pg,sqlite}` / `axioma-api` into `erp-sdk` without dragging Russian statutory packs into Layer 0.
 3. **Missing Universal `DualDbSqlPort` (Abuse of `aifina_tax::ports::TaxStorePort`):**  
    Non-tax subsystems inside `packs/ru/connector` (`edo_commands.rs`, `archive/mod.rs`, `assets_repo/mod.rs`, `ocr/storage.rs`, `bank/storage.rs`, `bank/statement/mod.rs`, `tks/delivery.rs`) import `aifina_tax::ports::{Param, TaxStorePort}` and `aifina_tax::adapters::dispatch::verify_org` solely because `aifina-ports` lacks a domain-neutral Dual-DB SQL transaction port (`DualDbSqlTx`). Lifting that single port into `axioma-ports` breaks dozens of artificial dependencies on `aifina-tax`.

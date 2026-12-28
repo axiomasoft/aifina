@@ -1,13 +1,13 @@
 //! Transactional application of the signed payroll procedures on either store.
 use super::{AdjustmentTransaction, Result, Scope, field, invalid};
 use crate::payroll_tax::Source;
-use aifina_core::{BusinessDate, Money, PrefixedUlid, canonicalize_jcs_string};
-use aifina_ports::ports::payroll::{
+use kernel::{BusinessDate, Money, PrefixedUlid, canonicalize_jcs_string};
+use ports::ports::payroll::{
     PayrollRepo, PayrollRepoMutation, PayrollRepoReceipt, SensitivePayrollPosting,
 };
-use aifina_tax::ports::DualDbSqlTx;
 use serde_json::json;
 use std::collections::BTreeMap;
+use tax::ports::DualDbSqlTx;
 
 pub(super) fn source<'a>(
     s: &'a Scope<'_>,
@@ -32,7 +32,7 @@ pub(super) async fn journal(
     src: &Source<'_>,
     role: &str,
     credits: &BTreeMap<String, Money>,
-) -> Result<Vec<aifina_core::JournalEntryId>> {
+) -> Result<Vec<kernel::JournalEntryId>> {
     let mut entries = Vec::new();
     for (account, money) in credits.iter().filter(|(_, m)| m.minor != 0) {
         let contra = field(&s.policy["payrollAccounts"]["RSBU"][role], "code")?;
