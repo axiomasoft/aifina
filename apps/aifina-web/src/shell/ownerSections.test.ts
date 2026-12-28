@@ -588,4 +588,70 @@ describe('L03a owner five-section navigation bound to registry and data (E3)', (
       app.unmount();
     }
   });
+
+  it('owner due inspector renders cash day panel without unavailable alert when snapshot is loaded, and shows alert when idle', async () => {
+    const forecast = {
+      id: 'snap_due_1',
+      orgId: ORG_A,
+      permissionsVersion: 'pv_1',
+      freshness: '2026-12-21T10:00:00Z',
+      asOfDay: '2026-12-21',
+      horizonDays: 30,
+      currency: 'RUB',
+      freeCashB0: {minor: '42000000', currency: 'RUB'},
+      ensUpcomingReserve: {minor: '18000000', currency: 'RUB'},
+      minBalance: {p10: {minor: '-12000000', currency: 'RUB'}, p50: {minor: '-12000000', currency: 'RUB'}, p90: {minor: '-12000000', currency: 'RUB'}},
+      firstGapDays: ['2026-12-26', '2026-12-26', '2026-12-26'],
+      dailySeries: [
+        {day: '2026-12-28', p10: {minor: '-12000000', currency: 'RUB'}, p50: {minor: '-12000000', currency: 'RUB'}, p90: {minor: '-12000000', currency: 'RUB'}},
+      ],
+      narrativeSummaryRu: 'Прогноз',
+      drilldownTrace: [],
+    };
+
+    // Case 1: ownerInspectorMode==='due' with loaded forecast (cashPanelState.kind!=='idle')
+    // and empty cashAccessRequestedMessage -> AfCashDayPanel renders WITHOUT unavailable alert.
+    const hostLoaded = document.createElement('div');
+    document.body.append(hostLoaded);
+    const appLoaded = createApp(AfPersonaShell, {api: makeApi({forecast}), orgId: ORG_A});
+    appLoaded.mount(hostLoaded);
+    try {
+      await vi.waitFor(() => expect(hostLoaded.querySelector('[data-af-section="cash"]')).toBeTruthy());
+      hostLoaded.querySelector<HTMLButtonElement>('[data-af-section="cash"]')!.click();
+      await nextTick();
+      hostLoaded.querySelector<HTMLButtonElement>('[data-af-owner-primary="open_due"]')!.click();
+      await vi.waitFor(() =>
+        expect(hostLoaded.querySelector('aside[aria-label="inspector"] [data-af-cash-day-panel="inspector"]')).toBeTruthy(),
+      );
+      expect(hostLoaded.querySelector('[data-af-cash-access-requested-inspector]')).toBeNull();
+      expect(hostLoaded.querySelector('[data-af-owner-action-unavailable="open_due"]')).toBeNull();
+    } finally {
+      appLoaded.unmount();
+    }
+
+    // Case 2: ownerInspectorMode==='due' without forecast snapshot (cashPanelState.kind==='idle')
+    // -> unavailable alert renders WITHOUT AfCashDayPanel.
+    const hostIdle = document.createElement('div');
+    document.body.append(hostIdle);
+    const appIdle = createApp(AfPersonaShell, {api: makeApi(), orgId: ORG_A});
+    appIdle.mount(hostIdle);
+    try {
+      await vi.waitFor(() => expect(hostIdle.querySelector('[data-af-section="cash"]')).toBeTruthy());
+      hostIdle.querySelector<HTMLButtonElement>('[data-af-section="cash"]')!.click();
+      await nextTick();
+      hostIdle.querySelector<HTMLButtonElement>('[data-af-owner-primary="open_due"]')!.click();
+      await vi.waitFor(() =>
+        expect(hostIdle.querySelector('aside[aria-label="inspector"] [data-af-owner-action-unavailable="open_due"]')).toBeTruthy(),
+      );
+      expect(hostIdle.querySelector('aside[aria-label="inspector"] [data-af-cash-day-panel="inspector"]')).toBeNull();
+      expect(hostIdle.querySelector('[data-af-owner-action-unavailable="open_due"]')?.textContent).toContain(
+        'Источник детализации платежей на выбранную дату не подключён.',
+      );
+      hostIdle.querySelector<HTMLButtonElement>('[data-af-owner-inspector-return]')!.click();
+      await nextTick();
+      expect(hostIdle.querySelector('aside[aria-label="inspector"]')).toBeNull();
+    } finally {
+      appIdle.unmount();
+    }
+  });
 });
