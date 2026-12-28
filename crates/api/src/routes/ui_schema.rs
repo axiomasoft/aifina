@@ -37,6 +37,27 @@ pub(crate) struct UiDestinationDto {
     pub row_height_px: u16,
 }
 
+/// An authorized navigation item projected from an active `aifina-sdk` module.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SdkNavItemDto {
+    /// Owning module identifier.
+    pub module_id: String,
+    /// Stable navigation item key.
+    pub item_id: String,
+    /// Navigation group name.
+    pub group: String,
+    /// Display label.
+    pub label: String,
+    /// Target client route path.
+    pub route_path: String,
+    /// Optional icon identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Deterministic sort priority.
+    pub priority: i32,
+}
+
 /// Typed response payload for `GET /api/v1/ui/shell`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -55,6 +76,9 @@ pub(crate) struct UiShellResponseDto {
     /// Earliest future assignment transition/expiry epoch seconds for the authenticated actor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub valid_to_secs: Option<i64>,
+    /// Authorized navigation items from active `aifina-sdk` modules.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sdk_navigation: Vec<SdkNavItemDto>,
 }
 
 fn destination_dto(role: &str) -> Result<Option<UiDestinationDto>, ProblemDetails> {
@@ -98,6 +122,32 @@ pub(crate) async fn shell(
 ) -> Response {
     let ctx = &c.tenant_ctx;
     let now = current_epoch_secs(&state);
+    let sdk_navigation = match erp_sdk_authz::PolicySnapshotProvider::resolve_snapshot(
+        state.sdk_runtime.policy_resolver.as_ref(),
+        ctx,
+    )
+    .await
+    {
+        Ok(snap) if ctx.policy_epoch == snap.expected_policy_epoch => state
+            .sdk_runtime
+            .host
+            .ui_registry()
+            .resolve_navigation(ctx, &snap)
+            .items
+            .into_iter()
+            .filter(|item| state.sdk_runtime.is_module_active(item.module_id.as_str()))
+            .map(|item| SdkNavItemDto {
+                module_id: item.module_id.to_string(),
+                item_id: item.id,
+                group: item.group_id,
+                label: item.title,
+                route_path: item.route_path,
+                icon: item.icon,
+                priority: item.order,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
     let mut resp = response(state.authz.with_lock(|s| {
         let roles = s
             .registry
@@ -123,6 +173,7 @@ pub(crate) async fn shell(
             permissions_version,
             server_time_secs: Some(now),
             valid_to_secs,
+            sdk_navigation,
         })
     }));
     if resp.status().is_success()
@@ -412,6 +463,7 @@ mod tests {
             permissions_version: Some("p7".to_owned()),
             server_time_secs: Some(1_766_000_050),
             valid_to_secs: Some(1_766_000_100),
+            sdk_navigation: Vec::new(),
         };
 
         // Parity with legacy serde_json::to_value(destination(...)) wire shape.

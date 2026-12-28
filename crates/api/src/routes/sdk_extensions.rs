@@ -39,6 +39,7 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
         .route("/api/v1/sdk/modules", get(list_modules))
         .route("/api/v1/sdk/metadata", get(get_metadata))
         .route("/api/v1/sdk/ui/navigation", get(get_navigation))
+        .route("/api/v1/sdk/ui/catalogue", get(get_ui_catalogue))
         .route("/api/v1/sdk/ui/slots/{slot_id}", get(get_slot))
         .route(
             "/api/v1/sdk/webhooks/{module_id}/{hook_key}",
@@ -641,6 +642,97 @@ async fn get_slot(
     let payload = json!({
         "slotId": slot_id,
         "contributions": contributions,
+    });
+    jcs_json_response(StatusCode::OK, &payload, &[])
+}
+
+async fn get_ui_catalogue(
+    State(s): State<Arc<ApiState>>,
+    Extension(ctx): Extension<PipelineRequestContext>,
+) -> Response<Body> {
+    let snapshot = match resolve_snapshot(&s, &ctx).await {
+        Ok(snap) => snap,
+        Err(err) => return jcs_problem_response(&err),
+    };
+    let epochs_raw = s.sdk_runtime.module_epochs_snapshot();
+    let epochs: Vec<Value> = epochs_raw
+        .iter()
+        .map(|e| {
+            let state_str = match e.status {
+                aifina_core::ModuleEpochStatus::Active => "ACTIVE",
+                aifina_core::ModuleEpochStatus::Parked => "PARKED",
+                aifina_core::ModuleEpochStatus::SecurityRevoked => "SECURITY_REVOKED",
+            };
+            json!({
+                "moduleId": e.module_id.as_str(),
+                "generation": e.generation,
+                "state": state_str,
+            })
+        })
+        .collect();
+
+    let mut contributions = Vec::new();
+    let meta = s.sdk_runtime.host.metadata_snapshot();
+    let nav_items = s
+        .sdk_runtime
+        .host
+        .ui_registry()
+        .resolve_navigation(&ctx.tenant_ctx, &snapshot);
+
+    for (idx, item) in nav_items.items.into_iter().enumerate() {
+        let mid = item.module_id.to_string();
+        if !s.sdk_runtime.is_module_active(&mid) {
+            continue;
+        }
+        let generation = epochs_raw
+            .iter()
+            .find(|e| e.module_id.as_str() == mid)
+            .map_or(1, |e| e.generation);
+        let slug = item.id.replace('.', "_");
+        let ext_ulid = format!("ext_01J9Z8Y7X6W5V4T3S2R1Q0{:04X}", (idx + 1) & 0xFFFF);
+        let entry = json!({
+            "moduleId": mid,
+            "generation": generation,
+            "extensionUlid": ext_ulid,
+            "extensionSlug": slug,
+            "trustTier": "first_party",
+            "priority": item.order,
+            "targetSlot": "nav.extensions.hub",
+            "schema": {
+                "schemaVersion": "aifina.ui/v2",
+                "schemaId": format!("nav.{slug}"),
+                "revisionId": "cst_01J9Z8Y7X6W5V4T3S2R1Q0P9N8",
+                "entityRef": mid,
+                "title": item.title,
+                "brandOklch": ["0.62", "0.18", "250"],
+                "root": {
+                    "id": format!("page_{slug}"),
+                    "component": "AfPage",
+                    "children": [{
+                        "id": format!("sec_{slug}"),
+                        "component": "AfSection",
+                        "title": item.title,
+                        "children": []
+                    }]
+                }
+            }
+        });
+        let sig = match s.sdk_runtime.sign_ui_contribution(&entry) {
+            Ok(s) => s,
+            Err(err) => return jcs_problem_response(&err),
+        };
+        contributions.push(json!({
+            "entry": entry,
+            "signature": sig,
+        }));
+    }
+
+    let payload = json!({
+        "publicKey": s.sdk_runtime.ui_catalogue_public_key_b64(),
+        "digestSha256": meta.digest_sha256,
+        "epochs": epochs,
+        "contributions": contributions,
+        "conditions": Vec::<String>::new(),
     });
     jcs_json_response(StatusCode::OK, &payload, &[])
 }

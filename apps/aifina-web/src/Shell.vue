@@ -4,6 +4,7 @@ import {useTheme} from '@themeply/vue';
 import {App, type AppBrandContext} from './App';
 import type {PersonaTransport} from './shell/personaTransport';
 import {resetBrandTokens} from './theme/applyBrandTokens';
+import type {SdkWsEpochEvent, useSdkExtensions} from './extensions/useSdkExtensions';
 
 const props=defineProps<{
   orgId?:string|undefined;
@@ -12,6 +13,7 @@ const props=defineProps<{
   personaApi?:PersonaTransport|undefined;
   brandContext?:AppBrandContext|undefined;
   showCompanySwitch?:boolean|undefined;
+  sdkExtensions?:ReturnType<typeof useSdkExtensions>|undefined;
 }>();
 const emit=defineEmits<{returnToCompanies:[]}>();
 
@@ -59,13 +61,21 @@ function expire() { expired.value = true; }
 function resume() {
   expired.value = false;
 }
+function onSdkModuleEpoch(event:Event) {
+  const detail = (event as CustomEvent<SdkWsEpochEvent>).detail;
+  if (detail && props.sdkExtensions) {
+    props.sdkExtensions.handleWsEvent(detail);
+  }
+}
 window.addEventListener('aifina:session-expired', expire);
 window.addEventListener('aifina:session-ready', resume);
 window.addEventListener('aifina:scope-changed', onScopeChanged);
+window.addEventListener('aifina:sdk-module-epoch', onSdkModuleEpoch);
 onUnmounted(() => {
   window.removeEventListener('aifina:session-expired', expire);
   window.removeEventListener('aifina:session-ready', resume);
   window.removeEventListener('aifina:scope-changed', onScopeChanged);
+  window.removeEventListener('aifina:sdk-module-epoch', onSdkModuleEpoch);
 });
 </script>
 
@@ -74,6 +84,14 @@ onUnmounted(() => {
     <strong>AiFina</strong>
     <span v-if="scopeLabel" class="af-scope-org" :data-af-scope-org="activeOrgId">{{scopeLabel}}</span>
     <span v-if="activeRole" class="af-scope-role" :data-af-scope-role="activeRole">{{activeRole}}</span>
+    <nav v-if="sdkExtensions?.visibleNavItems.value.length" class="af-sdk-nav" aria-label="Extensions">
+      <a
+        v-for="item in sdkExtensions.visibleNavItems.value"
+        :key="item.moduleId + ':' + item.itemId"
+        :href="item.routePath"
+        :data-sdk-module="item.moduleId"
+      >{{item.label}}</a>
+    </nav>
     <button v-if="showCompanySwitch" type="button" @click="returnToCompanies">Сменить компанию</button>
     <UButton variant="outline" @click="theme.toggle()">Сменить тему</UButton>
   </header>

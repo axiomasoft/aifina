@@ -291,6 +291,10 @@ pub struct ApiSdkRuntime {
     /// Host-registered object/field-level permission specs supplementing `bundle.permissions`.
     object_permissions:
         RwLock<BTreeMap<String, aifina_sdk::aifina_sdk_metadata::ObjectPermissionSpec>>,
+    /// Host Ed25519 signing key authenticating `GET /api/v1/sdk/ui/catalogue`.
+    ui_signing_key: ed25519_dalek::SigningKey,
+    /// Authoritative module epoch states (`ACTIVE`, `PARKED`, `SECURITY_REVOKED`).
+    module_epochs: RwLock<BTreeMap<String, aifina_core::ModuleEpochRecord>>,
 }
 
 impl ApiSdkRuntime {
@@ -357,6 +361,16 @@ impl ApiSdkRuntime {
         block_on_sync(host.boot_all())?;
         block_on_sync(host.ready_all())?;
 
+        let mut ui_seed = [0u8; 32];
+        if let Err(err) = getrandom::fill(&mut ui_seed) {
+            return Err(ProblemDetails::from_code(
+                "aifina.crypto.csprng_failed",
+                format!("failed to generate UI catalogue signing key: {err}"),
+            )
+            .with_status(500));
+        }
+        let ui_signing_key = ed25519_dalek::SigningKey::from_bytes(&ui_seed);
+
         Ok(Self {
             host: Arc::new(host),
             policy_resolver,
@@ -366,6 +380,8 @@ impl ApiSdkRuntime {
             domain_pg: RwLock::new(None),
             webhook_secrets: RwLock::new(BTreeMap::new()),
             object_permissions: RwLock::new(BTreeMap::new()),
+            ui_signing_key,
+            module_epochs: RwLock::new(BTreeMap::new()),
         })
     }
 
@@ -537,6 +553,94 @@ impl ApiSdkRuntime {
         block_on_sync(self.host.boot_all())?;
         block_on_sync(self.host.ready_all())?;
         Ok(())
+    }
+
+    /// Returns the base64-encoded raw 32-byte Ed25519 public key verifying UI catalogue entries.
+    #[must_use]
+    pub fn ui_catalogue_public_key_b64(&self) -> String {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD
+            .encode(self.ui_signing_key.verifying_key().to_bytes())
+    }
+
+    /// Signs a UI contribution JSON object using RFC 8785 JCS + Ed25519, returning base64 signature.
+    pub fn sign_ui_contribution(
+        &self,
+        entry: &serde_json::Value,
+    ) -> Result<String, ProblemDetails> {
+        use base64::Engine;
+        use ed25519_dalek::Signer;
+        let canonical = aifina_core::canonicalize_jcs_string(entry).map_err(|e| {
+            ProblemDetails::from_code("aifina.ui.invalid_contribution", e.to_string())
+                .with_status(500)
+        })?;
+        let sig = self.ui_signing_key.sign(canonical.as_bytes());
+        Ok(base64::engine::general_purpose::STANDARD.encode(sig.to_bytes()))
+    }
+
+    /// Updates authoritative module epoch state and broadcasts `sdk.module_epoch.changed` via WS.
+    pub fn apply_module_epoch(
+        &self,
+        org_id: &aifina_core::OrgId,
+        record: aifina_core::ModuleEpochRecord,
+        ws_hub: &WsIntentHub,
+    ) {
+        let state_str = match record.status {
+            aifina_core::ModuleEpochStatus::Active => "ACTIVE",
+            aifina_core::ModuleEpochStatus::Parked => "PARKED",
+            aifina_core::ModuleEpochStatus::SecurityRevoked => "SECURITY_REVOKED",
+        };
+        if let Ok(mut guard) = self.module_epochs.write() {
+            if let Some(prev) = guard.get(record.module_id.as_str())
+                && prev.status == aifina_core::ModuleEpochStatus::SecurityRevoked
+            {
+                return;
+            }
+            guard.insert(record.module_id.as_str().to_owned(), record.clone());
+        }
+        let _ = ws_hub.publish_event(
+            org_id,
+            format!("org.{org_id}.events"),
+            "sdk.module_epoch.changed".to_owned(),
+            serde_json::json!({
+                "moduleId": record.module_id.as_str(),
+                "generation": record.generation,
+                "state": state_str,
+            }),
+        );
+    }
+
+    /// Returns authoritative module epoch records for all registered and tracked modules.
+    #[must_use]
+    pub fn module_epochs_snapshot(&self) -> Vec<aifina_core::ModuleEpochRecord> {
+        let mut map: BTreeMap<String, aifina_core::ModuleEpochRecord> = BTreeMap::new();
+        for entry in self.host.health_report() {
+            let id_str = entry.id.as_str().to_owned();
+            map.insert(
+                id_str,
+                aifina_core::ModuleEpochRecord {
+                    module_id: entry.id,
+                    generation: 1,
+                    status: aifina_core::ModuleEpochStatus::Active,
+                },
+            );
+        }
+        if let Ok(guard) = self.module_epochs.read() {
+            for (k, v) in guard.iter() {
+                map.insert(k.clone(), v.clone());
+            }
+        }
+        map.into_values().collect()
+    }
+
+    /// Returns `true` unless `module_id` is explicitly `PARKED` or `SECURITY_REVOKED`.
+    #[must_use]
+    pub fn is_module_active(&self, module_id: &str) -> bool {
+        self.module_epochs
+            .read()
+            .ok()
+            .and_then(|g| g.get(module_id).map(|r| r.status))
+            .is_none_or(|st| st == aifina_core::ModuleEpochStatus::Active)
     }
 
     /// Dynamically registers, boots, and readies a typed [`BuiltAifinaModule`].
