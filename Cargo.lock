@@ -591,6 +591,8 @@ dependencies = [
  "aifina-tax",
  "aifina-testkit",
  "aifina-wasm-host",
+ "axioma-authz",
+ "axioma-ocr",
  "base64 0.23.1",
  "blake3",
  "ed25519-dalek",
@@ -1040,6 +1042,7 @@ version = "0.1.0"
 dependencies = [
  "aifina-core",
  "aifina-ports",
+ "axioma-render",
  "blake3",
  "calamine",
  "flate2",
@@ -1429,6 +1432,7 @@ version = "0.1.0"
 dependencies = [
  "aifina-core",
  "aifina-ports",
+ "axioma-xml-xsd",
  "blake3",
  "calamine",
  "cc",
@@ -2191,6 +2195,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "axioma-ocr"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
+dependencies = [
+ "axioma-authz",
+ "axioma-core",
+ "axioma-parser-sandbox",
+ "axioma-ports",
+ "base64 0.23.1",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "axioma-olap"
 version = "0.2.0"
 source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
@@ -2214,6 +2236,24 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "axioma-parser-sandbox"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
+dependencies = [
+ "axioma-core",
+ "axioma-ports",
+ "axioma-xml-xsd",
+ "image",
+ "libc",
+ "nix",
+ "rxing",
+ "seccompiler",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2258,6 +2298,29 @@ dependencies = [
  "url",
  "utoipa",
  "zeroize",
+]
+
+[[package]]
+name = "axioma-render"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
+dependencies = [
+ "axioma-core",
+ "axioma-ports",
+ "blake3",
+ "hex",
+ "qrcode",
+ "rust_decimal",
+ "rust_xlsxwriter",
+ "rustix",
+ "rxing",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "typst",
+ "typst-layout",
+ "typst-pdf",
 ]
 
 [[package]]
@@ -2402,6 +2465,24 @@ dependencies = [
  "wasmparser 0.263.0",
  "wasmtime",
  "wasmtime-wasi",
+]
+
+[[package]]
+name = "axioma-xml-xsd"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
+dependencies = [
+ "axioma-core",
+ "axioma-ports",
+ "calamine",
+ "cc",
+ "encoding_rs",
+ "quick-xml 0.42.0",
+ "rust_decimal",
+ "serde",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "zip",
 ]
 
 [[package]]
@@ -6702,6 +6783,7 @@ checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
 dependencies = [
  "encoding_rs",
  "memchr",
+ "serde",
 ]
 
 [[package]]
