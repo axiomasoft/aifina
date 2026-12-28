@@ -493,7 +493,7 @@ void main() {
       await _sendAltP(t);
       expect(activateTargets, ['chief_accountant']);
       expect(find.text('Роль · Главный бухгалтер'), findsOneWidget);
-      await t.tap(find.text('Руководитель'));
+      await t.tap(find.text('Руководитель'), warnIfMissed: false);
       await t.pumpAndSettle();
       expect(activateTargets, ['chief_accountant']);
 

@@ -1003,5 +1003,28 @@ mod tests {
         assert!(permits(chief_mask, "doc.primary.read"));
         assert!(permits(chief_mask, "doc.primary.draft"));
         assert!(!permits(chief_mask, "bank.draft.push_signed"));
+
+        // Verify per-screen mask selection matches the standalone_owner dispatch rule.
+        let mask_for = |key: &str| match key {
+            "studio.owner_cockpit" | "analytics.cfo_whatif" => owner_mask,
+            _ => chief_mask,
+        };
+        assert!(!permits(
+            mask_for("studio.owner_cockpit"),
+            "doc.primary.read"
+        ));
+        assert!(!permits(
+            mask_for("studio.owner_cockpit"),
+            "doc.primary.post"
+        ));
+        assert!(permits(
+            mask_for("studio.owner_cockpit"),
+            "treasury.calendar.read"
+        ));
+        assert!(permits(mask_for("studio.journal"), "ledger.entry.read"));
+        assert!(!permits(
+            mask_for("studio.journal"),
+            "bank.draft.push_signed"
+        ));
     }
 }

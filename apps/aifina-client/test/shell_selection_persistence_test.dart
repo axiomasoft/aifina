@@ -344,7 +344,7 @@ void main() {
             body: {'orgId': _orgA, 'screen': _chiefScreen(), 'drafts': <Object?>[]},
           );
         }
-        if (method == 'POST' && uri.path == '/api/v1/commands/ledger.red_storno') {
+        if (method == 'POST' && uri.path.startsWith('/api/v1/ledger/entries/') && uri.path.endsWith('/red-storno')) {
           writes++;
           seenKeys.add(headers['Idempotency-Key']);
           if (postMode == 'delayed') {
@@ -364,6 +364,33 @@ void main() {
           return (
             statusCode: 200,
             body: {'cmdReceiptId': headers['Idempotency-Key'], 'aggregateId': 'jrn_01J0K0000000000000000001'},
+          );
+        }
+        if (method == 'GET' && uri.path.startsWith('/api/v1/actions/') && uri.path.endsWith('/result')) {
+          final key = uri.pathSegments[uri.pathSegments.length - 2];
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'contractVersion': '1',
+              'envelopeKind': 'action_result',
+              'orgId': _orgA,
+              'placement': 'local_sqlite3mc',
+              'role': activeRole,
+              'actorKind': 'human',
+              'policyEpoch': 1,
+              'subjectId': 'act_01J00000000000000000000001',
+              'action': 'read_by_key',
+              'objectId': 'jrn_01J0K0000000000000000000',
+              'attemptKey': key,
+              'intentDigest': 'sha256:0000000000000000000000000000000000000000000000000000000000000000',
+              'clientVersion': '1.0',
+              'coreVersion': '1.0',
+              'receiptId': 'cmd_01J000000000000000000RCP',
+              'result': 'accepted',
+              'effects': 1,
+              'retryAllowed': false,
+              'reconcileRequired': false,
+            },
           );
         }
         return (statusCode: 404, body: {'code': 'aifina.not_found'});
@@ -403,24 +430,26 @@ void main() {
       final ownerUncertainKey = seenKeys.single!;
       expect(find.byKey(const ValueKey('shell_pending_attempt_bar')), findsOneWidget);
 
+      // L17A-01: uncertain attempt holds role switch (no discard, no bypass, 0 extra writes).
       await t.tap(find.text('Главный бухгалтер'));
       await t.pumpAndSettle();
-      expect(find.text('Роль · Главный бухгалтер'), findsOneWidget);
-      expect(find.byKey(const ValueKey('shell_pending_attempt_bar')), findsNothing);
-      expect(find.byKey(const ValueKey('shell_notice_toast')), findsNothing);
-      expect(find.textContaining(ownerUncertainKey), findsNothing);
-
-      // Return to owner -> owner's uncertain attempt and exact same key are restored (0 extra writes).
-      await t.tap(find.text('Руководитель'));
-      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('shell_switch_role_confirm')), findsOneWidget);
+      expect(find.byKey(const ValueKey('shell_switch_discard_btn')), findsNothing);
       expect(find.text('Роль · Руководитель'), findsOneWidget);
-      expect(find.byKey(const ValueKey('shell_pending_attempt_bar')), findsOneWidget);
-      expect(find.textContaining(ownerUncertainKey), findsOneWidget);
+      expect(find.textContaining(ownerUncertainKey), findsWidgets);
       expect(writes, 1);
 
-      // Also test committed isolation + NEW draft prompt after committed (S01).
-      await t.tap(find.text('Главный бухгалтер'));
+      // Reconcile owner's uncertain attempt via B38 read-only -> unlocks switch to chief;
+      // chief MUST NOT see owner's notice or receipt.
+      await t.tap(find.byKey(const ValueKey('shell_switch_reconcile_btn')));
       await t.pumpAndSettle();
+      expect(writes, 1);
+      expect(find.text('Роль · Главный бухгалтер'), findsOneWidget);
+      expect(find.byKey(const ValueKey('shell_pending_attempt_bar')), findsNothing);
+      expect(find.textContaining(ownerUncertainKey), findsNothing);
+      expect(find.textContaining('jrn_01J0K0000000000000000000'), findsNothing);
+
+      // Also test committed isolation + NEW draft prompt after committed (S01).
       postMode = 'ok';
       await t.tap(find.byKey(const ValueKey('shell_correction_toggle')));
       await t.pumpAndSettle();
@@ -474,19 +503,25 @@ void main() {
       await t.tap(find.byKey(const ValueKey('correction_submit_btn')));
       await t.pump();
       expect(writes, 3);
+      // L17A-01: delayed pending POST holds role switch until completed (no leak to owner).
       await t.tap(find.text('Руководитель'));
       await t.pumpAndSettle();
-      expect(find.text('Роль · Руководитель'), findsOneWidget);
-      // Owner still sees ONLY owner's uncertain attempt, NOT chief's delayed key.
-      expect(find.textContaining(seenKeys.last!), findsNothing);
+      expect(find.byKey(const ValueKey('shell_switch_role_confirm')), findsOneWidget);
+      expect(find.byKey(const ValueKey('shell_switch_discard_btn')), findsNothing);
+      expect(find.text('Роль · Главный бухгалтер'), findsOneWidget);
+      expect(find.textContaining(seenKeys.last!), findsWidgets);
       delayedPost!.complete((
         statusCode: 200,
         body: {'cmdReceiptId': seenKeys.last, 'aggregateId': 'jrn_01J0K0000000000000000003'},
       ));
       await t.pumpAndSettle();
-      // Owner still does not see chief's committed receipt.
+      await t.tap(find.byKey(const ValueKey('shell_switch_stay_btn')));
+      await t.pumpAndSettle();
+      expect(find.textContaining('jrn_01J0K0000000000000000003'), findsOneWidget);
+      await t.tap(find.text('Руководитель'));
+      await t.pumpAndSettle();
+      expect(find.text('Роль · Руководитель'), findsOneWidget);
       expect(find.textContaining('jrn_01J0K0000000000000000003'), findsNothing);
-      // Switching back to chief shows chief's resolved receipt with 0 extra writes.
       await t.tap(find.text('Главный бухгалтер'));
       await t.pumpAndSettle();
       expect(find.textContaining(seenKeys.last!), findsOneWidget);

@@ -229,3 +229,19 @@ required-features = ["test-hooks"]
 [[test]]
 name = "tks_submit_atomicity_sqlite"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "atomic_posting_k9_rollback_sqlite"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "mandatory_posting_recovery_sqlite"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "ocr_review_bridge"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "workbench_intent_recovery_sqlite"
+required-features = ["test-hooks"]

@@ -606,9 +606,8 @@ class AfOwnerSectionView extends StatelessWidget {
             for (final sig in visibleSignals) _signalCard(sig),
             if (visibleSignals.isEmpty) Text(item.whenEmpty, softWrap: true),
           ] else if (activeKey == OwnerRouteKey.taxes) ...[
-            if (taxesSlot != null) taxesSlot!,
             for (final sig in rawSignals) _signalCard(sig),
-            if (rawSignals.isEmpty && taxesSlot == null)
+            if (rawSignals.isEmpty)
               if (onRefreshAll != null)
                 AfButton(
                   key: const ValueKey('owner_empty_check_calendar'),
@@ -617,6 +616,7 @@ class AfOwnerSectionView extends StatelessWidget {
                 )
               else
                 Text(item.whenEmpty, softWrap: true),
+            if (taxesSlot != null) taxesSlot!,
           ] else if (activeKey == OwnerRouteKey.pnl) ...[
             if (isUnavailablePnlSlice)
               AfCard(

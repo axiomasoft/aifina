@@ -237,7 +237,7 @@ void main() {
         if (uri.path == '/api/v1/ui/screens/studio.owner_cockpit') {
           return (statusCode: 200, body: {'orgId': _orgA, 'screen': _ownerScreen()});
         }
-        if (method == 'POST' && uri.path == '/api/v1/commands/ledger.red_storno') {
+        if (method == 'POST' && uri.path.startsWith('/api/v1/ledger/entries/') && uri.path.endsWith('/red-storno')) {
           writes++;
           seenKeys.add(headers['Idempotency-Key']);
           return pendingPost.future;
@@ -357,7 +357,7 @@ void main() {
           activations++;
           return (statusCode: 200, body: {'role': 'chief_accountant'});
         }
-        if (method == 'POST' && uri.path == '/api/v1/commands/ledger.red_storno') {
+        if (method == 'POST' && uri.path.startsWith('/api/v1/ledger/entries/') && uri.path.endsWith('/red-storno')) {
           writes++;
           return (statusCode: 200, body: {'cmdReceiptId': headers['Idempotency-Key']});
         }

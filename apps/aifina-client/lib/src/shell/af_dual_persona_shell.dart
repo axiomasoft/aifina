@@ -2577,7 +2577,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   }
 
   void toggle(String value) {
-    if (_isSwitchConfirmActive) return;
+    if (_isSwitchConfirmActive && !(value == 'correction' && _hasBlockingPendingAction)) {
+      return;
+    }
     if (panel == value) {
       _closeTopPanel();
       return;
@@ -5010,16 +5012,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           _refreshActiveDay();
         }
       case OwnerRouteKey.taxes:
-        if (_effectiveTaxReturnExportSource != null) {
-          _loadTaxReturnSnapshots();
-        } else {
-          setState(() {
-            _ownerActionUnavailableLabel = item.primary.label;
-            _ownerActionUnavailableReason =
-                'Подтверждённый налоговый календарь компании и карточка ближайшего обязательства не подключены в текущем профиле. Справочные дни 5 / 25 / 28 не заменяют обязательство.';
-            _setPanel('inspector', origin: _ownerInspectorOrigin());
-          });
-        }
+        setState(() {
+          _ownerActionUnavailableLabel = item.primary.label;
+          _ownerActionUnavailableReason =
+              'Подтверждённый налоговый календарь компании и карточка ближайшего обязательства не подключены в текущем профиле. Справочные дни 5 / 25 / 28 не заменяют обязательство.';
+          _setPanel('inspector', origin: _ownerInspectorOrigin());
+        });
       case OwnerRouteKey.pnl:
         setState(() {
           _ownerActionUnavailableLabel = item.primary.label;
@@ -5804,86 +5802,115 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     ),
   );
 
-  Widget _actionBar(bool wide) => Wrap(
+  Widget _actionBar(bool wide) {
+    final inertAll = _isSwitchConfirmActive;
+    final allowInspectCorrection = _isSwitchConfirmActive && _hasBlockingPendingAction;
+    return Wrap(
     spacing: 8,
     runSpacing: 6,
     children: [
       if (rail.isNotEmpty && !account)
-        Focus(
-          focusNode: menuToggleFocus,
-          canRequestFocus: false,
-          child: AfButton(
-            key: const ValueKey('shell_menu_toggle'),
-            focusNode: _menuToggleButtonFocus,
-            primary: !wide && menuOpen,
-            onPressed: () => _toggleMenu(wide),
-            child: Text(wide && !railCollapsed ? 'Свернуть меню' : 'Меню'),
+        _inertWhen(
+          inertAll,
+          Focus(
+            focusNode: menuToggleFocus,
+            canRequestFocus: false,
+            child: AfButton(
+              key: const ValueKey('shell_menu_toggle'),
+              focusNode: _menuToggleButtonFocus,
+              primary: !wide && menuOpen,
+              onPressed: () => _toggleMenu(wide),
+              child: Text(wide && !railCollapsed ? 'Свернуть меню' : 'Меню'),
+            ),
           ),
         ),
-      AfButton(
-        onPressed: () => setState(() {
-          account = !account;
-          chat?.epoch++;
-        }),
-        child: Text(account ? 'Workspace' : 'Account card'),
+      _inertWhen(
+        inertAll,
+        AfButton(
+          onPressed: () => setState(() {
+            account = !account;
+            chat?.epoch++;
+          }),
+          child: Text(account ? 'Workspace' : 'Account card'),
+        ),
       ),
       if (widget.orgId case final String org)
-        Builder(
-          builder: (ctx) => AfButton(
-            onPressed: () => Navigator.of(ctx).push(
-              PageRouteBuilder<void>(
-                pageBuilder: (_, _, _) => AfSelection(child: MigrationWizardSlot(api: widget.api, orgId: org)),
+        _inertWhen(
+          inertAll,
+          Builder(
+            builder: (ctx) => AfButton(
+              onPressed: () => Navigator.of(ctx).push(
+                PageRouteBuilder<void>(
+                  pageBuilder: (_, _, _) => AfSelection(child: MigrationWizardSlot(api: widget.api, orgId: org)),
+                ),
               ),
+              child: const Text('Migration'),
             ),
-            child: const Text('Migration'),
           ),
         ),
-      AfButton(onPressed: () => toggle('checklist'), child: const Text('Первые шаги')),
+      _inertWhen(inertAll, AfButton(onPressed: () => toggle('checklist'), child: const Text('Первые шаги'))),
       if (active.isNotEmpty && !account && !_isProtectedViewClosed)
-        AfButton(
-          key: const ValueKey('shell_global_search_toggle'),
-          focusNode: _globalSearchToggleFocus,
-          onPressed: _openGlobalPalette,
-          child: const Text('Найти раздел, документ или команду', softWrap: true),
+        _inertWhen(
+          inertAll,
+          AfButton(
+            key: const ValueKey('shell_global_search_toggle'),
+            focusNode: _globalSearchToggleFocus,
+            onPressed: _openGlobalPalette,
+            child: const Text('Найти раздел, документ или команду', softWrap: true),
+          ),
         ),
       if (_openedFromPaletteKey.isNotEmpty &&
           panel.isEmpty &&
           !account &&
           !_isProtectedViewClosed)
-        AfButton(
-          key: const ValueKey('shell_back_to_search_btn'),
-          onPressed: _returnToGlobalPalette,
-          child: const Text('Назад к поиску', softWrap: true),
+        _inertWhen(
+          inertAll,
+          AfButton(
+            key: const ValueKey('shell_back_to_search_btn'),
+            onPressed: _returnToGlobalPalette,
+            child: const Text('Назад к поиску', softWrap: true),
+          ),
         ),
       if (active.isNotEmpty && !account && !_isProtectedViewClosed && _canSeeRuleUpdatesAction)
-        AfButton(
-          key: const ValueKey('shell_rule_updates_toggle'),
-          primary: _ruleUpdatesOpen,
-          onPressed: _toggleRuleUpdates,
-          child: const Text('Обновления правил → Влияние', softWrap: true),
+        _inertWhen(
+          inertAll,
+          AfButton(
+            key: const ValueKey('shell_rule_updates_toggle'),
+            primary: _ruleUpdatesOpen,
+            onPressed: _toggleRuleUpdates,
+            child: const Text('Обновления правил → Влияние', softWrap: true),
+          ),
         ),
       if (active.isNotEmpty && !account && !_isProtectedViewClosed)
-        AfButton(
-          key: const ValueKey('shell_correction_toggle'),
-          onPressed: () {
-            if (panel != 'correction') _openedCorrectionFromInspector = false;
-            toggle('correction');
-          },
-          child: const Text('Исправление'),
+        _inertWhen(
+          inertAll && !allowInspectCorrection,
+          AfButton(
+            key: const ValueKey('shell_correction_toggle'),
+            onPressed: () {
+              if (panel != 'correction') _openedCorrectionFromInspector = false;
+              toggle('correction');
+            },
+            child: const Text('Исправление'),
+          ),
         ),
-      AfButton(key: const ValueKey('shell_help_toggle'), onPressed: () => toggle('help'), child: const Text('?')),
-      if (chat != null && !_isProtectedViewClosed) AfButton(onPressed: () => toggle('assistant'), child: const Text('AI Chat')),
+      _inertWhen(inertAll, AfButton(key: const ValueKey('shell_help_toggle'), onPressed: () => toggle('help'), child: const Text('?'))),
+      if (chat != null && !_isProtectedViewClosed)
+        _inertWhen(inertAll, AfButton(onPressed: () => toggle('assistant'), child: const Text('AI Chat'))),
       if (!account && !(_showAllowedWorkspaces && active.isEmpty) && !_isProtectedViewClosed)
         for (final d in choices)
-          AfButton(
-            onPressed: busy ? null : () => _requestRoleSwitch(d),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Text(d['title'] as String, softWrap: true),
+          _inertWhen(
+            inertAll,
+            AfButton(
+              onPressed: busy ? null : () => _requestRoleSwitch(d),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Text(d['title'] as String, softWrap: true),
+              ),
             ),
           ),
     ],
   );
+  }
 
   List<Widget> _navItems({required bool closeOnSelect}) => [
     for (final name in rail)
@@ -11443,7 +11470,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           _inertWhen(_isSwitchConfirmActive, _contextBar()),
-                          _inertWhen(_isSwitchConfirmActive, _actionBar(true)),
+                          _actionBar(true),
                           if (!account) _pendingRoleSwitchBar(),
                           if (!account) _inertWhen(_isSwitchConfirmActive, _pendingAttemptBar()),
                           if (!account) _inertWhen(_isSwitchConfirmActive, _transientNoticeBar()),
@@ -11474,10 +11501,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                                 ),
                                 if (panel.isNotEmpty)
                                   _inertWhen(
-                                    _isSwitchConfirmActive,
+                                    _isSwitchConfirmActive &&
+                                        !(panel == 'correction' && _hasBlockingPendingAction),
                                     FocusScope(
                                       node: panelScopeFocus,
-                                      autofocus: !_isSwitchConfirmActive,
+                                      autofocus: !_isSwitchConfirmActive ||
+                                          (panel == 'correction' && _hasBlockingPendingAction),
                                       child: SizedBox(
                                         key: const ValueKey('shell_side_panel'),
                                         width: panelWidth,
@@ -11505,7 +11534,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             _inertWhen(_isSwitchConfirmActive, _contextBar()),
-                            _inertWhen(_isSwitchConfirmActive, _actionBar(false)),
+                            _actionBar(false),
                             if (!account) _pendingRoleSwitchBar(),
                             if (!account) _inertWhen(_isSwitchConfirmActive, _pendingAttemptBar()),
                             if (!account) _inertWhen(_isSwitchConfirmActive, _transientNoticeBar()),
@@ -11536,10 +11565,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                               ),
                             if (panel.isNotEmpty)
                               _inertWhen(
-                                _isSwitchConfirmActive,
+                                _isSwitchConfirmActive &&
+                                    !(panel == 'correction' && _hasBlockingPendingAction),
                                 FocusScope(
                                   node: panelScopeFocus,
-                                  autofocus: !_isSwitchConfirmActive,
+                                  autofocus: !_isSwitchConfirmActive ||
+                                      (panel == 'correction' && _hasBlockingPendingAction),
                                   child: AfCard(
                                     key: const ValueKey('shell_side_panel'),
                                     child: Column(
