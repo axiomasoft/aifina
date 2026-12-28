@@ -4,9 +4,7 @@ mod journal;
 mod protocol;
 mod runtime;
 
-use erp_sdk_core::{
-    PrefixedUlid, ProblemDetails, canonicalize_jcs_bytes, jcs_sha256_hex, scan_json_strict,
-};
+use aifina_store_pg::control_plane::pod_maintenance::validate_pg_ident;
 use axum::{
     Router,
     body::Bytes,
@@ -16,6 +14,9 @@ use axum::{
     routing::post,
 };
 use ed25519_dalek::{Signature, VerifyingKey};
+use erp_sdk_core::{
+    PrefixedUlid, ProblemDetails, canonicalize_jcs_bytes, jcs_sha256_hex, scan_json_strict,
+};
 use journal::{Claim, Journal};
 use protocol::{Envelope, HostDeployReceiptV1, Release};
 use serde::Deserialize;
@@ -23,7 +24,6 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use aifina_store_pg::control_plane::pod_maintenance::validate_pg_ident;
 use tokio::sync::Mutex;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;

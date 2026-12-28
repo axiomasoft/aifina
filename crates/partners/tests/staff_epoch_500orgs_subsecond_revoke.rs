@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use ed25519_dalek::SigningKey;
 use aifina_partners::PartnerError;
 use aifina_partners::assertion::{
     MAX_ASSERTION_TTL_SECS, PartnerAssertionSigner, PartnerAssertionVerifier,
@@ -27,6 +26,7 @@ use aifina_partners::staff_epoch_revoker::{
     StaffEpochRevoker, StaffRevocationRecord, TrustedStaffRevision,
 };
 use aifina_ports::BoxFuture;
+use ed25519_dalek::SigningKey;
 
 struct Simulated500OrgCpStore {
     firm_id: String,

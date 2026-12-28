@@ -40,7 +40,7 @@ PersonaJson _shellPayload({String orgId = _orgA}) => <String, Object?>{
 
 PersonaJson _ownerScreen({String orgId = _orgA}) {
   final fixture = jsonDecode(
-    File('../../crates/aifina-studio/tests/fixtures/dual_persona.json').readAsStringSync(),
+    File('../../crates/studio/tests/fixtures/dual_persona.json').readAsStringSync(),
   ) as PersonaJson;
   final page = Map<String, Object?>.from(fixture['owner'] as PersonaJson);
   page['orgId'] = orgId;

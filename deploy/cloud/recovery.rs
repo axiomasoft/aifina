@@ -1,12 +1,10 @@
 //! Restore the control plane to before a renewal. The payment gateway and live pod survive.
 use super::*;
-use aifina_api::{ApiState, BffSessionStore, DistributedAuthEpochCache, build_router, sign_ed25519_jws};
+use aifina_api::{
+    ApiState, BffSessionStore, DistributedAuthEpochCache, build_router, sign_ed25519_jws,
+};
 use aifina_licensing::{CreditReserveRequest, CreditSettleRequest, Tx1LeaseBinding};
 use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, HumanActorProof};
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
 use aifina_store_pg::{
     ClaimDisasterRecoveryWriterCommand, CpRuntimeAuthorityIssuer, EffectDispatchGateway,
     ExternalEffectGatewayPort, ExternalEffectSendRequest, ExternalGatewayOutcome, PgCommandBus,
@@ -16,6 +14,10 @@ use aifina_store_pg::{
     licensing::{seat_lease_repo::with_seat_grant, state_cp::sync_account_org_quotas_cp_and_pod},
 };
 use aifina_store_pg::{TenantPrologueCtx, begin_write_tx, licensing::credits::CreditEvent};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 struct Gateway(std::path::PathBuf, AtomicUsize);
 impl ExternalEffectGatewayPort for Gateway {
@@ -414,7 +416,7 @@ pub(super) async fn exercise(
     let seat = bus.dispatch(ctx, CommandEnvelope {
         command_key: "lic.seat.acquire".into(),
         idempotency_key: erp_sdk_core::CommandReceiptId::generate().to_string(),
-        payload: json!({"productCode":licensing::PRODUCT_CODE,"executionContextId":"recovery","clientKind":"web_browser"}),
+        payload: json!({"productCode":aifina_licensing::PRODUCT_CODE,"executionContextId":"recovery","clientKind":"web_browser"}),
     }).await?;
     let promoted = with_seat_grant(Some(serde_json::from_value(seat.data)?), async {
         let denied = promote(&command).await;
