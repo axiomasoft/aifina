@@ -300,6 +300,32 @@ export type DraftSaveInput = {
   readonly directionId?: string;
   readonly revision?: number;
   readonly lines?: readonly { readonly id: string; readonly description?: string; readonly amountText?: string }[];
+  readonly resources?: Readonly<Record<string, Resource>>;
+};
+export type DraftHandoffStatus = 'submitted' | 'returned' | 'none';
+export type DraftHandoffSubmitInput = {
+  readonly caseKey: string;
+  readonly revision: number;
+  readonly recipientRole: string;
+  readonly total: { readonly minor: string; readonly currency: string };
+  readonly lineWarehouses: Readonly<Record<string, string>>;
+  readonly submittedAt: string;
+  readonly deliveryKey: string;
+  readonly receiptKind: 'HANDOFF_ACK';
+};
+export type DraftHandoffState = {
+  readonly caseKey: string;
+  readonly docId: string;
+  readonly orgId?: string;
+  readonly currentRevision: number;
+  readonly status: DraftHandoffStatus;
+  readonly recipientRole: string;
+  readonly receiptKind: string;
+  readonly documentStatus: string;
+  readonly total: { readonly minor: string; readonly currency: string };
+  readonly lineWarehouses: Readonly<Record<string, string>>;
+  readonly submittedAt: string;
+  readonly returnedReason?: string;
 };
 export interface PersonaTransport {
   shell(signal?:AbortSignal):Promise<Navigation>;
@@ -311,6 +337,8 @@ export interface PersonaTransport {
   seats?:SeatLeaseApi;
   saveDraft?(draft:DraftSaveInput,idempotencyKey:string,signal?:AbortSignal):Promise<Ack>;
   reconcileDraft?(docId:string,idempotencyKey:string,signal?:AbortSignal):Promise<ReconcileResult>;
+  submitDraftHandoff?(docId:string,input:DraftHandoffSubmitInput,idempotencyKey:string,signal?:AbortSignal):Promise<DraftHandoffState>;
+  getDraftHandoff?(docId:string,revision?:number,signal?:AbortSignal):Promise<DraftHandoffState|null>;
   reconcilePost?(docId:string,expectedRevision:number,idempotencyKey:string,signal?:AbortSignal):Promise<ReconcileResult>;
   checkApprovalStatus?(attempt:ApprovalAttempt,signal?:AbortSignal):Promise<ApprovalStatusCheckResult>;
   lookupJournal?(docId:string,signal?:AbortSignal):Promise<string|null>;
@@ -2203,6 +2231,134 @@ export const personaTransport:PersonaTransport={
       if(e instanceof HttpProblem && (e.status===401 || e.status===403))throw e;
       return {outcome:'unknown',reason:'Не удалось связаться с сервером для проверки квитанции сохранения.'};
     }
+  },
+  submitDraftHandoff:async (docId,input,idempotencyKey,signal)=>{
+    const cleanDoc=docId.trim();
+    const key=idempotencyKey.trim();
+    if(!cleanDoc || !key){
+      throw await makeValidationProblem(
+        'Недостаточно данных передачи',
+        'Для передачи черновика на проверку требуются docId и Idempotency-Key.',
+        'aifina.docs.handoff_invalid_input',
+      );
+    }
+    if(input.receiptKind!=='HANDOFF_ACK'){
+      throw await makeValidationProblem(
+        'Неверный тип квитанции',
+        'Квитанция проведения не может подтверждать передачу на проверку.',
+        'aifina.docs.handoff_wrong_receipt_kind',
+      );
+    }
+    const {data,response}=await requestWithResponse<unknown>(
+      'docs/primary/'+encodeURIComponent(cleanDoc)+'/handoff',
+      input,
+      key,
+      signal,
+    );
+    const env=isRecord(data)?data:null;
+    const payload=env && isRecord(env['data'])?env['data']:env;
+    if(!payload){
+      throw HttpProblem.unexpectedContentType(response.status,readRequestId(response));
+    }
+    const receiptKind=typeof payload['receiptKind']==='string'?payload['receiptKind']:typeof payload['lastReceiptKind']==='string'?payload['lastReceiptKind']:'';
+    if(receiptKind!=='HANDOFF_ACK'){
+      throw await makeValidationProblem(
+        'Неверный тип квитанции',
+        `Ожидалась квитанция HANDOFF_ACK, получено: ${receiptKind || 'empty'}.`,
+        'aifina.docs.handoff_wrong_receipt_kind',
+      );
+    }
+    const statusRaw=typeof payload['handoffStatus']==='string'?payload['handoffStatus']:typeof payload['status']==='string'?payload['status']:'submitted';
+    const status:DraftHandoffStatus=statusRaw.toLowerCase()==='returned'?'returned':'submitted';
+    const totalRaw=isRecord(payload['total'])?payload['total']:input.total;
+    const totalMinor=typeof totalRaw['minor']==='string'?totalRaw['minor']:input.total.minor;
+    const totalCurrency=typeof totalRaw['currency']==='string'?totalRaw['currency']:input.total.currency;
+    const whRaw=isRecord(payload['lineWarehouses'])?payload['lineWarehouses']:input.lineWarehouses;
+    const lineWarehouses:Record<string,string>={};
+    for(const [k,v] of Object.entries(whRaw)){
+      if(typeof v==='string')lineWarehouses[k]=v;
+    }
+    const headerOrgId=(response.headers.get('x-aifina-org-id')??'').trim();
+    const orgId=typeof payload['orgId']==='string' && payload['orgId'].trim()
+      ? payload['orgId'].trim()
+      : (headerOrgId || undefined);
+    const returnedEvents=Array.isArray(payload['returnedEvents'])?payload['returnedEvents']:[];
+    const lastReturn=returnedEvents.length>0 && isRecord(returnedEvents[returnedEvents.length-1])
+      ? returnedEvents[returnedEvents.length-1]
+      : null;
+    const returnedReason=lastReturn && typeof lastReturn['reason']==='string'?lastReturn['reason']:undefined;
+    return {
+      caseKey:typeof payload['caseKey']==='string'?payload['caseKey']:input.caseKey,
+      docId:typeof payload['docId']==='string'?payload['docId']:cleanDoc,
+      ...(orgId?{orgId}:{}),
+      currentRevision:typeof payload['currentRevision']==='number'?payload['currentRevision']:input.revision,
+      status,
+      recipientRole:typeof payload['recipientRole']==='string'?payload['recipientRole']:input.recipientRole,
+      receiptKind,
+      documentStatus:typeof payload['documentStatus']==='string'?payload['documentStatus']:'DRAFT',
+      total:{minor:totalMinor,currency:totalCurrency},
+      lineWarehouses,
+      submittedAt:typeof payload['submittedAt']==='string'?payload['submittedAt']:input.submittedAt,
+      ...(returnedReason?{returnedReason}:{}),
+    };
+  },
+  getDraftHandoff:async (docId,revision,signal)=>{
+    const cleanDoc=docId.trim();
+    if(!cleanDoc)return null;
+    const query=revision!==undefined?`?revision=${encodeURIComponent(String(revision))}`:'';
+    const {data,response}=await requestWithResponse<unknown>(
+      'docs/primary/'+encodeURIComponent(cleanDoc)+'/handoff'+query,
+      undefined,
+      undefined,
+      signal,
+    );
+    const env=isRecord(data)?data:null;
+    const payload=env && isRecord(env['data'])?env['data']:env;
+    if(!payload)return null;
+    const receiptKind=typeof payload['receiptKind']==='string'?payload['receiptKind']:typeof payload['lastReceiptKind']==='string'?payload['lastReceiptKind']:'';
+    if(receiptKind && receiptKind!=='HANDOFF_ACK'){
+      throw await makeValidationProblem(
+        'Неверный тип квитанции',
+        `Ожидалась квитанция HANDOFF_ACK, получено: ${receiptKind}.`,
+        'aifina.docs.handoff_wrong_receipt_kind',
+      );
+    }
+    const statusRaw=typeof payload['handoffStatus']==='string'?payload['handoffStatus']:typeof payload['status']==='string'?payload['status']:'none';
+    const lowered=statusRaw.toLowerCase();
+    const status:DraftHandoffStatus=lowered==='returned'?'returned':lowered==='submitted'?'submitted':'none';
+    if(status==='none')return null;
+    const totalRaw=isRecord(payload['total'])?payload['total']:{minor:'0',currency:'RUB'};
+    const whRaw=isRecord(payload['lineWarehouses'])?payload['lineWarehouses']:{};
+    const lineWarehouses:Record<string,string>={};
+    for(const [k,v] of Object.entries(whRaw)){
+      if(typeof v==='string')lineWarehouses[k]=v;
+    }
+    const headerOrgId=(response.headers.get('x-aifina-org-id')??'').trim();
+    const orgId=typeof payload['orgId']==='string' && payload['orgId'].trim()
+      ? payload['orgId'].trim()
+      : (headerOrgId || undefined);
+    const returnedEvents=Array.isArray(payload['returnedEvents'])?payload['returnedEvents']:[];
+    const lastReturn=returnedEvents.length>0 && isRecord(returnedEvents[returnedEvents.length-1])
+      ? returnedEvents[returnedEvents.length-1]
+      : null;
+    const returnedReason=lastReturn && typeof lastReturn['reason']==='string'?lastReturn['reason']:undefined;
+    return {
+      caseKey:typeof payload['caseKey']==='string'?payload['caseKey']:'',
+      docId:typeof payload['docId']==='string'?payload['docId']:cleanDoc,
+      ...(orgId?{orgId}:{}),
+      currentRevision:typeof payload['currentRevision']==='number'?payload['currentRevision']:1,
+      status,
+      recipientRole:typeof payload['recipientRole']==='string'?payload['recipientRole']:'chief_accountant',
+      receiptKind:receiptKind || 'HANDOFF_ACK',
+      documentStatus:typeof payload['documentStatus']==='string'?payload['documentStatus']:'DRAFT',
+      total:{
+        minor:typeof totalRaw['minor']==='string'?totalRaw['minor']:'0',
+        currency:typeof totalRaw['currency']==='string'?totalRaw['currency']:'RUB',
+      },
+      lineWarehouses,
+      submittedAt:typeof payload['submittedAt']==='string'?payload['submittedAt']:'',
+      ...(returnedReason?{returnedReason}:{}),
+    };
   },
   seats:createSeatLeaseApi(),
 };

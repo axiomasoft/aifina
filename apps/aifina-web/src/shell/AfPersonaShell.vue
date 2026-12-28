@@ -11149,6 +11149,59 @@ const workbenchApi=computed<PersonaTransport>(()=>{
         return result;
       },
     } : {}),
+    ...(api.saveDraft ? {
+      saveDraft: async (draft, idempotencyKey, signal) => {
+        const c = capture();
+        const merged = signal && c.signal ? AbortSignal.any([signal, c.signal]) : (signal ?? c.signal);
+        const result = await api.saveDraft!(draft, idempotencyKey, merged);
+        if (!stillCurrent(c)) throw new DOMException('Scope changed', 'AbortError');
+        if (c.org && result.orgId && result.orgId !== c.org) {
+          rejectOrgMismatch();
+          throw await PersonaProblem.from(Response.json({code:'aifina.auth.org_mismatch'},{status:409}));
+        }
+        return result;
+      },
+    } : {}),
+    ...(api.reconcileDraft ? {
+      reconcileDraft: async (docId, idempotencyKey, signal) => {
+        const c = capture();
+        const merged = signal && c.signal ? AbortSignal.any([signal, c.signal]) : (signal ?? c.signal);
+        const result = await api.reconcileDraft!(docId, idempotencyKey, merged);
+        if (!stillCurrent(c)) throw new DOMException('Scope changed', 'AbortError');
+        const resOrg = result.outcome === 'posted' ? (result.orgId ?? result.draft?.orgId) : result.outcome === 'draft' ? result.draft?.orgId : undefined;
+        if (c.org && resOrg && resOrg !== c.org) {
+          rejectOrgMismatch();
+          throw await PersonaProblem.from(Response.json({code:'aifina.auth.org_mismatch'},{status:409}));
+        }
+        return result;
+      },
+    } : {}),
+    ...(api.submitDraftHandoff ? {
+      submitDraftHandoff: async (docId, input, idempotencyKey, signal) => {
+        const c = capture();
+        const merged = signal && c.signal ? AbortSignal.any([signal, c.signal]) : (signal ?? c.signal);
+        const result = await api.submitDraftHandoff!(docId, input, idempotencyKey, merged);
+        if (!stillCurrent(c)) throw new DOMException('Scope changed', 'AbortError');
+        if (c.org && result.orgId && result.orgId !== c.org) {
+          rejectOrgMismatch();
+          throw await PersonaProblem.from(Response.json({code:'aifina.auth.org_mismatch'},{status:409}));
+        }
+        return result;
+      },
+    } : {}),
+    ...(api.getDraftHandoff ? {
+      getDraftHandoff: async (docId, revision, signal) => {
+        const c = capture();
+        const merged = signal && c.signal ? AbortSignal.any([signal, c.signal]) : (signal ?? c.signal);
+        const result = await api.getDraftHandoff!(docId, revision, merged);
+        if (!stillCurrent(c)) throw new DOMException('Scope changed', 'AbortError');
+        if (c.org && result?.orgId && result.orgId !== c.org) {
+          rejectOrgMismatch();
+          throw await PersonaProblem.from(Response.json({code:'aifina.auth.org_mismatch'},{status:409}));
+        }
+        return result;
+      },
+    } : {}),
     search:async q=>{
       const c=capture();
       const items=await api.search(q);
@@ -11987,6 +12040,9 @@ function onPopState(event?:PopStateEvent){
     partiesSection.openSection(false);
   } else if(section.value==='parties'){
     partiesSection.reset(false);
+    if(active.value?.role==='primary_accountant' && active.value?.navSections?.includes('primary_docs')){
+      section.value='primary_docs';
+    }
   }
   if(active.value?.navSections?.some(s=>s==='treasury'||s==='payment_drafts')){
     const handoffRoute=readPaymentOrderHandoffRoute();
@@ -12316,12 +12372,17 @@ function navigate(name:string) {
   section.value=name;
   if(!wide.value)menuOpen.value=false;
   const curSec=typeof window!=='undefined'?new URLSearchParams(window.location.search).get('section'):null;
+  const leavingParties=name!=='parties' && curSec==='parties';
   const leavingWhatIf=name!=='what_if' && curSec==='what_if';
   const leavingEdo=name!=='edo' && (Boolean(ukepCtrl.context.value)||edoHistoryOpen.value||curSec==='edo');
   if(leavingEdo)edoHistoryOpen.value=false;
   const pushCleanUrl=(mutate?:(u:URL)=>void)=>{
     if(typeof window==='undefined')return;
     const u=new URL(window.location.href);
+    if(leavingParties && u.searchParams.get('section')==='parties'){
+      u.searchParams.delete('section');
+      u.searchParams.delete('partyId');
+    }
     if(leavingWhatIf && u.searchParams.get('section')==='what_if')u.searchParams.delete('section');
     if(leavingEdo){
       if(u.searchParams.get('section')==='edo')u.searchParams.delete('section');
@@ -12629,7 +12690,7 @@ function navigate(name:string) {
     return;
   }
   if(name==='primary_docs' && active.value?.navSections?.includes('primary_docs')){
-    if(leavingEdo || leavingWhatIf)pushCleanUrl();
+    if(leavingEdo || leavingWhatIf || leavingParties)pushCleanUrl();
     if(active.value?.role==='primary_accountant' && !primaryOcrOpen.value){
       void nextTick(()=>{
         const target=document.querySelector<HTMLElement>('[data-af-screen-id="aifina.primary_accountant.primary_docs"]') ?? contentEl.value;

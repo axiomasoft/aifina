@@ -4,8 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import AfPersonaShell from './AfPersonaShell.vue';
 import {
   PersonaProblem,
+  personaTransport,
   type Destination,
   type Draft,
+  type DraftHandoffState,
+  type DraftHandoffSubmitInput,
+  type DraftSaveInput,
   type Page,
   type PersonaTransport,
 } from './personaTransport';
@@ -14,6 +18,8 @@ import { clearAllDraftSnapshots } from '../transport/sessionDraftRecovery';
 
 const ORG_A = 'org_01J00000000000000000000001';
 const ORG_B = 'org_01J00000000000000000000002';
+const DOC_203 = 'doc_01J000000000000000000203';
+const DOC_204 = 'doc_01J000000000000000000204';
 
 const PRIMARY_DEST: Destination = {
   role: 'primary_accountant',
@@ -101,15 +107,15 @@ function makePrimaryPage(opts: {
   } as unknown as Page;
 }
 
-function makeZ203Draft(orgId = ORG_A): Draft {
+function makeZ203Draft(orgId = ORG_A, id = DOC_203, number = 'УПД-203'): Draft {
   return {
-    id: 'doc_01J000000000000000000203',
+    id,
     orgId,
     cmdId: 'cmd_z203',
     revision: 1,
     idempotencyKey: 'idem_z203_1',
     date: '2026-12-20',
-    number: 'УПД-203',
+    number,
     ocrBoxes: [],
     lines: [
       { id: 'line_1', lineNo: 1, description: 'Позиция 1', amount: { minor: '10000', currency: 'RUB' } },
@@ -143,6 +149,13 @@ beforeEach(() => {
   clearAllDraftSnapshots();
   sessionStorage.clear();
   window.history.replaceState(null, '', '/');
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(JSON.stringify({ data: { items: [] } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })),
+  );
 });
 
 afterEach(() => {
@@ -151,14 +164,80 @@ afterEach(() => {
   clearAllDraftSnapshots();
   sessionStorage.clear();
   window.history.replaceState(null, '', '/');
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 describe('L37b primary_accountant primary_docs route in AfPersonaShell', () => {
-  it('mounts read/prepare workbench with empty prompt, Z203 34050 kop. entry, duplicate guard, and zero post controls', async () => {
+  it('completes Z203 round-trip: save with lost response, preserve key across close/reopen, reconcile to single DRAFT, and handoff with HANDOFF_ACK', async () => {
     const postSpy = vi.fn(async () => {
       throw new Error('primary_accountant must never post directly');
     });
+    const savedKeys: string[] = [];
+    const savedPayloads: DraftSaveInput[] = [];
+    let handoffCallCount = 0;
+
+    const saveDraft = vi.fn(async (draft: DraftSaveInput, key: string) => {
+      savedKeys.push(key);
+      savedPayloads.push(draft);
+      // Simulate lost HTTP response after server committed the draft.
+      throw new TypeError('Failed to fetch');
+    });
+
+    const reconcileDraft = vi.fn(async (_docId: string, key: string) => {
+      expect(key).toBe(savedKeys[0]);
+      return {
+        outcome: 'posted' as const,
+        cmdReceiptId: 'rcpt_z203_01',
+        docId: DOC_203,
+        orgId: ORG_A,
+        revision: 1,
+        draft: { ...makeZ203Draft(ORG_A), idempotencyKey: key },
+      };
+    });
+
+    const submitDraftHandoff = vi.fn(async (
+      docId: string,
+      input: DraftHandoffSubmitInput,
+      key: string,
+    ): Promise<DraftHandoffState> => {
+      handoffCallCount += 1;
+      expect(docId).toBe(DOC_203);
+      expect(key).toBe(input.deliveryKey);
+      expect(input.total).toEqual({ minor: '34050', currency: 'RUB' });
+      expect(input.lineWarehouses).toEqual({ '1': 'wh_1', '2': 'wh_2' });
+      expect(input.receiptKind).toBe('HANDOFF_ACK');
+      // First attempt returns a bogus POSTED_RECEIPT to verify fail-closed rejection.
+      if (handoffCallCount === 1) {
+        return {
+          caseKey: input.caseKey,
+          docId,
+          orgId: ORG_A,
+          currentRevision: 1,
+          status: 'submitted',
+          recipientRole: 'chief_accountant',
+          receiptKind: 'POSTED_RECEIPT',
+          documentStatus: 'DRAFT',
+          total: input.total,
+          lineWarehouses: input.lineWarehouses,
+          submittedAt: input.submittedAt,
+        };
+      }
+      return {
+        caseKey: input.caseKey,
+        docId,
+        orgId: ORG_A,
+        currentRevision: 1,
+        status: 'submitted',
+        recipientRole: 'chief_accountant',
+        receiptKind: 'HANDOFF_ACK',
+        documentStatus: 'DRAFT',
+        total: input.total,
+        lineWarehouses: input.lineWarehouses,
+        submittedAt: input.submittedAt,
+      };
+    });
+
     const api: PersonaTransport = {
       shell: async () => ({
         active: PRIMARY_DEST,
@@ -171,15 +250,12 @@ describe('L37b primary_accountant primary_docs route in AfPersonaShell', () => {
       screen: async () => makePrimaryPage({ orgId: ORG_A, drafts: [], queueEmptyConfirmed: true, queueCount: 0 }),
       search: async () => [],
       post: postSpy,
+      saveDraft,
+      reconcileDraft,
+      submitDraftHandoff,
       matchSuppliers: async () => ({
         duplicateFound: true,
-        matches: [
-          {
-            partyId: 'pty_existing_1',
-            name: 'ООО Поставщик',
-            inn: '7701234567',
-          },
-        ],
+        matches: [{ partyId: 'pty_existing_1', name: 'ООО Поставщик' }],
       }),
     };
 
@@ -236,6 +312,62 @@ describe('L37b primary_accountant primary_docs route in AfPersonaShell', () => {
       host.querySelector<HTMLButtonElement>('[data-af-open-supplier-picker]')!.click();
       await flush();
       expect(host.querySelector('[data-af-supplier-picker]')).not.toBeNull();
+
+      // Save draft -> lost response locks duplicate creation with preserved key.
+      host.querySelector<HTMLButtonElement>('[data-af-unsaved-save="1"]')!.click();
+      await vi.waitFor(() => {
+        expect(host.querySelector('[data-af-draft-save-uncertain="1"]')).not.toBeNull();
+      });
+      expect(saveDraft).toHaveBeenCalledTimes(1);
+      expect(savedPayloads[0]?.sumText).toBe('340.50');
+      expect(savedPayloads[0]?.resources?.line_1?.warehouseId).toBe('wh_1');
+      expect(savedPayloads[0]?.resources?.line_2?.warehouseId).toBe('wh_2');
+      const preservedKey = host.querySelector('[data-af-draft-save-key]')?.getAttribute('data-af-draft-save-key');
+      expect(preservedKey).toBe(savedKeys[0]);
+
+      // Close form and reopen via empty-queue button: uncertain banner & key persist, duplicate save stays disabled.
+      host.querySelector<HTMLButtonElement>('[data-af-unsaved-back]')!.click();
+      await flush();
+      expect(host.querySelector('[data-af-draft-save-uncertain="1"]')).not.toBeNull();
+      expect(host.querySelector('[data-af-draft-save-key]')?.getAttribute('data-af-draft-save-key')).toBe(preservedKey);
+      expect(host.querySelector('[data-af-create-receipt]')?.textContent).toContain('Сверить попытку создания');
+
+      host.querySelector<HTMLButtonElement>('[data-af-create-receipt]')!.click();
+      await flush();
+      expect(host.querySelector<HTMLButtonElement>('[data-af-unsaved-save="1"]')!.disabled).toBe(true);
+
+      // Reconcile by key -> opens single DRAFT with creation receipt, 34050 kop., both warehouses, and zero post controls.
+      host.querySelector<HTMLButtonElement>('[data-af-draft-save-reconcile="1"]')!.click();
+      await vi.waitFor(() => {
+        expect(host.querySelector(`[data-af-detail-pane="${DOC_203}"]`)).not.toBeNull();
+      });
+      expect(saveDraft).toHaveBeenCalledTimes(1);
+      expect(reconcileDraft).toHaveBeenCalledTimes(1);
+      expect(host.querySelectorAll(`[data-af-queue-row="${DOC_203}"]`).length).toBe(1);
+      expect(host.querySelector('[data-af-detail-receipt="rcpt_z203_01"]')).not.toBeNull();
+      expect(host.querySelector('[data-af-detail-total="34050"]')).not.toBeNull();
+      expect(host.querySelector('[data-af-line-resource="wh_1 / sku_1"]')).not.toBeNull();
+      expect(host.querySelector('[data-af-line-resource="wh_2 / sku_2"]')).not.toBeNull();
+      expect(window.location.search).toContain(`doc=${DOC_203}`);
+      expect(host.textContent).not.toContain('Post document');
+
+      // Handoff rejects bogus POSTED_RECEIPT, then confirms HANDOFF_ACK with zero postings.
+      const handoffBtn = host.querySelector<HTMLButtonElement>(`[data-af-handoff-submit="${DOC_203}"]`)!;
+      expect(host.querySelector('[data-af-handoff-no-posting="1"]')?.textContent).toContain('Новых движений нет');
+      handoffBtn.click();
+      await vi.waitFor(() => {
+        expect(host.querySelector('[data-af-handoff-error="1"]')).not.toBeNull();
+      });
+      expect(host.querySelector('[data-af-handoff-ack]')).toBeNull();
+
+      handoffBtn.click();
+      await vi.waitFor(() => {
+        expect(host.querySelector('[data-af-handoff-ack="HANDOFF_ACK"]')).not.toBeNull();
+      });
+      expect(host.querySelector('[data-af-handoff-status="submitted"]')).not.toBeNull();
+      expect(host.querySelector('[data-af-handoff-recipient="chief_accountant"]')).not.toBeNull();
+      expect(host.querySelector('[data-af-handoff-case="P"]')).not.toBeNull();
+      expect(host.querySelector('[data-af-handoff-doc-status="DRAFT"]')).not.toBeNull();
       expect(postSpy).not.toHaveBeenCalled();
     } finally {
       app.unmount();
@@ -298,24 +430,126 @@ describe('L37b primary_accountant primary_docs route in AfPersonaShell', () => {
       });
       expect(host.querySelector('[data-af-create-receipt]')).toBeNull();
 
-      // Recovered queue shows one DRAFT on 34050 kop. with both warehouses and zero post button.
+      // Recovered queue shows one DRAFT on 34050 kop. with both warehouses and handoff notice.
       mode = 'recovered';
       host.querySelector<HTMLButtonElement>('[data-af-queue-refresh]')!.click();
       await vi.waitFor(() => {
-        expect(host.querySelector('[data-af-queue-row="doc_01J000000000000000000203"]')).not.toBeNull();
+        expect(host.querySelector(`[data-af-queue-row="${DOC_203}"]`)).not.toBeNull();
       });
-      host.querySelector<HTMLButtonElement>('[data-af-queue-row="doc_01J000000000000000000203"]')!.click();
+      host.querySelector<HTMLButtonElement>(`[data-af-queue-row="${DOC_203}"]`)!.click();
       await flush();
       expect(host.querySelector('[data-af-detail-total="34050"]')).not.toBeNull();
       expect(host.querySelector('[data-af-line-resource="wh_1 / sku_1"]')).not.toBeNull();
       expect(host.querySelector('[data-af-line-resource="wh_2 / sku_2"]')).not.toBeNull();
+      expect(host.querySelector('[data-af-handoff-no-posting="1"]')).not.toBeNull();
       expect(host.textContent).not.toContain('Post document');
     } finally {
       app.unmount();
     }
   });
 
-  it('drops stale Org A responses across org switch, enforces p8 revocation (403 -> 503), and restores via popstate', async () => {
+  it('handles direct link, reload, and real popstate while dropping stale responses from previous tab', async () => {
+    let resolveLateTabDoc: ((p: Page) => void) | null = null;
+    const draft203 = makeZ203Draft(ORG_A, DOC_203, 'УПД-203');
+    const draft204 = makeZ203Draft(ORG_A, DOC_204, 'УПД-СТАРЫЙ');
+
+    const api: PersonaTransport = {
+      shell: async () => ({
+        active: PRIMARY_DEST,
+        destinations: [PRIMARY_DEST],
+        orgId: ORG_A,
+        orgTitle: 'ООО Альфа',
+        permissionsVersion: 'p7',
+      }),
+      activate: async () => {},
+      screen: async (_key, after) => {
+        if (after === `=${DOC_204}`) {
+          return new Promise<Page>(resolve => {
+            resolveLateTabDoc = resolve;
+          });
+        }
+        return makePrimaryPage({
+          orgId: ORG_A,
+          drafts: [draft203, draft204],
+          queueEmptyConfirmed: false,
+          queueCount: 2,
+        });
+      },
+      search: async () => [],
+      post: async () => {
+        throw new Error('unexpected post');
+      },
+    };
+
+    // 1. Direct link opens DOC_203 directly with matching heading, URL, and data.
+    window.history.replaceState(null, '', `/?doc=${DOC_203}`);
+    const host1 = document.createElement('div');
+    document.body.append(host1);
+    const app1 = createApp(AfPersonaShell, { api, orgId: ORG_A, orgTitle: 'ООО Альфа' });
+    app1.mount(host1);
+    try {
+      await vi.waitFor(() => {
+        expect(host1.querySelector(`[data-af-detail-pane="${DOC_203}"]`)).not.toBeNull();
+      });
+      expect(host1.querySelector('h2')?.textContent).toContain('Бухгалтер по первичке');
+      expect(host1.querySelector('[data-af-screen-id="aifina.primary_accountant.primary_docs"]')).not.toBeNull();
+      expect(window.location.search).toContain(`doc=${DOC_203}`);
+      expect(host1.querySelector('[data-af-detail-total="34050"]')).not.toBeNull();
+    } finally {
+      app1.unmount();
+      host1.remove();
+    }
+
+    // 2. Simulated reload (fresh mount at same URL) restores DOC_203 cleanly.
+    const host2 = document.createElement('div');
+    document.body.append(host2);
+    const app2 = createApp(AfPersonaShell, { api, orgId: ORG_A, orgTitle: 'ООО Альфа' });
+    app2.mount(host2);
+    try {
+      await vi.waitFor(() => {
+        expect(host2.querySelector(`[data-af-detail-pane="${DOC_203}"]`)).not.toBeNull();
+      });
+      expect(window.location.search).toContain(`doc=${DOC_203}`);
+      expect(host2.querySelector(`[data-af-detail-pane="${DOC_203}"]`)?.getAttribute('data-af-detail-number')).toBe('УПД-203');
+
+      // 3. Start hanging read on DOC_204, then popstate back to DOC_203, then resolve late DOC_204 response.
+      host2.querySelector<HTMLButtonElement>(`[data-af-queue-row="${DOC_204}"]`)!.click();
+      await flush();
+      expect(resolveLateTabDoc).not.toBeNull();
+
+      window.history.replaceState({ afQueueDoc: DOC_203 }, '', `/?doc=${DOC_203}`);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      await vi.waitFor(() => {
+        expect(host2.querySelector(`[data-af-detail-pane="${DOC_203}"]`)).not.toBeNull();
+      });
+
+      // Late response from old tab must NOT overwrite DOC_203 or URL.
+      (resolveLateTabDoc as unknown as ((p: Page) => void) | null)?.(makePrimaryPage({ orgId: ORG_A, drafts: [draft204], queueCount: 1 }));
+      await flush();
+      expect(window.location.search).toContain(`doc=${DOC_203}`);
+      expect(host2.querySelector(`[data-af-detail-pane="${DOC_203}"]`)).not.toBeNull();
+      expect(host2.querySelector(`[data-af-detail-pane="${DOC_204}"]`)).toBeNull();
+
+      // 4. Navigate to parties and return via real popstate -> URL, heading, and screenId restored.
+      host2.querySelector<HTMLButtonElement>('[data-af-section="parties"]')!.click();
+      await flush();
+      expect(window.location.search).toContain('section=parties');
+
+      window.history.replaceState({ afQueueDoc: DOC_203 }, '', `/?doc=${DOC_203}`);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      await vi.waitFor(() => {
+        expect(host2.querySelector('[data-af-screen-id="aifina.primary_accountant.primary_docs"]')).not.toBeNull();
+      });
+      expect(window.location.search).not.toContain('section=parties');
+      expect(window.location.search).toContain(`doc=${DOC_203}`);
+      expect(host2.querySelector('h2')?.textContent).toContain('Бухгалтер по первичке');
+      expect(host2.querySelector(`[data-af-detail-pane="${DOC_203}"]`)).not.toBeNull();
+    } finally {
+      app2.unmount();
+    }
+  });
+
+  it('drops stale Org A responses across org switch and enforces p8 revocation (403 -> 503)', async () => {
     const orgIdRef = ref(ORG_A);
     let resolveLateOrgA: ((p: Page) => void) | null = null;
     let screenMode: 'ok' | 'hang_a' | '403' | '503' = 'ok';
@@ -358,7 +592,7 @@ describe('L37b primary_accountant primary_docs route in AfPersonaShell', () => {
     app.mount(host);
     try {
       await vi.waitFor(() => {
-        expect(host.querySelector('[data-af-queue-row="doc_01J000000000000000000203"]')).not.toBeNull();
+        expect(host.querySelector(`[data-af-queue-row="${DOC_203}"]`)).not.toBeNull();
       });
 
       // Start an Org A refresh that hangs, then switch to Org B and resolve stale Org A payload.
@@ -379,13 +613,6 @@ describe('L37b primary_accountant primary_docs route in AfPersonaShell', () => {
       expect(host.textContent).not.toContain('УПД-203');
       expect(host.querySelector('[data-af-empty-queue]')?.textContent).toContain('Ввести первый документ');
 
-      // Navigation away and Back (popstate) keeps primary_accountant workbench active.
-      host.querySelector<HTMLButtonElement>('[data-af-section="parties"]')!.click();
-      await flush();
-      host.querySelector<HTMLButtonElement>('[data-af-section="primary_docs"]')!.click();
-      await flush();
-      expect(host.querySelector('[data-af-screen-id="aifina.primary_accountant.primary_docs"]')).not.toBeNull();
-
       // Revocation 403 hides fields and blocks retry recovery on 503.
       screenMode = '403';
       host.querySelector<HTMLButtonElement>('[data-af-queue-refresh]')!.click();
@@ -403,5 +630,61 @@ describe('L37b primary_accountant primary_docs route in AfPersonaShell', () => {
     } finally {
       app.unmount();
     }
+  });
+
+  it('wires personaTransport.submitDraftHandoff and getDraftHandoff to real /docs/primary/{docId}/handoff endpoints', async () => {
+    const calls: Array<{ url: string; method: string; idemKey: string | null }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        const headers = new Headers(init?.headers);
+        calls.push({ url, method, idemKey: headers.get('idempotency-key') });
+        return new Response(
+          JSON.stringify({
+            data: {
+              caseKey: 'P',
+              docId: DOC_203,
+              orgId: ORG_A,
+              currentRevision: 1,
+              handoffStatus: 'submitted',
+              recipientRole: 'chief_accountant',
+              receiptKind: 'HANDOFF_ACK',
+              documentStatus: 'DRAFT',
+              total: { minor: '34050', currency: 'RUB' },
+              lineWarehouses: { '1': 'wh_1', '2': 'wh_2' },
+              submittedAt: '2026-12-20',
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }),
+    );
+
+    const submitted = await personaTransport.submitDraftHandoff!(
+      DOC_203,
+      {
+        caseKey: 'P',
+        revision: 1,
+        recipientRole: 'chief_accountant',
+        total: { minor: '34050', currency: 'RUB' },
+        lineWarehouses: { '1': 'wh_1', '2': 'wh_2' },
+        submittedAt: '2026-12-20',
+        deliveryKey: 'dlv_z203_1',
+        receiptKind: 'HANDOFF_ACK',
+      },
+      'dlv_z203_1',
+    );
+    expect(submitted.receiptKind).toBe('HANDOFF_ACK');
+    expect(submitted.documentStatus).toBe('DRAFT');
+    expect(calls[0]?.method).toBe('POST');
+    expect(calls[0]?.url).toContain(`/docs/primary/${DOC_203}/handoff`);
+    expect(calls[0]?.idemKey).toBe('dlv_z203_1');
+
+    const fetched = await personaTransport.getDraftHandoff!(DOC_203, 1);
+    expect(fetched?.status).toBe('submitted');
+    expect(calls[1]?.method).toBe('GET');
+    expect(calls[1]?.url).toContain(`/docs/primary/${DOC_203}/handoff?revision=1`);
   });
 });

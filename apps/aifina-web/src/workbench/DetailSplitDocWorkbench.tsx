@@ -7,6 +7,7 @@ import {
   readQueueRoute,
   writeQueueRoute,
   type Draft,
+  type DraftHandoffState,
   type Item,
   type Page,
   type PersonaTransport,
@@ -96,6 +97,24 @@ type FailedQueueOp =
   | {readonly kind:'refresh'}
   | {readonly kind:'search'; readonly term:string};
 
+type PendingDraftSave = {
+  readonly idempotencyKey: string;
+  readonly docId: string;
+  readonly orgId: string;
+  readonly number: string;
+  readonly status: 'pending' | 'uncertain' | 'rejected';
+  readonly receiptId: string;
+  readonly reason: string;
+  readonly supportRef: string;
+};
+
+type SavedDraftReceipt = {
+  readonly docId: string;
+  readonly receiptId: string;
+  readonly revision: number;
+  readonly idempotencyKey: string;
+};
+
 function isSeatBlockedStatus(status:SeatSnapshot['status']):boolean {
   return status==='exhausted' || status==='contested' || status==='revoked' || status==='error';
 }
@@ -145,10 +164,11 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   const initialAttempts = loadStoredAttempts(props.orgId??'');
   const initialDrafts = (props.page.drafts??[]).filter(d=>!initialAttempts[d.id]&&(!props.orgId||!d.orgId||d.orgId===props.orgId));
   const initialRouteDoc = readQueueRoute().docId;
+  const initialMatchedDoc = initialRouteDoc ? initialDrafts.find(d=>d.id===initialRouteDoc) : undefined;
   const hasPendingInitialFilter = Boolean((props.initialFilter ?? '').trim()) && !initialRouteDoc;
   const [queueRef,setQueue]=state<Draft[]>(initialDrafts);
-  const [selectedIdRef,setSelectedId]=state<string>((props.suppressAutoOpen || hasPendingInitialFilter)?'':(initialDrafts[0]?.id??''));
-  const [highlightedIdRef,setHighlightedId]=state<string>((props.suppressAutoOpen || hasPendingInitialFilter)?'':(initialDrafts[0]?.id??''));
+  const [selectedIdRef,setSelectedId]=state<string>((props.suppressAutoOpen || hasPendingInitialFilter)?'':(initialMatchedDoc?.id ?? initialDrafts[0]?.id ?? ''));
+  const [highlightedIdRef,setHighlightedId]=state<string>((props.suppressAutoOpen || hasPendingInitialFilter)?'':(initialMatchedDoc?.id ?? initialDrafts[0]?.id ?? ''));
   const [inDetailViewRef,setInDetailView]=state<boolean>(!(props.suppressAutoOpen || hasPendingInitialFilter) && initialDrafts.length>0);
   const [statusesRef,setStatuses]=state<Record<string,string>>({});
   const [attemptsRef,setAttempts]=state<Record<string,PostAttempt>>(initialAttempts);
@@ -186,6 +206,15 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   const [unsavedTsvOpenRef,setUnsavedTsvOpen]=state(false);
   const [unsavedTsvTextRef,setUnsavedTsvText]=state('');
   const [unsavedTsvErrorRef,setUnsavedTsvError]=state('');
+  const [draftSaveAttemptRef,setDraftSaveAttempt]=state<PendingDraftSave|null>(null);
+  const [draftSaveBusyRef,setDraftSaveBusy]=state(false);
+  const [savedDraftReceiptsRef,setSavedDraftReceipts]=state<Record<string,SavedDraftReceipt>>({});
+  const [handoffStateByDocRef,setHandoffStateByDoc]=state<Record<string,DraftHandoffState>>({});
+  const [handoffCaseKeyRef,setHandoffCaseKey]=state('P');
+  const [handoffBusyRef,setHandoffBusy]=state(false);
+  const [handoffErrorRef,setHandoffError]=state('');
+  const draftSaveEpoch=shallowRef(0);
+  const handoffEpoch=shallowRef(0);
   const initialSupplierAttempt = loadStoredSupplierAttempt(props.orgId??'', undefined, ownerKey());
   const [supplierPickerOpenRef,setSupplierPickerOpen]=state(false);
   const [supplierStateRef,setSupplierState]=state<SupplierPickerState>(initialSupplierAttempt ?? createEmptySupplierPickerState());
@@ -293,11 +322,19 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       }
       ++supplierEpoch.value;
       ++supplierApplyEpoch.value;
+      ++handoffEpoch.value;
       setLineErrors({});
       setDirtyDraftIds({});
       if(!preserveUnsavedForSameOrg){
+        ++draftSaveEpoch.value;
         setPostedDrafts({});
+        setDraftSaveAttempt(null);
+        setDraftSaveBusy(false);
       }
+      setSavedDraftReceipts({});
+      setHandoffStateByDoc({});
+      setHandoffError('');
+      setHandoffBusy(false);
       setReconciling({});
       rejectedPostKeys.clear();
       setUnsavedOpen(false);
@@ -723,7 +760,6 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     && !props.suppressAutoOpen
     && !initialDrafts.some(d=>d.id===initialRouteDoc)
     && !initialAttempts[initialRouteDoc]
-    && props.api.reconcilePost
   ){
     void openDraftById(initialRouteDoc, initialRouteDoc, false);
   }
@@ -846,7 +882,8 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     getUnsavedDraft: () => ({...unsavedDraftRef.value}),
     hasUncertainAttempt: () =>
       countBlockingAttempts(attemptsRef.value) > 0
-      || hasPendingOrUncertainSupplier(supplierStateRef.value),
+      || hasPendingOrUncertainSupplier(supplierStateRef.value)
+      || draftSaveAttemptRef.value?.status === 'uncertain',
     reopenUnsaved: (focus = false) => {
       if (hasUnsavedContent(unsavedDraftRef.value)) {
         setUnsavedOpen(true);
@@ -1002,10 +1039,376 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   }
   function openUnsavedReceipt(){
     if(isAccessBlocked)return;
+    if(draftSaveAttemptRef.value?.status==='uncertain'){
+      setUnsavedOpen(true);
+      setInDetailView(false);
+      return;
+    }
     if(!hasLocalUnsaved && (!emptyConfirmed || !canCreate))return;
     setUnsavedOpen(true);
     setInDetailView(false);
     void nextTick(()=>host.value?.querySelector<HTMLInputElement>('[data-af-unsaved-field="number"]')?.focus());
+  }
+  async function openSavedDraftByReceipt(
+    docId:string,
+    receiptId:string,
+    revision:number,
+    idempotencyKey:string,
+    fallbackDraft?:Draft,
+    capturedResources?:Record<string,{scopeKind:string;warehouseId:string;itemVariantId:string}>,
+  ){
+    const org=props.orgId??'';
+    const nextReceipt:SavedDraftReceipt={docId,receiptId,revision,idempotencyKey};
+    setSavedDraftReceipts(prev=>({...prev,[docId]:nextReceipt}));
+    let resolved:Draft|undefined=fallbackDraft;
+    if(!resolved){
+      const data=await props.api.screen(schemaRef.value.schemaId,'='+docId);
+      if(disposed || (props.orgId??'')!==org)return false;
+      if(org && ((data.orgId && data.orgId!==org) || (data.drafts??[]).some(d=>d.orgId && d.orgId!==org))){
+        setAccessDenied(true);
+        clearAllDraftSnapshots();
+        clearScopedData(true,false);
+        setErrorKind('auth');
+        setError('Контекст компании не совпадает с выбранной областью. Черновик скрыт.');
+        return false;
+      }
+      resolved=(data.drafts??[]).find(d=>d.id===docId);
+    }
+    if(!resolved)return false;
+    if(org && resolved.orgId && resolved.orgId!==org){
+      setAccessDenied(true);
+      clearAllDraftSnapshots();
+      clearScopedData(true,false);
+      setErrorKind('auth');
+      setError('Контекст компании не совпадает с выбранной областью. Черновик скрыт.');
+      return false;
+    }
+    const merged:Draft=
+      Object.keys(safeResourcesOf(resolved)).length===0 && capturedResources && Object.keys(capturedResources).length>0
+        ? {...resolved,resources:{...capturedResources}}
+        : resolved;
+    const deduped=[merged,...queueRef.value.filter(d=>d.id!==merged.id)];
+    setQueue(deduped);
+    setQueueCount(deduped.length);
+    setEmptyConfirmedFlag(false);
+    setQueueCompleteFlag(true);
+    setSelectedId(merged.id);
+    setHighlightedId(merged.id);
+    userSelectedDocRef.value=true;
+    setInDetailView(true);
+    setUnsavedOpen(false);
+    setUnsavedDraft(createEmptyReceiptDraft());
+    setUnsavedLookup(false);
+    setUnsavedFocusedLineId('');
+    setUnsavedLineErrors({});
+    setSupplierPickerOpen(false);
+    setDraftSaveAttempt(null);
+    setMissingNotice('');
+    writeQueueRoute({docId:merged.id,filter:filterRef.value},'push');
+    props.bookmark(merged.id);
+    void nextTick(()=>host.value?.querySelector<HTMLElement>(`[data-af-detail-pane="${CSS.escape(merged.id)}"]`)?.focus());
+    return true;
+  }
+  async function submitUnsavedDraft(){
+    const saveFn=props.api.saveDraft;
+    if(!saveFn || draftSaveBusyRef.value || isAccessBlocked)return;
+    const existing=draftSaveAttemptRef.value;
+    if(existing && (existing.status==='pending' || existing.status==='uncertain'))return;
+    const d=unsavedDraftRef.value;
+    const validLines=d.lines.filter(l=>l.amountText.trim().length>0 && parseDecimalMoneyInput(l.amountText)!==null);
+    if(validLines.length===0 && !parseDecimalMoneyInput(d.sumText)){
+      setDraftSaveAttempt({
+        idempotencyKey:existing?.idempotencyKey||'',
+        docId:existing?.docId??'',
+        orgId:props.orgId??'',
+        number:d.number,
+        status:'rejected',
+        receiptId:'',
+        reason:'Укажите корректную сумму хотя бы для одной строки.',
+        supportRef:'',
+      });
+      return;
+    }
+    const org=props.orgId??'';
+    const epoch=++draftSaveEpoch.value;
+    const idempotencyKey=existing?.idempotencyKey || makeFreshPostKey();
+    const totalDto=validLines.length>0
+      ? sumLineAmounts(validLines.map((l,i)=>({id:`l_${i}`,amount:parseDecimalMoneyInput(l.amountText)!})))
+      : parseDecimalMoneyInput(d.sumText);
+    const sumText=totalDto ? `${(BigInt(totalDto.minor)/100n).toString()}.${(BigInt(totalDto.minor)%100n).toString().padStart(2,'0')}` : d.sumText;
+    const resourcesSnapshot:{[k:string]:{scopeKind:string;warehouseId:string;itemVariantId:string}}={...d.resources};
+    setDraftSaveBusy(true);
+    setDraftSaveAttempt({
+      idempotencyKey,
+      docId:existing?.docId??'',
+      orgId:org,
+      number:d.number,
+      status:'pending',
+      receiptId:'',
+      reason:'Сохраняем черновик…',
+      supportRef:'',
+    });
+    try{
+      const ack=await saveFn({
+        number:d.number,
+        date:d.date,
+        counterparty:d.counterparty,
+        ...(d.counterpartyId?{counterpartyId:d.counterpartyId}:{}),
+        sumText,
+        note:d.note,
+        ...(existing?.docId?{docId:existing.docId}:{}),
+        ...(org?{orgId:org}:{}),
+        lines:d.lines.map(l=>({id:l.id,description:l.description,amountText:l.amountText})),
+        resources:resourcesSnapshot,
+      }, idempotencyKey);
+      if(disposed || epoch!==draftSaveEpoch.value || (props.orgId??'')!==org)return;
+      if(org && ack.orgId && ack.orgId!==org){
+        setAccessDenied(true);
+        clearAllDraftSnapshots();
+        clearScopedData(true,false);
+        setErrorKind('auth');
+        setError('Контекст компании не совпадает с выбранной областью. Операция остановлена.');
+        return;
+      }
+      const docId=(ack.aggregateId??'').trim();
+      const receiptId=(ack.cmdReceiptId??'').trim();
+      if(!docId || !receiptId){
+        setDraftSaveAttempt({
+          idempotencyKey,
+          docId:docId||existing?.docId||'',
+          orgId:org,
+          number:d.number,
+          status:'uncertain',
+          receiptId,
+          reason:'Получена неполная квитанция сохранения. Сверьте по ключу перед повтором.',
+          supportRef:'',
+        });
+        return;
+      }
+      const opened=await openSavedDraftByReceipt(docId, receiptId, ack.revision ?? 1, idempotencyKey, undefined, resourcesSnapshot);
+      if(!opened && !disposed && epoch===draftSaveEpoch.value && (props.orgId??'')===org && !accessDeniedRef.value){
+        setDraftSaveAttempt({
+          idempotencyKey,
+          docId,
+          orgId:org,
+          number:d.number,
+          status:'uncertain',
+          receiptId,
+          reason:'Квитанция получена, но повторное чтение не вернуло черновик. Сверьте по ключу без повтора.',
+          supportRef:'',
+        });
+      }
+    }catch(e){
+      if(isAbortError(e) || disposed || epoch!==draftSaveEpoch.value || (props.orgId??'')!==org)return;
+      if(isAuthProblem(e) || (e instanceof PersonaProblem && e.code==='aifina.auth.org_mismatch')){
+        handleAccessError(e);
+        setErrorKind('auth');
+        setError(describeReadError(e));
+        return;
+      }
+      const supportRef=e instanceof PersonaProblem ? (e.requestId ?? '') : '';
+      if(isDefinitivePostRejection(e)){
+        setDraftSaveAttempt({
+          idempotencyKey,
+          docId:existing?.docId??'',
+          orgId:org,
+          number:d.number,
+          status:'rejected',
+          receiptId:'',
+          reason:'Сохранение отклонено сервером. Правки сохранены локально.',
+          supportRef,
+        });
+      } else {
+        setDraftSaveAttempt({
+          idempotencyKey,
+          docId:existing?.docId??'',
+          orgId:org,
+          number:d.number,
+          status:'uncertain',
+          receiptId:'',
+          reason:'Ответ на сохранение потерян. Сверьте результат по ключу — повтор создания заблокирован.',
+          supportRef,
+        });
+      }
+    }finally{
+      if(!disposed && epoch===draftSaveEpoch.value)setDraftSaveBusy(false);
+    }
+  }
+  async function reconcilePendingDraftSave(){
+    const attempt=draftSaveAttemptRef.value;
+    const reconcileFn=props.api.reconcileDraft;
+    if(!attempt || attempt.status!=='uncertain' || !reconcileFn || draftSaveBusyRef.value || isAccessBlocked)return;
+    const org=props.orgId??'';
+    const epoch=++draftSaveEpoch.value;
+    setDraftSaveBusy(true);
+    try{
+      const outcome=await reconcileFn(attempt.docId, attempt.idempotencyKey);
+      if(disposed || epoch!==draftSaveEpoch.value || (props.orgId??'')!==org)return;
+      const outOrg=outcome.outcome==='posted'?(outcome.orgId??outcome.draft?.orgId):(outcome.outcome==='draft'?outcome.draft?.orgId:undefined);
+      if(org && outOrg && outOrg!==org){
+        setAccessDenied(true);
+        clearAllDraftSnapshots();
+        clearScopedData(true,false);
+        setErrorKind('auth');
+        setError('Ответ сверки относится к другой компании. Данные скрыты.');
+        return;
+      }
+      if(outcome.outcome==='posted'){
+        const docId=(outcome.docId || outcome.draft?.id || attempt.docId).trim();
+        const receiptId=(outcome.cmdReceiptId || attempt.receiptId).trim();
+        if(!docId || !receiptId){
+          setDraftSaveAttempt({
+            ...attempt,
+            ...(docId?{docId}:{}),
+            ...(receiptId?{receiptId}:{}),
+            reason:'Квитанция сверки неполна. Повтор создания остаётся заблокированным.',
+          });
+          return;
+        }
+        const resourcesSnapshot:{[k:string]:{scopeKind:string;warehouseId:string;itemVariantId:string}}={...unsavedDraftRef.value.resources};
+        const opened=await openSavedDraftByReceipt(
+          docId,
+          receiptId,
+          outcome.revision ?? outcome.draft?.revision ?? 1,
+          attempt.idempotencyKey,
+          outcome.draft,
+          resourcesSnapshot,
+        );
+        if(!opened && !disposed && epoch===draftSaveEpoch.value && (props.orgId??'')===org && !accessDeniedRef.value){
+          setDraftSaveAttempt({
+            ...attempt,
+            docId,
+            receiptId,
+            reason:'Квитанция подтверждена, но документ не найден при чтении очереди. Повтор заблокирован.',
+          });
+        }
+        return;
+      }
+      if(outcome.outcome==='draft'){
+        if(outcome.draft){
+          const docId=outcome.draft.id.trim();
+          const receiptId=attempt.receiptId;
+          if(receiptId){
+            const resourcesSnapshot:{[k:string]:{scopeKind:string;warehouseId:string;itemVariantId:string}}={...unsavedDraftRef.value.resources};
+            await openSavedDraftByReceipt(docId, receiptId, outcome.revision ?? outcome.draft.revision ?? 1, attempt.idempotencyKey, outcome.draft, resourcesSnapshot);
+            return;
+          }
+        }
+        setDraftSaveAttempt(null);
+        return;
+      }
+      setDraftSaveAttempt({
+        ...attempt,
+        reason:outcome.reason || 'Исход создания черновика ещё не подтверждён. Повтор заблокирован.',
+      });
+    }catch(e){
+      if(isAbortError(e) || disposed || epoch!==draftSaveEpoch.value || (props.orgId??'')!==org)return;
+      if(isAuthProblem(e) || (e instanceof PersonaProblem && e.code==='aifina.auth.org_mismatch')){
+        handleAccessError(e);
+        setErrorKind('auth');
+        setError(describeReadError(e));
+        return;
+      }
+      setDraftSaveAttempt({
+        ...attempt,
+        reason:'Не удалось сверить квитанцию сохранения. Повтор создания остаётся заблокированным.',
+        supportRef:e instanceof PersonaProblem ? (e.requestId ?? '') : '',
+      });
+    }finally{
+      if(!disposed && epoch===draftSaveEpoch.value)setDraftSaveBusy(false);
+    }
+  }
+  async function submitHandoff(draft:Draft){
+    const submitFn=props.api.submitDraftHandoff;
+    if(!submitFn || handoffBusyRef.value || isAccessBlocked)return;
+    const org=props.orgId??'';
+    const epoch=++handoffEpoch.value;
+    const totalDto=sumLineAmounts(draft.lines) ?? parseMoneyDto({minor:'0',currency:'RUB'});
+    const resMap=safeResourcesOf(draft);
+    const lineWarehouses:Record<string,string>={};
+    draft.lines.forEach((l,idx)=>{
+      const wh=resMap[l.id]?.warehouseId;
+      if(wh)lineWarehouses[String(lineNumberOf(l,idx))]=wh;
+    });
+    const caseKey=(handoffCaseKeyRef.value||'P').trim()||'P';
+    const deliveryKey=makeFreshPostKey();
+    setHandoffBusy(true);
+    setHandoffError('');
+    try{
+      const result=await submitFn(draft.id,{
+        caseKey,
+        revision:Math.max(1,draft.revision||1),
+        recipientRole:'chief_accountant',
+        total:{minor:totalDto.minor,currency:totalDto.currency},
+        lineWarehouses,
+        submittedAt:draft.date || new Date().toISOString().slice(0,10),
+        deliveryKey,
+        receiptKind:'HANDOFF_ACK',
+      }, deliveryKey);
+      if(disposed || epoch!==handoffEpoch.value || (props.orgId??'')!==org)return;
+      if(org && result.orgId && result.orgId!==org){
+        setAccessDenied(true);
+        clearAllDraftSnapshots();
+        clearScopedData(true,false);
+        setErrorKind('auth');
+        setError('Ответ передачи относится к другой компании. Данные скрыты.');
+        return;
+      }
+      if(result.receiptKind!=='HANDOFF_ACK'){
+        setHandoffError('Квитанция проведения не может подтверждать передачу черновика на проверку.');
+        return;
+      }
+      setHandoffStateByDoc(prev=>({...prev,[draft.id]:result}));
+    }catch(e){
+      if(isAbortError(e) || disposed || epoch!==handoffEpoch.value || (props.orgId??'')!==org)return;
+      if(isAuthProblem(e) || (e instanceof PersonaProblem && e.code==='aifina.auth.org_mismatch')){
+        handleAccessError(e);
+        setErrorKind('auth');
+        setError(describeReadError(e));
+        return;
+      }
+      setHandoffError(describeReadError(e));
+    }finally{
+      if(!disposed && epoch===handoffEpoch.value)setHandoffBusy(false);
+    }
+  }
+  async function refreshHandoff(draft:Draft){
+    const getFn=props.api.getDraftHandoff;
+    if(!getFn || handoffBusyRef.value || isAccessBlocked)return;
+    const org=props.orgId??'';
+    const epoch=++handoffEpoch.value;
+    setHandoffBusy(true);
+    setHandoffError('');
+    try{
+      const result=await getFn(draft.id, draft.revision || 1);
+      if(disposed || epoch!==handoffEpoch.value || (props.orgId??'')!==org)return;
+      if(org && result?.orgId && result.orgId!==org){
+        setAccessDenied(true);
+        clearAllDraftSnapshots();
+        clearScopedData(true,false);
+        setErrorKind('auth');
+        setError('Ответ передачи относится к другой компании. Данные скрыты.');
+        return;
+      }
+      if(result){
+        if(result.receiptKind!=='HANDOFF_ACK'){
+          setHandoffError('Получена недопустимая квитанция передачи.');
+          return;
+        }
+        setHandoffStateByDoc(prev=>({...prev,[draft.id]:result}));
+      }
+    }catch(e){
+      if(isAbortError(e) || disposed || epoch!==handoffEpoch.value || (props.orgId??'')!==org)return;
+      if(isAuthProblem(e) || (e instanceof PersonaProblem && e.code==='aifina.auth.org_mismatch')){
+        handleAccessError(e);
+        setErrorKind('auth');
+        setError(describeReadError(e));
+        return;
+      }
+      setHandoffError(describeReadError(e));
+    }finally{
+      if(!disposed && epoch===handoffEpoch.value)setHandoffBusy(false);
+    }
   }
   function requestAccess(){
     // Non-mutating request-access hint: never creates a document and never switches roles.
@@ -2331,7 +2734,13 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     </div>}
     {accessRequestNotice&&<p role="status" data-af-access-requested="1">{accessRequestNotice}</p>}
     {missingNotice&&<p role="status" data-af-doc-missing="1">{missingNotice}</p>}
-    {!unsavedOpen&&hasLocalUnsaved&&!isAccessBlocked&&!emptyConfirmed&&<aside role="status" data-af-unsaved-resume="1" style={{display:'flex',flexWrap:'wrap',gap:'0.5rem',alignItems:'center'}}>
+    {!unsavedOpen&&draftSaveAttemptRef.value?.status==='uncertain'&&!isAccessBlocked&&<aside role="status" data-af-draft-save-uncertain="1" style={{display:'flex',flexWrap:'wrap',gap:'0.5rem',alignItems:'center'}}>
+      <span>{draftSaveAttemptRef.value.reason}</span>
+      <code data-af-draft-save-key={draftSaveAttemptRef.value.idempotencyKey}>{draftSaveAttemptRef.value.idempotencyKey}</code>
+      {props.api.reconcileDraft&&<button type="button" data-af-draft-save-reconcile="1" disabled={draftSaveBusyRef.value} onClick={()=>void reconcilePendingDraftSave()}>Сверить по ключу</button>}
+      <button type="button" data-af-resume-unsaved onClick={openUnsavedReceipt}>Открыть попытку</button>
+    </aside>}
+    {!unsavedOpen&&hasLocalUnsaved&&!isAccessBlocked&&!emptyConfirmed&&draftSaveAttemptRef.value?.status!=='uncertain'&&<aside role="status" data-af-unsaved-resume="1" style={{display:'flex',flexWrap:'wrap',gap:'0.5rem',alignItems:'center'}}>
       <span>Есть локальный несохранённый черновик поступления.</span>
       <button type="button" data-af-resume-unsaved onClick={openUnsavedReceipt}>Продолжить несохранённое поступление</button>
       <button type="button" data-af-discard-unsaved-inline onClick={discardUnsavedReceipt}>Отбросить черновик</button>
@@ -2365,8 +2774,8 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     {!unsavedOpen&&emptyConfirmed&&<section aria-label="Пустая очередь" data-af-empty-queue="1" data-af-zero-turnover={turnoverZeroFlagRef.value?'1':undefined}>
       <p>{turnoverZeroFlagRef.value?'Очередь документов пуста. За период зафиксирован нулевой оборот (0,00 RUB).':'Очередь документов пуста.'}{props.orgTitle||props.orgId?` Компания: ${props.orgTitle||props.orgId}.`:''}{props.period?` Период: ${props.period}.`:''}</p>
       {canCreate
-        ? <><p>{hasLocalUnsaved?'Есть локальный несохранённый черновик поступления.':`Подтверждено: документов к проверке нет. ${navigationRef.value?.whenEmpty || 'Создать первый документ'}.`}</p>
-          <button type="button" data-af-create-receipt onClick={openUnsavedReceipt}>{hasLocalUnsaved?'Продолжить несохранённое поступление':(navigationRef.value?.primary?.label || 'Создать поступление')}</button></>
+        ? <><p>{draftSaveAttemptRef.value?.status==='uncertain'?'Есть неподтверждённая попытка создания — сверьте её по ключу.':hasLocalUnsaved?'Есть локальный несохранённый черновик поступления.':`Подтверждено: документов к проверке нет. ${navigationRef.value?.whenEmpty || 'Создать первый документ'}.`}</p>
+          <button type="button" data-af-create-receipt onClick={openUnsavedReceipt}>{draftSaveAttemptRef.value?.status==='uncertain'?'Сверить попытку создания':hasLocalUnsaved?'Продолжить несохранённое поступление':(navigationRef.value?.primary?.label || 'Создать поступление')}</button></>
         : <div role="status" data-af-create-denied="1">
           <p>Создание недоступно: у текущей роли нет права на создание поступления. Запросите доступ без смены роли.</p>
           <button type="button" data-af-request-access onClick={requestAccess}>Запросить доступ</button>
@@ -2569,9 +2978,20 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
           })}</fieldset>}
         </div>;
       })()}
-      <div style={{display:'flex',gap:'0.5rem',marginTop:'0.5rem'}}>
+      {draftSaveAttemptRef.value&&draftSaveAttemptRef.value.status==='uncertain'&&<div role="status" data-af-draft-save-uncertain="1" style={{display:'flex',flexWrap:'wrap',gap:'0.5rem',alignItems:'center',margin:'0.5rem 0'}}>
+        <span>{draftSaveAttemptRef.value.reason}</span>
+        <code data-af-draft-save-key={draftSaveAttemptRef.value.idempotencyKey}>{draftSaveAttemptRef.value.idempotencyKey}</code>
+        {draftSaveAttemptRef.value.supportRef&&<span>Код: {draftSaveAttemptRef.value.supportRef}</span>}
+        {props.api.reconcileDraft&&<button type="button" data-af-draft-save-reconcile="1" disabled={draftSaveBusyRef.value} onClick={()=>void reconcilePendingDraftSave()}>Сверить по ключу</button>}
+      </div>}
+      {draftSaveAttemptRef.value&&draftSaveAttemptRef.value.status==='rejected'&&<div role="alert" data-af-draft-save-rejected="1" style={{margin:'0.5rem 0'}}>
+        <span>{draftSaveAttemptRef.value.reason}</span>
+        {draftSaveAttemptRef.value.supportRef&&<span> Код: {draftSaveAttemptRef.value.supportRef}</span>}
+      </div>}
+      <div style={{display:'flex',flexWrap:'wrap',gap:'0.5rem',marginTop:'0.5rem'}}>
+        {props.api.saveDraft&&<button type="button" data-af-unsaved-save="1" disabled={draftSaveBusyRef.value||draftSaveAttemptRef.value?.status==='uncertain'||draftSaveAttemptRef.value?.status==='pending'} onClick={()=>void submitUnsavedDraft()}>Сохранить черновик</button>}
         <button type="button" data-af-unsaved-back onClick={closeUnsavedReceipt}>Вернуться к очереди</button>
-        <button type="button" data-af-unsaved-discard onClick={discardUnsavedReceipt}>Отбросить черновик</button>
+        <button type="button" data-af-unsaved-discard disabled={draftSaveAttemptRef.value?.status==='uncertain'||draftSaveBusyRef.value} onClick={discardUnsavedReceipt}>Отбросить черновик</button>
       </div>
     </section>}
     {!unsavedOpen&&inDetailView&&current&&(()=>{
@@ -2614,6 +3034,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
           <p style={{display:'flex',flexWrap:'wrap',gap:'0.5rem',alignItems:'center'}}>
             <span>{current.id}</span>
             <span role="status" data-af-detail-draft-status={isDirtyDraft?'unsaved':'loaded'} data-af-detail-dirty={isDirtyDraft?'true':undefined}>{isDirtyDraft?'Не сохранено':`Черновик r${current.revision}`}</span>
+            {savedDraftReceiptsRef.value[current.id]&&<span data-af-detail-receipt={savedDraftReceiptsRef.value[current.id]!.receiptId}>Квитанция создания: {savedDraftReceiptsRef.value[current.id]!.receiptId}</span>}
             {totalMoney&&<strong data-af-detail-total={totalMoney.minor}>Итого: {formatMoneyDto(totalMoney)}</strong>}
           </p>
           {currentAttentionSummary&&<p role="note" data-af-doc-attention={current.id}>
@@ -2722,6 +3143,31 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
                 {n.columns?.map(c=><td key={c.key}>{c.key==='amount'?formatMoneyDto(parseMoneyDto(row[c.key])):String(row[c.key])}</td>)}
               </tr>)}</tbody></table>)}
           {canPost&&(registry?withDirectives(postButton,[[registry.bind,'doc.primary.post']]):postButton)}
+          {!canPost&&(currentRoleRef.value==='primary_accountant'||Boolean(props.api.submitDraftHandoff)||Boolean(props.api.getDraftHandoff))&&(()=>{
+            const handoff=handoffStateByDocRef.value[current.id];
+            const hErr=handoffErrorRef.value;
+            return <section aria-label="Передача на проверку" data-af-handoff-section={current.id} style={{marginTop:'0.75rem',display:'grid',gap:'0.4rem'}}>
+              <div style={{display:'flex',flexWrap:'wrap',gap:'0.5rem',alignItems:'center'}}>
+                <strong>Передача на проверку</strong>
+                <span data-af-handoff-no-posting="1">Новых движений нет</span>
+              </div>
+              <div style={{display:'flex',flexWrap:'wrap',gap:'0.5rem',alignItems:'center'}}>
+                <label>Номер дела <input data-af-handoff-case-key value={handoffCaseKeyRef.value} onInput={e=>setHandoffCaseKey((e.target as HTMLInputElement).value)}/></label>
+                {props.api.submitDraftHandoff&&<button type="button" data-af-handoff-submit={current.id} disabled={handoffBusyRef.value} onClick={()=>void submitHandoff(current)}>Передать на проверку</button>}
+                {props.api.getDraftHandoff&&<button type="button" data-af-handoff-refresh={current.id} disabled={handoffBusyRef.value} onClick={()=>void refreshHandoff(current)}>Проверить статус передачи</button>}
+              </div>
+              {hErr&&<p role="alert" data-af-handoff-error="1">{hErr}</p>}
+              {handoff&&<div role="status" data-af-handoff-status={handoff.status} data-af-handoff-ack={handoff.receiptKind} data-af-handoff-recipient={handoff.recipientRole} data-af-handoff-case={handoff.caseKey} data-af-handoff-revision={String(handoff.currentRevision)} data-af-handoff-doc-status={handoff.documentStatus}>
+                <span>Статус: {handoff.status==='returned'?'Возвращён на доработку':'Передан на проверку'}</span>
+                <span> · Получатель: {handoff.recipientRole}</span>
+                <span> · Дело: {handoff.caseKey}</span>
+                <span> · v{handoff.currentRevision}</span>
+                <span> · Квитанция: {handoff.receiptKind}</span>
+                <span> · Документ: {handoff.documentStatus}</span>
+                {handoff.returnedReason&&<span> · Причина: {handoff.returnedReason}</span>}
+              </div>}
+            </section>;
+          })()}
         </section></div>;
     })()}
     {!isAccessBlocked&&<><output>{section}</output>{Object.entries(statuses).map(([id,status])=><p role="status" key={id}>{id} {status}</p>)}</>}
