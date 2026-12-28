@@ -1,25 +1,44 @@
-# AiFina SDK Pyramid Integration (`docs/sdk-pyramid.md`)
+# AiFina SDK Pyramid Architecture (`docs/sdk-pyramid.md`)
 
-`aifina` consumes the 3-layer Axioma ERP SDK pyramid strictly upward:
+`aifina` is built on a strict, acyclic 3-layer platform pyramid where dependencies flow strictly upward:
 
-1. **Layer 1 (`axiomasoft/erp-sdk` @ `96b3dfade4f550abc475748fdf01e7e0c582e63c`)**:
-   - Reorganized into `kernel/` (14 crates), `platform/` (10 crates), `integrations/` (11 crates), and `tooling/` (7 crates) with unchanged package names (0 breaking changes).
-   - Pure zero-runtime crates: `erp-sdk-core`, `erp-sdk-ports`, `erp-sdk-authz` (`ZeroTtlVersionedCache` with `u64` `rules_version` + manual `Default`), `erp-sdk-runtime` (`ModuleHost`, `ServiceContainer`, `Modular*Bus`, `UiExtensionRegistry`), `erp-sdk-metadata` (1C metadata + `UiFormDocument` + report/print specs), `erp-sdk-workflow` (acyclic `ApprovalGraph`, `OptionalCapabilityGuard`, `DocumentStatus`, multi-leg `PostingCommitPlan`, scheduler/period-close hooks).
-2. **Layer 2 (`axiomasoft/aifina-sdk` @ `fc1adb70d93bf3b885bfe82588930d4fafab7ea0`)**:
-   - 9 pure crates (0 DB/PG/SQLite/Axum/Tokio/`aifina` deps): `aifina-sdk-metadata`, `aifina-sdk-domain` (15 typed domain ports), `aifina-sdk-forms` (typed Managed Forms 2.0 + report/print builders), `aifina-sdk-workflow` (`DocumentLifecycleEngine`), `aifina-sdk` (unified facade, `AifinaModuleBuilder`, `AifinaHost`, flagship `procurement_solution` example), `aifina-sdk-testing` (full in-memory 1C sandbox), `aifina-sdk-contracts`, `aifina-sdk-client`, `aifina-sdk-kit`.
-3. **Layer 3 (`axiomasoft/aifina`)**:
-   - Deduplicated `crates/core`, `crates/ports` (`seat_lease`, `sql_batch`), `crates/authz` (`ZeroTtlSnapshotCache` over `ZeroTtlVersionedCache`), `crates/api/src/wire`, `crates/studio/src/ir_canonical.rs`, and `configs/enterprise/src/contracts.rs` (`ApprovalGraph`, `ApprovalInstance`, `OptionalCapabilityGuard` delegating to `erp-sdk-workflow`).
-   - Bridge-boundary adapters: `crates/bridges/src/sdk_adapters.rs` (`FinBridgeBillingAdapter`, `SiblingFederationAdapter`) and `crates/licensing/src/sdk_adapters.rs` (`AxlicQuotaMeteringAdapter`).
-   - Host-backed defaults for all 15 1C domain ports: `crates/api/src/sdk_domain_adapters.rs`.
-   - First-party 1C vertical module: `configs/enterprise/src/sdk_module.rs` (`aifina.config.enterprise` — `enterprise.project` catalog, `enterprise.price_list` bitemporal info register, `enterprise.order_backlog` accumulation register, `enterprise.sales_order` document, typed Managed Form 2.0 + slot fragment, print template, report, and `ApprovalGraph`).
-   - Embedded runtime: `crates/api/src/sdk_host.rs` (`ApiSdkRuntime`) mounted onto `ApiState`, exposing:
-     - `GET /api/v1/sdk/modules` (health + DI diagnostics)
-     - `GET /api/v1/sdk/metadata` (merged 1C metadata, typed forms, reports, print templates, approval routes)
-     - `GET /api/v1/sdk/ui/navigation` (fail-closed authorized navigation)
-     - `GET /api/v1/sdk/ui/slots/{slot_id}` (fail-closed epoch-fenced UI contributions)
-     - Dynamic `POST /api/v1/metadata/commands/{key}` & `GET /api/v1/metadata/views/{key}` dispatch behind all 9 HTTP barriers
-     - Additive command-palette search merge in `POST /api/v1/ui/command-palette/search` (v1) preserving exact `apps/aifina-web` wire contracts
-     - `AIFINA_SDK_OVERRIDES` config-driven DI overrides in `crates/server/src/composition.rs`.
-   - Checked money hygiene replacing `saturating_add`/`saturating_sub` on monetary and credit minor units across `treasury`, `ledger`, `store-sqlite`, `store-pg`, and `api`.
+```text
+Layer 1: axiomasoft/erp-sdk (universal platform: shared by aifina & airesto, 0% product/country tokens)
+  kernel/        core, ports, authz, runtime, schema-gen, libsqlite3-sys, store-pg, store-sqlite,
+                 mode-migration, wasm-host, api, client-bridge, oem-runtime, launcher
+  platform/      metadata, workflow, studio, org, parties, stock, analytics, olap, render, licensing
+  integrations/  edo, banking, integrations, submission, ocr, archive, content-watch, xml-xsd,
+                 parser-sandbox, partners, marketplace
+  tooling/       ci, ctx, cli, testkit, vopr, chaos, release-gate
+        ▲
+Layer 2: axiomasoft/aifina-sdk (pure applied ERP SDK: 0 DB/PG/SQLite/Axum/Tokio/product/country deps)
+  Existing:      contracts, metadata, domain, forms, workflow, sdk, testing, kit, client
+  Target new:    accounting, inventory, documents, treasury, tax-core, reporting, wasm-guest (opt)
+        ▲
+Layer 3: axiomasoft/aifina (host runtime & product compositions)
+  Host runtime:  store-pg, store-sqlite, api, server, render, olap, studio, schema-gen, wasm-host,
+                 app-mcp, cloud-mcp, org (pii_vault), docs (archive/ocr), migration, bridges,
+                 licensing, partners, reghub, crypto-gost, launcher, client-bridge, oem-uniffi,
+                 host-deployer, parser-sandbox, parser-worker, tax-host, xml-xsd, apps/aifina-web
+  Configs:       configs/{enterprise,trade,marketplaces,construction,holding,payroll}
+  Country packs: packs/{ru,ae} (tax & transport plugins over TaxPackHook / transport registries)
+```
 
-For `airesto` compatibility and the symmetric `airesto-sdk` migration blueprint, see `packages/erp-sdk/docs/airesto-migration.md`.
+## Baseline & Overhaul Direction
+
+- **Start baseline (`origin/main`)**:
+  - `erp-sdk`: `96b3dfade4f550abc475748fdf01e7e0c582e63c`
+  - `aifina-sdk`: `fc1adb70d93bf3b885bfe82588930d4fafab7ea0`
+  - `aifina`: `011f3596000739f30a6fa3241135d65f6f625ee3`
+- **Core platform invariants**:
+  1. Single ownership: pure domain engines live once in `aifina-sdk-*`; `aifina` crates retain transparent re-exports and thin DB/HTTP/country-pack adapters.
+  2. Dual-DB persistence: all domain ports run identically over `aifina-sdk-testing`, encrypted SQLite 3.54 `STRICT` (`SqliteLifecycleHost`), and PostgreSQL 19 with 8-GUC tenant prologue and paired `ENABLE + FORCE ROW LEVEL SECURITY`.
+  3. Zero in-memory production stubs: business entities live in real DB tables; in-memory stores exist only inside `aifina-sdk-testing` and unit tests.
+  4. Zero-trust, zero-float, zero-panic: `#![forbid(unsafe_code)]`, checked integer/rational money (`Money`, `QtyMicro`, `RationalRate`), fail-closed authz/RLS/FLS/`policy_epoch`/`ModuleEpoch`, TX1/TX2 CAS idempotency.
+  5. Dynamic extensibility: metadata bundles compile via `erp-sdk-schema-gen` and `erp-sdk-studio` into Dual-DB DDL and `axioma.ui/v2` schemas; modules extend via `ExtensionPatch` / `OverrideChain` or ship as 0-float `.wasm` plugins (`erp-sdk:plugin@1.0.0`).
+  6. Ecosystem reach: AI/MCP tools (`McpToolSpec`), HITL approvals, PII Vault, WORM archive, signing, data import/opening balances, inbound/outbound webhooks, command-palette search, WebSocket intents, and holding consolidation hooks.
+
+## Extraction Blueprint & Cross-Product Parity
+
+- Detailed module-by-module transfer matrix: `packages/aifina-sdk/docs/extraction-matrix.md`.
+- `airesto` / `airesto-sdk` compatibility and migration guide: `packages/erp-sdk/docs/airesto-migration.md`.
