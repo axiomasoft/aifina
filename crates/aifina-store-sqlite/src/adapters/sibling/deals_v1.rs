@@ -15,7 +15,7 @@ use aifina_tax::{adapters::storage::failure, ports::TaxStorePort};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-const SNAPSHOT_SQL: &str = "SELECT d.id,CAST(d.draft_revision AS TEXT) AS rev,d.status,d.currency,COALESCE(d.number,'') AS number,
+const SNAPSHOT_SQL: &str = "SELECT d.id,CAST(d.draft_revision AS TEXT) AS rev,d.status,d.currency,COALESCE(d.number,'') AS number,d.doc_type,d.economic_date,CAST(d.total_minor AS TEXT) AS total_minor,
  (SELECT CAST(COALESCE(-SUM(l.delta_amount_minor),0) AS TEXT)
  FROM fin_open_item i JOIN fin_settlement_leg l ON l.org_id=i.org_id AND l.open_item_id=i.id
  JOIN fin_settlement_batch b ON b.org_id=l.org_id AND b.id=l.batch_id
@@ -29,7 +29,7 @@ const SNAPSHOT_SQL: &str = "SELECT d.id,CAST(d.draft_revision AS TEXT) AS rev,d.
  AND COALESCE(l.valid_from,l.created_at)<=$3 AND (l.valid_to IS NULL OR l.valid_to>$3))
  ORDER BY d.id";
 
-const ROWS_V1_SQL: &str = "SELECT d.id,COALESCE(d.number,'') AS number,d.status,d.currency,CAST(d.draft_revision AS TEXT) AS rev,
+const ROWS_V1_SQL: &str = "SELECT d.id,COALESCE(d.number,'') AS number,d.status,d.currency,CAST(d.draft_revision AS TEXT) AS rev,d.doc_type,d.economic_date,CAST(d.total_minor AS TEXT) AS total_minor,
  (SELECT CAST(COALESCE(-SUM(l.delta_amount_minor),0) AS TEXT)
  FROM fin_open_item i JOIN fin_settlement_leg l ON l.org_id=i.org_id AND l.open_item_id=i.id
  JOIN fin_settlement_batch b ON b.org_id=l.org_id AND b.id=l.batch_id
@@ -43,7 +43,7 @@ const ROWS_V1_SQL: &str = "SELECT d.id,COALESCE(d.number,'') AS number,d.status,
  AND COALESCE(l.valid_from,l.created_at)<=$3 AND (l.valid_to IS NULL OR l.valid_to>$3))
  ORDER BY d.id LIMIT 51";
 
-const GET_V1_SQL: &str = "SELECT d.id,COALESCE(d.number,'') AS number,d.status,d.currency,CAST(d.draft_revision AS TEXT) AS rev,
+const GET_V1_SQL: &str = "SELECT d.id,COALESCE(d.number,'') AS number,d.status,d.currency,CAST(d.draft_revision AS TEXT) AS rev,d.doc_type,d.economic_date,CAST(d.total_minor AS TEXT) AS total_minor,
  (SELECT CAST(COALESCE(-SUM(l.delta_amount_minor),0) AS TEXT)
  FROM fin_open_item i JOIN fin_settlement_leg l ON l.org_id=i.org_id AND l.open_item_id=i.id
  JOIN fin_settlement_batch b ON b.org_id=l.org_id AND b.id=l.batch_id
@@ -177,17 +177,30 @@ pub(super) async fn build_row_v1(
         .map_err(|_| unavailable("invalid document revision"))?;
     let doc_currency =
         CurrencyCode::parse(field("currency")?).map_err(|_| unavailable("invalid currency"))?;
-    let print = crate::engines::primary_print::query(db, ctx, storage::PRINT, Some(id), now)
-        .await?
-        .data;
-    let header = &print["document"]["header"];
-    let date = header["economic_date"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| unavailable("missing accounting date"))?
-        .to_owned();
-    let gross: WireMoney = serde_json::from_value(header["totals"]["gross"].clone())
-        .map_err(|_| unavailable("missing gross amount"))?;
+    let (date, gross) = if r.get("doc_type").map(String::as_str) == Some("commercial_invoice_draft")
+    {
+        let date = field("economic_date")?;
+        if date.is_empty() {
+            return Err(unavailable("missing accounting date"));
+        }
+        let gross_minor: i64 = field("total_minor")?
+            .parse()
+            .map_err(|_| unavailable("missing gross amount"))?;
+        (date.to_owned(), WireMoney::new(gross_minor, doc_currency))
+    } else {
+        let print = crate::engines::primary_print::query(db, ctx, storage::PRINT, Some(id), now)
+            .await?
+            .data;
+        let header = &print["document"]["header"];
+        let date = header["economic_date"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| unavailable("missing accounting date"))?
+            .to_owned();
+        let gross: WireMoney = serde_json::from_value(header["totals"]["gross"].clone())
+            .map_err(|_| unavailable("missing gross amount"))?;
+        (date, gross)
+    };
     if gross.currency != doc_currency {
         return Err(unavailable("currency mismatch between header and totals"));
     }

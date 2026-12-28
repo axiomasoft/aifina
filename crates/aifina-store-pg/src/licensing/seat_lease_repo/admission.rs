@@ -17,19 +17,21 @@ fn current_grant() -> Result<SeatLeaseGrant, ProblemDetails> {
         .ok_or_else(invalid)
 }
 
+pub(crate) async fn verify_seat_grant_on_conn(
+    conn: &mut sqlx::PgConnection,
+    ctx: &TenantCtx,
+) -> Result<(), ProblemDetails> {
+    let grant = current_grant()?;
+    lock_holder_on_conn(conn, ctx, &grant, false).await
+}
+
 pub(crate) async fn verify_write_admission(
     tx: &mut TenantTx<'_>,
     ctx: &TenantCtx,
 ) -> Result<(), PgStoreError> {
-    let grant = current_grant().map_err(PgStoreError::LicenseProblem)?;
-    Seats {
-        tx,
-        ctx,
-        license: None,
-    }
-    .verify_write_admission(&grant)
-    .await
-    .map_err(PgStoreError::LicenseProblem)
+    verify_seat_grant_on_conn(tx.conn(), ctx)
+        .await
+        .map_err(PgStoreError::LicenseProblem)
 }
 
 pub(crate) async fn list(

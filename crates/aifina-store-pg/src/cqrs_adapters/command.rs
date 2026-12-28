@@ -95,10 +95,35 @@ impl CommandBus for PgCommandBus {
                     format!("failed to canonicalize command payload as RFC 8785 JCS: {e}"),
                 )
             })?;
+            let is_v2_sibling_deal = cmd.command_key == "sibling.deal.create_invoice"
+                && cmd.payload.get("schemaVersion").and_then(Value::as_str) == Some("2.0");
+            let v2_fingerprint_payload = if is_v2_sibling_deal {
+                let doc_sha = cmd
+                    .payload
+                    .get("document")
+                    .map(jcs_sha256_hex)
+                    .transpose()
+                    .map_err(|e| {
+                        ProblemDetails::from_code(
+                            "aifina.validation.invalid_payload",
+                            format!("failed to hash v2 document payload as RFC 8785 JCS: {e}"),
+                        )
+                        .with_status(422)
+                    })?;
+                Some(json!({
+                    "schemaVersion": "2.0",
+                    "basisKeySha256": cmd.payload.get("basisKeySha256"),
+                    "snapshotRevision": cmd.payload.pointer("/attempt/snapshotRevision"),
+                    "bodyDigestSha256": cmd.payload.pointer("/attempt/bodyDigestSha256"),
+                    "computedDocumentSha256": doc_sha,
+                }))
+            } else {
+                None
+            };
             let fingerprint_val = Fingerprint {
                 command_key: &cmd.command_key,
                 org_id: ctx.org_id.as_str(),
-                payload: &cmd.payload,
+                payload: v2_fingerprint_payload.as_ref().unwrap_or(&cmd.payload),
             };
             let payload_sha256 = jcs_sha256_hex(&fingerprint_val).map_err(|e| {
                 ProblemDetails::from_code(
@@ -304,7 +329,7 @@ impl CommandBus for PgCommandBus {
                     ctx.visible_direction_ids.as_str(),
                     ctx.read_sensitive,
                     move |tx| {
-                        let ev = event.clone();
+                        let mut ev = event.clone();
                         let sha = payload_sha256.clone();
                         let extra = extra_hook.clone();
                         let write = Arc::clone(&write);
@@ -325,7 +350,20 @@ impl CommandBus for PgCommandBus {
                                 now_secs,
                                 30,
                             )
-                            .await?;
+                            .await
+                            .map_err(|err| {
+                                if is_v2_sibling_deal && err.to_problem_details().status == 422 {
+                                    PgStoreError::Metadata(
+                                        ProblemDetails::from_code(
+                                            "aifina.sibling.basis_body_conflict",
+                                            "Same attemptKey (k4) presented with altered body digest (h4); original draft preserved.",
+                                        )
+                                        .with_status(409),
+                                    )
+                                } else {
+                                    err
+                                }
+                            })?;
 
                             match claim {
                                 IdempotentClaimOutcome::AlreadyCompleted {
@@ -352,6 +390,9 @@ impl CommandBus for PgCommandBus {
                                         | MutationReceipt::Chart(result) => result,
                                         MutationReceipt::Metadata => ev.payload_jcs.clone(),
                                     };
+                                    if is_v2_sibling_deal {
+                                        ev.payload_jcs = stored_result_jcs.clone();
+                                    }
                                     if let Some(eh) = extra {
                                         eh(tx).await?;
                                     }
@@ -394,7 +435,7 @@ impl CommandBus for PgCommandBus {
                 status_code,
                 &stored_jcs,
                 cmd.payload,
-                (!replayed && !is_metadata).then_some(post_lsn),
+                (!replayed && !is_metadata && !is_v2_sibling_deal).then_some(post_lsn),
                 replayed,
             ))
         }))
@@ -411,8 +452,13 @@ fn receipt(
     replayed: bool,
 ) -> CommandReceipt {
     let mut data = serde_json::from_str(stored).unwrap_or(fallback_data);
-    if let (Value::Object(map), Some(lsn)) = (&mut data, wal_lsn) {
-        map.insert("walLsn".into(), Value::String(lsn));
+    if let Value::Object(map) = &mut data {
+        if replayed && map.contains_key("idempotencyReplayed") {
+            map.insert("idempotencyReplayed".into(), Value::Bool(true));
+        }
+        if let Some(lsn) = wal_lsn {
+            map.insert("walLsn".into(), Value::String(lsn));
+        }
     }
     CommandReceipt {
         cmd_receipt_id: CommandReceiptId::parse(id).unwrap_or(fallback_id),
