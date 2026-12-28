@@ -23,6 +23,44 @@ impl PgDurableOutbox {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
+
+    /// Lists outbox rows for `org_id` filtered by optional `status`.
+    pub async fn list_rows(
+        &self,
+        org_id: &str,
+        status: Option<&str>,
+    ) -> Result<Vec<(String, String, i32, Option<String>)>, ProblemDetails> {
+        let rows = if let Some(st) = status {
+            sqlx::query(
+                "SELECT outbox_id, status, attempt_count, last_error FROM sdk_outbox
+                 WHERE org_id = $1 AND status = $2 ORDER BY outbox_id ASC",
+            )
+            .bind(org_id)
+            .bind(st)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| db_err(e.to_string()))?
+        } else {
+            sqlx::query(
+                "SELECT outbox_id, status, attempt_count, last_error FROM sdk_outbox
+                 WHERE org_id = $1 ORDER BY outbox_id ASC",
+            )
+            .bind(org_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| db_err(e.to_string()))?
+        };
+        rows.into_iter()
+            .map(|r| {
+                Ok((
+                    r.try_get(0).map_err(|e| db_err(e.to_string()))?,
+                    r.try_get(1).map_err(|e| db_err(e.to_string()))?,
+                    r.try_get(2).map_err(|e| db_err(e.to_string()))?,
+                    r.try_get(3).map_err(|e| db_err(e.to_string()))?,
+                ))
+            })
+            .collect()
+    }
 }
 
 impl DurableOutboxPort for PgDurableOutbox {
@@ -221,6 +259,32 @@ impl PgInboxStore {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
+
+    /// Releases an inbox deduplication claim after a failed delivery so retries can re-attempt it.
+    pub async fn release_claim(
+        &self,
+        org_id: &str,
+        subscriber_id: &str,
+        event_id: &str,
+    ) -> Result<(), ProblemDetails> {
+        let mut tx = self.pool.begin().await.map_err(|e| db_err(e.to_string()))?;
+        sqlx::query("SELECT set_config('app.org_id', $1, true)")
+            .bind(org_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| db_err(e.to_string()))?;
+        sqlx::query(
+            "DELETE FROM sdk_event_inbox WHERE org_id = $1 AND subscriber_id = $2 AND event_id = $3",
+        )
+        .bind(org_id)
+        .bind(subscriber_id)
+        .bind(event_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| db_err(e.to_string()))?;
+        tx.commit().await.map_err(|e| db_err(e.to_string()))?;
+        Ok(())
+    }
 }
 
 impl InboxDeduplicationPort for PgInboxStore {
@@ -379,6 +443,41 @@ impl PgSchedulerStore {
     #[must_use]
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
+    }
+}
+
+impl PgSchedulerStore {
+    /// Lists recorded job runs for `(org_id, job_key)` under `app.org_id` RLS scoping.
+    pub async fn list_job_runs(
+        &self,
+        org_id: &str,
+        job_key: &str,
+    ) -> Result<Vec<(String, String, Option<String>)>, ProblemDetails> {
+        let mut tx = self.pool.begin().await.map_err(|e| db_err(e.to_string()))?;
+        sqlx::query("SELECT set_config('app.org_id', $1, true)")
+            .bind(org_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| db_err(e.to_string()))?;
+        let rows = sqlx::query(
+            "SELECT run_key, status, diagnostic FROM sdk_job_runs
+             WHERE org_id = $1 AND job_key = $2 ORDER BY seq ASC",
+        )
+        .bind(org_id)
+        .bind(job_key)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| db_err(e.to_string()))?;
+        tx.commit().await.map_err(|e| db_err(e.to_string()))?;
+        rows.into_iter()
+            .map(|r| {
+                Ok((
+                    r.try_get(0).map_err(|e| db_err(e.to_string()))?,
+                    r.try_get(1).map_err(|e| db_err(e.to_string()))?,
+                    r.try_get(2).map_err(|e| db_err(e.to_string()))?,
+                ))
+            })
+            .collect()
     }
 }
 
@@ -543,5 +642,4 @@ impl SchedulerPort for PgSchedulerStore {
             Ok(())
         })
     }
-
 }

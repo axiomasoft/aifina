@@ -1281,6 +1281,7 @@ dependencies = [
  "aifina-pack-ru-transport-gov",
  "aifina-pack-ru-transport-skzi",
  "aifina-ports",
+ "aifina-sdk",
  "aifina-store-pg",
  "aifina-store-sqlite",
  "aifina-wasm-host",
@@ -1290,6 +1291,7 @@ dependencies = [
  "erp-sdk-api",
  "erp-sdk-banking",
  "erp-sdk-edo",
+ "erp-sdk-runtime",
  "erp-sdk-submission",
  "futures-util",
  "getrandom 0.4.3",
@@ -1303,6 +1305,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sqlx",
  "subtle",
  "tempfile",
  "tokio",
@@ -1312,6 +1315,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "x509-parser",
+ "zeroize",
 ]
 
 [[package]]

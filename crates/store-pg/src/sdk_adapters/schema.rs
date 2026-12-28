@@ -288,6 +288,15 @@ CREATE TABLE IF NOT EXISTS sdk_event_inbox (
     PRIMARY KEY (org_id, subscriber_id, event_id)
 );
 
+CREATE TABLE IF NOT EXISTS sdk_closed_periods (
+    org_id TEXT NOT NULL,
+    period_key TEXT NOT NULL,
+    status TEXT NOT NULL,
+    hard_seal BOOLEAN NOT NULL,
+    closed_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, period_key)
+);
+
 CREATE TABLE IF NOT EXISTS sdk_scheduled_jobs (
     job_key TEXT PRIMARY KEY,
     module_id TEXT NOT NULL,
@@ -330,7 +339,7 @@ BEGIN
         'sdk_document_derivations', 'sdk_journal_entries', 'sdk_journal_legs',
         'sdk_accum_guard_modes', 'sdk_accum_movements', 'sdk_info_register',
         'sdk_calc_register', 'sdk_settings', 'sdk_treasury_payments',
-        'sdk_treasury_budgets', 'sdk_assets', 'sdk_event_inbox',
+        'sdk_treasury_budgets', 'sdk_assets', 'sdk_event_inbox', 'sdk_closed_periods',
         'sdk_job_leases', 'sdk_job_runs'
     ]
     LOOP

@@ -23,9 +23,9 @@ use aifina_api::workers::finbridge::{FinBridgeAdmissionReport, start_finbridge_w
 use aifina_api::{ApiConfig, ApiState, PgServerConfig, build_canonical_openapi_jcs, build_router};
 use aifina_server::composition::{ComposedPlatform, CompositionConfig};
 use aifina_server::shutdown::{GracefulShutdown, wait_for_os_shutdown_signal};
+use aifina_wasm_host::{DeploymentProfile, OS_WORKER_STACK_BYTES, WasmHostRuntime};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
-use aifina_wasm_host::{DeploymentProfile, OS_WORKER_STACK_BYTES, WasmHostRuntime};
 
 #[cfg(test)]
 mod healthcheck_tests;
@@ -463,6 +463,16 @@ async fn serve_admitted_with_finbridge(
         default_pod_id.clone(),
         shutdown.http_shutdown_token(),
     );
+    let _outbox_relay_handle = aifina_server::workers::outbox_relay_worker::spawn(
+        Arc::clone(&state),
+        shutdown.http_shutdown_token(),
+        std::time::Duration::from_secs(2),
+    );
+    let _scheduled_jobs_handle = aifina_server::workers::scheduled_jobs_worker::spawn(
+        Arc::clone(&state),
+        shutdown.http_shutdown_token(),
+        std::time::Duration::from_secs(15),
+    );
     let rollup_handle = aifina_api::workers::rollup_worker::spawn(
         Arc::clone(&state),
         default_pod_id,
@@ -516,15 +526,15 @@ async fn serve_admitted_with_finbridge(
 mod tests {
     use super::*;
     use aifina_api::workers::finbridge::{FinBridgeTransport, Subscription};
-    use ed25519_dalek::SigningKey;
     use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
     use aifina_ports::{
         BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, EgressPort, EgressRequest,
         EgressResponse, QueryPage, QueryRequest, SemanticQuery,
     };
+    use aifina_store_sqlite::adapters::finbridge::fixtures::{facts::signed_payload, service};
+    use ed25519_dalek::SigningKey;
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use aifina_store_sqlite::adapters::finbridge::fixtures::{facts::signed_payload, service};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::Notify;
 

@@ -3,6 +3,7 @@
 //! Every org-scoped query executes inside a transaction with the 8-GUC `set_config` prologue.
 //! Zero in-memory business-state stubs.
 
+pub use aifina_store_sqlite::sdk_adapters::kernel_events;
 pub mod metadata_ddl;
 mod ops;
 pub mod runtime_ports;
@@ -180,6 +181,93 @@ impl PgSdkAdapterBundle {
     #[must_use]
     pub fn scheduler(&self) -> Arc<PgSchedulerStore> {
         Arc::new(PgSchedulerStore::new(self.pool.clone()))
+    }
+
+    /// Returns `true` if `period_key` (e.g. `"2026-06"`) is sealed/closed for `ctx.org_id` under `FORCE RLS`.
+    pub async fn is_period_closed(
+        &self,
+        ctx: &TenantCtx,
+        period_key: &str,
+    ) -> Result<bool, ProblemDetails> {
+        let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sdk_closed_periods WHERE period_key = $1 AND status = 'closed')",
+        )
+        .bind(period_key)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| db_err(e.to_string()))?;
+        tx.commit().await.map_err(|e| db_err(e.to_string()))?;
+        Ok(exists)
+    }
+
+    /// Executes `PeriodCloseHook`s + optional balanced closing journal entry atomically inside a
+    /// single PG19 `FORCE RLS` transaction. If any hook fails or vetoes, the entire transaction
+    /// rolls back (period stays open, zero closing entries, zero outbox events).
+    pub async fn close_period_with_hooks(
+        &self,
+        ctx: &TenantCtx,
+        period_key: &str,
+        hard_seal: bool,
+        closing_entry: Option<&JournalPostRequest>,
+        hooks: &[Arc<dyn aifina_sdk_workflow::PeriodCloseHook>],
+    ) -> Result<Option<JournalEntryId>, ProblemDetails> {
+        let mut sorted: Vec<_> = hooks.iter().collect();
+        sorted.sort_by_key(|h| h.priority());
+        for hook in &sorted {
+            hook.pre_close_check(ctx, period_key).await?;
+        }
+        let oid = ctx.org_id.as_str().to_owned();
+        let now = jiff::Timestamp::now().as_millisecond();
+        let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
+        let mut jid = None;
+        if let Some(req) = closing_entry {
+            let rec = match ledger_post(&mut tx, &oid, req, None).await {
+                Ok(r) => r,
+                Err(e) => {
+                    let _ = tx.rollback().await;
+                    return Err(e);
+                }
+            };
+            let ev = kernel_events::build_kernel_event(
+                ctx,
+                kernel_events::EVT_LEDGER_JOURNAL_POSTED,
+                format!("period-close-jrn-{period_key}-{}", req.idempotency_key),
+                &serde_json::json!({ "journalEntryId": rec.journal_entry_id.to_string(), "period": period_key }),
+            )?;
+            if let Err(e) = outbox_enqueue(&mut tx, &oid, &ev).await {
+                let _ = tx.rollback().await;
+                return Err(e);
+            }
+            jid = Some(rec.journal_entry_id);
+        }
+        for hook in &sorted {
+            if let Err(e) = hook.on_period_close(ctx, period_key, hard_seal).await {
+                let _ = tx.rollback().await;
+                return Err(e);
+            }
+        }
+        sqlx::query(
+            "INSERT INTO sdk_closed_periods (org_id, period_key, status, hard_seal, closed_at_ms)
+             VALUES ($1, $2, 'closed', $3, $4)
+             ON CONFLICT (org_id, period_key) DO UPDATE SET status = 'closed', hard_seal = EXCLUDED.hard_seal, closed_at_ms = EXCLUDED.closed_at_ms",
+        )
+        .bind(&oid)
+        .bind(period_key)
+        .bind(hard_seal)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| db_err(e.to_string()))?;
+        let ev = kernel_events::build_kernel_event(
+            ctx,
+            kernel_events::EVT_LEDGER_PERIOD_CLOSED,
+            format!("period-close-{oid}-{period_key}"),
+            &serde_json::json!({ "period": period_key, "hardSeal": hard_seal }),
+        )?;
+        outbox_enqueue(&mut tx, &oid, &ev).await?;
+        tx.commit().await.map_err(|e| db_err(e.to_string()))?;
+        Ok(jid)
     }
 }
 
@@ -1531,11 +1619,39 @@ impl DomainTxManagerPort for PgDomainTxManager {
             let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
             let mut receipt = DomainTxReceipt::default();
             if let Some(draft) = &tx_plan.upsert_document {
-                receipt.document = Some(doc_save_draft(&mut tx, &oid, draft).await?);
+                let doc = doc_save_draft(&mut tx, &oid, draft).await?;
+                let ev = kernel_events::build_kernel_event(
+                    ctx,
+                    kernel_events::EVT_DOC_CREATED,
+                    format!("doc-created-{}", doc.id),
+                    &serde_json::json!({ "documentId": doc.id.to_string(), "docKind": doc.doc_kind }),
+                )?;
+                outbox_enqueue(&mut tx, &oid, &ev).await?;
+                receipt.outbox_enqueued += 1;
+                receipt.document = Some(doc);
             }
             if let Some((ref doc_id, status)) = tx_plan.transition_status {
-                receipt.document =
-                    Some(doc_transition_status(&mut tx, &oid, doc_id, status).await?);
+                let doc = doc_transition_status(&mut tx, &oid, doc_id, status).await?;
+                let topic = match status {
+                    aifina_sdk_workflow::DocumentStatus::Posted => {
+                        Some(kernel_events::EVT_DOC_POSTED)
+                    }
+                    aifina_sdk_workflow::DocumentStatus::Reversed => {
+                        Some(kernel_events::EVT_DOC_REVERSED)
+                    }
+                    _ => None,
+                };
+                if let Some(t) = topic {
+                    let ev = kernel_events::build_kernel_event(
+                        ctx,
+                        t,
+                        format!("{t}-{doc_id}-v{}", doc.version),
+                        &serde_json::json!({ "documentId": doc_id.to_string(), "docKind": doc.doc_kind }),
+                    )?;
+                    outbox_enqueue(&mut tx, &oid, &ev).await?;
+                    receipt.outbox_enqueued += 1;
+                }
+                receipt.document = Some(doc);
             }
             if let Some((ref idem, ref doc_id, edate, ref legs)) = tx_plan.journal_posting {
                 let req = JournalPostRequest {
@@ -1545,10 +1661,26 @@ impl DomainTxManagerPort for PgDomainTxManager {
                     legs: legs.clone(),
                 };
                 let jrn = ledger_post(&mut tx, &oid, &req, None).await?;
+                let ev = kernel_events::build_kernel_event(
+                    ctx,
+                    kernel_events::EVT_LEDGER_JOURNAL_POSTED,
+                    format!("jrn-posted-{idem}"),
+                    &serde_json::json!({ "journalEntryId": jrn.journal_entry_id.to_string(), "sourceDocumentId": doc_id.to_string() }),
+                )?;
+                outbox_enqueue(&mut tx, &oid, &ev).await?;
+                receipt.outbox_enqueued += 1;
                 receipt.journal_entry_id = Some(jrn.journal_entry_id);
             }
             if let Some((ref jrn_id, rev_date, ref idem)) = tx_plan.journal_reversal {
                 let rev = ledger_reverse(&mut tx, &oid, jrn_id, rev_date, idem).await?;
+                let ev = kernel_events::build_kernel_event(
+                    ctx,
+                    kernel_events::EVT_LEDGER_JOURNAL_REVERSED,
+                    format!("jrn-reversed-{idem}"),
+                    &serde_json::json!({ "journalEntryId": rev.journal_entry_id.to_string(), "reversesJournalId": jrn_id.to_string() }),
+                )?;
+                outbox_enqueue(&mut tx, &oid, &ev).await?;
+                receipt.outbox_enqueued += 1;
                 receipt.journal_entry_id = Some(rev.journal_entry_id);
             }
             for (doc_id, rev_date) in &tx_plan.accumulation_reversals {
@@ -1556,6 +1688,14 @@ impl DomainTxManagerPort for PgDomainTxManager {
             }
             for (doc_id, edate, deltas) in &tx_plan.accumulation_deltas {
                 accum_record_deltas(&mut tx, &oid, doc_id, *edate, deltas).await?;
+                let ev = kernel_events::build_kernel_event(
+                    ctx,
+                    kernel_events::EVT_REGISTER_MOVEMENT_RECORDED,
+                    format!("reg-mov-{doc_id}-{}", receipt.accumulation_batches),
+                    &serde_json::json!({ "sourceDocumentId": doc_id.to_string(), "count": deltas.len() }),
+                )?;
+                outbox_enqueue(&mut tx, &oid, &ev).await?;
+                receipt.outbox_enqueued += 1;
                 receipt.accumulation_batches += 1;
             }
             for iw in &tx_plan.info_writes {

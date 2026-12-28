@@ -297,6 +297,15 @@ CREATE TABLE IF NOT EXISTS sdk_event_inbox (
     PRIMARY KEY (org_id, subscriber_id, event_id)
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS sdk_closed_periods (
+    org_id TEXT NOT NULL,
+    period_key TEXT NOT NULL,
+    status TEXT NOT NULL,
+    hard_seal INTEGER NOT NULL,
+    closed_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, period_key)
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS sdk_scheduled_jobs (
     job_key TEXT PRIMARY KEY,
     module_id TEXT NOT NULL,

@@ -7,3 +7,5 @@
 pub mod composition;
 /// Cross-platform 5-phase graceful shutdown coordinator.
 pub mod shutdown;
+/// Durable outbox relay and distributed scheduled-job workers.
+pub mod workers;

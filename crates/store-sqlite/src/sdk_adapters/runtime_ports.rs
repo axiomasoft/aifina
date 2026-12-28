@@ -30,6 +30,45 @@ impl SqliteDurableOutbox {
     pub const fn new(host: Arc<SqliteLifecycleHost>) -> Self {
         Self { host }
     }
+
+    /// Lists outbox rows for `org_id` filtered by optional `status` (`"pending"`, `"claimed"`, `"dispatched"`, `"dlq"`).
+    pub async fn list_rows(
+        &self,
+        org_id: &str,
+        status: Option<&str>,
+    ) -> Result<Vec<(String, String, i64, Option<String>)>, ProblemDetails> {
+        let oid = org_id.to_owned();
+        let st = status.map(str::to_owned);
+        self.host
+            .with_reader(move |conn| {
+                let sql = if st.is_some() {
+                    "SELECT outbox_id, status, attempt_count, last_error FROM sdk_outbox WHERE org_id = ?1 AND status = ?2 ORDER BY outbox_id ASC"
+                } else {
+                    "SELECT outbox_id, status, attempt_count, last_error FROM sdk_outbox WHERE org_id = ?1 ORDER BY outbox_id ASC"
+                };
+                let mut stmt = conn
+                    .prepare(sql)
+                    .map_err(|e| crate::standalone_db_opener::SqliteOpenError::Backend(e.to_string()))?;
+                let rows = if let Some(s) = st {
+                    stmt.query_map(params![oid, s], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                    })
+                    .map_err(|e| crate::standalone_db_opener::SqliteOpenError::Backend(e.to_string()))?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| crate::standalone_db_opener::SqliteOpenError::Backend(e.to_string()))?
+                } else {
+                    stmt.query_map(params![oid], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                    })
+                    .map_err(|e| crate::standalone_db_opener::SqliteOpenError::Backend(e.to_string()))?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| crate::standalone_db_opener::SqliteOpenError::Backend(e.to_string()))?
+                };
+                Ok(rows)
+            })
+            .await
+            .map_err(open_err)
+    }
 }
 
 impl DurableOutboxPort for SqliteDurableOutbox {
@@ -213,7 +252,6 @@ impl DurableOutboxPort for SqliteDurableOutbox {
             Ok(())
         })
     }
-
 }
 
 /// SQLite-backed [`InboxDeduplicationPort`] and [`InboxPort`].
@@ -227,6 +265,28 @@ impl SqliteInboxStore {
     #[must_use]
     pub const fn new(host: Arc<SqliteLifecycleHost>) -> Self {
         Self { host }
+    }
+
+    /// Releases an inbox deduplication claim after a failed delivery so retries can re-attempt it.
+    pub async fn release_claim(
+        &self,
+        org_id: &str,
+        subscriber_id: &str,
+        event_id: &str,
+    ) -> Result<(), ProblemDetails> {
+        let oid = org_id.to_owned();
+        let sub = subscriber_id.to_owned();
+        let eid = event_id.to_owned();
+        let tx = self.host.begin_immediate_write().await.map_err(open_err)?;
+        tx.conn()
+            .map_err(open_err)?
+            .execute(
+                "DELETE FROM sdk_event_inbox WHERE org_id = ?1 AND subscriber_id = ?2 AND event_id = ?3",
+                params![oid, sub, eid],
+            )
+            .map_err(open_err)?;
+        tx.commit().map_err(open_err)?;
+        Ok(())
     }
 }
 
@@ -370,6 +430,41 @@ impl SqliteSchedulerStore {
     }
 }
 
+impl SqliteSchedulerStore {
+    /// Lists recorded job runs for `(org_id, job_key)`.
+    pub async fn list_job_runs(
+        &self,
+        org_id: &str,
+        job_key: &str,
+    ) -> Result<Vec<(String, String, Option<String>)>, ProblemDetails> {
+        let oid = org_id.to_owned();
+        let jk = job_key.to_owned();
+        self.host
+            .with_reader(move |conn| {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT run_key, status, diagnostic FROM sdk_job_runs
+                         WHERE org_id = ?1 AND job_key = ?2 ORDER BY seq ASC",
+                    )
+                    .map_err(|e| {
+                        crate::standalone_db_opener::SqliteOpenError::Backend(e.to_string())
+                    })?;
+                let rows = stmt
+                    .query_map(params![oid, jk], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .map_err(|e| {
+                        crate::standalone_db_opener::SqliteOpenError::Backend(e.to_string())
+                    })?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| {
+                        crate::standalone_db_opener::SqliteOpenError::Backend(e.to_string())
+                    })?;
+                Ok(rows)
+            })
+            .await
+            .map_err(open_err)
+    }
+}
+
 impl SchedulerPort for SqliteSchedulerStore {
     fn register_job<'a>(
         &'a self,
@@ -509,5 +604,4 @@ impl SchedulerPort for SqliteSchedulerStore {
             Ok(())
         })
     }
-
 }
