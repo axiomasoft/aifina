@@ -346,6 +346,10 @@ pub(super) async fn command(argv: &[String]) -> Result<Value> {
             return tools::invoke("aifina_inspect_sdk", &json!({"target":"sdk"})).await;
         }
         ["inspect", "archive", path] => return read_local_archive(Path::new(path)),
+        ["inspect", "package", path] => return addon::verify_package(Path::new(path), false),
+        ["inspect", "package", path, "--ephemeral"] => {
+            return addon::verify_package(Path::new(path), true);
+        }
         ["test"] => return test(false, None, "all").await,
         ["test", "--dual-db"] => return test(true, None, "all").await,
         ["replay", id] => return replay(id, &tools::file("hooks/hook.wasm")?),
