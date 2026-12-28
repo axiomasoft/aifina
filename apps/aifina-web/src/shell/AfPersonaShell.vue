@@ -14381,6 +14381,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :server-offset-ms="serverOffsetMs"
           @access-revoked="onTrialBalanceAccessRevoked"
           @open-help="toggleHelp"
+        />
         <SeatSessionsPanel
           v-else-if="page && active?.role==='instance_admin' && section==='licensing'"
           :seats="props.api.seats"
@@ -14860,45 +14861,6 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :controller="ocrMatchCtrl"
           :on-open-manual-doc="path=>{section='primary_docs';emit('action','open_manual_doc',path);}"
         />
-        <template v-else-if="page && ukepActive">
-          <AfUkepSigningPanel
-            v-if="active?.role!=='primary_accountant'"
-            :controller="ukepCtrl"
-            :on-open-draft="path=>{section='primary_docs';emit('action','open_draft',path);}"
-          />
-          <button
-            v-if="active?.role==='primary_accountant' && active?.navSections?.includes('primary_docs')"
-            type="button"
-            data-af-edo-open-match
-            @click="primaryOcrOpen=true;navigate('primary_docs')"
-          >
-            Разобрать входящий
-          </button>
-          <button
-            type="button"
-            data-af-edo-history-toggle
-            @click="edoHistoryOpen=!edoHistoryOpen; if (edoHistoryOpen) { writeEdoHistoryRoute({section:'edo'},'replace'); void edoHistoryCtrl.loadHistory(); } else { writeEdoHistoryRoute({documentId:'',deliveryKey:'',focusKey:''},'replace'); }"
-          >
-            {{edoHistoryOpen ? 'Скрыть историю обмена' : 'История обмена и титулы'}}
-          </button>
-          <AfEdoHistoryPanel
-            v-if="edoHistoryOpen"
-            :controller="edoHistoryCtrl"
-          />
-        </template>
-        <AfBulkDecisionPanel
-          v-else-if="page && bulkDecisionActive"
-          :controller="bulkDecisionCtrl"
-          :on-load-snapshot="loadBulkDecisionSnapshot"
-          :on-open-queue="()=>{if(active?.navSections?.includes('approvals')){section='approvals';bulkDecisionOpen=false;batchPostingOpen=true;}}"
-        />
-        <AfBatchPostingPanel
-          v-else-if="page && batchPostingActive"
-          :controller="batchPostingCtrl"
-        />
-        <section v-else-if="page && active?.role==='owner' && !ownerAllowedKeys.length" class="owner-section" data-af-owner-no-sections role="alert">
-          <p>{{ownerNavNotice || 'Для текущей роли не назначено ни одного доступного раздела. Обратитесь к администратору.'}}</p>
-        </section>
         <FinBridgeReconPanel
           v-else-if="page && finbridgeReconActive"
           :status="fbStatus"
@@ -14938,6 +14900,45 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :on-check-attempt-outcome="()=>void checkFinBridgeOutcome()"
           :on-back-to-exchange="()=>{resetFinBridgeState(false,false);writeFinBridgeRoute({fbView:'',factRef:''},'replace');}"
         />
+        <template v-else-if="page && ukepActive">
+          <AfUkepSigningPanel
+            v-if="active?.role!=='primary_accountant'"
+            :controller="ukepCtrl"
+            :on-open-draft="path=>{section='primary_docs';emit('action','open_draft',path);}"
+          />
+          <button
+            v-if="active?.role==='primary_accountant' && active?.navSections?.includes('primary_docs')"
+            type="button"
+            data-af-edo-open-match
+            @click="primaryOcrOpen=true;navigate('primary_docs')"
+          >
+            Разобрать входящий
+          </button>
+          <button
+            type="button"
+            data-af-edo-history-toggle
+            @click="edoHistoryOpen=!edoHistoryOpen; if (edoHistoryOpen) { writeEdoHistoryRoute({section:'edo'},'replace'); void edoHistoryCtrl.loadHistory(); } else { writeEdoHistoryRoute({documentId:'',deliveryKey:'',focusKey:''},'replace'); }"
+          >
+            {{edoHistoryOpen ? 'Скрыть историю обмена' : 'История обмена и титулы'}}
+          </button>
+          <AfEdoHistoryPanel
+            v-if="edoHistoryOpen"
+            :controller="edoHistoryCtrl"
+          />
+        </template>
+        <AfBulkDecisionPanel
+          v-else-if="page && bulkDecisionActive"
+          :controller="bulkDecisionCtrl"
+          :on-load-snapshot="loadBulkDecisionSnapshot"
+          :on-open-queue="()=>{if(active?.navSections?.includes('approvals')){section='approvals';bulkDecisionOpen=false;batchPostingOpen=true;}}"
+        />
+        <AfBatchPostingPanel
+          v-else-if="page && batchPostingActive"
+          :controller="batchPostingCtrl"
+        />
+        <section v-else-if="page && active?.role==='owner' && !ownerAllowedKeys.length" class="owner-section" data-af-owner-no-sections role="alert">
+          <p>{{ownerNavNotice || 'Для текущей роли не назначено ни одного доступного раздела. Обратитесь к администратору.'}}</p>
+        </section>
         <section v-else-if="page && active?.role==='owner'" class="owner-section" :data-af-owner-section="ownerItem.routeKey" :data-af-screen-id="ownerItem.screenId">
           <form class="owner-search" role="search" aria-label="Поиск разделов владельца" @submit.prevent="submitOwnerSearch">
             <input v-model="ownerSearchQuery" type="search" data-af-owner-search aria-label="Поиск разделов владельца"
