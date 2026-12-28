@@ -288,6 +288,9 @@ pub struct ApiSdkRuntime {
     domain_pg: RwLock<Option<aifina_store_pg::sdk_adapters::PgSdkAdapterBundle>>,
     /// Per-`(module_id, hook_key)` HMAC-SHA256 webhook signing secrets.
     webhook_secrets: RwLock<BTreeMap<(String, String), Vec<u8>>>,
+    /// Host-registered object/field-level permission specs supplementing `bundle.permissions`.
+    object_permissions:
+        RwLock<BTreeMap<String, aifina_sdk::aifina_sdk_metadata::ObjectPermissionSpec>>,
 }
 
 impl ApiSdkRuntime {
@@ -316,6 +319,8 @@ impl ApiSdkRuntime {
             .with_aifina_module(core_mod)
             .with_aifina_module(enterprise_mod)
             .build()?;
+
+        register_enterprise_pg_metadata_hook();
 
         let di = host.services();
         let default_sqlite_bundle = crate::sdk_domain_adapters::register_default_domain_ports(&di)?;
@@ -360,6 +365,7 @@ impl ApiSdkRuntime {
             domain_sqlite: RwLock::new(Some(default_sqlite_bundle)),
             domain_pg: RwLock::new(None),
             webhook_secrets: RwLock::new(BTreeMap::new()),
+            object_permissions: RwLock::new(BTreeMap::new()),
         })
     }
 
@@ -401,6 +407,82 @@ impl ApiSdkRuntime {
     #[must_use]
     pub fn pg_domain_bundle(&self) -> Option<aifina_store_pg::sdk_adapters::PgSdkAdapterBundle> {
         self.domain_pg.read().ok().and_then(|g| g.clone())
+    }
+
+    /// Registers or replaces an [`ObjectPermissionSpec`](aifina_sdk::aifina_sdk_metadata::ObjectPermissionSpec)
+    /// (including FLS field rules) enforced on `/api/v1/sdk/*` endpoints.
+    pub fn set_object_permission(
+        &self,
+        spec: aifina_sdk::aifina_sdk_metadata::ObjectPermissionSpec,
+    ) {
+        if let Ok(mut guard) = self.object_permissions.write() {
+            guard.insert(spec.object_key.clone(), spec);
+        }
+    }
+
+    /// Looks up the effective object permission spec for `object_key`.
+    #[must_use]
+    pub fn object_permission(
+        &self,
+        object_key: &str,
+    ) -> Option<aifina_sdk::aifina_sdk_metadata::ObjectPermissionSpec> {
+        self.object_permissions
+            .read()
+            .ok()
+            .and_then(|g| g.get(object_key).cloned())
+            .or_else(|| {
+                self.host
+                    .metadata_snapshot()
+                    .bundle
+                    .permissions
+                    .into_iter()
+                    .find(|p| p.object_key == object_key)
+            })
+    }
+
+    /// Promotes the merged (post-`ExtensionPatch`) `MetadataBundle` onto the active Dual-DB
+    /// store (`PG19` if attached, otherwise `SQLite 3.54 STRICT`).
+    pub async fn promote_metadata(
+        &self,
+        enable_migrations: bool,
+    ) -> Result<aifina_store_sqlite::sdk_adapters::PromoteMetadataReceipt, ProblemDetails> {
+        let bundle = self.host.metadata_snapshot().bundle;
+        if let Some(pg) = self.pg_domain_bundle() {
+            return aifina_store_pg::sdk_adapters::metadata_ddl::promote_metadata_bundle(
+                &pg.pool,
+                &bundle,
+                enable_migrations,
+            )
+            .await;
+        }
+        let sq = self.sqlite_domain_bundle().ok_or_else(|| {
+            ProblemDetails::from_code(
+                "aifina.storage.uninitialized",
+                "no active Dual-DB SDK adapter bundle attached",
+            )
+            .with_status(503)
+        })?;
+        aifina_store_sqlite::sdk_adapters::metadata_ddl::promote_metadata_bundle(
+            &sq.host,
+            &bundle,
+            enable_migrations,
+        )
+        .await
+    }
+
+    /// Same as [`Self::promote_metadata`] using an explicit PG admin pool (for RLS migrations).
+    pub async fn promote_metadata_pg_admin(
+        &self,
+        admin_pool: &sqlx::PgPool,
+        enable_migrations: bool,
+    ) -> Result<aifina_store_sqlite::sdk_adapters::PromoteMetadataReceipt, ProblemDetails> {
+        let bundle = self.host.metadata_snapshot().bundle;
+        aifina_store_pg::sdk_adapters::metadata_ddl::promote_metadata_bundle(
+            admin_pool,
+            &bundle,
+            enable_migrations,
+        )
+        .await
     }
 
     /// Registers optional host signing and mandate verification ports into DI.
@@ -467,4 +549,62 @@ impl ApiSdkRuntime {
         block_on_sync(self.host.ready_all())?;
         Ok(())
     }
+}
+
+struct EnterprisePgMetadataHook;
+
+impl aifina_store_pg::adapters::metadata::PgMetadataExtensionHook for EnterprisePgMetadataHook {
+    fn command_ability(&self, key: &str) -> Option<&'static str> {
+        aifina_config_enterprise::command_ability(key)
+    }
+
+    fn dispatch<'a>(
+        &'a self,
+        conn: &'a mut sqlx::PgConnection,
+        ctx: &'a TenantCtx,
+        key: &'a str,
+        value: &'a serde_json::Value,
+        now: i64,
+        _sandbox: bool,
+    ) -> BoxFuture<'a, Result<(), ProblemDetails>> {
+        Box::pin(async move {
+            let invoice = aifina_config_enterprise::invoice_source(key, value)?;
+            if let Some(id) = &invoice
+                && aifina_store_pg::adapters::metadata::query_metadata(
+                    conn,
+                    ctx,
+                    false,
+                    aifina_ledger::adapters::queries::MetadataQuery::Document(id.clone()),
+                )
+                .await?
+                .data
+                .is_null()
+            {
+                return Err(ProblemDetails::from_code(
+                    "aifina.enterprise.not_found",
+                    "Enterprise reference not found",
+                )
+                .with_status(404));
+            }
+            aifina_config_enterprise::dispatch(
+                &mut aifina_store_pg::adapters::tax::transaction::Transaction(conn),
+                ctx,
+                key,
+                value,
+                now,
+                true,
+                invoice.as_ref(),
+            )
+            .await
+        })
+    }
+}
+
+fn register_enterprise_pg_metadata_hook() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        aifina_store_pg::adapters::metadata::register_metadata_extension_hook(Arc::new(
+            EnterprisePgMetadataHook,
+        ));
+    });
 }

@@ -2,10 +2,12 @@
 //! atomic `DomainTxManagerPort`, and `erp-sdk-runtime` outbox/inbox/scheduler ports.
 //! Zero in-memory business-state stubs.
 
+pub mod metadata_ddl;
 mod ops;
 pub mod runtime_ports;
 pub mod schema;
 
+pub use metadata_ddl::{DynamicObjectRecord, PromoteMetadataReceipt};
 pub use runtime_ports::{SqliteDurableOutbox, SqliteInboxStore, SqliteSchedulerStore};
 pub use schema::SDK_SQLITE_STRICT_SCHEMA_SQL;
 
@@ -77,6 +79,8 @@ impl SqliteSdkAdapterBundle {
     pub fn from_host(host: Arc<SqliteLifecycleHost>) -> Result<Self, ProblemDetails> {
         host.exec_init_batch_sync(SDK_SQLITE_STRICT_SCHEMA_SQL)
             .map_err(open_err)?;
+        host.exec_init_batch_sync(metadata_ddl::SDK_METADATA_DDL_SCHEMA_SQL)
+            .map_err(open_err)?;
         Ok(Self {
             host,
             _owned_temp_dir: None,
@@ -93,15 +97,12 @@ impl SqliteSdkAdapterBundle {
         if key.iter().all(|&b| b == 0) {
             key[0] = 1;
         }
-        let host = SqliteLifecycleHost::open(
-            path,
-            &key,
-            SyncProfile::Normal,
-            DeviceProfile::Desktop,
-            1,
-        )
-        .map_err(open_err)?;
+        let host =
+            SqliteLifecycleHost::open(path, &key, SyncProfile::Normal, DeviceProfile::Desktop, 1)
+                .map_err(open_err)?;
         host.exec_init_batch_sync(SDK_SQLITE_STRICT_SCHEMA_SQL)
+            .map_err(open_err)?;
+        host.exec_init_batch_sync(metadata_ddl::SDK_METADATA_DDL_SCHEMA_SQL)
             .map_err(open_err)?;
         Ok(Self {
             host: Arc::new(host),
@@ -2178,8 +2179,7 @@ impl TaxCalculationPort for SqliteTaxCalculator {
                     input.rate.den(),
                 )
                 .map_err(open_err)?;
-                let inv = RationalRate::new(one_plus.den(), one_plus.num())
-                    .map_err(open_err)?;
+                let inv = RationalRate::new(one_plus.den(), one_plus.num()).map_err(open_err)?;
                 let net_minor = apply_rational_rate(input.amount.minor, inv, input.rounding)
                     .map_err(open_err)?;
                 let tax_minor = input

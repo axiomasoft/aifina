@@ -42,6 +42,50 @@ pub(super) fn invalid(detail: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code("aifina.validation.invalid_payload", detail.to_string())
 }
 pub(super) use aifina_ledger::adapters::storage_errors::metadata as db;
+
+/// Generic host-registered extension dispatcher decoupled from concrete solution crates.
+pub trait PgMetadataExtensionHook: Send + Sync {
+    /// Returns the required ability if this hook owns `key`.
+    fn command_ability(&self, key: &str) -> Option<&'static str>;
+    /// Dispatches `key` inside the admitted PostgreSQL transaction.
+    fn dispatch<'a>(
+        &'a self,
+        conn: &'a mut sqlx::PgConnection,
+        ctx: &'a TenantCtx,
+        key: &'a str,
+        value: &'a Value,
+        now: i64,
+        sandbox: bool,
+    ) -> aifina_ports::BoxFuture<'a, Result<(), ProblemDetails>>;
+}
+
+fn extension_hooks() -> &'static std::sync::RwLock<Vec<std::sync::Arc<dyn PgMetadataExtensionHook>>>
+{
+    static HOOKS: std::sync::OnceLock<
+        std::sync::RwLock<Vec<std::sync::Arc<dyn PgMetadataExtensionHook>>>,
+    > = std::sync::OnceLock::new();
+    HOOKS.get_or_init(|| std::sync::RwLock::new(Vec::new()))
+}
+
+/// Registers a [`PgMetadataExtensionHook`] for dynamic metadata command routing.
+pub fn register_metadata_extension_hook(hook: std::sync::Arc<dyn PgMetadataExtensionHook>) {
+    if let Ok(mut guard) = extension_hooks().write() {
+        guard.push(hook);
+    }
+}
+
+fn find_extension_hook(
+    key: &str,
+) -> Option<(std::sync::Arc<dyn PgMetadataExtensionHook>, &'static str)> {
+    let guard = extension_hooks().read().ok()?;
+    for hook in guard.iter() {
+        if let Some(ability) = hook.command_ability(key) {
+            return Some((std::sync::Arc::clone(hook), ability));
+        }
+    }
+    None
+}
+
 /// Execute metadata inside an admitted receipt transaction.
 pub async fn dispatch(
     conn: &mut sqlx::PgConnection,
@@ -52,39 +96,12 @@ pub async fn dispatch(
     now: i64,
     sandbox: bool,
 ) -> Result<(), ProblemDetails> {
-    if let Some(ability) = aifina_config_enterprise::command_ability(key) {
+    if let Some((hook, ability)) = find_extension_hook(key) {
         if sandbox {
             return Err(aifina_docs::adapters::hitl::denied());
         }
         aifina_tax::adapters::dispatch::authorize(ctx, Some(ability), false)?;
-        let invoice = aifina_config_enterprise::invoice_source(key, v)?;
-        if let Some(id) = &invoice
-            && query_metadata(
-                conn,
-                ctx,
-                false,
-                aifina_ledger::adapters::queries::MetadataQuery::Document(id.clone()),
-            )
-            .await?
-            .data
-            .is_null()
-        {
-            return Err(ProblemDetails::from_code(
-                "aifina.enterprise.not_found",
-                "Enterprise reference not found",
-            )
-            .with_status(404));
-        }
-        return aifina_config_enterprise::dispatch(
-            &mut crate::adapters::tax::transaction::Transaction(conn),
-            ctx,
-            key,
-            v,
-            now,
-            true,
-            invoice.as_ref(),
-        )
-        .await;
+        return hook.dispatch(conn, ctx, key, v, now, sandbox).await;
     }
     if aifina_ledger::adapters::periods::lock_ability(key).is_some() {
         return crate::adapters::periods::locks::apply(
@@ -114,7 +131,8 @@ pub async fn dispatch(
     let allowed: Vec<_> = ns.iter().map(String::as_str).collect();
     let node = "MAIN".to_string();
     let config = DocumentConfig::new(9000, &node)?;
-    if aifina_ledger::adapters::dispatch(&mut repo, &config, key, &payload_json, idempotency).await?
+    if aifina_ledger::adapters::dispatch(&mut repo, &config, key, &payload_json, idempotency)
+        .await?
         || aifina_parties::adapters::dispatch(
             &mut repo,
             ctx,
@@ -165,7 +183,8 @@ pub fn command_ability(key: &str, sandbox: bool) -> Option<&'static str> {
             "studio.package.publish_prod"
         }),
         "info.version.supersede" | "calc.accrual.record" => Some("ledger.entry.post"),
-        _ => aifina_config_enterprise::command_ability(key)
+        _ => find_extension_hook(key)
+            .map(|(_, a)| a)
             .or_else(|| crate::adapters::coa::command_ability(key))
             .or_else(|| aifina_ledger::adapters::ability(key))
             .or_else(|| aifina_ledger::adapters::month_close::ability(key))

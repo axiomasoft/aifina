@@ -1,7 +1,7 @@
 mod migration;
 use crate::PgStoreError;
 pub use migration::migrate;
-pub(crate) mod transaction;
+pub mod transaction;
 use aifina_core::{OrgId, PrefixedUlid};
 use aifina_stock::{LockedItem, PostingPlan, StockPostingPort};
 use aifina_store_sqlite::adapters::tax::dispatch::{self, Dispatch, Host};
@@ -9,8 +9,8 @@ pub use aifina_store_sqlite::adapters::tax::{command_ability, query_ability};
 use aifina_store_sqlite::adapters::{seller_reports, stock, stock_storage};
 use aifina_store_sqlite::engines::bank::storage as bank;
 
-pub use bank::check_receipt;
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
+pub use bank::check_receipt;
 use serde_json::Value;
 pub(crate) async fn verify_org(
     conn: &mut sqlx::PgConnection,
@@ -245,12 +245,14 @@ impl seller_reports::SellerWriter for transaction::Transaction<'_> {
             ctx,
             now,
             soft_override: false,
-            request_hash: aifina_core::jcs_sha256_hex(&cmd).map_err(aifina_tax::adapters::storage::failure)?,
+            request_hash: aifina_core::jcs_sha256_hex(&cmd)
+                .map_err(aifina_tax::adapters::storage::failure)?,
             key,
         };
-        let sealed =
-            aifina_ledger::application::red_storno_service::RedStornoService::reverse(&mut repo, cmd, now)
-                .await?;
+        let sealed = aifina_ledger::application::red_storno_service::RedStornoService::reverse(
+            &mut repo, cmd, now,
+        )
+        .await?;
         sealed
             .identities
             .into_iter()

@@ -59,16 +59,16 @@ pub use fenced_write_retry::{
 };
 pub use pdp_and_rls_prologue::RlsPrologue8Guc;
 
+use aifina_core::{ActorKind, CommandReceiptId, ProblemDetails, TenantCtx};
+use aifina_ports::{EntitlementMode, HumanActorProof};
+use aifina_store_pg::{IdempotentClaimOutcome, PgStoreError, with_pg_custody_context};
 use axum::body::{Body, Bytes};
 use axum::extract::{FromRequestParts, MatchedPath, Path, Request, State};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderValue, Method, Response, StatusCode};
 use axum::middleware::Next;
 use http_body_util::BodyExt;
-use aifina_core::{ActorKind, CommandReceiptId, ProblemDetails, TenantCtx};
-use aifina_ports::{EntitlementMode, HumanActorProof};
 use serde_json::Value;
-use aifina_store_pg::{IdempotentClaimOutcome, PgStoreError, with_pg_custody_context};
 
 use crate::idempotency::{
     DEFAULT_LEASE_TTL_SECONDS, IN_PROGRESS_RETRY_AFTER_SECONDS, ReplayProbeResult,
@@ -254,6 +254,8 @@ fn is_mutating_idempotent_route(method: &Method, path: &str) -> bool {
             crate::routes::migration::REPORT | crate::routes::migration::DIFF
         )
         && path != "/api/v1/reports/query"
+        && !(path.starts_with("/api/v1/sdk/reports/") && path.ends_with("/run"))
+        && !path.starts_with("/api/v1/sdk/print/")
         && !path.starts_with(crate::routes::catering::PREFIX)
         && !path.starts_with("/api/v1/cas/uploads")
         && path != "/api/v1/sync/push"

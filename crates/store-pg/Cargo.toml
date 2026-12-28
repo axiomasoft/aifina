@@ -38,6 +38,7 @@ aifina-sdk-workflow = { workspace = true }
 erp-sdk-core = { workspace = true }
 erp-sdk-ports = { workspace = true }
 erp-sdk-runtime = { workspace = true }
+erp-sdk-schema-gen = { workspace = true }
 aifina-licensing = { workspace = true }
 aifina-org = { workspace = true }
 aifina-partners = { workspace = true }

@@ -13,6 +13,7 @@ aifina-app-mcp.workspace = true
 erp-sdk-api.workspace = true
 erp-sdk-authz.workspace = true
 erp-sdk-runtime.workspace = true
+erp-sdk-studio.workspace = true
 aifina-sdk.workspace = true
 aifina-assets.workspace = true
 aifina-bridges.workspace = true

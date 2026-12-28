@@ -3,10 +3,12 @@
 //! Every org-scoped query executes inside a transaction with the 8-GUC `set_config` prologue.
 //! Zero in-memory business-state stubs.
 
+pub mod metadata_ddl;
 mod ops;
 pub mod runtime_ports;
 pub mod schema;
 
+pub use metadata_ddl::{DynamicObjectRecord, PromoteMetadataReceipt};
 pub use runtime_ports::{PgDurableOutbox, PgInboxStore, PgSchedulerStore};
 pub use schema::SDK_PG19_SCHEMA_SQL;
 
@@ -72,6 +74,10 @@ impl PgSdkAdapterBundle {
     /// Applies the idempotent PG19 `FORCE RLS` schema using `admin_pool`.
     pub async fn apply_schema(admin_pool: &PgPool) -> Result<(), ProblemDetails> {
         sqlx::raw_sql(SDK_PG19_SCHEMA_SQL)
+            .execute(admin_pool)
+            .await
+            .map_err(|e| db_err(e.to_string()))?;
+        sqlx::raw_sql(metadata_ddl::SDK_METADATA_PG_SCHEMA_SQL)
             .execute(admin_pool)
             .await
             .map_err(|e| db_err(e.to_string()))?;
