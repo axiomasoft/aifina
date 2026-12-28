@@ -77,16 +77,7 @@ pub(super) async fn invoke(name: &str, a: &Value) -> Result<Value> {
             )
         }
         "aifina_get_schema" => schema(field("schemaName")?),
-        "aifina_inspect_sdk" => {
-            let api = schema("openapi-v1")?;
-            let target = field("target")?;
-            let paths = api["paths"]
-                .as_object()
-                .ok_or_else(|| invalid("missing SDK paths"))?;
-            Ok(
-                json!({"target":target,"paths":paths.keys().filter(|p|target=="sdk"||p.contains(target)).collect::<Vec<_>>()}),
-            )
-        }
+        "aifina_inspect_sdk" => inspect_sdk(a),
         "aifina_plan_extension" => Ok(
             json!({"goal":a["goal"],"level":a["preferredLevel"],"targets":a["targetEntities"],"steps":match field("preferredLevel")?{"L1_STUDIO"=>["aifina add page","aifina check --json"],"L2A_WASM"=>["aifina add hook","aifina test"],"L2B_APP"=>["aifina_get_schema af-app-bridge-sep1865","aifina inspect sdk"],_=>["aifina inspect sdk","aifina test --dual-db"]}}),
         ),
@@ -146,4 +137,281 @@ pub(super) fn validate_ui(doc: Value) -> Result<()> {
             schema_json: doc,
         })?;
     Ok(())
+}
+
+const SUPPORTED_SDK_VERSION: &str = "v1";
+const VERSION_HINT: &str = "Return to SDK version selection and choose supported version v1.";
+
+fn sdk_problem(code: &'static str, status: u16, detail: impl Into<String>) -> ProblemDetails {
+    ProblemDetails::from_code(code, detail.into())
+        .with_status(status)
+        .with_hint(VERSION_HINT)
+}
+
+fn is_order_target(target: &str) -> bool {
+    matches!(
+        target,
+        "order" | "ent.order" | "ent.order.save" | "ent_sales_order" | "doc.order"
+    )
+}
+
+fn inspect_sdk(a: &Value) -> Result<Value> {
+    let target = a["target"].as_str().ok_or_else(|| invalid("target"))?;
+    let version = a
+        .get("version")
+        .and_then(Value::as_str)
+        .unwrap_or(SUPPORTED_SDK_VERSION);
+    if version != SUPPORTED_SDK_VERSION {
+        return Err(sdk_problem(
+            "aifina.sdk.unsupported_version",
+            422,
+            format!("Unsupported SDK version: {version}"),
+        ));
+    }
+    let role = a.get("role").and_then(Value::as_str).unwrap_or("author");
+    let can_read = a.get("canRead").and_then(Value::as_bool).unwrap_or(true) && role != "denied";
+    if !can_read {
+        return Err(sdk_problem(
+            "aifina.auth.permission_denied",
+            403,
+            format!("Role '{role}' cannot read SDK metadata for '{target}'"),
+        ));
+    }
+    let can_edit = a
+        .get("canEdit")
+        .and_then(Value::as_bool)
+        .unwrap_or(!matches!(role, "readonly" | "viewer"));
+
+    let api = schema("openapi-v1")?;
+    let paths_map = api["paths"]
+        .as_object()
+        .ok_or_else(|| invalid("missing SDK paths"))?;
+    let paths: Vec<&str> = paths_map
+        .keys()
+        .filter(|p| target == "sdk" || p.contains(target))
+        .map(String::as_str)
+        .collect();
+    let order = is_order_target(target);
+    if !order && target != "sdk" && paths.is_empty() {
+        return Err(sdk_problem(
+            "aifina.sdk.description_not_found",
+            404,
+            format!("No SDK description found for target '{target}' in version '{version}'"),
+        ));
+    }
+
+    let mut out = json!({
+        "target": target,
+        "version": SUPPORTED_SDK_VERSION,
+        "supportedVersions": [SUPPORTED_SDK_VERSION],
+        "paths": paths,
+    });
+    if order {
+        out["entry"] = json!({
+            "entity": "ent_sales_order",
+            "action": "add_field",
+            "readOnly": !can_edit,
+            "fallbackSlot": aifina_studio::ui_plugin_l1::FALLBACK_EXTRA_ATTRIBUTES_SLOT,
+        });
+    }
+
+    let include_slots = a
+        .get("includeSlots")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let include_commands = a
+        .get("includeCommands")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    if include_slots {
+        if order {
+            out["slots"] = json!([{
+                "slot": aifina_studio::ui_plugin_l1::FALLBACK_EXTRA_ATTRIBUTES_SLOT,
+                "kind": "fallback",
+                "component": "AfField",
+                "targetEntity": "ent_sales_order",
+                "forbiddenForThirdParty": [aifina_studio::ui_plugin_l1::FORBIDDEN_THIRD_PARTY_SLOT],
+            }]);
+        } else {
+            out["slots"] = json!([]);
+            out["slotsReason"] = json!("No placement slots registered for this target.");
+        }
+    }
+
+    if include_commands {
+        if order {
+            if can_edit {
+                out["commands"] = json!([{
+                    "command": "ent.order.save",
+                    "ability": "doc.primary.draft",
+                    "operation": "add_field",
+                    "available": true,
+                }]);
+            } else {
+                out["commands"] = json!([]);
+                out["commandsReason"] = json!(
+                    "Role lacks doc.primary.draft permission; mutating commands are withheld."
+                );
+            }
+        } else {
+            out["commands"] = json!([]);
+            out["commandsReason"] = json!("No mutating commands registered for this target.");
+        }
+    }
+
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn inspect_sdk_preserves_legacy_reader_shape() {
+        let out = invoke("aifina_inspect_sdk", &json!({"target": "sdk"}))
+            .await
+            .expect("legacy sdk lookup");
+        assert_eq!(out["target"], "sdk");
+        assert_eq!(out["version"], "v1");
+        assert!(out["paths"].as_array().is_some_and(|p| !p.is_empty()));
+        assert!(out.get("slots").is_none());
+        assert!(out.get("commands").is_none());
+    }
+
+    #[tokio::test]
+    async fn inspect_sdk_splits_slots_and_commands_matrix() {
+        for (inc_slots, inc_cmds) in [(false, false), (true, false), (false, true), (true, true)] {
+            let out = invoke(
+                "aifina_inspect_sdk",
+                &json!({
+                    "target": "order",
+                    "version": "v1",
+                    "includeSlots": inc_slots,
+                    "includeCommands": inc_cmds,
+                }),
+            )
+            .await
+            .expect("order inspect");
+            assert_eq!(out["target"], "order");
+            assert_eq!(out["entry"]["entity"], "ent_sales_order");
+            assert_eq!(out["entry"]["action"], "add_field");
+            assert_eq!(out.get("slots").is_some(), inc_slots);
+            assert_eq!(out.get("commands").is_some(), inc_cmds);
+            if inc_slots {
+                assert_eq!(out["slots"][0]["slot"], "doc.common.extra_attributes");
+            }
+            if inc_cmds {
+                assert_eq!(out["commands"][0]["command"], "ent.order.save");
+                assert_eq!(out["commands"][0]["available"], true);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn inspect_sdk_withholds_commands_for_readonly_role() {
+        for (inc_slots, inc_cmds) in [(false, false), (true, false), (false, true), (true, true)] {
+            let out = invoke(
+                "aifina_inspect_sdk",
+                &json!({
+                    "target": "order",
+                    "version": "v1",
+                    "role": "readonly",
+                    "includeSlots": inc_slots,
+                    "includeCommands": inc_cmds,
+                }),
+            )
+            .await
+            .expect("readonly order inspect");
+            // Base record stays visible by read right.
+            assert_eq!(out["entry"]["entity"], "ent_sales_order");
+            assert_eq!(out["entry"]["readOnly"], true);
+            assert_eq!(out.get("slots").is_some(), inc_slots);
+            assert_eq!(out.get("commands").is_some(), inc_cmds);
+            if inc_cmds {
+                assert_eq!(out["commands"], json!([]));
+                assert!(
+                    out["commandsReason"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("doc.primary.draft"))
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn inspect_sdk_explains_empty_groups_for_path_only_target() {
+        let out = invoke(
+            "aifina_inspect_sdk",
+            &json!({
+                "target": "bank",
+                "includeSlots": true,
+                "includeCommands": true,
+            }),
+        )
+        .await
+        .expect("bank paths inspect");
+        assert!(out["paths"].as_array().is_some_and(|p| !p.is_empty()));
+        assert_eq!(out["slots"], json!([]));
+        assert!(out["slotsReason"].as_str().is_some_and(|s| !s.is_empty()));
+        assert_eq!(out["commands"], json!([]));
+        assert!(
+            out["commandsReason"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+        );
+    }
+
+    #[tokio::test]
+    async fn inspect_sdk_separates_failure_modes_and_recovers() {
+        let bad_ver = invoke(
+            "aifina_inspect_sdk",
+            &json!({"target": "order", "version": "v99"}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(bad_ver.code, "aifina.sdk.unsupported_version");
+        assert_eq!(bad_ver.status, 422);
+        assert!(bad_ver.hint.as_deref().is_some_and(|h| h.contains("v1")));
+
+        let missing = invoke(
+            "aifina_inspect_sdk",
+            &json!({"target": "unknown.missing.entity", "version": "v1"}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(missing.code, "aifina.sdk.description_not_found");
+        assert_eq!(missing.status, 404);
+        assert!(
+            missing
+                .hint
+                .as_deref()
+                .is_some_and(|h| h.contains("version"))
+        );
+
+        let denied = invoke(
+            "aifina_inspect_sdk",
+            &json!({"target": "order", "version": "v1", "role": "denied"}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(denied.code, "aifina.auth.permission_denied");
+        assert_eq!(denied.status, 403);
+        assert!(
+            denied
+                .hint
+                .as_deref()
+                .is_some_and(|h| h.contains("version"))
+        );
+
+        // Repeat with valid version, known target and allowed role succeeds.
+        let ok = invoke(
+            "aifina_inspect_sdk",
+            &json!({"target": "order", "version": "v1", "includeSlots": false, "includeCommands": true}),
+        )
+        .await
+        .expect("recovered inspect");
+        assert!(ok.get("slots").is_none());
+        assert_eq!(ok["commands"][0]["command"], "ent.order.save");
+    }
 }
