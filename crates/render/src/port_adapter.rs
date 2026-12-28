@@ -2,6 +2,7 @@
 //! (`compile_pdfa` -> `PDF/A-2u` / `PDF/A-3u`) and `rust_xlsxwriter` (`constant_memory`).
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, RwLock};
 
 use aifina_core::ProblemDetails;
 use aifina_ports::{
@@ -85,14 +86,56 @@ const GENERIC_STATUTORY_TYPST_TEMPLATE: &str = r##"
 
 /// Production [`DocumentRenderPort`] backed by sandboxed `Typst 0.15.1` (`compile_pdfa`)
 /// and streaming `rust_xlsxwriter`.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct TypstDocumentRenderAdapter;
+///
+/// Country-pack templates (e.g. due-diligence dossiers) are registered via
+/// [`Self::with_template_source`] or [`Self::register_template_source`] so `aifina-render`
+/// carries zero hardcoded country-pack `include_str!` paths.
+#[derive(Debug, Default, Clone)]
+pub struct TypstDocumentRenderAdapter {
+    templates: Arc<RwLock<BTreeMap<String, String>>>,
+}
 
 impl TypstDocumentRenderAdapter {
     /// Creates a new [`TypstDocumentRenderAdapter`].
     #[must_use]
-    pub const fn new() -> Self {
-        Self
+    pub fn new() -> Self {
+        Self {
+            templates: Arc::new(RwLock::new(BTreeMap::new())),
+        }
+    }
+
+    /// Registers a custom Typst template source for `template` and returns `self`.
+    #[must_use]
+    pub fn with_template_source(
+        self,
+        template: StatutoryFormTemplate,
+        source: impl Into<String>,
+    ) -> Self {
+        self.register_template_source(template, source);
+        self
+    }
+
+    /// Registers or replaces the Typst template source for `template`.
+    pub fn register_template_source(
+        &self,
+        template: StatutoryFormTemplate,
+        source: impl Into<String>,
+    ) {
+        if let Ok(mut map) = self.templates.write() {
+            map.insert(format!("{template:?}"), source.into());
+        }
+    }
+
+    fn resolve_template_source(&self, template: StatutoryFormTemplate) -> String {
+        if let Ok(map) = self.templates.read()
+            && let Some(src) = map.get(&format!("{template:?}"))
+        {
+            return src.clone();
+        }
+        match template {
+            StatutoryFormTemplate::Rkn179DestructionAct => RKN179_ACT_TYPST_TEMPLATE.to_owned(),
+            _ => GENERIC_STATUTORY_TYPST_TEMPLATE.to_owned(),
+        }
     }
 }
 
@@ -119,14 +162,7 @@ impl DocumentRenderPort for TypstDocumentRenderAdapter {
                     ToOwned::to_owned,
                 );
 
-            let main_typ = match request.template {
-                StatutoryFormTemplate::DueDiligenceDossier => {
-                    include_str!("../../../packs/ru/assets/typst/art54_1_due_diligence_dossier.typ")
-                        .to_owned()
-                }
-                StatutoryFormTemplate::Rkn179DestructionAct => RKN179_ACT_TYPST_TEMPLATE.to_owned(),
-                _ => GENERIC_STATUTORY_TYPST_TEMPLATE.to_owned(),
-            };
+            let main_typ = self.resolve_template_source(request.template);
 
             let profile = if request.pdf_a3u_hybrid {
                 PdfaProfile::Pdfa3uHybridXml

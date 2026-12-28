@@ -17,7 +17,7 @@ mod readiness;
 mod sessions;
 
 pub use axioma_builder::{AxiomaRouterBuilder, NINE_BARRIER_ORDER};
-pub(crate) use command_dispatch::dispatch_idempotent_command;
+pub(crate) use command_dispatch::{ActiveTxCommitGuard, dispatch_idempotent_command};
 pub use defaults::InMemoryFileCustody;
 pub(crate) use export::{serve_artifact, serve_pinned_artifact};
 

@@ -33,6 +33,9 @@ pub use connector_router::BankConnectorRouter;
 pub use models::{RefreshDecision, RefreshLease};
 pub use oauth_fencing::OAuthRefreshFencingCoordinator;
 
+/// Re-exported pure treasury/budgeting/reconciliation engine from `aifina-sdk-treasury`.
+pub use aifina_sdk_treasury as sdk_treasury;
+
 #[cfg(test)]
 mod statement_incremental_tests;
 #[cfg(test)]

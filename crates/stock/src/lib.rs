@@ -45,3 +45,6 @@ pub trait StockPostingPort {
     fn apply(&mut self, plan: &PostingPlan)
     -> impl Future<Output = Result<(), Self::Error>> + Send;
 }
+
+/// Re-exported pure inventory/costing engine from `aifina-sdk-inventory`.
+pub use aifina_sdk_inventory as sdk_inventory;

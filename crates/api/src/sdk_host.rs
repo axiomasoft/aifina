@@ -282,6 +282,10 @@ pub struct ApiSdkRuntime {
     pub outbox: Arc<InMemoryOutboxPort>,
     /// Inbox deduplicator used for inbound webhook idempotency.
     pub inbox: Arc<InMemoryInboxPort>,
+    /// Retained SQLite 3.54 `STRICT` adapter bundle backing default domain ports until PG19 is attached.
+    domain_sqlite: RwLock<Option<aifina_store_sqlite::sdk_adapters::SqliteSdkAdapterBundle>>,
+    /// Retained PostgreSQL 19 `FORCE RLS` adapter bundle when PG mode is active.
+    domain_pg: RwLock<Option<aifina_store_pg::sdk_adapters::PgSdkAdapterBundle>>,
     /// Per-`(module_id, hook_key)` HMAC-SHA256 webhook signing secrets.
     webhook_secrets: RwLock<BTreeMap<(String, String), Vec<u8>>>,
 }
@@ -314,7 +318,7 @@ impl ApiSdkRuntime {
             .build()?;
 
         let di = host.services();
-        crate::sdk_domain_adapters::register_default_domain_ports(&di)?;
+        let default_sqlite_bundle = crate::sdk_domain_adapters::register_default_domain_ports(&di)?;
         crate::sdk_ecosystem_adapters::register_default_ecosystem_ports(
             &di,
             pii_vault,
@@ -353,8 +357,50 @@ impl ApiSdkRuntime {
             policy_resolver,
             outbox,
             inbox,
+            domain_sqlite: RwLock::new(Some(default_sqlite_bundle)),
+            domain_pg: RwLock::new(None),
             webhook_secrets: RwLock::new(BTreeMap::new()),
         })
+    }
+
+    /// Switches registered domain ports to a persistent PostgreSQL 19 `FORCE RLS` adapter bundle.
+    pub fn attach_pg_domain_bundle(
+        &self,
+        bundle: aifina_store_pg::sdk_adapters::PgSdkAdapterBundle,
+    ) -> Result<(), ProblemDetails> {
+        let di = self.host.services();
+        crate::sdk_domain_adapters::register_pg_domain_ports(&di, &bundle)?;
+        if let Ok(mut guard) = self.domain_pg.write() {
+            *guard = Some(bundle);
+        }
+        Ok(())
+    }
+
+    /// Switches registered domain ports to an explicit SQLite 3.54 `STRICT` adapter bundle.
+    pub fn attach_sqlite_domain_bundle(
+        &self,
+        bundle: aifina_store_sqlite::sdk_adapters::SqliteSdkAdapterBundle,
+    ) -> Result<(), ProblemDetails> {
+        let di = self.host.services();
+        crate::sdk_domain_adapters::register_sqlite_domain_ports(&di, &bundle)?;
+        if let Ok(mut guard) = self.domain_sqlite.write() {
+            *guard = Some(bundle);
+        }
+        Ok(())
+    }
+
+    /// Returns the active SQLite adapter bundle, if attached.
+    #[must_use]
+    pub fn sqlite_domain_bundle(
+        &self,
+    ) -> Option<aifina_store_sqlite::sdk_adapters::SqliteSdkAdapterBundle> {
+        self.domain_sqlite.read().ok().and_then(|g| g.clone())
+    }
+
+    /// Returns the active PG19 adapter bundle, if attached.
+    #[must_use]
+    pub fn pg_domain_bundle(&self) -> Option<aifina_store_pg::sdk_adapters::PgSdkAdapterBundle> {
+        self.domain_pg.read().ok().and_then(|g| g.clone())
     }
 
     /// Registers optional host signing and mandate verification ports into DI.

@@ -201,3 +201,6 @@ mod tests {
 }
 
 pub mod legal_rag;
+
+/// Re-exported pure document lifecycle/derivation engine from `aifina-sdk-documents`.
+pub use aifina_sdk_documents as sdk_documents;

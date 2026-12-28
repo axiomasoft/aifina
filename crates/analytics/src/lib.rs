@@ -39,3 +39,6 @@ pub mod adapters {
     pub mod month_close;
     pub mod reports;
 }
+
+/// Re-exported pure reporting/drilldown/print contracts from `aifina-sdk-reporting`.
+pub use aifina_sdk_reporting as sdk_reporting;

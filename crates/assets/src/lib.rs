@@ -297,3 +297,6 @@ mod asset_core_smoke {
         Ok(())
     }
 }
+
+/// Re-exported pure asset depreciation/discounting primitives from `aifina-sdk-accounting`.
+pub use aifina_sdk_accounting as sdk_accounting;

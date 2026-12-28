@@ -18,6 +18,7 @@ hmac.workspace = true
 sha2.workspace = true
 aifina-ports.workspace = true
 aifina-assets.workspace = true
+aifina-sdk-reporting.workspace = true
 hex.workspace = true
 serde_json.workspace = true
 serde.workspace = true

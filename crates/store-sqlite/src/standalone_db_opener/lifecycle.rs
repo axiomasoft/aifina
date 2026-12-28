@@ -137,6 +137,19 @@ impl SqliteLifecycleHost {
         &self.db_path
     }
 
+    /// Executes an idempotent DDL initialization batch synchronously immediately after open.
+    pub fn exec_init_batch_sync(&self, sql: &str) -> Result<(), SqliteOpenError> {
+        let guard = self
+            .writer
+            .try_lock()
+            .map_err(|_| SqliteOpenError::Backend("writer lock busy during init".to_owned()))?;
+        let Some((conn, _)) = guard.as_ref() else {
+            return Err(SqliteOpenError::Unavailable);
+        };
+        conn.execute_batch(sql)
+            .map_err(|e| SqliteOpenError::Backend(e.to_string()))
+    }
+
     /// Opens an immediate write transaction (`BEGIN IMMEDIATE`) with bounded retry on
     /// `SQLITE_BUSY` / `SQLITE_BUSY_SNAPSHOT (517)`.
     pub async fn begin_immediate_write(&self) -> Result<LocalImmediateTx, SqliteOpenError> {
