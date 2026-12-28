@@ -259,7 +259,7 @@ pub async fn reconstruct(
 
     let target_doc_id = doc_filter
         .map(str::to_owned)
-        .or_else(|| if multiple_docs { None } else { distinct_doc_id });
+        .or(if multiple_docs { None } else { distinct_doc_id });
     let scan_ref = if let Some(doc_id) = target_doc_id.as_deref() {
         db.rows(
             "SELECT s3_key FROM doc_attachment WHERE org_id=$1 AND document_id=$2 \
