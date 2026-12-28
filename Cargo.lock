@@ -441,6 +441,7 @@ dependencies = [
  "aifina-ledger",
  "aifina-ports",
  "aifina-schema-gen",
+ "aifina-sdk-contracts",
  "aifina-store-sqlite",
  "aifina-studio",
  "aifina-tax",
@@ -1063,6 +1064,17 @@ version = "0.1.0"
 dependencies = [
  "axioma-schema-gen",
  "tempfile",
+]
+
+[[package]]
+name = "aifina-sdk-contracts"
+version = "0.1.0"
+source = "git+file:///home/vostrikov/projects/packages/aifina-sdk?rev=4dd705e867763174627d6a2f7cd0be2556028a1f#4dd705e867763174627d6a2f7cd0be2556028a1f"
+dependencies = [
+ "axioma-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

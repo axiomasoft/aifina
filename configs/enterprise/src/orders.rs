@@ -1,8 +1,28 @@
 //! Register maintenance on the order's transaction. No later order is rewritten.
 use super::*;
-use aifina_core::{BusinessDate, QtyScaled11, canonicalize_jcs_string};
+use aifina_core::canonicalize_jcs_string;
+use aifina_sdk_contracts::{BusinessDate, QtyScaled11, exact_qty_micro, validate_economic_date};
 use serde::Deserialize;
 use std::collections::BTreeMap;
+
+/// Parse `economicDate` with transitional support for legacy `economic_date`.
+/// Rejects conflicting values across both names before any host query or write.
+pub(super) fn parse_economic_date(v: &Value) -> Result<BusinessDate> {
+    let raw = match (v.get("economicDate"), v.get("economic_date")) {
+        (Some(new_val), Some(old_val)) if new_val != old_val => {
+            return Err(ProblemDetails::from_code(
+                "aifina.enterprise.invalid",
+                "Conflicting date fields: economicDate and economic_date",
+            )
+            .with_status(422));
+        }
+        (Some(new_val), _) => new_val,
+        (None, Some(old_val)) => old_val,
+        (None, None) => return Err(invalid("economicDate")),
+    };
+    let day = BusinessDate::deserialize(raw).map_err(invalid)?;
+    validate_economic_date(day).map_err(invalid)
+}
 
 fn quantities(v: &Value) -> Result<BTreeMap<String, i64>> {
     let source = &package::source()?["ir"]["documents"][0]["lineCollections"][0];
@@ -24,9 +44,7 @@ fn quantities(v: &Value) -> Result<BTreeMap<String, i64>> {
     for line in lines {
         let id = key(line, "itemId", "sku")?;
         let qty = QtyScaled11::deserialize(&line["quantity"]).map_err(invalid)?;
-        let micro = aifina_ledger::domain::balance::exact_micro(qty)
-            .map_err(invalid)?
-            .raw();
+        let micro = exact_qty_micro(qty).map_err(invalid)?.raw();
         let mut context = cel::Context::default();
         context.add_variable_from_value("qty_micro", micro);
         if !matches!(predicate.execute(&context), Ok(cel::Value::Bool(true)))
@@ -46,11 +64,8 @@ pub(super) async fn save(
 ) -> Result<()> {
     let id = key(v, "id", "ord")?;
     let stage = key(v, "stageId", "csg")?;
-    let day = BusinessDate::deserialize(&v["economicDate"]).map_err(invalid)?;
+    let day = parse_economic_date(v)?;
     let date = day.to_string();
-    if !(1900..=2999).contains(&day.inner().year()) {
-        return Err(invalid("date"));
-    }
     let month = format!("{}-01", &date[..7]);
     let org = ctx.org_id.as_str();
     let tenant = ctx.tenant_id.as_str();
@@ -184,4 +199,216 @@ fn arm() -> Result<SqlParam> {
         .map_err(invalid)?
         .to_string()
         .into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aifina_core::{ActorId, CommandReceiptId, OrgId, SessionId, TenantId};
+    use aifina_ports::sql::SqlRow;
+    use serde_json::json;
+    use std::any::TypeId;
+    use std::future::Future;
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
+
+    const ORD: &str = "ord_01J00000000000000000000001";
+    const CSG: &str = "csg_01J00000000000000000000001";
+    const SKU: &str = "sku_01J00000000000000000000001";
+
+    struct CountingTx {
+        queries: usize,
+        executes: usize,
+    }
+
+    impl DualDbSqlTx for CountingTx {
+        async fn verify_org(&mut self, _ctx: &TenantCtx) -> Result<()> {
+            self.queries += 1;
+            Err(conflict("unexpected_verify_org"))
+        }
+
+        async fn lock_entity(&mut self, _org_id: &str, _key: &str) -> Result<()> {
+            self.executes += 1;
+            Err(conflict("unexpected_lock"))
+        }
+
+        async fn query_rows(&mut self, _sql: &str, _params: Vec<SqlParam>) -> Result<Vec<SqlRow>> {
+            self.queries += 1;
+            Err(conflict("unexpected_query"))
+        }
+
+        async fn execute(&mut self, _sql: &str, _params: Vec<SqlParam>) -> Result<u64> {
+            self.executes += 1;
+            Err(conflict("unexpected_execute"))
+        }
+    }
+
+    fn poll_now<F: Future>(fut: F) -> F::Output {
+        let mut fut = pin!(fut);
+        let mut cx = Context::from_waker(Waker::noop());
+        match fut.as_mut().poll(&mut cx) {
+            Poll::Ready(out) => out,
+            Poll::Pending => panic!("unexpected pending future in pre-DB rejection test"),
+        }
+    }
+
+    fn sample_ctx() -> TenantCtx {
+        TenantCtx {
+            tenant_id: TenantId::generate(),
+            org_id: OrgId::generate(),
+            actor_id: ActorId::generate(),
+            actor_kind: ActorKind::Human,
+            session_id: SessionId::generate(),
+            active_role_id: "sales_manager".to_owned(),
+            policy_epoch: 1,
+            staff_epoch: 1,
+            correlation_id: CommandReceiptId::generate(),
+            visible_direction_ids: String::new(),
+            read_sensitive: false,
+            operational_unit_id: None,
+            scope_attrs: BTreeMap::new(),
+        }
+    }
+
+    fn sample_order() -> Value {
+        json!({
+            "id": ORD,
+            "stageId": CSG,
+            "economicDate": "2026-06-14",
+            "expectedRevision": 0,
+            "release": false,
+            "lines": [{ "itemId": SKU, "quantity": "1250000000000" }]
+        })
+    }
+
+    #[test]
+    fn economic_date_contract_type_identity_and_descriptor() {
+        assert_eq!(
+            TypeId::of::<aifina_sdk_contracts::BusinessDate>(),
+            TypeId::of::<aifina_core::BusinessDate>()
+        );
+        assert_eq!(
+            TypeId::of::<crate::BusinessDate>(),
+            TypeId::of::<aifina_core::BusinessDate>()
+        );
+        assert_eq!(
+            TypeId::of::<aifina_sdk_contracts::QtyScaled11>(),
+            TypeId::of::<aifina_core::QtyScaled11>()
+        );
+
+        let raw = package::source().expect("embedded enterprise YAML").clone();
+        let field = &raw["ir"]["documents"][0]["headerFields"][1];
+        assert_eq!(field["key"], ECONOMIC_DATE_DESCRIPTOR.schema_key);
+        assert_eq!(field["irUid"], ECONOMIC_DATE_DESCRIPTOR.ir_uid);
+        assert_eq!(field["kind"], ECONOMIC_DATE_DESCRIPTOR.kind);
+        assert_eq!(ECONOMIC_DATE_DESCRIPTOR.wire_field, "economicDate");
+        assert_eq!(
+            ECONOMIC_DATE_DESCRIPTOR.timezone_policy,
+            "calendar_date_no_tz_shift"
+        );
+        assert_eq!(ECONOMIC_DATE_DESCRIPTOR.year_min, 1900);
+        assert_eq!(ECONOMIC_DATE_DESCRIPTOR.year_max, 2999);
+
+        let payload = sample_order();
+        let parsed_host = parse_economic_date(&payload).expect("host parse");
+        let legacy_day =
+            aifina_core::BusinessDate::deserialize(&payload["economicDate"]).expect("legacy parse");
+        let dto = SalesOrderDraftDto::parse_json(&payload.to_string()).expect("contract DTO parse");
+        assert_eq!(parsed_host, legacy_day);
+        assert_eq!(parsed_host, dto.dto.economic_date);
+        assert_eq!(dto.economic_date_canonical, "2026-06-14");
+    }
+
+    #[test]
+    fn economic_date_rejects_bad_types_tz_shift_and_bounds() {
+        for valid in ["1900-01-01", "2024-02-29", "2026-06-14", "2999-12-31"] {
+            let day = parse_economic_date(&json!({ "economicDate": valid })).expect("valid date");
+            assert_eq!(day.to_string(), valid);
+        }
+        for bad in [
+            json!({}),
+            json!({ "economicDate": 20260614 }),
+            json!({ "economicDate": true }),
+            json!({ "economicDate": null }),
+            json!({ "economicDate": "2026-06-14T00:00:00+03:00" }),
+            json!({ "economicDate": "2026-06-14T00:00:00Z" }),
+            json!({ "economicDate": "1899-12-31" }),
+            json!({ "economicDate": "3000-01-01" }),
+            json!({ "economicDate": "2023-02-29" }),
+        ] {
+            let err = parse_economic_date(&bad).expect_err("must reject invalid economicDate");
+            assert_eq!(err.status, 422);
+            assert_eq!(err.code, "aifina.enterprise.invalid");
+        }
+    }
+
+    #[test]
+    fn economic_date_transitional_read_and_conflict() {
+        let legacy_only =
+            parse_economic_date(&json!({ "economic_date": "2026-06-14" })).expect("legacy read");
+        assert_eq!(legacy_only.to_string(), "2026-06-14");
+
+        let matching = parse_economic_date(&json!({
+            "economicDate": "2026-06-14",
+            "economic_date": "2026-06-14"
+        }))
+        .expect("matching pair");
+        assert_eq!(matching.to_string(), "2026-06-14");
+
+        for conflicting in [
+            json!({ "economicDate": "2026-06-14", "economic_date": "2026-06-15" }),
+            json!({ "economicDate": "2026-06-14", "economic_date": 20260614 }),
+            json!({ "economicDate": "2026-06-14", "economic_date": null }),
+        ] {
+            let err = parse_economic_date(&conflicting).expect_err("conflict must fail");
+            assert_eq!(err.status, 422);
+            assert!(err.detail.contains("economicDate"), "{}", err.detail);
+            assert!(err.detail.contains("economic_date"), "{}", err.detail);
+        }
+    }
+
+    #[test]
+    fn quantities_match_contract_exact_micro_and_reject_invalid() {
+        let ok = quantities(&sample_order()).expect("valid line quantities");
+        assert_eq!(ok.get(SKU).copied(), Some(12_500_000));
+        let dto =
+            SalesOrderDraftDto::parse_json(&sample_order().to_string()).expect("contract DTO");
+        assert_eq!(
+            dto.item_qty_micro.get(SKU).map(|q| q.raw()),
+            ok.get(SKU).copied()
+        );
+
+        for bad_qty in ["100001", "0", "-100000"] {
+            let mut order = sample_order();
+            order["lines"][0]["quantity"] = json!(bad_qty);
+            assert_eq!(quantities(&order).expect_err("bad quantity").status, 422);
+        }
+        let mut dup = sample_order();
+        dup["lines"] = json!([
+            { "itemId": SKU, "quantity": "1000000000000" },
+            { "itemId": SKU, "quantity": "2000000000000" }
+        ]);
+        assert_eq!(quantities(&dup).expect_err("duplicate item").status, 422);
+    }
+
+    #[test]
+    fn save_rejects_conflicting_names_and_repeats_without_db_effects() {
+        let ctx = sample_ctx();
+        let mut conflict_order = sample_order();
+        conflict_order["economic_date"] = json!("2026-06-15");
+
+        let mut tx = CountingTx {
+            queries: 0,
+            executes: 0,
+        };
+        for _ in 0..2 {
+            let err = poll_now(save(&mut tx, &ctx, &conflict_order, false))
+                .expect_err("must reject before DB access");
+            assert_eq!(err.status, 422);
+            assert!(err.detail.contains("economicDate"), "{}", err.detail);
+            assert!(err.detail.contains("economic_date"), "{}", err.detail);
+        }
+        assert_eq!(tx.queries, 0);
+        assert_eq!(tx.executes, 0);
+    }
 }
