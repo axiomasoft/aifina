@@ -118,6 +118,8 @@ import 'tax_return_receipts_view.dart';
 import 'offline_help_catalog.dart';
 import 'saved_target_resolver.dart';
 import 'support_code_recovery_view.dart';
+import 'finbridge_reconciliation_controller.dart';
+import 'finbridge_reconciliation_view.dart';
 
 const _kSectionLabels = <String, String>{
   'cockpit': 'Обзор',
@@ -140,6 +142,8 @@ const _kSectionLabels = <String, String>{
   'consolidation': 'Группа компаний',
   'assets_stock': 'Активы и склад',
   'close': 'Закрытие месяца',
+  'exchange': 'Обмен',
+  'finbridge_recon': 'Сверка с Billium',
   'reports': 'Отчёты',
   'trial_balance': 'ОСВ',
   'tax_registers': 'Налоговые регистры',
@@ -641,6 +645,7 @@ class AfDualPersonaShell extends StatefulWidget {
     this.ruleUpdatePackCode = '',
     this.ruleUpdatePreviewFilters,
     this.ruleUpdateSignedBundle,
+    this.finBridgeSource,
     this.bankStatementsSource,
     this.bankFilePicker,
     this.onBankRequestAccess,
@@ -782,6 +787,7 @@ class AfDualPersonaShell extends StatefulWidget {
   final String ruleUpdatePackCode;
   final PersonaJson? ruleUpdatePreviewFilters;
   final PersonaJson? ruleUpdateSignedBundle;
+  final FinBridgeReconciliationDataSource? finBridgeSource;
   final BankStatementImportDataSource? bankStatementsSource;
   final BankFilePicker? bankFilePicker;
   final VoidCallback? onBankRequestAccess;
@@ -969,6 +975,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   int _monthCloseIntentSeq = 0;
   int _monthCloseD1Seq = 0;
   int _monthClosePostSeq = 0;
+  final Map<String, FocusNode> _finBridgeRowFocusNodes = <String, FocusNode>{};
+  final TextEditingController _fbStreamController = TextEditingController(text: 'billium-default');
+  final TextEditingController _fbCursorController = TextEditingController();
+  final TextEditingController _fbSearchController = TextEditingController();
+  final TextEditingController _fbAssigneeController = TextEditingController();
+  final TextEditingController _fbNoteController = TextEditingController();
+  final FinBridgeReconciliationController _finBridgeController =
+      FinBridgeReconciliationController();
   final GlobalPaletteSession _paletteSession = GlobalPaletteSession();
   final SavedTargetController _savedTargetController = SavedTargetController();
   final FocusNode _savedTargetsToggleFocus = FocusNode(debugLabel: 'saved_targets_toggle');
@@ -1958,6 +1972,16 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       node.dispose();
     }
     _taxReturnRowFocusNodes.clear();
+    for (final node in _finBridgeRowFocusNodes.values) {
+      node.dispose();
+    }
+    _finBridgeRowFocusNodes.clear();
+    _fbStreamController.dispose();
+    _fbCursorController.dispose();
+    _fbSearchController.dispose();
+    _fbAssigneeController.dispose();
+    _fbNoteController.dispose();
+    _finBridgeController.dispose();
     _bankFileBtnFocus.dispose();
     _bankSyncBtnFocus.dispose();
     _bankAttemptSearchController.dispose();
@@ -3100,6 +3124,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       nextRole: '',
       nextPermissionsVersion: '',
     );
+    _finBridgeController.clearOnContextChange(
+      orgId: widget.orgId ?? '',
+      permissionsVersion: '',
+    );
+    _fbCursorController.clear();
+    _fbSearchController.clear();
+    _fbAssigneeController.clear();
+    _fbNoteController.clear();
     ownerNavNotice = '';
     _pendingRefusedOwnerRoute = '';
     _ownerActionUnavailableLabel = '';
@@ -3308,6 +3340,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       } else if (_isTaxReturnVisibleSection &&
           _taxReturnExportController.detailPanel != TaxReturnDetailPanel.none) {
         _backFromTaxReturnDetail();
+      } else if (active == 'chief_accountant' &&
+          section == 'finbridge_recon' &&
+          _finBridgeController.hasOpenFact) {
+        _closeFinBridgeFact();
       } else {
         return KeyEventResult.ignored;
       }
@@ -5995,6 +6031,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           } else if (section == 'recon') {
             _loadPrimaryRecon();
           }
+        } else if (active == 'chief_accountant' &&
+            section == 'close' &&
+            widget.monthCloseSource != null) {
+          _loadMonthCloseReadiness();
+        } else if (active == 'chief_accountant' &&
+            section == 'finbridge_recon') {
+          _loadFinBridgeReconciliation();
         }
         _ownerSelectedRowId = '';
         if (serverPeriod == null) {
@@ -6367,6 +6410,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             } else if (_isTaxReturnSection(name) &&
                 _effectiveTaxReturnExportSource != null) {
               _loadTaxReturnSnapshots();
+            } else if (active == 'chief_accountant' && name == 'finbridge_recon') {
+              if (_finBridgeController.status == FbLoadStatus.idle) {
+                _loadFinBridgeReconciliation();
+              }
             }
             if (closeOnSelect) {
               WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -11476,6 +11523,140 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
   );
 
+  FocusNode _finBridgeRowFocus(String factRef) =>
+      _finBridgeRowFocusNodes.putIfAbsent(
+        factRef,
+        () => FocusNode(debugLabel: 'fb_row_$factRef'),
+      );
+
+  void _syncFinBridgeDraftInputs(String factRef) {
+    final draft = _finBridgeController.draftFor(factRef);
+    if (_fbAssigneeController.text != draft.assignee) {
+      _fbAssigneeController.text = draft.assignee;
+    }
+    if (_fbNoteController.text != draft.note) {
+      _fbNoteController.text = draft.note;
+    }
+  }
+
+  void _loadFinBridgeReconciliation({String? overrideCursor}) {
+    if (active != 'chief_accountant' || _isProtectedViewClosed) return;
+    if (overrideCursor != null && _fbCursorController.text != overrideCursor) {
+      _fbCursorController.text = overrideCursor;
+    }
+    unawaited(
+      _finBridgeController.loadEffects(
+        widget.finBridgeSource,
+        orgId: widget.orgId ?? '',
+        permissionsVersion: _permissionsVersion,
+        overrideCursor: overrideCursor,
+        onChanged: () {
+          if (!mounted) return;
+          setState(() {
+            if (_finBridgeController.status == FbLoadStatus.forbidden) {
+              _fbAssigneeController.clear();
+              _fbNoteController.clear();
+            }
+          });
+        },
+      ),
+    );
+  }
+
+  void _closeFinBridgeFact() {
+    final factRef = _finBridgeController.selectedFactRef;
+    final rowNode = factRef.isNotEmpty ? _finBridgeRowFocusNodes[factRef] : null;
+    setState(() => _finBridgeController.closeFactDetail());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _restoreFocusNode(rowNode, fallback: contentFocus);
+    });
+  }
+
+  void _backFromFinBridgeToExchange() {
+    setState(() {
+      if (rail.contains('exchange')) {
+        section = 'exchange';
+      } else if (rail.contains('primary_docs')) {
+        section = 'primary_docs';
+      } else if (rail.isNotEmpty) {
+        section = rail.first;
+      }
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _restoreFocusNode(contentFocus);
+    });
+  }
+
+  Widget _finBridgeView({required bool isWide}) => FinBridgeReconciliationView(
+    isWideOverride: isWide,
+    controller: _finBridgeController,
+    streamController: _fbStreamController,
+    cursorController: _fbCursorController,
+    searchController: _fbSearchController,
+    assigneeController: _fbAssigneeController,
+    noteController: _fbNoteController,
+    rowFocusFor: _finBridgeRowFocus,
+    onRereadSlice: () => _loadFinBridgeReconciliation(),
+    onOpenCutoff: (cutoff) => _loadFinBridgeReconciliation(overrideCursor: cutoff),
+    onSelectCurrency: (cur) {
+      setState(() => _finBridgeController.setCurrency(cur));
+      if (_finBridgeController.snapshot != null) {
+        _loadFinBridgeReconciliation();
+      }
+    },
+    onSelectTab: (tab) => setState(() => _finBridgeController.selectTab(tab)),
+    onSelectReason: (reason) => setState(() => _finBridgeController.setReasonFilter(reason)),
+    onSearchChanged: (q) => setState(() => _finBridgeController.setSearchQuery(q)),
+    onResetFilters: () {
+      _fbSearchController.clear();
+      setState(() => _finBridgeController.resetFilters());
+    },
+    onSelectReceipt: (receipt) => setState(() => _finBridgeController.inspectReceipt(receipt)),
+    onOpenDiffFact: (diff) {
+      setState(() {
+        _finBridgeController.openDiffFact(diff);
+        _syncFinBridgeDraftInputs(diff.sourceFactRef);
+      });
+    },
+    onOpenOpeningFact: (opening) {
+      setState(() {
+        _finBridgeController.openOpeningFact(opening);
+        _syncFinBridgeDraftInputs(opening.sourceFactRef);
+      });
+    },
+    onCloseFact: _closeFinBridgeFact,
+    onDraftChanged: ({assignee, note}) {
+      final ref = _finBridgeController.selectedFactRef;
+      setState(
+        () => _finBridgeController.updateDraft(ref, assignee: assignee, note: note),
+      );
+    },
+    onAssignCase: () {
+      unawaited(
+        _finBridgeController.assignSelectedCase(
+          widget.finBridgeSource,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+    },
+    onCheckOutcome: (factRef) {
+      unawaited(
+        _finBridgeController.checkAttemptOutcome(
+          widget.finBridgeSource,
+          factRef: factRef,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+    },
+    onBackToExchange: _backFromFinBridgeToExchange,
+  );
+
   Widget _contentStack({required bool wrapOwnerScroll}) {
     if (!account && _isProtectedViewClosed) {
       return const SizedBox.shrink();
@@ -11515,6 +11696,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                 ? 2
                 : _isTaxReturnSection(section) && _effectiveTaxReturnExportSource != null
                 ? 3
+                : section == 'finbridge_recon'
+                ? 4
                 : 0,
             children: [
               if (_effectiveOcrSource != null)
@@ -11627,7 +11810,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                       section != 'close' &&
                       section != 'assets_stock' &&
                       !(_isTaxReturnSection(section) &&
-                          _effectiveTaxReturnExportSource != null),
+                          _effectiveTaxReturnExportSource != null) &&
+                      section != 'finbridge_recon',
                 ),
               if (section == 'close')
                 SingleChildScrollView(child: _monthCloseSectionView(isWide: wrapOwnerScroll))
@@ -11639,6 +11823,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                 const SizedBox.shrink(),
               if (_isTaxReturnSection(section) && _effectiveTaxReturnExportSource != null)
                 SingleChildScrollView(child: _taxReturnExportView(isWide: wrapOwnerScroll))
+              else
+                const SizedBox.shrink(),
+              if (section == 'finbridge_recon')
+                SingleChildScrollView(child: _finBridgeView(isWide: wrapOwnerScroll))
               else
                 const SizedBox.shrink(),
             ],

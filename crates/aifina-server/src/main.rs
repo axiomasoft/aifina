@@ -4,7 +4,9 @@
 
 #![forbid(unsafe_code)]
 
+mod finbridge_config;
 mod lan_hub;
+use finbridge_config::{install_finbridge_from_config, parse_finbridge_enabled};
 use lan_hub::LocalLanAuthorityAdapter;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -17,7 +19,7 @@ use aifina_api::workers::credit_lease_recovery::{
 use aifina_api::workers::crypto_shredding_scheduler::{
     DEFAULT_SCHEDULER_SWEEP_INTERVAL, spawn_crypto_shredding_scheduler,
 };
-use aifina_api::workers::finbridge::start_finbridge;
+use aifina_api::workers::finbridge::{FinBridgeAdmissionReport, start_finbridge_with_report};
 use aifina_api::{ApiConfig, ApiState, PgServerConfig, build_canonical_openapi_jcs, build_router};
 use aifina_server::composition::{ComposedPlatform, CompositionConfig};
 use aifina_server::shutdown::{GracefulShutdown, wait_for_os_shutdown_signal};
@@ -159,6 +161,20 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(hub) = &hub {
         hub.configure(&mut state)?;
     }
+    let finbridge_enabled =
+        parse_finbridge_enabled(std::env::var("AIFINA_FINBRIDGE_ENABLED").ok().as_deref());
+    let finbridge_config_path = std::env::var_os("AIFINA_FINBRIDGE_CONFIG")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from);
+    let (state, finbridge_loaded) =
+        install_finbridge_from_config(state, finbridge_enabled, finbridge_config_path.as_deref())
+            .map_err(|e| format!("FinBridge configuration failed: {e}"))?;
+    tracing::info!(
+        enabled = finbridge_enabled,
+        configured = finbridge_loaded.configured,
+        route_profiles = ?finbridge_loaded.route_profiles,
+        "loaded FinBridge process configuration"
+    );
     let state = Arc::new(state);
 
     // Blocker 5 root invariant: Unconditionally run external authority boot admission for ALL
@@ -288,6 +304,101 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
     .await
 }
 
+/// Explicit FinBridge startup state distinguishing disabled, unconfigured, denied, and admitted registries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FinBridgeBootStatus {
+    /// Exchange explicitly turned off via `AIFINA_FINBRIDGE_ENABLED=false|0|off|no`.
+    Disabled,
+    /// Exchange enabled, process registry contains zero subscriptions.
+    NotConfigured,
+    /// Subscriptions were registered, none passed boot admission.
+    AdmissionDenied { count: usize, reasons: Vec<String> },
+    /// At least one subscription passed boot admission and polls even without wakeup hints.
+    Admitted {
+        admitted: usize,
+        denied: usize,
+        reasons: Vec<String>,
+    },
+}
+
+impl FinBridgeBootStatus {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Disabled => "Обмен выключен",
+            Self::NotConfigured => "Подписка не настроена",
+            Self::AdmissionDenied { .. } => "Нет доступа",
+            Self::Admitted { .. } => "Допущено",
+        }
+    }
+
+    fn from_report(enabled: bool, report: &FinBridgeAdmissionReport) -> Self {
+        if !enabled {
+            Self::Disabled
+        } else if report.registered == 0 {
+            Self::NotConfigured
+        } else if report.admitted == 0 {
+            Self::AdmissionDenied {
+                count: report.denied,
+                reasons: report.refusal_reasons.clone(),
+            }
+        } else {
+            Self::Admitted {
+                admitted: report.admitted,
+                denied: report.denied,
+                reasons: report.refusal_reasons.clone(),
+            }
+        }
+    }
+}
+
+async fn boot_finbridge(
+    state: Arc<ApiState>,
+    enabled: bool,
+    stop: CancellationToken,
+) -> (FinBridgeBootStatus, tokio::task::JoinHandle<()>) {
+    if !enabled {
+        let status = FinBridgeBootStatus::Disabled;
+        tracing::info!(
+            status = status.label(),
+            registered = state.finbridge.len(),
+            "FinBridge startup status"
+        );
+        return (status, tokio::spawn(async {}));
+    }
+    if state.finbridge.is_empty() {
+        let status = FinBridgeBootStatus::NotConfigured;
+        tracing::info!(status = status.label(), "FinBridge startup status");
+        return (status, tokio::spawn(async {}));
+    }
+    let (report, handle) = start_finbridge_with_report(state, stop).await;
+    let status = FinBridgeBootStatus::from_report(true, &report);
+    match &status {
+        FinBridgeBootStatus::AdmissionDenied { count, reasons } => {
+            tracing::warn!(
+                status = status.label(),
+                denied = count,
+                ?reasons,
+                "FinBridge startup status"
+            );
+        }
+        FinBridgeBootStatus::Admitted {
+            admitted,
+            denied,
+            reasons,
+        } => {
+            tracing::info!(
+                status = status.label(),
+                admitted,
+                denied,
+                ?reasons,
+                "FinBridge startup status"
+            );
+        }
+        FinBridgeBootStatus::Disabled | FinBridgeBootStatus::NotConfigured => {}
+    }
+    (status, handle)
+}
+
 async fn serve_admitted(
     hub: Option<LocalLanAuthorityAdapter>,
     state: Arc<ApiState>,
@@ -296,6 +407,30 @@ async fn serve_admitted(
     listener: TcpListener,
     shutdown_signal: impl Future<Output = ()>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let finbridge_enabled =
+        parse_finbridge_enabled(std::env::var("AIFINA_FINBRIDGE_ENABLED").ok().as_deref());
+    let _status = serve_admitted_with_finbridge(
+        hub,
+        state,
+        wasm_runtime,
+        default_pod_id,
+        listener,
+        shutdown_signal,
+        finbridge_enabled,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn serve_admitted_with_finbridge(
+    hub: Option<LocalLanAuthorityAdapter>,
+    state: Arc<ApiState>,
+    wasm_runtime: Arc<WasmHostRuntime>,
+    default_pod_id: Option<String>,
+    listener: TcpListener,
+    shutdown_signal: impl Future<Output = ()>,
+    finbridge_enabled: bool,
+) -> Result<FinBridgeBootStatus, Box<dyn std::error::Error>> {
     let app = build_router(Arc::clone(&state));
     let (tls, app) = if let Some(hub) = hub {
         let (tls, lan) = hub.transport(state.clone())?;
@@ -312,7 +447,12 @@ async fn serve_admitted(
     let credit_stop = shutdown.http_shutdown_token();
     // Major 6: Wire the production retention-expiry scheduler worker strictly AFTER boot
     // authority and WORM destruction replay pass, tied to GracefulShutdown.
-    let finbridge_handle = start_finbridge(state.clone(), shutdown.http_shutdown_token()).await;
+    let (finbridge_status, finbridge_handle) = boot_finbridge(
+        state.clone(),
+        finbridge_enabled,
+        shutdown.http_shutdown_token(),
+    )
+    .await;
     let scheduler_handle = spawn_crypto_shredding_scheduler(
         Arc::clone(&state),
         scheduler_stop,
@@ -369,15 +509,161 @@ async fn serve_admitted(
         )
         .await;
     tracing::info!(?phases, "aifina-server shutdown complete");
-    Ok(())
+    Ok(finbridge_status)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aifina_api::workers::finbridge::{FinBridgeTransport, Subscription};
+    use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
+    use aifina_ports::{
+        BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, EgressPort, EgressRequest,
+        EgressResponse, QueryPage, QueryRequest, SemanticQuery,
+    };
+    use aifina_store_sqlite::adapters::finbridge::fixtures::{facts::signed_payload, service};
+    use ed25519_dalek::SigningKey;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::Notify;
+
+    struct StubBus;
+    impl CommandBus for StubBus {
+        fn dispatch<'a>(
+            &'a self,
+            _ctx: &'a TenantCtx,
+            _env: CommandEnvelope,
+        ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
+            Box::pin(async move {
+                Ok(CommandReceipt {
+                    cmd_receipt_id: CommandReceiptId::generate(),
+                    status_code: 200,
+                    idempotency_replayed: false,
+                    data: json!({"outcome": "OK"}),
+                })
+            })
+        }
+    }
+
+    struct ReadyQuery;
+    impl SemanticQuery for ReadyQuery {
+        fn execute<'a>(
+            &'a self,
+            _ctx: &'a TenantCtx,
+            req: QueryRequest,
+        ) -> BoxFuture<'a, Result<QueryPage, ProblemDetails>> {
+            Box::pin(async move {
+                let data = if req.filters.get("chartOn").is_some() {
+                    json!({"ready": true, "stockVersion": "3"})
+                } else if req.filters.get("progressOnly").is_some() {
+                    json!({"processed": "0", "pending": "0", "confirmed": "0"})
+                } else {
+                    json!(null)
+                };
+                Ok(QueryPage {
+                    data,
+                    next_cursor: None,
+                })
+            })
+        }
+    }
+
+    struct PollingEgress {
+        donor_key: SigningKey,
+        target_prefix: String,
+        polls: AtomicUsize,
+        polled: Notify,
+    }
+    impl EgressPort for PollingEgress {
+        fn send_signed_or_pinned_request<'a>(
+            &'a self,
+            req: &'a EgressRequest,
+        ) -> BoxFuture<'a, Result<EgressResponse, ProblemDetails>> {
+            Box::pin(async move {
+                if req.target_uri.starts_with(&self.target_prefix) {
+                    self.polls.fetch_add(1, Ordering::AcqRel);
+                    self.polled.notify_waiters();
+                }
+                let page = json!({
+                    "schema": "finbridge.accounting.page.v1",
+                    "tenantRef": "tenant",
+                    "subscriberRef": "accounting",
+                    "installationRef": "inst_cloud_ru1",
+                    "environment": "prod",
+                    "sellerRef": "seller_example_ooo",
+                    "afterCursor": "0",
+                    "throughCursor": "0",
+                    "limit": 3,
+                    "count": 0,
+                    "facts": []
+                });
+                let signed = signed_payload(&self.donor_key, 0, &page);
+                let body = canonicalize_jcs_bytes(&page).unwrap();
+                Ok(EgressResponse {
+                    status_code: 200,
+                    headers: [(
+                        "x-axioma-wire-signature".into(),
+                        signed["signature"].as_str().unwrap().into(),
+                    )]
+                    .into(),
+                    body_bytes: body,
+                })
+            })
+        }
+    }
+
+    fn make_subscription(
+        donor_key: &SigningKey,
+        egress: Arc<dyn EgressPort>,
+    ) -> (TenantCtx, Arc<Subscription>) {
+        let mut ctx = aifina_core::TenantCtx {
+            tenant_id: aifina_core::TenantId::parse("ten_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
+            org_id: aifina_core::OrgId::parse("org_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
+            actor_id: aifina_core::ActorId::from_parts(1_700_000_000_000, 0, 1),
+            actor_kind: aifina_core::ActorKind::Service,
+            session_id: aifina_core::SessionId::from_parts(1_700_000_000_000, 0, 1),
+            active_role_id: "chief_accountant".to_owned(),
+            policy_epoch: 1,
+            staff_epoch: 1,
+            correlation_id: CommandReceiptId::generate(),
+            visible_direction_ids: "*".to_owned(),
+            read_sensitive: true,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
+        };
+        let svc = service(&ctx, donor_key);
+        ctx.actor_id = svc.actor.clone();
+        ctx.active_role_id = svc.role.clone();
+        let transport = FinBridgeTransport::new(
+            "https://subledger.test",
+            "ab".repeat(32),
+            "billing".into(),
+            SigningKey::from_bytes(&[1; 32]),
+            egress,
+        )
+        .unwrap();
+        let sub = Arc::new(Subscription::new(svc, ctx.clone(), transport, 3).unwrap());
+        (ctx, sub)
+    }
+
+    fn state_with_subscription(
+        donor_key: &SigningKey,
+        sub: Arc<Subscription>,
+        with_admission: bool,
+    ) -> ApiState {
+        let mut state = ApiState::new(ApiConfig::default(), CancellationToken::new());
+        state.command_bus = Arc::new(StubBus);
+        state.semantic_query = Arc::new(ReadyQuery);
+        state.production_fail_closed = std::sync::atomic::AtomicBool::new(!with_admission);
+        state
+            .wire_verifying_keys
+            .insert("billing".into(), donor_key.verifying_key());
+        state.with_finbridge(vec![sub])
+    }
+
     #[tokio::test]
     async fn finbridge_boot_with_empty_registry_cancels_and_joins() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let state = Arc::new(ApiState::new(
             ApiConfig::default(),
             CancellationToken::new(),
@@ -395,20 +681,98 @@ mod tests {
             assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
         };
         let wasm = WasmHostRuntime::new(DeploymentProfile::CloudPod4vCpu, false).unwrap();
-        tokio::time::timeout(
+        let status = tokio::time::timeout(
             std::time::Duration::from_secs(8),
-            serve_admitted(
+            serve_admitted_with_finbridge(
                 None,
                 state.clone(),
                 Arc::new(wasm),
                 None,
                 listener,
                 shutdown,
+                true,
             ),
         )
         .await
         .unwrap()
         .unwrap();
+        assert_eq!(status, FinBridgeBootStatus::NotConfigured);
+        assert_eq!(status.label(), "Подписка не настроена");
         assert!(!state.is_ready());
+    }
+
+    #[tokio::test]
+    async fn finbridge_boot_distinguishes_disabled_denied_and_admitted_polling_without_wakeup() {
+        assert!(!parse_finbridge_enabled(Some("0")));
+        assert!(!parse_finbridge_enabled(Some("false")));
+        assert!(parse_finbridge_enabled(Some("true")));
+        assert!(parse_finbridge_enabled(None));
+
+        // 1a. Explicitly disabled with empty registry.
+        let disabled_state = Arc::new(ApiState::new(
+            ApiConfig::default(),
+            CancellationToken::new(),
+        ));
+        let (disabled_status, disabled_handle) =
+            boot_finbridge(disabled_state, false, CancellationToken::new()).await;
+        assert_eq!(disabled_status, FinBridgeBootStatus::Disabled);
+        assert_eq!(disabled_status.label(), "Обмен выключен");
+        disabled_handle.await.unwrap();
+
+        let donor_key = SigningKey::from_bytes(&[13; 32]);
+
+        // 2. Registered subscription WITHOUT admission (production_fail_closed = true).
+        let denied_egress = Arc::new(PollingEgress {
+            donor_key: donor_key.clone(),
+            target_prefix: "https://subledger.test/api/v1/aifina/facts".into(),
+            polls: AtomicUsize::new(0),
+            polled: Notify::new(),
+        });
+        let (_ctx, denied_sub) = make_subscription(&donor_key, denied_egress.clone());
+        let denied_state = Arc::new(state_with_subscription(&donor_key, denied_sub, false));
+        let denied_stop = CancellationToken::new();
+        let (denied_status, denied_handle) =
+            boot_finbridge(denied_state, true, denied_stop.clone()).await;
+        assert_eq!(denied_status.label(), "Нет доступа");
+        assert!(matches!(
+            denied_status,
+            FinBridgeBootStatus::AdmissionDenied { count: 1, ref reasons }
+                if reasons == &vec!["aifina.authz.access_denied".to_owned()]
+        ));
+        denied_stop.cancel();
+        denied_handle.await.unwrap();
+        assert_eq!(denied_egress.polls.load(Ordering::Acquire), 0);
+
+        // 3. Registered subscription WITH admission: polls even with zero wakeup notifications.
+        let admitted_egress = Arc::new(PollingEgress {
+            donor_key: donor_key.clone(),
+            target_prefix: "https://subledger.test/api/v1/aifina/facts".into(),
+            polls: AtomicUsize::new(0),
+            polled: Notify::new(),
+        });
+        let (_ctx2, admitted_sub) = make_subscription(&donor_key, admitted_egress.clone());
+        let admitted_state = Arc::new(state_with_subscription(&donor_key, admitted_sub, true));
+        let admitted_stop = CancellationToken::new();
+        let (admitted_status, admitted_handle) =
+            boot_finbridge(admitted_state, true, admitted_stop.clone()).await;
+        assert_eq!(admitted_status.label(), "Допущено", "{admitted_status:?}");
+        assert_eq!(
+            admitted_status,
+            FinBridgeBootStatus::Admitted {
+                admitted: 1,
+                denied: 0,
+                reasons: Vec::new(),
+            }
+        );
+        // No wakeup notification is sent; verify scheduled polling executes GET /facts.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while admitted_egress.polls.load(Ordering::Acquire) == 0 {
+                admitted_egress.polled.notified().await;
+            }
+        })
+        .await
+        .expect("admitted subscription must poll even without wakeup");
+        admitted_stop.cancel();
+        admitted_handle.await.unwrap();
     }
 }

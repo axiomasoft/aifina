@@ -456,5 +456,15 @@ impl ApiState {
         self.signature_upgrade = signature_upgrade;
         self
     }
+
+    /// Registers host-provisioned FinBridge subscriptions before boot admission.
+    #[must_use]
+    pub fn with_finbridge(
+        mut self,
+        subscriptions: Vec<Arc<crate::workers::finbridge::Subscription>>,
+    ) -> Self {
+        self.finbridge = subscriptions;
+        self
+    }
 }
 use aifina_ports::CommandBus;

@@ -7,6 +7,11 @@ pub use advance_register::AdvanceRegister;
 mod capture;
 use aifina_ledger::domain::journal::sealed::SealedGroup;
 mod checkpoint;
+pub use checkpoint::{
+    LEGACY_TWO_OF_THREE_LABEL, StoredAdjustment, StoredDonorExposure, StoredExposureBasis,
+    StoredExposureDiff, StoredReconciliationReceipt, THREE_WAY_SCHEMA_VERSION,
+    ThreeWayReceiptRecord,
+};
 mod configuration;
 mod evidence;
 mod history;
@@ -18,6 +23,8 @@ pub use journal::{JournalEvent, JournalTx};
 mod apply;
 mod delivery;
 pub use delivery::{AwaitingStorage, DeliveryPrefix};
+mod owner;
+pub use owner::{LateAckRecord, OwnerLease, OwnerState, verify_local_owner};
 mod receipts;
 mod retained;
 pub use apply::write_local;

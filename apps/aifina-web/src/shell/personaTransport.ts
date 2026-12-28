@@ -166,6 +166,14 @@ import {
   readOsvPageMeta,
   type A1SourceOutcome,
 } from './monthCloseTransport';
+import type {
+  FinBridgeActionLookupRequest,
+  FinBridgeActionLookupResult,
+  FinBridgeAssignCaseRequest,
+  FinBridgeAssignCaseResult,
+  FinBridgeEffectsRequest,
+  FinBridgeEffectsSnapshot,
+} from './finbridgeReconciliation';
 
 export type ServerCapabilities = {readonly supplierMatch?:boolean};
 export type Destination = {role:string; title:string; screenKey:string; navSections?:string[]; rowHeightPx?:number} & AssignmentMeta;
@@ -388,6 +396,9 @@ export interface PersonaTransport {
   listCfoMgmtPnl?(req:CfoMgmtPnlListRequest,signal?:AbortSignal):Promise<CfoMgmtPnlResponse>;
   openCfoMgmtPnlArticle?(req:CfoMgmtPnlOpenArticleRequest,signal?:AbortSignal):Promise<CfoMgmtPnlArticleRow>;
   requestCfoMgmtPnlExport?(req:CfoMgmtPnlExportRequest,signal?:AbortSignal):Promise<void>;
+  loadFinBridgeEffects?(req:FinBridgeEffectsRequest,signal?:AbortSignal):Promise<FinBridgeEffectsSnapshot>;
+  assignFinBridgeCase?(req:FinBridgeAssignCaseRequest,signal?:AbortSignal):Promise<FinBridgeAssignCaseResult>;
+  lookupFinBridgeActionResult?(req:FinBridgeActionLookupRequest,signal?:AbortSignal):Promise<FinBridgeActionLookupResult>;
 }
 export {HttpProblem as PersonaProblem} from '../transport/http';
 

@@ -18,13 +18,42 @@ struct Cutoff {
     #[serde(default)]
     progress_only: bool,
     #[serde(default)]
+    owner_only: bool,
+    #[serde(default)]
     retained: bool,
     cursor: Option<Cursor>,
     effect_version: Option<Cursor>,
     source_fact_ref: Option<String>,
+    quarantine_reason: Option<String>,
     currency: Option<aifina_core::CurrencyCode>,
     chart_on: Option<aifina_core::BusinessDate>,
     due_on: Option<aifina_core::BusinessDate>,
+}
+
+fn validate_reason_filter(reason: &str) -> Result<()> {
+    if matches!(
+        reason,
+        "UNKNOWN_SCHEMA_VERSION"
+            | "MISSING_ORIGINAL_FACT_REF"
+            | "PAYLOAD_CONFLICT_SAME_FACT_REF"
+            | "VAT_HINT_MISMATCH"
+            | "DIGEST_MISMATCH"
+            | "UNMAPPED_ORG"
+    ) {
+        Ok(())
+    } else {
+        Err(invalid("unknown quarantine reason filter"))
+    }
+}
+
+fn responsible_role(reason: &str) -> Option<&'static str> {
+    match reason {
+        "UNKNOWN_SCHEMA_VERSION" => Some("integrator"),
+        "MISSING_ORIGINAL_FACT_REF" => Some("accountant"),
+        "PAYLOAD_CONFLICT_SAME_FACT_REF" => Some("source_owner"),
+        "VAT_HINT_MISMATCH" => Some("methodologist"),
+        _ => None,
+    }
 }
 
 impl<D: TaxStorePort> FinBridgeStore<D> {
@@ -55,6 +84,9 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
         local: bool,
     ) -> Result<QueryPage> {
         let q: Cutoff = serde_json::from_value(filters).map_err(invalid)?;
+        if let Some(reason) = q.quarantine_reason.as_deref() {
+            validate_reason_filter(reason)?;
+        }
         if let Some(date) = q.chart_on {
             return Ok(QueryPage {
                 data: self.chart(date).await?,
@@ -87,6 +119,22 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
                     next_cursor: None,
                 });
             }
+            let owner_lease = self.owner_lease(stream).await?;
+            if q.owner_only {
+                let history = self.owner_history(stream).await?;
+                return Ok(QueryPage {
+                    data: json!({
+                        "streamId": stream,
+                        "processed": p.processed.to_string(),
+                        "pending": p.pending.to_string(),
+                        "confirmed": p.confirmed.to_string(),
+                        "effectVersion": p.version.to_string(),
+                        "ownerLease": owner_lease,
+                        "history": history,
+                    }),
+                    next_cursor: None,
+                });
+            }
             let cursor = q.cursor.map_or(p.processed, |n| n.0);
             let version = q.effect_version.map_or(p.version, |n| n.0);
             if !(0..=p.processed).contains(&cursor) || !(0..=p.version).contains(&version) {
@@ -114,24 +162,75 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
             };
             let tail = self.tail(stream).await?;
             let lag = tail.saturating_sub(p.processed).max(0);
+            let three_way = if let Some(row) = &evidence {
+                if let Some(raw) = row.get("three_way_jcs") {
+                    serde_json::from_str::<Value>(raw).map_err(invalid)?
+                } else {
+                    checkpoint::legacy_three_way_json()
+                }
+            } else {
+                Value::Null
+            };
             let status = if q.currency.is_none() {
                 None
             } else if let Some(row) = &evidence {
-                Some(if row["authenticated"] != "1" {
-                    "SUBLEDGER_SYNC_STALE"
-                } else if row["delta_6201"] != "0" || row["delta_6202"] != "0" {
-                    "DRIFT_DETECTED"
-                } else if lag > 0 {
-                    "SUBLEDGER_SYNC_STALE"
+                if let Some(tw_status) = three_way
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .filter(|_| row.contains_key("three_way_jcs"))
+                {
+                    Some(match tw_status {
+                        "DRIFT_DETECTED" => "DRIFT_DETECTED",
+                        "INCOMPLETE_TWO_OF_THREE" | "UNVERIFIED_RULE_PENDING" => {
+                            "SUBLEDGER_SYNC_STALE"
+                        }
+                        "VERIFIED"
+                            if row["authenticated"] == "1"
+                                && three_way["cutoverAllowed"] == true
+                                && three_way["methodologistApproved"] == true
+                                && three_way["deltaReceivables"] == "0"
+                                && three_way["deltaUnappliedCash"] == "0"
+                                && three_way["deltaExposures"] == "0"
+                                && three_way["exposureDiffs"]
+                                    .as_array()
+                                    .is_some_and(Vec::is_empty)
+                                && lag == 0 =>
+                        {
+                            "VERIFIED"
+                        }
+                        _ => "SUBLEDGER_SYNC_STALE",
+                    })
                 } else {
-                    "VERIFIED"
-                })
+                    Some(if row["authenticated"] != "1" {
+                        "SUBLEDGER_SYNC_STALE"
+                    } else if row["delta_6201"] != "0" || row["delta_6202"] != "0" {
+                        "DRIFT_DETECTED"
+                    } else if lag > 0 {
+                        "SUBLEDGER_SYNC_STALE"
+                    } else {
+                        "VERIFIED"
+                    })
+                }
             } else {
                 Some("SUBLEDGER_SYNC_STALE")
             };
-            json!({"due":due,"syncStatus":status,"lag":lag.to_string(),"knownTail":tail.to_string(),"checkpoint":evidence,"cutoff":{"cursor":cursor.to_string(),"effectVersion":version.to_string()},"streamId":stream,"processed":p.processed.to_string(),"pending":p.pending.to_string(),
+            let mut openings = self.open_at(stream, cursor, version).await?;
+            if let Some(reason) = q.quarantine_reason.as_deref() {
+                openings.retain(|row| {
+                    row.get("quarantine_reason_code").map(String::as_str) == Some(reason)
+                });
+            }
+            for row in &mut openings {
+                if let Some(role) = row
+                    .get("quarantine_reason_code")
+                    .and_then(|code| responsible_role(code))
+                {
+                    row.insert("responsible_role".into(), role.into());
+                }
+            }
+            json!({"due":due,"syncStatus":status,"lag":lag.to_string(),"knownTail":tail.to_string(),"checkpoint":evidence,"threeWay":three_way,"ownerLease":owner_lease,"cutoff":{"cursor":cursor.to_string(),"effectVersion":version.to_string()},"streamId":stream,"processed":p.processed.to_string(),"pending":p.pending.to_string(),
                    "confirmed":p.confirmed.to_string(),"effectVersion":p.version.to_string(),
-                   "openings":self.open_at(stream,cursor,version).await?,"lines":lines})
+                   "openings":openings,"lines":lines})
         } else {
             Value::Null
         };

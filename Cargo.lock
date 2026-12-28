@@ -1097,6 +1097,7 @@ dependencies = [
  "aifina-pack-ru-transport-skzi",
  "aifina-ports",
  "aifina-store-pg",
+ "aifina-store-sqlite",
  "aifina-wasm-host",
  "axioma-api",
  "axioma-banking",

@@ -7,17 +7,43 @@ use aifina_ports::{CommandBus, CommandEnvelope, SemanticQuery};
 use serde_json::{Value, json};
 use std::sync::{Arc, atomic::Ordering};
 
-/// Local admission generation. A fresh or revoked subscription is disabled.
+/// Local admission generation and bound owner lease. A fresh or revoked subscription is disabled.
 #[derive(Default)]
-pub struct Admission(std::sync::atomic::AtomicU64);
+pub struct Admission {
+    gate: std::sync::atomic::AtomicU64,
+    owner: std::sync::RwLock<Option<(String, u64)>>,
+}
 impl Admission {
+    /// Construct a disabled admission pre-bound to a logical owner and handover generation.
+    pub fn with_owner(owner: impl Into<String>, generation: u64) -> Self {
+        Self {
+            gate: 0.into(),
+            owner: std::sync::RwLock::new(Some((owner.into(), generation))),
+        }
+    }
+    /// Bind or update the logical owner and handover generation for this process.
+    pub fn bind_owner(&self, owner: impl Into<String>, generation: u64) {
+        if let Ok(mut guard) = self.owner.write() {
+            *guard = Some((owner.into(), generation));
+        }
+    }
+    /// Clear any in-memory owner binding (e.g. on revoke or reset).
+    pub fn clear_owner(&self) {
+        if let Ok(mut guard) = self.owner.write() {
+            *guard = None;
+        }
+    }
+    /// Return the currently claimed `(owner, generation)` bound to this process, if any.
+    pub fn claimed_owner(&self) -> Option<(String, u64)> {
+        self.owner.read().ok().and_then(|guard| guard.clone())
+    }
     pub(super) fn active(&self) -> bool {
-        self.0.load(Ordering::Acquire) & 1 == 1
+        self.gate.load(Ordering::Acquire) & 1 == 1
     }
     fn invalidate(&self) -> u64 {
         let next = |n: u64| (n | 1).saturating_add(1).min(u64::MAX - 1);
         let old = self
-            .0
+            .gate
             .try_update(Ordering::AcqRel, Ordering::Acquire, |n| Some(next(n)))
             .unwrap_or_default();
         next(old)
@@ -25,7 +51,10 @@ impl Admission {
     /// Seed the prior admitted state in the historical-delivery test fixtures.
     #[cfg(feature = "finbridge-test-fixtures")]
     pub fn historical_fixture() -> Self {
-        Self(1.into())
+        Self {
+            gate: 1.into(),
+            owner: std::sync::RwLock::new(None),
+        }
     }
 }
 impl Service {
@@ -123,7 +152,7 @@ impl Service {
         if generation == u64::MAX - 1
             || self
                 .admission
-                .0
+                .gate
                 .compare_exchange(
                     generation,
                     generation + 1,
@@ -216,6 +245,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
             .as_ref()
             .ok_or_else(service::denied)?;
         let stream = self.lock_stream(source).await?;
+        self.verify_active_owner(Some(&stream), source).await?;
         let mut currencies = route.currencies.clone();
         if let Some(value) = self.setting_value(&stream, "currencies").await? {
             currencies.extend(
@@ -265,6 +295,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
             .filter(|n| *n >= 0)
             .ok_or_else(|| invalid("invalid wakeup position"))?;
         let stream = self.lock_stream(source).await?;
+        self.verify_active_owner(Some(&stream), source).await?;
         self.setting(&stream, "tail", tail.to_string(), now).await?;
         canonicalize_jcs_string(&json!({"aggregateId":self.scope.org_id,"status":"QUEUED"}))
             .map_err(invalid)

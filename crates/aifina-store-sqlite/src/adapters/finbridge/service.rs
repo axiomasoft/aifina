@@ -31,6 +31,8 @@ pub const LOOKUP: &str = "finbridge.effects";
 
 /// Internal confirmation from a verified remote ACK receipt.
 pub const CONFIRM: &str = "finbridge.confirm_ack";
+/// Subscription owner lease freeze, activation, and late-ACK archival.
+pub const OWNER_CONTROL: &str = "finbridge.owner_control";
 /// Durable asynchronous wakeup hint carried by the command outbox.
 pub const WAKEUP: &str = "seams.finbridge.wakeup";
 
@@ -38,7 +40,15 @@ pub const WAKEUP: &str = "seams.finbridge.wakeup";
 pub fn mutation(key: &str) -> bool {
     matches!(
         key,
-        CONFIGURE | RECONCILE | RETAIN | INGEST | REPLAY | RECOGNIZE | CONFIRM | WAKEUP
+        CONFIGURE
+            | RECONCILE
+            | RETAIN
+            | INGEST
+            | REPLAY
+            | RECOGNIZE
+            | CONFIRM
+            | OWNER_CONTROL
+            | WAKEUP
     )
 }
 
@@ -101,7 +111,7 @@ pub(super) fn denied() -> ProblemDetails {
 
 impl Service {
     fn check(&self, ctx: &TenantCtx, key: &str) -> Result<()> {
-        if !matches!(key, LOOKUP | CONFIGURE)
+        if !matches!(key, LOOKUP | CONFIGURE | OWNER_CONTROL)
             && (!self.admission.active() || self.checkpoint_route.is_none())
         {
             return Err(denied());
@@ -116,7 +126,8 @@ impl Service {
             || self.source.source.seller_ref.is_empty()
             || self.source.subscriber_ref.is_empty()
             || self.source.tenant_ref.is_empty()
-            || (!matches!(key, LOOKUP | CONFIGURE) && self.source.source.keys.is_empty())
+            || (!matches!(key, LOOKUP | CONFIGURE | OWNER_CONTROL)
+                && self.source.source.keys.is_empty())
         {
             return Err(denied());
         }

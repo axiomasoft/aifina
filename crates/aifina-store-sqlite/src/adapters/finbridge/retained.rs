@@ -330,6 +330,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
             return Err(denied());
         }
         let stream = self.lock_stream(source).await?;
+        self.verify_active_owner(Some(&stream), source).await?;
         let processed = self.processed(Some(&stream)).await?;
         let index = members.partition_point(|m| m.cursor <= processed);
         if let Some(slot) = self.slot(&stream, ctx).await? {

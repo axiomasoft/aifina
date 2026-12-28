@@ -10,7 +10,7 @@ WITH facts AS (
     SELECT r.source_fact_ref,f.cursor_seq,r.posting_group_id FROM facts f
     JOIN finbridge_recognition r ON r.tenant_id=f.tenant_id AND r.org_id=f.org_id AND r.source_fact_ref=f.source_fact_ref AND r.book_code='RSBU'
 )
-SELECT CAST(g.cursor_seq AS TEXT) AS cursor, a.code, l.side, l.currency, CAST(l.amount_minor AS TEXT) AS amount,
+SELECT g.source_fact_ref, CAST(g.cursor_seq AS TEXT) AS cursor, a.code, l.side, l.currency, CAST(l.amount_minor AS TEXT) AS amount,
        p.line_id AS proven, s.entry_id AS sealed
 FROM groups g
 LEFT JOIN fin_journal_entry e ON e.org_id=$2 AND e.posting_group_id=g.posting_group_id AND e.book_code='RSBU'

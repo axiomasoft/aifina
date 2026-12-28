@@ -22,7 +22,20 @@ pub use domain::{
     UnsupportedVersion, ValidatedFact,
 };
 
-pub use domain::{posting::*, reconciliation::*};
+pub use domain::{
+    accounting::{
+        AccountBasisSummary, BalanceSide, DonorExposureBasis, ExplainedAdjustment,
+        ExposureBasisDiff, ExposureKind, OpenExposureBasis, ReconciliationRuleVersion,
+        RecordedPosting, ThreeWayReconciliation, ThreeWayStatus, assess_legacy_receipt,
+        compare_three_way, summarize_account_basis,
+    },
+    posting::*,
+    reconciliation::*,
+    sequence::{
+        DuplicateReplay, FactField, SequenceComparison, SequenceDiscrepancy, SequenceMismatch,
+        SequenceReplayRequest, SequenceStart, compare_fact_sequences, compare_fact_sequences_then,
+    },
+};
 pub use ports::{AppliedReceipt, PostingReadPort};
 
 #[cfg(test)]
