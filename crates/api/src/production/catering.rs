@@ -261,7 +261,7 @@ mod tests {
             coa::apply_coa_dimensions_migration(db)?;
             journal::apply_journal_migration(db)?;
             settlement::apply_settlement_migration(db)?;
-            aifina_licensing::apply_sqlite_licensing_migrations(db)?;
+            licensing::apply_sqlite_licensing_migrations(db)?;
             let base = aifina_pack_ru_pack_builder::release_candidate::prepare_release(
                 "2026.10.0",
                 vec![],

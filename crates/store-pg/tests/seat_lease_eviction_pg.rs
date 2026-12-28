@@ -1,12 +1,7 @@
 //! PG19 integration tests for seat lease eviction confirmation, soft_evict_pending occupancy,
 //! transaction abort/commit recovery, concurrent evict-vs-write fencing, and E4.2/last-seat.
 
-#[expect(
-    unreachable_pub,
-    reason = "reuse crate metadata_database helper in standalone integration test"
-)]
-#[path = "../src/metadata_database.rs"]
-mod metadata_database;
+use aifina_store_pg::metadata_database;
 #[path = "support/pg_databases.rs"]
 mod pg_databases;
 

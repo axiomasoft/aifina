@@ -1,6 +1,6 @@
 use super::store::{
     adapters::payroll::{delivery_claim::Admission, dispatch},
-    aifina_licensing::{SqliteEntitlementStore, SqliteLicensingConfig, apply_sqlite_licensing_migrations},
+    licensing::{SqliteEntitlementStore, SqliteLicensingConfig, apply_sqlite_licensing_migrations},
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
 };
 use aifina_config_payroll::{adapters::PayrollHandler, application::hr::HrVaultKeys};

@@ -16,7 +16,7 @@ async fn kitchen_custody_and_inventory() -> std::result::Result<(), Error> {
     )?;
     let cas = LocalVaultCasAdapter::new(dir.path(), [8; 32].into())?;
     let ctx: TenantCtx = serde_json::from_value(
-        json!({"tenantId":"ten_01J00000000000000000000001","orgId":ORG,"actorId":"usr_01J00000000000000000000001","actorKind":"service","sessionId":kernel::SessionId::generate(),"activeRoleId":"chief_accountant","policyEpoch":1,"staffEpoch":1,"correlationId":kernel::CommandReceiptId::generate(),"readSensitive":true,"visibleDirectionIds":"*"}),
+        json!({"tenantId":"ten_01J00000000000000000000001","orgId":ORG,"actorId":"usr_01J00000000000000000000001","actorKind":"service","sessionId":aifina_core::SessionId::generate(),"activeRoleId":"chief_accountant","policyEpoch":1,"staffEpoch":1,"correlationId":aifina_core::CommandReceiptId::generate(),"readSensitive":true,"visibleDirectionIds":"*"}),
     )?;
     let tx = host.begin_immediate_write().await?;
     let db = tx.conn()?;

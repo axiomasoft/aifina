@@ -82,7 +82,7 @@ impl<D: Database, F: AccountingSetup> Matrix<'_, D, F> {
             self.inspect(json!({"chartOn":"2025-12-31"})).await?["ready"],
             false
         );
-        let payload = json!({"profileJcs":ledger::domain::coa::MGMT_BASELINE_PROFILE_JCS,"currency":"RUB","effectiveOn":"2026-01-01","requireStockV2":true});
+        let payload = json!({"profileJcs":aifina_ledger::domain::coa::MGMT_BASELINE_PROFILE_JCS,"currency":"RUB","effectiveOn":"2026-01-01","requireStockV2":true});
         let mut reader = self.ctx.clone();
         reader.active_role_id = "auditor".into();
         let retry = CommandEnvelope {

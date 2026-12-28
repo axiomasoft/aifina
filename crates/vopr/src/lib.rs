@@ -21,7 +21,7 @@ pub use domain::{
     DstFaultCode, FixedPrefixedUlidGenerator, ShadowOracle, SimClock, SimDisk, SwarmWeights,
     VoprSeed,
 };
-pub use aifina_ports::{DialectJournalLine, DialectSealedEntry, FaultInjectionSeam, SimDialectBackend};
+pub use ports::{DialectJournalLine, DialectSealedEntry, FaultInjectionSeam, SimDialectBackend};
 
 /// Crate identifier.
 pub const CRATE_NAME: &str = "aifina-vopr";

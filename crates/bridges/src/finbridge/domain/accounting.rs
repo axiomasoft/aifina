@@ -1281,7 +1281,7 @@ mod tests {
 
         // i64 overflow is rejected with real MAX_GL_MINOR postings, while cancelling i128 sums succeed.
         let ceil_amt = rub(aifina_core::MAX_GL_MINOR);
-        let neg_ceil = rub(-kernel::MAX_GL_MINOR);
+        let neg_ceil = rub(-aifina_core::MAX_GL_MINOR);
         let count = usize::try_from(i64::MAX / aifina_core::MAX_GL_MINOR).unwrap() + 1;
         let max_plans: Vec<PostingPlan> = (0..count)
             .map(|i| {

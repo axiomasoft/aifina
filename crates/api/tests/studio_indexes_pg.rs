@@ -329,7 +329,7 @@ async fn scenario(c: &TenantCtx, serial: Option<bool>) -> Res<(bool, Vec<String>
                 // production write guard separately with a non-overlay command.
                 let production = aifina_testkit::document_scenario::Call::new(
                     "org.direction.create", &format!("direction-{n}"),
-                    json!({"id":kernel::PrefixedUlid::generate("dir")?, "name":format!("direction {n}")}),
+                    json!({"id":aifina_core::PrefixedUlid::generate("dir")?, "name":format!("direction {n}")}),
                 );
                 let err=send(&bus,c,production).await.err().ok_or("sandbox write")?;
                 assert_eq!(

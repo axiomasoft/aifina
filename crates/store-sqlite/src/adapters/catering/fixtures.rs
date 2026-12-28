@@ -66,7 +66,7 @@ pub fn seed(db: &Connection, wage: &str) -> Result<(), Error> {
 }
 /// Build a closed shift with cash and card tenders.
 pub fn shift() -> Value {
-    json!({"schema":bridges::shift_close::SHIFT_SCHEMA,"shiftUlid":"ext_00000000000000000000000001","kktRegNumber":"001","fnNumber":"002","zReportNumber":10,"openedAt":"2026-06-14T06:00:00Z","closedAt":"2026-06-14T21:00:00Z","economicDate":"2026-06-14","salesCateringOwnMinor":"450000","salesRetailResaleMinor":"0","tenders":{"cashMinor":"150000","cardAcquiringMinor":"300000","sbpMinor":"0"},"ffd12Settlements":{"prepaymentOffset1215Minor":"0","creditTransfer1216Minor":"0"},"refunds":[],"slips":[]})
+    json!({"schema":aifina_bridges::shift_close::SHIFT_SCHEMA,"shiftUlid":"ext_00000000000000000000000001","kktRegNumber":"001","fnNumber":"002","zReportNumber":10,"openedAt":"2026-06-14T06:00:00Z","closedAt":"2026-06-14T21:00:00Z","economicDate":"2026-06-14","salesCateringOwnMinor":"450000","salesRetailResaleMinor":"0","tenders":{"cashMinor":"150000","cardAcquiringMinor":"300000","sbpMinor":"0"},"ffd12Settlements":{"prepaymentOffset1215Minor":"0","creditTransfer1216Minor":"0"},"refunds":[],"slips":[]})
 }
 /// Store the shift and attach its immutable reference.
 pub async fn custody(cas: &dyn FileCustodyPort, org: &OrgId, mut v: Value) -> Result<Value, Error> {

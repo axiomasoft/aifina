@@ -23,7 +23,7 @@ fn legal_evidence_catalog_validates_dates_and_party_scope() -> Result<(), Box<dy
         assert!(t.annotations.read_only_hint);
         assert_eq!(t.ability, "org.party.read");
         assert!(
-            t.validate_arguments(&json!({"party_id":kernel::OrgId::generate()}))
+            t.validate_arguments(&json!({"party_id":aifina_core::OrgId::generate()}))
                 .is_err()
         );
     }

@@ -47,7 +47,7 @@ mod native;
 
 async fn seed(db: &Connection, dir: &tempfile::TempDir) -> Result<TenantCtx, Error> {
     let mut ctx: TenantCtx = serde_json::from_value(
-        json!({"tenantId":"ten_01J00000000000000000000001","orgId":ORG,"actorId":ActorId::generate(),"actorKind":"human","sessionId":kernel::SessionId::generate(),"activeRoleId":"standalone_owner","policyEpoch":1,"staffEpoch":1,"correlationId":kernel::CommandReceiptId::generate(),"visibleDirectionIds":"*","readSensitive":true}),
+        json!({"tenantId":"ten_01J00000000000000000000001","orgId":ORG,"actorId":ActorId::generate(),"actorKind":"human","sessionId":aifina_core::SessionId::generate(),"activeRoleId":"standalone_owner","policyEpoch":1,"staffEpoch":1,"correlationId":aifina_core::CommandReceiptId::generate(),"visibleDirectionIds":"*","readSensitive":true}),
     )?;
     db.execute_batch(include_str!(
         "../../../api/tests/fixtures/sibling/identities.sql"

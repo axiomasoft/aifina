@@ -97,7 +97,7 @@ async fn post(
 async fn attendance_raw_slot_and_open_month() -> Result<(), Error> {
     let (_dir, host, app, license) = setup().await?;
     let tx = host.begin_immediate_write().await?;
-    aifina_licensing::apply_sqlite_licensing_migrations(tx.conn()?)?;
+    licensing::apply_sqlite_licensing_migrations(tx.conn()?)?;
     employment(tx.conn()?)?;
     tx.commit()?;
     let body = batch(1);

@@ -329,7 +329,7 @@ pub async fn accounting(
     let lot = "lot_00000000000000000000000775";
     let mut dims = Vec::new();
     for (kind, target) in [("ITEM", item), ("WAREHOUSE", wh), ("COST_LOT", lot)] {
-        write(Call::new("org.identity.register",kind,json!({"id":kernel::PrefixedUlid::generate("lnk")?,"externalSystem":"EXT_CRM","entityKind":kind,"externalId":kind,"internalId":target,"validFrom":1000}))).await?;
+        write(Call::new("org.identity.register",kind,json!({"id":aifina_core::PrefixedUlid::generate("lnk")?,"externalSystem":"EXT_CRM","entityKind":kind,"externalId":kind,"internalId":target,"validFrom":1000}))).await?;
         dims.push(json!({"dimTypeCode":kind,"targetUlid":target}));
     }
     write(Call::new(

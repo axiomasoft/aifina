@@ -1,3 +1,2 @@
 //! PostgreSQL fixtures shared by this crate’s integration targets.
-#[path = "../../src/metadata_database.rs"]
-pub mod metadata_database;
+pub use aifina_store_pg::metadata_database;

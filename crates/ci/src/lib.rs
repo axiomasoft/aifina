@@ -279,7 +279,7 @@ impl CommandBus for StatutorySqlite {
             let tx = self.0.begin_immediate_write().await.map_err(failure)?;
             let conn = tx.conn().map_err(failure)?;
             let key = &cmd.command_key;
-            aifina_tax::authorize(ctx, aifina_tax::command_ability(key), true)?;
+            tax::authorize(ctx, tax::command_ability(key), true)?;
             let org = ctx.org_id.as_str();
             let digest = aifina_core::jcs_sha256_hex(&cmd.payload).map_err(failure)?;
             use rusqlite::{OptionalExtension, params};
@@ -300,7 +300,7 @@ impl CommandBus for StatutorySqlite {
                 (aifina_core::CommandReceiptId::parse(&id).map_err(failure)?, raw)
             } else {
                 let now = jiff::Timestamp::now().as_millisecond();
-                let raw = aifina_tax::command(conn, ctx, key, &cmd.payload, &cmd.idempotency_key, now)?;
+                let raw = tax::command(conn, ctx, key, &cmd.payload, &cmd.idempotency_key, now)?;
                 let id = &ctx.correlation_id;
                 conn.execute("INSERT INTO cmd_receipt(org_id,id,created_at,updated_at,command_type,idempotency_key,payload_sha256,status,status_code,result_json) VALUES(?1,?2,?3,?3,?4,?5,?6,'COMPLETED',200,?7)",
                     params![org,id.as_str(),now,key,cmd.idempotency_key,digest,raw]).map_err(failure)?;
@@ -308,7 +308,7 @@ impl CommandBus for StatutorySqlite {
             };
             let data = serde_json::from_str(&raw).map_err(failure)?;
             tx.commit().map_err(failure)?;
-            aifina_tax::check_receipt(key, &raw)?;
+            tax::check_receipt(key, &raw)?;
             Ok(CommandReceipt {
                 cmd_receipt_id: id,
                 status_code: 200,
@@ -331,7 +331,7 @@ impl SemanticQuery for StatutorySqlite {
                     let snapshot = conn.unchecked_transaction().map_err(|e| {
                         aifina_store_sqlite::standalone_db_opener::SqliteOpenError::Backend(e.to_string())
                     })?;
-                    Ok(aifina_tax::query(
+                    Ok(tax::query(
                         &snapshot,
                         &ctx,
                         &req.view_key,

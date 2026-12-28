@@ -76,7 +76,7 @@ async fn mcp_catalog_and_annotations_invariants() {
             .is_err()
     );
     let post = catalog.get("aifina_edo_post_primary_doc").unwrap();
-    let mut doc = json!({"doc_id":kernel::DocumentId::generate(),"accounting_date":"2026-04-19",
+    let mut doc = json!({"doc_id":aifina_core::DocumentId::generate(),"accounting_date":"2026-04-19",
         "expected_gross_minor":"12200","expected_vat_minor":"2200","cost_account":"44.01","vat_rate_code":"VAT_22","expected_revision":1});
     post.validate_arguments(&doc).unwrap();
     doc["doc_id"] = json!("doc_bad");
