@@ -58,3 +58,23 @@ Layer 3: axiomasoft/aifina (host runtime & product compositions)
   - `service_overrides` (env `AIFINA_SERVICE_OVERRIDES` / legacy `AIFINA_SDK_OVERRIDES`): overrides DI bindings such as `inventory.costing_strategy`, `treasury.budget_limit_policy`, `domain.print_forms` fail-closed (`400 aifina.composition.unknown_service_override`).
   - `module_priority` (env `AIFINA_MODULE_PRIORITY`): deterministic `(priority, module_id)` load and `ExtensionPatch` ordering.
   - Also supports JSON configuration files via `CompositionConfig::from_file(path)`.
+
+## Dynamic WASM Plugins (Раздел 9)
+
+- **WIT contract**: `contracts/wit/aifina-sdk-plugin-1.0.wit` (`package aifina:sdk@1.0.0;`, zero floats, no FS/net/clock/random).
+- **Guest SDK**: `aifina-sdk-wasm-guest` (`crates/wasm-guest` in `aifina-sdk`, `#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`) with example plugin `examples/wasm_posting_plugin` (`wasm32-wasip2`).
+- **Host bridge**:
+  - `crates/wasm-host/src/plugin_bridge.rs` (`WasmPluginInstance`, `PluginCapabilityWhitelist`, strict `wasmparser` 0-float validator → `422 WASM_FLOAT_FORBIDDEN`, fuel/epoch limits → `422 aifina.wasm.fuel_exhausted`, banned WASI imports).
+  - `crates/api/src/wasm_bridge.rs` (`WasmPostingHookAdapter`, `WasmCommandHandler`, `WasmEventSubscriber`, `build_wasm_sdk_module`) bound live to `FourBarrierKillSwitchCoordinator` (`403 aifina.wasm.module_revoked` on `SECURITY_REVOKED`).
+  - Route: `POST /api/v1/sdk/plugins/wasm` (annotated in `contracts/openapi/aifina-v1.openapi.json`).
+
+## Known Pre-Existing Untouched Issues
+
+The following failures/errors exist in untouched files outside this overhaul and are intentionally left unmasked:
+- `aifina-sdk-contracts --test sales_order_contract_test` (`axioma_core` vs `erp_sdk_core`).
+- `aifina-api --test dual_mcp_security_and_j4` and `cp_entitlement_cas`.
+- `apps/aifina-web/src/shell/shellRecoveryHelp.test.ts` (3/8: `L16B-02`, `L16B-03`, `L16B-04` in untouched `AfPersonaShell.vue`).
+- `aifina-store-sqlite --lib` tests: 17 compile errors in 3 untouched files (`adapters/ru_tks/bfo.rs`, `adapters/tax/selected_cash_tests.rs`, `engines/bank/statement/selection_accept_tests.rs`).
+- `aifina-ci --lib workspace_boundaries`: `infra_patterns_match_families` asserts `"store-sqlite"` against `"aifina-store-*"` (`graph.rs:171`).
+- `aifina-server` bin test clippy (`-A deprecated`): `unfulfilled_lint_expectations` at untouched `crates/server/src/finbridge_config_tests.rs:404`.
+- `check-clean-core.sh`: pre-existing untouched `billium`/`flexcrm` hits (`0` hits on all files added or modified by this overhaul).
