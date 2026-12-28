@@ -257,6 +257,384 @@ function f3BasisStorageKey(basis: F3DraftBasisDescriptor): string {
 const F3_DOC_ID_RE = /^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$|^[A-Za-z0-9_-]{1,128}$/;
 const F3_RECEIPT_ID_RE = /^(rcp|cmd)_[0-9A-HJKMNP-TV-Z]{26}$|^[A-Za-z0-9_-]{1,128}$/;
 
+export const SETTLEMENT_SCHEMA_VERSION_V2 = '2.0';
+export const SETTLEMENT_CONTRACT_VERSION_V2 = 'v2';
+export const SETTLEMENT_SNAPSHOT_KIND_V2 = 'settlement.snapshot.v2';
+export const SETTLEMENT_HISTORY_KIND_V2 = 'settlement.history.v2';
+const SETTLEMENT_VERSION_RE = /^r([0-9]+)$/;
+const CONFLICT_CURRENCY_MISMATCH_CODE = 'aifina.conflict.currency_mismatch';
+const CONFLICT_REPEATED_CURSOR_CODE = 'aifina.conflict.repeated_cursor';
+
+export type SettlementDocumentStatusV2 = 'DRAFT' | 'POSTED' | 'CANCELLED';
+export type SettlementStateV2 =
+  | 'UNPAID'
+  | 'PARTIAL'
+  | 'PAID'
+  | 'RECONCILIATION_REQUIRED'
+  | 'NO_OPEN_ITEM'
+  | 'PENDING_CONFIRMATION'
+  | 'DISPUTED';
+
+export type SettlementReadState =
+  | 'idle'
+  | 'loading'
+  | 'ready'
+  | 'empty_confirmed'
+  | 'offline_stale'
+  | 'incomplete'
+  | 'repeated_cursor'
+  | 'currency_mismatch'
+  | 'version_conflict'
+  | 'revoked'
+  | 'expired'
+  | 'forbidden'
+  | 'not_found'
+  | 'error';
+
+export interface SettlementCurrencyTotalV2 {
+  readonly currency: string;
+  readonly totalGross: MoneyDto;
+  readonly paid: MoneyDto;
+  readonly due: MoneyDto;
+  readonly invoiceCount: number;
+}
+
+export interface SettlementInvoiceRowV2 {
+  readonly rowKey: string;
+  readonly invoiceId: string;
+  readonly number: string;
+  readonly date: string;
+  readonly currency: string;
+  readonly documentStatus: SettlementDocumentStatusV2;
+  readonly settlementState: SettlementStateV2;
+  readonly documentRevision: string;
+  readonly settlementVersion: string;
+  readonly snapshot: string;
+  readonly totalGross: MoneyDto;
+  readonly paid: MoneyDto;
+  readonly due: MoneyDto;
+  readonly openItemPresent: boolean;
+  readonly historyAvailable: boolean;
+  readonly discrepancyCode: string | null;
+  readonly allowedActions: readonly string[];
+  readonly vaulterRef?: string | null;
+}
+
+export interface SettlementSnapshotV2 {
+  readonly kind: string;
+  readonly schemaVersion: string;
+  readonly contractVersion: string;
+  readonly orgId: string;
+  readonly role: string;
+  readonly policyEpoch: number;
+  readonly mappingVersion: number;
+  readonly assignmentEpoch: number;
+  readonly dealUuid: string;
+  readonly snapshot: string;
+  readonly settlementVersion: string;
+  readonly sourceTimeUtc: string;
+  readonly stalenessSeconds: number;
+  readonly complete: boolean;
+  readonly totalsByCurrency: readonly SettlementCurrencyTotalV2[] | null;
+  readonly items: readonly SettlementInvoiceRowV2[];
+  readonly nextCursor: string | null;
+}
+
+export interface SettlementSnapshotRequestV2 {
+  readonly dealUuid: string;
+  readonly limit: number;
+  readonly schemaVersion: string;
+  readonly cursor?: string;
+  readonly previousCursor?: string;
+  readonly currency?: string;
+  readonly snapshot?: string;
+  readonly settlementVersion?: string;
+}
+
+export interface SettlementReadScope {
+  readonly orgId: string;
+  readonly policyEpoch: number;
+  readonly rightsVersion?: string | number;
+  readonly selectedInvoiceId?: string;
+}
+
+export interface SettlementExternalSignal {
+  readonly eventType: string;
+  readonly dealUuid?: string;
+  readonly orgId?: string;
+  readonly invoiceId?: string;
+  readonly currency?: string;
+  readonly status?: string;
+  readonly paidMinor?: string | bigint;
+  readonly payload?: unknown;
+}
+
+export type SettlementMovementKindV2 =
+  | 'CLEARING'
+  | 'UNALLOCATION'
+  | 'TRIPARTITE_NETTING'
+  | 'UKD_ADJUSTMENT'
+  | 'WRITE_OFF';
+
+export interface SettlementMovementV2 {
+  readonly movementId: string;
+  readonly batchId: string;
+  readonly date: string;
+  readonly sign: '+' | '-';
+  readonly amount: MoneyDto;
+  readonly kind: SettlementMovementKindV2;
+  readonly basisRef: string;
+  readonly reversalOfBatchId: string | null;
+}
+
+export interface SettlementHistoryV2 {
+  readonly kind: string;
+  readonly schemaVersion: string;
+  readonly contractVersion: string;
+  readonly orgId: string;
+  readonly role: string;
+  readonly policyEpoch: number;
+  readonly mappingVersion: number;
+  readonly assignmentEpoch: number;
+  readonly dealUuid: string;
+  readonly invoiceId: string;
+  readonly currency: string;
+  readonly snapshot: string;
+  readonly settlementVersion: string;
+  readonly sourceTimeUtc: string;
+  readonly stalenessSeconds: number;
+  readonly complete: boolean;
+  readonly netPaid: MoneyDto;
+  readonly due: MoneyDto;
+  readonly movements: readonly SettlementMovementV2[];
+  readonly nextCursor: string | null;
+}
+
+export interface SettlementHistoryRequestV2 {
+  readonly dealUuid: string;
+  readonly invoiceId: string;
+  readonly limit: number;
+  readonly schemaVersion: string;
+  readonly currency?: string;
+  readonly snapshot?: string;
+  readonly settlementVersion?: string;
+  readonly cursor?: string;
+  readonly previousCursor?: string;
+}
+
+export interface SettlementReadGateway {
+  getSnapshot(req: SettlementSnapshotRequestV2, signal: AbortSignal): Promise<SettlementSnapshotV2>;
+  getHistory?(req: SettlementHistoryRequestV2, signal: AbortSignal): Promise<SettlementHistoryV2>;
+}
+
+/** Parses `r<N>` settlement version numerically (`r9 < r10 < r12 < r13`). */
+export function parseSettlementVersion(raw: string): bigint | null {
+  const match = SETTLEMENT_VERSION_RE.exec(raw);
+  if (!match || !match[1]) return null;
+  return BigInt(match[1]);
+}
+
+function validateSettlementRowV2(raw: SettlementInvoiceRowV2): SettlementInvoiceRowV2 {
+  const totalGross = parseMoneyDto(raw.totalGross);
+  const paid = parseMoneyDto(raw.paid);
+  const due = parseMoneyDto(raw.due);
+  if (
+    totalGross.currency !== raw.currency ||
+    paid.currency !== raw.currency ||
+    due.currency !== raw.currency
+  ) {
+    throw Object.assign(new Error('Несовпадение валюты внутри строки счёта.'), {
+      status: 409,
+      code: CONFLICT_CURRENCY_MISMATCH_CODE,
+    });
+  }
+  const vaulterRef =
+    typeof raw.vaulterRef === 'string' && /^vault:\/\/sha256\/[a-f0-9]{64}$/.test(raw.vaulterRef)
+      ? raw.vaulterRef
+      : null;
+  return {
+    ...raw,
+    totalGross,
+    paid,
+    due,
+    allowedActions: Object.freeze([...raw.allowedActions]),
+    vaulterRef,
+  };
+}
+
+function validateSettlementTotalsV2(
+  rawTotals: readonly SettlementCurrencyTotalV2[] | null,
+): readonly SettlementCurrencyTotalV2[] | null {
+  if (rawTotals === null) return null;
+  return rawTotals.map((t) => {
+    const totalGross = parseMoneyDto(t.totalGross);
+    const paid = parseMoneyDto(t.paid);
+    const due = parseMoneyDto(t.due);
+    if (
+      totalGross.currency !== t.currency ||
+      paid.currency !== t.currency ||
+      due.currency !== t.currency
+    ) {
+      throw Object.assign(new Error('Несовпадение валюты в итогах по сделкам.'), {
+        status: 409,
+        code: CONFLICT_CURRENCY_MISMATCH_CODE,
+      });
+    }
+    return { ...t, totalGross, paid, due };
+  });
+}
+
+function settlementRowFingerprint(r: SettlementInvoiceRowV2): string {
+  return [
+    r.documentRevision,
+    r.settlementVersion,
+    r.number,
+    r.date,
+    r.documentStatus,
+    r.settlementState,
+    r.currency,
+    r.totalGross.minor,
+    r.paid.minor,
+    r.due.minor,
+  ].join('|');
+}
+
+function classifySettlementError(
+  error: unknown,
+  pageIndex: number,
+): { state: SettlementReadState; message: string } {
+  const err = error as { status?: unknown; code?: unknown; message?: unknown } | null;
+  const status = typeof err?.status === 'number' ? err.status : 0;
+  const code = typeof err?.code === 'string' ? err.code : '';
+  const fallback = error instanceof Error ? error.message : String(error);
+
+  if (code === CONFLICT_CURRENCY_MISMATCH_CODE) {
+    return { state: 'currency_mismatch', message: 'Несовпадение валюты в расчётах. Повторите загрузку с начала.' };
+  }
+  if (code === CONFLICT_REPEATED_CURSOR_CODE || code === 'aifina.f1.repeated_cursor') {
+    return { state: 'repeated_cursor', message: 'Повтор курсора расчётов. Повторите загрузку с начала.' };
+  }
+  if (status === 401) {
+    return { state: 'expired', message: 'Сессия или допуск истекли. Повторите вход для обновления.' };
+  }
+  if (status === 403) {
+    return { state: 'forbidden', message: 'Недостаточно прав для просмотра расчётов.' };
+  }
+  if (status === 404) {
+    return { state: 'not_found', message: 'Сделка или расчётный документ недоступны.' };
+  }
+  if (status === 409 || code === SNAPSHOT_STALE_CODE || code === SCOPE_MISMATCH_CODE) {
+    return { state: 'version_conflict', message: 'Конфликт версии снимка. Повторите загрузку с начала.' };
+  }
+  if (pageIndex > 0) {
+    return { state: 'incomplete', message: 'Выдача расчётов неполная. Итог скрыт — повторите загрузку.' };
+  }
+  return { state: 'error', message: fallback };
+}
+
+/** HTTP adapter calling the live `sibling_settlement_v2` read-only seam (`{ data, meta }` envelope). */
+export function createHttpSettlementReadGateway(
+  basePath: string,
+  getSiblingToken: () => Promise<string>,
+): SettlementReadGateway {
+  const normalizedBase = basePath.replace(/\/+$/, '');
+  if (!/^\/(?!\/)/.test(normalizedBase) || /[\\?#\s]/.test(normalizedBase)) {
+    throw new Error('Expected a local seam base path');
+  }
+  const client = new AifinaApiClient('', undefined, getSiblingToken);
+  return {
+    async getSnapshot(req, _signal) {
+      const params = new URLSearchParams();
+      params.set('limit', String(req.limit));
+      params.set('schemaVersion', req.schemaVersion);
+      if (req.cursor !== undefined) params.set('cursor', req.cursor);
+      if (req.previousCursor !== undefined) params.set('previousCursor', req.previousCursor);
+      if (req.currency !== undefined) params.set('currency', req.currency);
+      if (req.snapshot !== undefined) params.set('snapshot', req.snapshot);
+      if (req.settlementVersion !== undefined) params.set('settlementVersion', req.settlementVersion);
+      const url = `${normalizedBase}/deals/${encodeURIComponent(req.dealUuid)}/settlement-snapshot?${params.toString()}`;
+      const response = await client.request(url);
+      if (!response.ok) {
+        const body = (await response.json().catch(() => ({}))) as { code?: string; detail?: string; title?: string };
+        throw Object.assign(new Error(body.detail ?? body.title ?? `HTTP ${response.status}`), {
+          status: response.status,
+          code: body.code ?? '',
+        });
+      }
+      const env = (await response.json()) as { data: SettlementSnapshotV2 };
+      return env.data;
+    },
+    async getHistory(req, _signal) {
+      const params = new URLSearchParams();
+      params.set('limit', String(req.limit));
+      params.set('schemaVersion', req.schemaVersion);
+      if (req.cursor !== undefined) params.set('cursor', req.cursor);
+      if (req.previousCursor !== undefined) params.set('previousCursor', req.previousCursor);
+      if (req.currency !== undefined) params.set('currency', req.currency);
+      if (req.snapshot !== undefined) params.set('snapshot', req.snapshot);
+      if (req.settlementVersion !== undefined) params.set('settlementVersion', req.settlementVersion);
+      const url = `${normalizedBase}/deals/${encodeURIComponent(req.dealUuid)}/invoices/${encodeURIComponent(req.invoiceId)}/settlement-history?${params.toString()}`;
+      const response = await client.request(url);
+      if (!response.ok) {
+        const body = (await response.json().catch(() => ({}))) as { code?: string; detail?: string; title?: string };
+        throw Object.assign(new Error(body.detail ?? body.title ?? `HTTP ${response.status}`), {
+          status: response.status,
+          code: body.code ?? '',
+        });
+      }
+      const env = (await response.json()) as { data: SettlementHistoryV2 };
+      return env.data;
+    },
+  };
+}
+
+function validateSettlementMovementV2(
+  raw: SettlementMovementV2,
+  expectedCurrency: string,
+): SettlementMovementV2 {
+  const amount = parseMoneyDto(raw.amount);
+  if (amount.currency !== expectedCurrency) {
+    throw Object.assign(new Error('Несовпадение валюты в движении расчётов.'), {
+      status: 409,
+      code: CONFLICT_CURRENCY_MISMATCH_CODE,
+    });
+  }
+  if (raw.sign !== '+' && raw.sign !== '-') {
+    throw Object.assign(new Error('Некорректный знак движения расчётов.'), {
+      status: 409,
+      code: SNAPSHOT_STALE_CODE,
+    });
+  }
+  if (raw.kind === 'UNALLOCATION' && (!raw.reversalOfBatchId || !raw.reversalOfBatchId.trim())) {
+    throw Object.assign(new Error('Отмена распределения без ссылки на исходное распределение.'), {
+      status: 409,
+      code: SNAPSHOT_STALE_CODE,
+    });
+  }
+  return { ...raw, amount };
+}
+
+function isTransientOfflineError(error: unknown): boolean {
+  const err = error as { status?: unknown; code?: unknown; name?: unknown } | null;
+  const status = typeof err?.status === 'number' ? err.status : 0;
+  const code = typeof err?.code === 'string' ? err.code : '';
+  if (
+    code === CONFLICT_CURRENCY_MISMATCH_CODE ||
+    code === CONFLICT_REPEATED_CURSOR_CODE ||
+    code === 'aifina.f1.repeated_cursor' ||
+    code === SNAPSHOT_STALE_CODE ||
+    code === SCOPE_MISMATCH_CODE
+  ) {
+    return false;
+  }
+  if (status === 401 || status === 403 || status === 404 || status === 409 || status === 422) {
+    return false;
+  }
+  if (err?.name === 'TypeError' && status === 0) return true;
+  if (status === 0 || status === 502 || status === 503 || status === 504) return true;
+  return false;
+}
+
 export class DealInvoices extends HTMLElement {
   static observedAttributes = ['deal-uuid', 'seam-base-path', 'profile'];
   readonly #root = this.attachShadow({mode: 'open'});
@@ -276,6 +654,42 @@ export class DealInvoices extends HTMLElement {
   readonly #openDraft = button('Открыть', () => this.openVerifiedDraftF3());
   readonly #draftBack = button('Назад к сделке', () => this.closeVerifiedDraftF3());
   readonly #draftDetail = document.createElement('div');
+  readonly #settlementPanel = document.createElement('section');
+  readonly #settlementList = document.createElement('ul');
+  readonly #settlementTotals = document.createElement('div');
+  readonly #settlementHistoryPanel = document.createElement('section');
+  readonly #settlementHistorySummary = document.createElement('p');
+  readonly #settlementHistoryList = document.createElement('ul');
+  readonly #settlementHistoryBack = button('Вернуться к списку', () => this.closeSettlementHistory());
+  readonly #settlementNotice = document.createElement('output');
+  #settlementGateway: SettlementReadGateway | undefined;
+  #settlementScope: SettlementReadScope | undefined;
+  #settlementState: SettlementReadState = 'idle';
+  #settlementVersion = '';
+  #settlementSnapshot = '';
+  #settlementSourceTimeUtc = '';
+  #settlementStalenessSeconds = 0;
+  #settlementFetchedAtMs = 0;
+  #settlementComplete = false;
+  #settlementTotalsData: readonly SettlementCurrencyTotalV2[] | null = null;
+  #settlementRows = new Map<string, SettlementInvoiceRowV2>();
+  #settlementSelectedInvoiceId = '';
+  #settlementSelectedOrgId = '';
+  #settlementHistoryOpenInvoiceId = '';
+  #settlementHistoryDenied = false;
+  #settlementHistoryMovements: readonly SettlementMovementV2[] = [];
+  #settlementHistoryHighlightedBatchId = '';
+  #settlementHistorySeq = 0;
+  #settlementHistoryAbort: AbortController | undefined;
+  #settlementClockMs: () => number = () => Date.now();
+  #settlementGen = 0;
+  #settlementReadSeq = 0;
+  #settlementAbort: AbortController | undefined;
+  #settlementInFlight: Promise<boolean> | undefined;
+  #settlementPendingTrailing = false;
+  #settlementReadCount = 0;
+  #settlementIgnoredStaleCount = 0;
+  #settlementCoalescedSignalCount = 0;
   #f3Basis: F3DraftBasisDescriptor | undefined;
   #f3Gateway: F3DraftGateway | undefined;
   #f3Stage: F3DraftStage = 'idle';
@@ -353,6 +767,53 @@ export class DealInvoices extends HTMLElement {
   }
   get f3DraftState(): F3DraftStage { return this.#f3Stage; }
   get f3CreateAttempted(): boolean { return this.#f3CreateAttempted; }
+  get settlementGateway(): SettlementReadGateway | undefined { return this.#settlementGateway; }
+  set settlementGateway(gw: SettlementReadGateway | undefined) {
+    this.#settlementGateway = gw;
+    this.#syncSettlementMountAndReload();
+  }
+  get settlementScope(): SettlementReadScope | undefined { return this.#settlementScope; }
+  set settlementScope(scope: SettlementReadScope | undefined) {
+    const prevOrg = this.#settlementScope?.orgId ?? '';
+    const nextOrg = scope?.orgId ?? '';
+    const prevEpoch = this.#settlementScope?.policyEpoch ?? 0;
+    const nextEpoch = scope?.policyEpoch ?? 0;
+    const preservedSelection =
+      scope?.selectedInvoiceId !== undefined
+        ? scope.selectedInvoiceId
+        : scope && scope.orgId === this.#settlementSelectedOrgId && this.#settlementSelectedInvoiceId
+          ? this.#settlementSelectedInvoiceId
+          : '';
+    this.#settlementScope = scope ? Object.freeze({ ...scope }) : undefined;
+    // Synchronously wipe previous frame on any org or policyEpoch change BEFORE starting new read (Z299).
+    if (!scope || prevOrg !== nextOrg || prevEpoch !== nextEpoch) {
+      this.#clearSettlementDom('idle', '');
+      this.#settlementSelectedInvoiceId = preservedSelection;
+      this.#settlementSelectedOrgId = preservedSelection && scope ? scope.orgId : '';
+    } else if (preservedSelection) {
+      this.#settlementSelectedInvoiceId = preservedSelection;
+      this.#settlementSelectedOrgId = scope.orgId;
+    }
+    this.#syncSettlementMountAndReload();
+  }
+  get settlementState(): SettlementReadState { return this.#settlementState; }
+  get settlementVersion(): string { return this.#settlementVersion; }
+  get settlementSnapshot(): string { return this.#settlementSnapshot; }
+  get settlementSourceTimeUtc(): string { return this.#settlementSourceTimeUtc; }
+  get settlementStalenessSeconds(): number { return this.#settlementStalenessSeconds; }
+  get settlementComplete(): boolean { return this.#settlementComplete; }
+  get settlementTotals(): readonly SettlementCurrencyTotalV2[] | null { return this.#settlementTotalsData; }
+  get settlementRows(): readonly SettlementInvoiceRowV2[] { return Array.from(this.#settlementRows.values()); }
+  get settlementSelectedInvoiceId(): string { return this.#settlementSelectedInvoiceId; }
+  get settlementReadCount(): number { return this.#settlementReadCount; }
+  get settlementIgnoredStaleCount(): number { return this.#settlementIgnoredStaleCount; }
+  get settlementCoalescedSignalCount(): number { return this.#settlementCoalescedSignalCount; }
+  get settlementHistoryOpenInvoiceId(): string { return this.#settlementHistoryOpenInvoiceId; }
+  get settlementHistoryDenied(): boolean { return this.#settlementHistoryDenied; }
+  get settlementHistoryMovements(): readonly SettlementMovementV2[] { return this.#settlementHistoryMovements; }
+  get settlementHistoryHighlightedBatchId(): string { return this.#settlementHistoryHighlightedBatchId; }
+  get settlementClockMs(): () => number { return this.#settlementClockMs; }
+  set settlementClockMs(fn: () => number) { this.#settlementClockMs = fn; }
   get dealUuid() { return this.getAttribute('deal-uuid') ?? ''; }
   set dealUuid(id: string) { this.setAttribute('deal-uuid', id); }
   get currencyCode() { return this.getAttribute('currency-code') ?? 'RUB'; }
@@ -404,6 +865,34 @@ export class DealInvoices extends HTMLElement {
       this.#draftDetail,
       this.#draftBack,
       this.#draftStatus,
+    );
+    this.#settlementPanel.dataset.settlementPanel = 'true';
+    this.#settlementPanel.hidden = true;
+    this.#settlementList.dataset.settlementList = 'true';
+    this.#settlementTotals.dataset.settlementTotals = 'true';
+    this.#settlementHistoryPanel.dataset.settlementHistory = 'true';
+    this.#settlementHistoryPanel.hidden = true;
+    this.#settlementHistorySummary.dataset.historySummary = 'true';
+    this.#settlementHistoryList.dataset.historyList = 'true';
+    this.#settlementHistoryBack.dataset.historyBack = 'true';
+    this.#settlementHistoryPanel.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && this.#settlementHistoryOpenInvoiceId) {
+        event.preventDefault();
+        this.closeSettlementHistory();
+      }
+    });
+    this.#settlementHistoryPanel.append(
+      this.#settlementHistorySummary,
+      this.#settlementHistoryList,
+      this.#settlementHistoryBack,
+    );
+    this.#settlementNotice.dataset.settlementNotice = 'true';
+    this.#settlementNotice.setAttribute('aria-live', 'polite');
+    this.#settlementPanel.append(
+      this.#settlementList,
+      this.#settlementTotals,
+      this.#settlementHistoryPanel,
+      this.#settlementNotice,
     );
     this.#root.append(this.#list, this.#preview, this.#create, this.#ledger, this.#retry, this.#back, this.#notice);
   }
@@ -460,6 +949,14 @@ export class DealInvoices extends HTMLElement {
     this.#create.disabled = true;
     // IMPORTANT (C52b): Local reset() MUST NEVER unlock a second draft creation command.
     this.syncF3DraftFromPersistence();
+    // Synchronously clear settlement v2 frame on reset/disconnect/deal change (Z299).
+    this.#clearSettlementDom('idle', '');
+    if (load && this.#settlementGateway && this.#settlementScope && this.dealUuid) {
+      this.#syncSettlementMountAndReload();
+    } else if (!load) {
+      this.#settlementPanel.remove();
+      this.#settlementPanel.hidden = true;
+    }
     if (load && this.isConnected && this.dealUuid && (this.#hostGateway || this.#provider)) void this.refresh();
     if (!isF1 && isReadOnlyMode && this.#openForm.isConnected) {
       this.#openForm.disabled = !this.dealUuid;
@@ -1297,6 +1794,691 @@ export class DealInvoices extends HTMLElement {
       await this.refresh();
     } catch (error) { if (generation === this.#generation) this.#notice.textContent = String(error); }
     finally { if (generation === this.#generation) {this.#busy = false; this.#create.disabled = false;} }
+  }
+
+  #clearSettlementHistoryDom(): void {
+    ++this.#settlementHistorySeq;
+    this.#settlementHistoryAbort?.abort();
+    this.#settlementHistoryAbort = undefined;
+    this.#settlementHistoryOpenInvoiceId = '';
+    this.#settlementHistoryMovements = [];
+    this.#settlementHistoryHighlightedBatchId = '';
+    this.#settlementHistorySummary.textContent = '';
+    this.#settlementHistoryList.replaceChildren();
+    this.#settlementHistoryPanel.hidden = true;
+  }
+
+  #clearSettlementDom(state: SettlementReadState, message: string): void {
+    ++this.#settlementGen;
+    this.#settlementAbort?.abort();
+    this.#settlementAbort = undefined;
+    this.#settlementInFlight = undefined;
+    this.#settlementPendingTrailing = false;
+    this.#clearSettlementHistoryDom();
+    this.#settlementHistoryDenied = false;
+    this.#settlementVersion = '';
+    this.#settlementSnapshot = '';
+    this.#settlementSourceTimeUtc = '';
+    this.#settlementStalenessSeconds = 0;
+    this.#settlementFetchedAtMs = 0;
+    this.#settlementComplete = false;
+    this.#settlementTotalsData = null;
+    this.#settlementRows.clear();
+    this.#settlementList.replaceChildren();
+    this.#settlementTotals.replaceChildren();
+    this.#settlementTotals.hidden = true;
+    this.#settlementState = state;
+    this.#settlementNotice.dataset.state = state;
+    this.#settlementNotice.textContent = message;
+  }
+
+  #syncSettlementMountAndReload(): void {
+    if (!this.#settlementGateway || !this.#settlementScope) {
+      this.#settlementPanel.remove();
+      this.#settlementPanel.hidden = true;
+      return;
+    }
+    if (!this.#settlementPanel.isConnected) {
+      this.#root.insertBefore(this.#settlementPanel, this.#notice);
+    }
+    this.#settlementPanel.hidden = false;
+    if (this.isConnected && this.dealUuid) {
+      void this.refreshSettlement();
+    }
+  }
+
+  /** Revokes active settlement view immediately (first frame cleared, no stale rows/PDF/commands). */
+  revokeSettlementAccess(message = 'Допуск отозван. Данные расчётов скрыты.'): void {
+    const keepInvoiceId = this.#settlementSelectedInvoiceId;
+    const keepOrgId = this.#settlementScope?.orgId ?? this.#settlementSelectedOrgId;
+    this.#clearSettlementDom('revoked', message);
+    this.#settlementScope = undefined;
+    this.#settlementSelectedInvoiceId = keepInvoiceId;
+    this.#settlementSelectedOrgId = keepOrgId;
+    // Also wipe legacy/F1 frames so zero old rows, PDF links, commands, or hints remain.
+    this.#rows.clear();
+    this.#f1Rows.clear();
+    this.#list.replaceChildren();
+    this.#preview.replaceChildren();
+    this.#preview.hidden = true;
+    this.#selectedPreview = undefined;
+    this.#admitted = false;
+    this.#create.disabled = true;
+  }
+
+  /** Expires session after token TTL `T` (first frame cleared immediately). */
+  expireSettlementSession(message = 'Срок допуска истёк. Обновите допуск для повторного чтения.'): void {
+    const keepInvoiceId = this.#settlementSelectedInvoiceId;
+    const keepOrgId = this.#settlementScope?.orgId ?? this.#settlementSelectedOrgId;
+    this.#clearSettlementDom('expired', message);
+    this.#settlementScope = undefined;
+    this.#settlementSelectedInvoiceId = keepInvoiceId;
+    this.#settlementSelectedOrgId = keepOrgId;
+    this.#rows.clear();
+    this.#f1Rows.clear();
+    this.#list.replaceChildren();
+    this.#preview.replaceChildren();
+    this.#preview.hidden = true;
+    this.#selectedPreview = undefined;
+    this.#admitted = false;
+    this.#create.disabled = true;
+  }
+
+  /** Selects an invoice row by `invoiceId` (works even when the row was beyond page 1). */
+  selectSettlementInvoice(invoiceId: string): boolean {
+    if (!INVOICE_ID_RE.test(invoiceId) || !this.#settlementRows.has(invoiceId)) return false;
+    this.#settlementSelectedInvoiceId = invoiceId;
+    this.#settlementSelectedOrgId = this.#settlementScope?.orgId ?? '';
+    for (const li of Array.from(this.#settlementList.querySelectorAll('li'))) {
+      const isSelected = li.dataset.invoiceId === invoiceId;
+      li.dataset.selected = isSelected ? 'true' : 'false';
+      if (isSelected) {
+        li.setAttribute('aria-current', 'true');
+        li.focus();
+      } else {
+        li.removeAttribute('aria-current');
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Treats every external signal strictly as a coalesced read-refresh hint (`C58a`, `Z296`/`Z297`/`Z299`/`Z300`).
+   * Never accumulates `paidMinor`, never mutates statuses/balances, and never sends commands.
+   */
+  async notifyExternalSignal(signal: SettlementExternalSignal): Promise<boolean> {
+    const scope = this.#settlementScope;
+    const gateway = this.#settlementGateway;
+    if (!scope || !gateway || !this.dealUuid) return false;
+    if (signal.orgId !== undefined && signal.orgId !== '' && signal.orgId !== scope.orgId) {
+      // Foreign organization signal is isolated: zero refresh, zero mutation.
+      return false;
+    }
+    if (signal.dealUuid !== undefined && signal.dealUuid !== '' && signal.dealUuid !== this.dealUuid) {
+      return false;
+    }
+    if (this.#settlementInFlight) {
+      ++this.#settlementCoalescedSignalCount;
+      this.#settlementPendingTrailing = true;
+      await this.#settlementInFlight;
+      return true;
+    }
+    return this.refreshSettlement();
+  }
+
+  /** Authoritatively reads all pages of `settlement.snapshot.v2` via opaque cursor. */
+  async refreshSettlement(): Promise<boolean> {
+    const gateway = this.#settlementGateway;
+    const scope = this.#settlementScope;
+    if (!gateway || !scope || !UUIDV7_RE.test(this.dealUuid)) return false;
+
+    if (this.#settlementInFlight) {
+      ++this.#settlementCoalescedSignalCount;
+      this.#settlementPendingTrailing = true;
+      return this.#settlementInFlight;
+    }
+
+    const run = async (): Promise<boolean> => {
+      let ok = false;
+      do {
+        this.#settlementPendingTrailing = false;
+        ok = await this.#loadSettlementSnapshotOnce(gateway, scope);
+      } while (
+        this.#settlementPendingTrailing &&
+        this.#settlementGateway === gateway &&
+        this.#settlementScope === scope
+      );
+      return ok;
+    };
+
+    const promise = run();
+    this.#settlementInFlight = promise;
+    try {
+      return await promise;
+    } finally {
+      if (this.#settlementInFlight === promise) {
+        this.#settlementInFlight = undefined;
+      }
+    }
+  }
+
+  async #loadSettlementSnapshotOnce(
+    gateway: SettlementReadGateway,
+    scope: SettlementReadScope,
+  ): Promise<boolean> {
+    const controller = new AbortController();
+    this.#settlementAbort = controller;
+    const gen = this.#settlementGen;
+    const seq = ++this.#settlementReadSeq;
+    const current = () =>
+      gen === this.#settlementGen &&
+      seq === this.#settlementReadSeq &&
+      !controller.signal.aborted &&
+      this.#settlementScope === scope;
+
+    this.#settlementState = 'loading';
+    this.#settlementNotice.dataset.state = 'loading';
+    if (this.#settlementRows.size === 0) {
+      this.#settlementNotice.textContent = 'Загрузка расчётов…';
+    }
+    ++this.#settlementReadCount;
+
+    let pageIndex = 0;
+    try {
+      const nextRows = new Map<string, SettlementInvoiceRowV2>();
+      const fingerprints = new Map<string, string>();
+      const seenCursors = new Set<string>();
+      let cursor: string | null = null;
+      let previousCursor: string | undefined;
+      let snapshot: string | undefined;
+      let settlementVersion: string | undefined;
+      let sourceTimeUtc = '';
+      let stalenessSeconds = 0;
+      let complete = true;
+      let totalsByCurrency: readonly SettlementCurrencyTotalV2[] | null = null;
+
+      do {
+        const page = await gateway.getSnapshot(
+          {
+            dealUuid: this.dealUuid,
+            limit: F1_MAX_PAGE_LIMIT,
+            schemaVersion: SETTLEMENT_SCHEMA_VERSION_V2,
+            ...(cursor !== null ? { cursor } : {}),
+            ...(previousCursor !== undefined ? { previousCursor } : {}),
+            ...(snapshot !== undefined ? { snapshot } : {}),
+            ...(settlementVersion !== undefined ? { settlementVersion } : {}),
+          },
+          controller.signal,
+        );
+        if (!current()) return false;
+
+        if (
+          page.kind !== SETTLEMENT_SNAPSHOT_KIND_V2 ||
+          page.schemaVersion !== SETTLEMENT_SCHEMA_VERSION_V2 ||
+          page.contractVersion !== SETTLEMENT_CONTRACT_VERSION_V2 ||
+          page.dealUuid !== this.dealUuid ||
+          page.orgId !== scope.orgId ||
+          page.policyEpoch !== scope.policyEpoch
+        ) {
+          this.#clearSettlementDom('version_conflict', 'Область или версия снимка не совпадают.');
+          return false;
+        }
+
+        const pageVer = parseSettlementVersion(page.settlementVersion);
+        if (pageVer === null) {
+          throw Object.assign(new Error('Некорректная версия расчётов.'), {
+            status: 409,
+            code: SNAPSHOT_STALE_CODE,
+          });
+        }
+
+        if (snapshot !== undefined && page.snapshot !== snapshot) {
+          throw Object.assign(new Error('Снимок изменился во время постраничного чтения.'), {
+            status: 409,
+            code: SNAPSHOT_STALE_CODE,
+          });
+        }
+        if (settlementVersion !== undefined && page.settlementVersion !== settlementVersion) {
+          throw Object.assign(new Error('Версия расчётов изменилась во время чтения.'), {
+            status: 409,
+            code: SNAPSHOT_STALE_CODE,
+          });
+        }
+
+        // Guard against out-of-order stale response (e.g., r12 arriving after r13, Z299).
+        if (this.#settlementVersion !== '') {
+          const activeVer = parseSettlementVersion(this.#settlementVersion);
+          if (activeVer !== null && pageVer < activeVer) {
+            ++this.#settlementIgnoredStaleCount;
+            this.#settlementState = this.#settlementRows.size > 0 ? 'ready' : 'empty_confirmed';
+            this.#settlementNotice.dataset.state = this.#settlementState;
+            return false;
+          }
+        }
+
+        snapshot = page.snapshot;
+        settlementVersion = page.settlementVersion;
+        sourceTimeUtc = page.sourceTimeUtc;
+        stalenessSeconds = page.stalenessSeconds;
+        complete = complete && page.complete;
+        totalsByCurrency = validateSettlementTotalsV2(page.totalsByCurrency);
+
+        for (const rawRow of page.items) {
+          const row = validateSettlementRowV2(rawRow);
+          if (row.snapshot !== snapshot || row.settlementVersion !== settlementVersion) {
+            throw Object.assign(new Error('Строка не соответствует версии снимка.'), {
+              status: 409,
+              code: SNAPSHOT_STALE_CODE,
+            });
+          }
+          const fp = settlementRowFingerprint(row);
+          const prevFp = fingerprints.get(row.invoiceId);
+          if (prevFp !== undefined && prevFp !== fp) {
+            throw Object.assign(new Error('Конфликт данных строки между страницами.'), {
+              status: 409,
+              code: SNAPSHOT_STALE_CODE,
+            });
+          }
+          fingerprints.set(row.invoiceId, fp);
+          nextRows.set(row.invoiceId, row);
+        }
+
+        previousCursor = cursor ?? undefined;
+        cursor = page.nextCursor;
+        if (cursor !== null && cursor !== '') {
+          if (seenCursors.has(cursor)) {
+            throw Object.assign(new Error('Repeated settlement cursor'), {
+              status: 409,
+              code: CONFLICT_REPEATED_CURSOR_CODE,
+            });
+          }
+          seenCursors.add(cursor);
+        } else {
+          cursor = null;
+        }
+        pageIndex++;
+      } while (cursor !== null);
+
+      if (!current()) return false;
+
+      // Never expose totals when the snapshot is incomplete.
+      const safeTotals = complete ? totalsByCurrency : null;
+
+      this.#settlementRows = nextRows;
+      this.#settlementVersion = settlementVersion ?? '';
+      this.#settlementSnapshot = snapshot ?? '';
+      this.#settlementSourceTimeUtc = sourceTimeUtc;
+      this.#settlementStalenessSeconds = stalenessSeconds;
+      this.#settlementFetchedAtMs = this.#settlementClockMs();
+      this.#settlementComplete = complete;
+      this.#settlementTotalsData = safeTotals;
+      if (
+        this.#settlementHistoryOpenInvoiceId &&
+        !this.#settlementRows.get(this.#settlementHistoryOpenInvoiceId)?.allowedActions.includes('history')
+      ) {
+        this.#clearSettlementHistoryDom();
+        this.#settlementHistoryDenied = true;
+      } else if (
+        this.#settlementHistoryDenied &&
+        Array.from(this.#settlementRows.values()).some((r) => r.allowedActions.includes('history'))
+      ) {
+        this.#settlementHistoryDenied = false;
+      }
+      this.#renderSettlementRows();
+      this.emit('settlement-read', {
+        dealUuid: this.dealUuid,
+        orgId: scope.orgId,
+        policyEpoch: scope.policyEpoch,
+        settlementVersion: this.#settlementVersion,
+        snapshot: this.#settlementSnapshot,
+        complete: this.#settlementComplete,
+        rowCount: this.#settlementRows.size,
+        effectsCount: 0,
+      });
+      return true;
+    } catch (error) {
+      if (!current()) return false;
+      const classified = classifySettlementError(error, pageIndex);
+      if (
+        pageIndex === 0 &&
+        isTransientOfflineError(error) &&
+        this.#settlementRows.size > 0 &&
+        this.#settlementComplete &&
+        this.#settlementFetchedAtMs > 0
+      ) {
+        // Z301: transient offline outage preserves last verified slice of the SAME scope with explicit age.
+        const elapsedSec = Math.max(0, Math.floor((this.#settlementClockMs() - this.#settlementFetchedAtMs) / 1000));
+        this.#settlementStalenessSeconds = Math.max(this.#settlementStalenessSeconds, elapsedSec);
+        this.#settlementState = 'offline_stale';
+        this.#renderSettlementRows();
+        this.#settlementState = 'offline_stale';
+        this.#settlementNotice.dataset.state = 'offline_stale';
+        this.#settlementNotice.textContent = `Нет связи · показан проверенный срез ${this.#settlementVersion} (возраст ${this.#settlementStalenessSeconds} с)`;
+        return false;
+      }
+      this.#clearSettlementDom(classified.state, classified.message);
+      return false;
+    } finally {
+      if (this.#settlementAbort === controller) {
+        this.#settlementAbort = undefined;
+      }
+    }
+  }
+
+  #renderSettlementRows(): void {
+    const items = Array.from(this.#settlementRows.values(), (r) => {
+      const li = document.createElement('li');
+      li.tabIndex = 0;
+      li.dataset.invoiceId = r.invoiceId;
+      li.dataset.number = r.number;
+      li.dataset.date = r.date;
+      li.dataset.documentStatus = r.documentStatus;
+      li.dataset.settlementState = r.settlementState;
+      li.dataset.settlementVersion = r.settlementVersion;
+      li.dataset.currency = r.currency;
+      li.dataset.totalGrossMinor = r.totalGross.minor;
+      li.dataset.paidMinor = r.paid.minor;
+      li.dataset.dueMinor = r.due.minor;
+      li.dataset.sourceTimeUtc = this.#settlementSourceTimeUtc;
+      li.dataset.stalenessSeconds = String(this.#settlementStalenessSeconds);
+      li.dataset.selected = this.#settlementSelectedInvoiceId === r.invoiceId ? 'true' : 'false';
+      if (this.#settlementSelectedInvoiceId === r.invoiceId) {
+        li.setAttribute('aria-current', 'true');
+      }
+      li.textContent = [
+        '№' + r.number,
+        r.date,
+        r.documentStatus,
+        r.settlementState,
+        r.currency,
+        formatMoneyDto(r.totalGross),
+        'Оплачено ' + formatMoneyDto(r.paid),
+        'Остаток ' + formatMoneyDto(r.due),
+        this.#settlementSourceTimeUtc,
+      ].filter(Boolean).join(' · ');
+      if (r.vaulterRef) {
+        const pdf = document.createElement('a');
+        pdf.textContent = 'PDF';
+        pdf.href = r.vaulterRef;
+        pdf.dataset.pdfLink = 'true';
+        li.append(' ', pdf);
+      }
+      const canOpenHistory =
+        r.historyAvailable &&
+        r.allowedActions.includes('history') &&
+        !this.#settlementHistoryDenied &&
+        Boolean(this.#settlementGateway?.getHistory);
+      const historyBtn = button('История', () => void this.openSettlementHistory(r.invoiceId));
+      historyBtn.dataset.historyBtn = 'true';
+      historyBtn.disabled = !canOpenHistory;
+      li.append(' ', historyBtn);
+      return li;
+    });
+    this.#settlementList.replaceChildren(...items);
+    this.#settlementTotals.replaceChildren();
+    if (this.#settlementComplete && this.#settlementTotalsData && this.#settlementTotalsData.length > 0) {
+      for (const total of this.#settlementTotalsData) {
+        const line = document.createElement('p');
+        line.dataset.currency = total.currency;
+        line.dataset.paidMinor = total.paid.minor;
+        line.dataset.dueMinor = total.due.minor;
+        line.textContent = `Итого ${total.currency}: оплачено ${formatMoneyDto(total.paid)} · осталось ${formatMoneyDto(total.due)}`;
+        this.#settlementTotals.append(line);
+      }
+      this.#settlementTotals.hidden = false;
+    } else {
+      this.#settlementTotals.hidden = true;
+    }
+
+    if (items.length > 0) {
+      this.#settlementState = this.#settlementComplete ? 'ready' : 'incomplete';
+      this.#settlementNotice.dataset.state = this.#settlementState;
+      const ageSuffix = this.#settlementStalenessSeconds > 0
+        ? ` · возраст ${this.#settlementStalenessSeconds} с`
+        : '';
+      this.#settlementNotice.textContent = this.#settlementComplete
+        ? `Срез ${this.#settlementVersion} · ${this.#settlementSourceTimeUtc}${ageSuffix}`
+        : 'Выдача расчётов неполная — общий итог скрыт.';
+    } else {
+      this.#settlementState = 'empty_confirmed';
+      this.#settlementNotice.dataset.state = 'empty_confirmed';
+      this.#settlementNotice.textContent = 'Счетов нет';
+    }
+    if (this.#settlementSelectedInvoiceId && this.#settlementRows.has(this.#settlementSelectedInvoiceId)) {
+      this.selectSettlementInvoice(this.#settlementSelectedInvoiceId);
+    }
+  }
+
+  /** Revokes only movement history access while keeping visible invoice rows intact (C58b). */
+  revokeSettlementHistoryAccess(message = 'Нет доступа к истории движений.'): void {
+    this.#clearSettlementHistoryDom();
+    this.#settlementHistoryDenied = true;
+    this.#renderSettlementRows();
+    this.#settlementNotice.textContent = message;
+  }
+
+  /** Restores movement history access after rights grant and re-renders buttons. */
+  restoreSettlementHistoryAccess(): void {
+    this.#settlementHistoryDenied = false;
+    this.#renderSettlementRows();
+  }
+
+  /** Opens movement history v2 bound strictly to the active snapshot and settlementVersion (C58b, Z298). */
+  async openSettlementHistory(invoiceId: string): Promise<boolean> {
+    const gateway = this.#settlementGateway;
+    const scope = this.#settlementScope;
+    const row = this.#settlementRows.get(invoiceId);
+    if (!gateway?.getHistory || !scope || !row || !this.#settlementSnapshot || !this.#settlementVersion) {
+      return false;
+    }
+    if (this.#settlementHistoryDenied || !row.allowedActions.includes('history')) {
+      this.revokeSettlementHistoryAccess();
+      return false;
+    }
+
+    this.#settlementSelectedInvoiceId = invoiceId;
+    this.#settlementSelectedOrgId = scope.orgId;
+    this.#settlementHistoryAbort?.abort();
+    const controller = new AbortController();
+    this.#settlementHistoryAbort = controller;
+    const gen = this.#settlementGen;
+    const seq = ++this.#settlementHistorySeq;
+    const current = () =>
+      gen === this.#settlementGen &&
+      seq === this.#settlementHistorySeq &&
+      !controller.signal.aborted &&
+      this.#settlementScope === scope;
+
+    try {
+      const movements: SettlementMovementV2[] = [];
+      const seenMovementIds = new Set<string>();
+      const seenCursors = new Set<string>();
+      let cursor: string | null = null;
+      let previousCursor: string | undefined;
+      let netPaid: MoneyDto | undefined;
+      let due: MoneyDto | undefined;
+      let complete = true;
+      let sourceTimeUtc = this.#settlementSourceTimeUtc;
+      let stalenessSeconds = this.#settlementStalenessSeconds;
+
+      do {
+        const page = await gateway.getHistory(
+          {
+            dealUuid: this.dealUuid,
+            invoiceId,
+            limit: F1_MAX_PAGE_LIMIT,
+            schemaVersion: SETTLEMENT_SCHEMA_VERSION_V2,
+            currency: row.currency,
+            snapshot: this.#settlementSnapshot,
+            settlementVersion: this.#settlementVersion,
+            ...(cursor !== null ? { cursor } : {}),
+            ...(previousCursor !== undefined ? { previousCursor } : {}),
+          },
+          controller.signal,
+        );
+        if (!current()) return false;
+
+        if (
+          page.kind !== SETTLEMENT_HISTORY_KIND_V2 ||
+          page.schemaVersion !== SETTLEMENT_SCHEMA_VERSION_V2 ||
+          page.contractVersion !== SETTLEMENT_CONTRACT_VERSION_V2 ||
+          page.orgId !== scope.orgId ||
+          page.policyEpoch !== scope.policyEpoch ||
+          page.dealUuid !== this.dealUuid ||
+          page.invoiceId !== invoiceId ||
+          page.currency !== row.currency ||
+          page.snapshot !== this.#settlementSnapshot ||
+          page.settlementVersion !== this.#settlementVersion
+        ) {
+          this.#clearSettlementHistoryDom();
+          this.#settlementNotice.dataset.state = 'version_conflict';
+          this.#settlementNotice.textContent = 'Версия или область истории не совпадают со срезом.';
+          return false;
+        }
+
+        const pageNetPaid = parseMoneyDto(page.netPaid);
+        const pageDue = parseMoneyDto(page.due);
+        if (pageNetPaid.currency !== row.currency || pageDue.currency !== row.currency) {
+          throw Object.assign(new Error('Несовпадение валюты в итогах истории.'), {
+            status: 409,
+            code: CONFLICT_CURRENCY_MISMATCH_CODE,
+          });
+        }
+        netPaid = pageNetPaid;
+        due = pageDue;
+        sourceTimeUtc = page.sourceTimeUtc;
+        stalenessSeconds = page.stalenessSeconds;
+        complete = complete && page.complete;
+
+        for (const rawMove of page.movements) {
+          const move = validateSettlementMovementV2(rawMove, row.currency);
+          if (seenMovementIds.has(move.movementId)) {
+            continue;
+          }
+          seenMovementIds.add(move.movementId);
+          movements.push(move);
+        }
+
+        previousCursor = cursor ?? undefined;
+        cursor = page.nextCursor;
+        if (cursor !== null && cursor !== '') {
+          if (seenCursors.has(cursor)) {
+            throw Object.assign(new Error('Repeated history cursor'), {
+              status: 409,
+              code: CONFLICT_REPEATED_CURSOR_CODE,
+            });
+          }
+          seenCursors.add(cursor);
+        } else {
+          cursor = null;
+        }
+      } while (cursor !== null);
+
+      if (!current()) return false;
+      this.#settlementHistoryOpenInvoiceId = invoiceId;
+      this.#settlementHistoryMovements = Object.freeze(movements);
+      this.#settlementHistoryHighlightedBatchId = '';
+      this.#renderSettlementHistory(row, netPaid ?? row.paid, due ?? row.due, complete, sourceTimeUtc, stalenessSeconds);
+      this.emit('settlement-history-opened', {
+        dealUuid: this.dealUuid,
+        invoiceId,
+        orgId: scope.orgId,
+        policyEpoch: scope.policyEpoch,
+        settlementVersion: this.#settlementVersion,
+        snapshot: this.#settlementSnapshot,
+        movementCount: movements.length,
+        complete,
+        effectsCount: 0,
+      });
+      return true;
+    } catch (error) {
+      if (!current()) return false;
+      const err = error as { status?: unknown; code?: unknown } | null;
+      const status = typeof err?.status === 'number' ? err.status : 0;
+      if (status === 403) {
+        // Keep visible invoice rows intact; hide only movement history immediately (C58b).
+        this.revokeSettlementHistoryAccess('Нет доступа к истории движений.');
+        return false;
+      }
+      this.#clearSettlementHistoryDom();
+      const classified = classifySettlementError(error, 0);
+      this.#settlementNotice.dataset.state = classified.state;
+      this.#settlementNotice.textContent = classified.message;
+      return false;
+    } finally {
+      if (this.#settlementHistoryAbort === controller) {
+        this.#settlementHistoryAbort = undefined;
+      }
+    }
+  }
+
+  /** Highlights and focuses the original distribution batch referenced by an UNALLOCATION movement. */
+  focusReversalSourceBatch(batchId: string): boolean {
+    const target = Array.from(this.#settlementHistoryList.querySelectorAll('li')).find(
+      (li) => li.dataset.batchId === batchId,
+    );
+    if (!target) return false;
+    this.#settlementHistoryHighlightedBatchId = batchId;
+    for (const li of Array.from(this.#settlementHistoryList.querySelectorAll('li'))) {
+      li.dataset.highlighted = li === target ? 'true' : 'false';
+    }
+    target.focus();
+    return true;
+  }
+
+  /** Closes movement history panel and restores focus back to the selected invoice row. */
+  closeSettlementHistory(): void {
+    const invoiceId = this.#settlementHistoryOpenInvoiceId || this.#settlementSelectedInvoiceId;
+    this.#clearSettlementHistoryDom();
+    if (invoiceId && this.#settlementRows.has(invoiceId)) {
+      this.selectSettlementInvoice(invoiceId);
+      this.emit('settlement-return-to-row', {
+        dealUuid: this.dealUuid,
+        invoiceId,
+        effectsCount: 0,
+      });
+    }
+  }
+
+  #renderSettlementHistory(
+    row: SettlementInvoiceRowV2,
+    netPaid: MoneyDto,
+    due: MoneyDto,
+    complete: boolean,
+    sourceTimeUtc: string,
+    stalenessSeconds: number,
+  ): void {
+    const ageSuffix = stalenessSeconds > 0 ? ` · возраст ${stalenessSeconds} с` : '';
+    this.#settlementHistorySummary.textContent =
+      `История счёта №${row.number} · ${this.#settlementVersion} · ${sourceTimeUtc}${ageSuffix} · ` +
+      `Оплачено ${formatMoneyDto(netPaid)} · Остаток ${formatMoneyDto(due)}` +
+      (complete ? '' : ' · Неполная история');
+
+    const items = this.#settlementHistoryMovements.map((m) => {
+      const li = document.createElement('li');
+      li.tabIndex = 0;
+      li.dataset.movementId = m.movementId;
+      li.dataset.batchId = m.batchId;
+      li.dataset.kind = m.kind;
+      li.dataset.sign = m.sign;
+      li.dataset.amountMinor = m.amount.minor;
+      li.dataset.currency = m.amount.currency;
+      li.dataset.basisRef = m.basisRef;
+      li.textContent = `${m.date} · ${m.kind} · ${m.sign}${formatMoneyDto(m.amount)} · основание ${m.basisRef}`;
+      if (m.reversalOfBatchId) {
+        li.dataset.reversalOfBatchId = m.reversalOfBatchId;
+        const linkBtn = button(
+          `Исходное распределение (${m.reversalOfBatchId})`,
+          () => this.focusReversalSourceBatch(m.reversalOfBatchId!),
+        );
+        linkBtn.dataset.reversalLink = m.reversalOfBatchId;
+        li.append(' ', linkBtn);
+      }
+      return li;
+    });
+    this.#settlementHistoryList.replaceChildren(...items);
+    this.#settlementHistoryPanel.hidden = false;
+    this.#settlementHistoryBack.focus();
   }
 }
 
