@@ -165,7 +165,8 @@ pub(crate) async fn journal(
     })
 }
 
-/// Look up every sealed ledger entry (all linked books) for the visible, posted aggregate.
+/// Look up every sealed ledger entry (all linked books) for the visible, posted aggregate,
+/// enriching each row with exact minor-unit amounts, kind, reason, and reversal/replacement links.
 pub(crate) async fn journal_group(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
@@ -174,11 +175,20 @@ pub(crate) async fn journal_group(
     verify_org(db, ctx).await?;
     let rows = db
         .rows(
-            "SELECT e.id, e.book_code, e.posting_group_id
+            "SELECT e.id, e.book_code, e.posting_group_id, e.entry_kind, e.reversal_of_id,
+                    COALESCE(e.description, '') AS description,
+                    COALESCE(e.functional_currency, d.currency, 'RUB') AS currency,
+                    CAST(COALESCE((
+                        SELECT SUM(CASE WHEN l.side = 'debit' THEN l.base_amount_minor ELSE 0 END)
+                        FROM fin_journal_line l
+                        WHERE l.org_id = e.org_id AND l.entry_id = e.id
+                    ), 0) AS TEXT) AS amount_minor,
+                    CAST(d.ext AS TEXT) AS doc_ext
              FROM doc_header d
              JOIN fin_journal_entry e ON e.org_id=d.org_id AND e.document_id=d.id
              JOIN fin_entry_seal s ON s.org_id=e.org_id AND s.entry_id=e.id
-             WHERE d.org_id=$1 AND d.id=$2 AND d.status='POSTED' AND $3='*' AND (NOT e.is_sensitive_entry OR $4=1)
+             WHERE d.org_id=$1 AND d.id=$2 AND d.status IN ('POSTED','REVERSED','SUPERSEDED_BY_ADJUSTMENT')
+               AND $3='*' AND (NOT e.is_sensitive_entry OR $4=1)
              ORDER BY e.id",
             vec![
                 ctx.org_id.as_str().into(),
@@ -188,20 +198,153 @@ pub(crate) async fn journal_group(
             ],
         )
         .await?;
+    let map_entry = |r: &std::collections::BTreeMap<String, String>,
+                     replaces_entry_id: Option<&str>| {
+        let entry_id = r.get("id")?.as_str();
+        let book_code = r.get("book_code");
+        let posting_group_id = r.get("posting_group_id");
+        let entry_kind = r.get("entry_kind").map(String::as_str).unwrap_or("regular");
+        let reverses_id = r
+            .get("reversal_of_id")
+            .map(String::as_str)
+            .filter(|s| !s.is_empty());
+        let kind = if entry_kind == "storno" || reverses_id.is_some() {
+            "reversal"
+        } else if replaces_entry_id.is_some() {
+            "replacement"
+        } else if entry_kind == "regular" {
+            "original"
+        } else {
+            entry_kind
+        };
+        let amount_minor = r
+            .get("amount_minor")
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("0");
+        let currency = r
+            .get("currency")
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("RUB");
+        let reason = r.get("description").map(String::as_str).unwrap_or("");
+        let mut obj = serde_json::Map::new();
+        obj.insert("journalEntryId".into(), json!(entry_id));
+        obj.insert("entryId".into(), json!(entry_id));
+        obj.insert("bookCode".into(), json!(book_code));
+        obj.insert("postingGroupId".into(), json!(posting_group_id));
+        obj.insert("orgId".into(), json!(ctx.org_id));
+        obj.insert("kind".into(), json!(kind));
+        obj.insert(
+            "amount".into(),
+            json!({ "minor": amount_minor, "currency": currency }),
+        );
+        obj.insert("reason".into(), json!(reason));
+        if let Some(rev) = reverses_id {
+            obj.insert("reversesEntryId".into(), json!(rev));
+        }
+        if let Some(rep) = replaces_entry_id {
+            obj.insert("replacesEntryId".into(), json!(rep));
+        }
+        Some(Value::Object(obj))
+    };
+
+    // If this document is a replacement linking to an original document in `ext`, resolve the
+    // original sealed entry id per book_code so `replacesEntryId` stays strictly server-derived.
+    let replaced_doc_id = rows
+        .first()
+        .and_then(|r| r.get("doc_ext"))
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|ext| {
+            ext.get("replacesDocumentId")
+                .or_else(|| ext.get("originalDocId"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .filter(|s| DocumentId::parse(s).is_ok());
+    let mut replaced_by_book: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    if let Some(ref orig_doc) = replaced_doc_id {
+        let orig_rows = db
+            .rows(
+                "SELECT e.id, e.book_code
+                 FROM fin_journal_entry e
+                 JOIN fin_entry_seal s ON s.org_id = e.org_id AND s.entry_id = e.id
+                 WHERE e.org_id = $1 AND e.document_id = $2
+                   AND $3 = '*' AND (NOT e.is_sensitive_entry OR $4 = 1)
+                 ORDER BY e.id",
+                vec![
+                    ctx.org_id.as_str().into(),
+                    orig_doc.clone().into(),
+                    ctx.visible_direction_ids.clone().into(),
+                    i64::from(ctx.read_sensitive).into(),
+                ],
+            )
+            .await?;
+        for r in orig_rows {
+            if let (Some(eid), Some(book)) = (r.get("id"), r.get("book_code")) {
+                replaced_by_book
+                    .entry(book.clone())
+                    .or_insert_with(|| eid.clone());
+            }
+        }
+    }
+
     let entries: Vec<Value> = rows
         .iter()
         .filter_map(|r| {
-            let entry_id = r.get("id")?;
-            let book_code = r.get("book_code");
-            let posting_group_id = r.get("posting_group_id");
-            Some(json!({
-                "journalEntryId": entry_id,
-                "bookCode": book_code,
-                "postingGroupId": posting_group_id,
-                "orgId": ctx.org_id,
-            }))
+            let rep = r
+                .get("book_code")
+                .and_then(|b| replaced_by_book.get(b))
+                .map(String::as_str);
+            map_entry(r, rep)
         })
         .collect();
+
+    // Build full correction chain (`original` -> linked `reversal` entries) without altering
+    // the document-scoped `entries` count expected by existing callers.
+    let mut chain: Vec<Value> = entries.clone();
+    let mut seen_ids: std::collections::BTreeSet<String> = entries
+        .iter()
+        .filter_map(|v| v.get("journalEntryId").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect();
+    for r in &rows {
+        let Some(orig_id) = r.get("id") else {
+            continue;
+        };
+        let rev_rows = db
+            .rows(
+                "SELECT e.id, e.book_code, e.posting_group_id, e.entry_kind, e.reversal_of_id,
+                        COALESCE(e.description, '') AS description,
+                        COALESCE(e.functional_currency, 'RUB') AS currency,
+                        CAST(COALESCE((
+                            SELECT SUM(CASE WHEN l.side = 'debit' THEN l.base_amount_minor ELSE 0 END)
+                            FROM fin_journal_line l
+                            WHERE l.org_id = e.org_id AND l.entry_id = e.id
+                        ), 0) AS TEXT) AS amount_minor
+                 FROM fin_journal_entry e
+                 JOIN fin_entry_seal s ON s.org_id = e.org_id AND s.entry_id = e.id
+                 WHERE e.org_id = $1 AND e.reversal_of_id = $2
+                   AND $3 = '*' AND (NOT e.is_sensitive_entry OR $4 = 1)
+                 ORDER BY e.id",
+                vec![
+                    ctx.org_id.as_str().into(),
+                    orig_id.clone().into(),
+                    ctx.visible_direction_ids.clone().into(),
+                    i64::from(ctx.read_sensitive).into(),
+                ],
+            )
+            .await?;
+        for rev in &rev_rows {
+            if let Some(rid) = rev.get("id")
+                && seen_ids.insert(rid.clone())
+                && let Some(val) = map_entry(rev, None)
+            {
+                chain.push(val);
+            }
+        }
+    }
     let first_entry_id = entries
         .first()
         .and_then(|v| v.get("journalEntryId"))
@@ -216,6 +359,7 @@ pub(crate) async fn journal_group(
             "postingGroupId": posting_group_id,
             "journalEntryId": first_entry_id,
             "entries": entries,
+            "chain": chain,
         }),
         next_cursor: None,
     })

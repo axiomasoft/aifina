@@ -278,7 +278,38 @@ final class TaxDeadlinePanelState {
   final bool fromLegacyFallback;
 }
 
-/// Optional live source for Z187 tax deadline reads (absent until backend calendar route lands).
+/// Live HTTP source for Z187 tax deadline reads targeting `GET /api/v1/tax/deadline`.
+class HttpTaxDeadlineDataSource implements TaxDeadlineDataSource {
+  const HttpTaxDeadlineDataSource(this._api);
+
+  final HttpPersonaTransport _api;
+
+  @override
+  Future<TaxDeadlineObligation?> loadNearestDeadline({
+    required String orgId,
+    required String permissionsVersion,
+  }) async {
+    final raw = await _api.request('tax/deadline');
+    final data = raw['data'] is TaxDeadlineJson ? raw['data']! as TaxDeadlineJson : raw;
+    final respOrg = (data['orgId'] as String?)?.trim();
+    if (respOrg != null && respOrg.isNotEmpty && respOrg != orgId) {
+      throw StateError('aifina.auth.org_mismatch');
+    }
+    return TaxDeadlineObligation.fromJson(data);
+  }
+
+  @override
+  Future<List<TaxDeadlineBasisItem>> loadBasisPage({
+    required String orgId,
+    required String deadlineId,
+    required String basisId,
+    int page = 1,
+  }) async {
+    return const <TaxDeadlineBasisItem>[];
+  }
+}
+
+/// Optional live source for Z187 tax deadline reads backed by `GET /api/v1/tax/deadline`.
 abstract interface class TaxDeadlineDataSource {
   Future<TaxDeadlineObligation?> loadNearestDeadline({
     required String orgId,
@@ -402,6 +433,12 @@ class AfTaxDeadlinePanel extends StatelessWidget {
                         'Проверить настройку календаря с бухгалтером',
                         softWrap: true,
                       ),
+                    ),
+                  if (onBack != null)
+                    AfButton(
+                      key: const ValueKey('tax_deadline_back'),
+                      onPressed: onBack,
+                      child: const Text('Вернуться к календарю', softWrap: true),
                     ),
                 ],
               ),

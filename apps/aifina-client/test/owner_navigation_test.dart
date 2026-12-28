@@ -86,7 +86,9 @@ final class _LiveContractServer {
     baseUri: Uri.parse('http://127.0.0.1:18080'),
     httpExecutor: ({required method, required uri, required headers, bodyJson}) async {
       requests.add('$method ${uri.path}');
-      if (method != 'GET' && !uri.path.endsWith('/activate')) {
+      if (method != 'GET' &&
+          !uri.path.endsWith('/activate') &&
+          !uri.path.endsWith('/logistics-variance')) {
         writes++;
         final fw = failWriteStatus;
         if (fw != null) {
@@ -421,18 +423,29 @@ void main() {
     await t.pumpAndSettle();
     expect(find.byKey(const ValueKey('shell_side_panel')), findsNothing);
 
-    // open_deadline (taxes) and explain_change (pnl) show explicit unavailable cards with return.
-    for (final tc in <({String nav, String action})>[
-      (nav: 'taxes', action: 'open_deadline'),
-      (nav: 'pnl', action: 'explain_change'),
+    // open_deadline (taxes) and explain_change (pnl) route to their live panels and surface
+    // explicit error/fallback cards with return when the backend endpoints return 404.
+    for (final tc in <({String nav, String action, String panelKey, String backKey})>[
+      (
+        nav: 'taxes',
+        action: 'open_deadline',
+        panelKey: 'tax_deadline_error',
+        backKey: 'tax_deadline_back',
+      ),
+      (
+        nav: 'pnl',
+        action: 'explain_change',
+        panelKey: 'logistics_variance_error',
+        backKey: 'logistics_variance_back',
+      ),
     ]) {
       await t.tap(find.byKey(ValueKey('shell_nav_${tc.nav}')));
       await t.pumpAndSettle();
       await t.tap(find.byKey(ValueKey('owner_primary_${tc.action}')));
       await t.pumpAndSettle();
-      expect(find.byKey(const ValueKey('owner_action_unavailable')), findsOneWidget);
+      expect(find.byKey(ValueKey(tc.panelKey)), findsOneWidget);
       expect(find.text('Документ не выбран'), findsNothing);
-      await t.tap(find.byKey(const ValueKey('owner_action_unavailable_back')));
+      await t.tap(find.byKey(ValueKey(tc.backKey)));
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('shell_side_panel')), findsNothing);
     }

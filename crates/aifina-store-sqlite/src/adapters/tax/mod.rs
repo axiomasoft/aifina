@@ -89,6 +89,8 @@ use aifina_core::{OrgId, PrefixedUlid};
 use aifina_stock::{LockedItem, PostingPlan, StockPostingPort};
 pub mod dispatch;
 mod handoff;
+pub mod logistics_variance;
+pub mod tax_deadline;
 pub use dispatch::command_ability;
 use dispatch::{Dispatch, Host};
 /// Semantic views served by this transaction adapter.
@@ -116,6 +118,8 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
     })
     .or_else(|| super::sibling::query_ability(key))
     .or_else(|| (key == bfo::VIEW).then_some("tax.calculation.run"))
+    .or_else(|| (key == tax_deadline::VIEW).then_some(tax_deadline::ABILITY))
+    .or_else(|| (key == logistics_variance::VIEW).then_some(logistics_variance::ABILITY))
     .or_else(|| assets_repo::query_ability(key))
     .or_else(|| (key == archive::MANIFEST).then_some(archive::EXPORT))
     .or_else(|| handoff::query_ability(key))
@@ -286,6 +290,12 @@ pub async fn query_in_tx(
     }
     if key == bfo::VIEW {
         return bfo::query(tx, ctx, &canonicalize_jcs_string(filters).map_err(failure)?).await;
+    }
+    if key == tax_deadline::VIEW {
+        return tax_deadline::query(tx, ctx).await;
+    }
+    if key == logistics_variance::VIEW {
+        return logistics_variance::query(tx, ctx, filters).await;
     }
     if assets_repo::query_ability(key).is_some() {
         let raw = aifina_core::canonicalize_jcs_string(filters).map_err(failure)?;

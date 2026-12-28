@@ -87,18 +87,184 @@ pub(crate) async fn logistics_variance(
             .with_status(403),
         );
     }
-    if c.tenant_ctx.visible_direction_ids != "*" {
+    let visible_dirs = c.tenant_ctx.visible_direction_ids.trim();
+    if visible_dirs.is_empty() {
         return jcs_problem_response(
             &ProblemDetails::from_code(
                 "aifina.auth.permission_denied",
-                "Direction-scoped logistics variance breakdown is not available without server-side row filtering",
+                "Caller has no visible directions for logistics variance",
             )
             .with_status(403),
         );
     }
-    let has_periods =
+    let has_inline_periods =
         c.parsed_body.get("basePeriod").is_some() && c.parsed_body.get("currentPeriod").is_some();
-    if !has_periods {
+    let is_scoped = visible_dirs != "*";
+    let has_period_bounds = c.parsed_body.get("baseStart").is_some()
+        && c.parsed_body.get("baseEnd").is_some()
+        && c.parsed_body.get("currentStart").is_some()
+        && c.parsed_body.get("currentEnd").is_some();
+
+    let req: aifina_analytics::reports::logistics_variance::LogisticsVarianceRequest = if is_scoped
+        || (!has_inline_periods && has_period_bounds)
+    {
+        // Never trust client-supplied totals for direction-scoped callers or server-sourced queries:
+        // fetch period rows from the store filtered strictly by `visible_direction_ids`.
+        let org_id = match c
+            .parsed_body
+            .get("orgId")
+            .and_then(serde_json::Value::as_str)
+        {
+            Some(raw) => match aifina_core::OrgId::parse(raw) {
+                Ok(id) => id,
+                Err(_) => {
+                    return jcs_problem_response(
+                        &ProblemDetails::from_code(
+                            "aifina.validation.invalid_payload",
+                            "Invalid orgId in logistics variance request",
+                        )
+                        .with_status(422),
+                    );
+                }
+            },
+            None => c.tenant_ctx.org_id.clone(),
+        };
+        if org_id != c.tenant_ctx.org_id {
+            return jcs_problem_response(
+                &ProblemDetails::from_code(
+                    "aifina.auth.permission_denied",
+                    "Logistics variance organization does not match authenticated context",
+                )
+                .with_status(403),
+            );
+        }
+        let base_start = c
+            .parsed_body
+            .get("baseStart")
+            .and_then(serde_json::Value::as_str)
+            .or_else(|| {
+                c.parsed_body
+                    .get("basePeriod")
+                    .and_then(|p| p.get("startDay"))
+                    .and_then(serde_json::Value::as_str)
+            });
+        let base_end = c
+            .parsed_body
+            .get("baseEnd")
+            .and_then(serde_json::Value::as_str)
+            .or_else(|| {
+                c.parsed_body
+                    .get("basePeriod")
+                    .and_then(|p| p.get("endDay"))
+                    .and_then(serde_json::Value::as_str)
+            });
+        let current_start = c
+            .parsed_body
+            .get("currentStart")
+            .and_then(serde_json::Value::as_str)
+            .or_else(|| {
+                c.parsed_body
+                    .get("currentPeriod")
+                    .and_then(|p| p.get("startDay"))
+                    .and_then(serde_json::Value::as_str)
+            });
+        let current_end = c
+            .parsed_body
+            .get("currentEnd")
+            .and_then(serde_json::Value::as_str)
+            .or_else(|| {
+                c.parsed_body
+                    .get("currentPeriod")
+                    .and_then(|p| p.get("endDay"))
+                    .and_then(serde_json::Value::as_str)
+            });
+        let (Some(bs), Some(be), Some(cs), Some(ce)) =
+            (base_start, base_end, current_start, current_end)
+        else {
+            return jcs_problem_response(
+                &ProblemDetails::from_code(
+                    "aifina.analytics.logistics_source_unavailable",
+                    "Logistics source breakdown for the requested period is not connected yet",
+                )
+                .with_status(404),
+            );
+        };
+        let currency = c
+            .parsed_body
+            .get("currency")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("RUB");
+        let category_key = c
+            .parsed_body
+            .get("categoryKey")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("logistics");
+        let revenue_category_key = c
+            .parsed_body
+            .get("revenueCategoryKey")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("revenue");
+        let book_code = c
+            .parsed_body
+            .get("bookCode")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("MGMT");
+        let query_filters = serde_json::json!({
+            "baseStart": bs,
+            "baseEnd": be,
+            "currentStart": cs,
+            "currentEnd": ce,
+            "currency": currency,
+            "categoryKey": category_key,
+            "revenueCategoryKey": revenue_category_key,
+            "bookCode": book_code,
+        });
+        let page = match s
+            .semantic_query
+            .execute(
+                &c.tenant_ctx,
+                QueryRequest {
+                    view_key: "analytics.logistics_variance.rows".into(),
+                    filters: query_filters,
+                    cursor: None,
+                    limit: 500,
+                },
+            )
+            .await
+        {
+            Ok(p) => p,
+            Err(e) => {
+                return jcs_problem_response(
+                    &e.with_correlation_id(c.tenant_ctx.correlation_id.to_string()),
+                );
+            }
+        };
+        let merged = serde_json::json!({
+            "id": c.parsed_body.get("id").and_then(serde_json::Value::as_str).unwrap_or("logistics-variance"),
+            "orgId": org_id,
+            "basisRef": c.parsed_body.get("basisRef").and_then(serde_json::Value::as_str).unwrap_or("ledger.pnl.logistics"),
+            "categoryKey": category_key,
+            "currency": currency,
+            "title": c.parsed_body.get("title").and_then(serde_json::Value::as_str).unwrap_or("Изменение расходов на логистику"),
+            "basePeriod": page.data["basePeriod"],
+            "currentPeriod": page.data["currentPeriod"],
+            "expectedPeriod": {
+                "baseStart": bs,
+                "baseEnd": be,
+                "currentStart": cs,
+                "currentEnd": ce,
+            }
+        });
+        match serde_json::from_value(merged) {
+            Ok(v) => v,
+            Err(e) => {
+                return jcs_problem_response(
+                    &ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
+                        .with_status(422),
+                );
+            }
+        }
+    } else if !has_inline_periods {
         return jcs_problem_response(
             &ProblemDetails::from_code(
                 "aifina.analytics.logistics_source_unavailable",
@@ -106,8 +272,7 @@ pub(crate) async fn logistics_variance(
             )
             .with_status(404),
         );
-    }
-    let req: aifina_analytics::reports::logistics_variance::LogisticsVarianceRequest =
+    } else {
         match serde_json::from_value(c.parsed_body.clone()) {
             Ok(v) => v,
             Err(e) => {
@@ -116,7 +281,8 @@ pub(crate) async fn logistics_variance(
                         .with_status(422),
                 );
             }
-        };
+        }
+    };
     match aifina_analytics::reports::logistics_variance::evaluate_logistics_variance(
         &c.tenant_ctx.org_id,
         req,
@@ -2381,12 +2547,19 @@ mod tests {
                     distributed_epochs: None,
                 })
             };
-        let denied = logistics_variance(
+        let empty_scope = logistics_variance(State(state.clone()), Extension(make_ctx("")?)).await;
+        assert_eq!(empty_scope.status(), axum::http::StatusCode::FORBIDDEN);
+        // Without a connected store, a direction-scoped caller fails closed (503) rather than
+        // echoing client-supplied inline totals.
+        let scoped_unavailable = logistics_variance(
             State(state.clone()),
             Extension(make_ctx("dir_01J00000000000000000000001")?),
         )
         .await;
-        assert_eq!(denied.status(), axum::http::StatusCode::FORBIDDEN);
+        assert_eq!(
+            scoped_unavailable.status(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
         let allowed = logistics_variance(State(state), Extension(make_ctx("*")?)).await;
         assert_eq!(allowed.status(), axum::http::StatusCode::OK);
         Ok(())

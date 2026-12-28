@@ -39,9 +39,12 @@ import '../holding/holding_consolidation_controller.dart';
 import '../holding/holding_consolidation_models.dart';
 import '../holding/holding_consolidation_sources.dart';
 import '../holding/holding_consolidation_view.dart';
+import '../analytics/af_logistics_variance_panel.dart';
 import '../cockpit/af_calendar_deferral_panel.dart';
 import '../cockpit/af_owner_cockpit_view.dart';
+import '../cockpit/af_tax_deadline_panel.dart';
 import '../cockpit/calendar_deferral_controller.dart';
+import '../ledger/af_journal_entry_chain_view.dart';
 import '../extensions/af_webview_sep1865_slot.dart';
 import '../webview/af_webview_slot.dart';
 import '../grid/grid_edit_session.dart';
@@ -700,6 +703,9 @@ class AfDualPersonaShell extends StatefulWidget {
     this.supportClientVersion = '2.0.0',
     this.onBackToSignIn,
     this.ownerStatementEmpty = false,
+    this.taxDeadlineSource,
+    this.logisticsVarianceSource,
+    this.journalEntryDocId,
   });
   final String? orgId;
   final String? initialOwnerRoute;
@@ -833,6 +839,9 @@ class AfDualPersonaShell extends StatefulWidget {
   final String supportClientVersion;
   final VoidCallback? onBackToSignIn;
   final bool ownerStatementEmpty;
+  final TaxDeadlineDataSource? taxDeadlineSource;
+  final HttpLogisticsVarianceDataSource? logisticsVarianceSource;
+  final String? journalEntryDocId;
   @override
   State<AfDualPersonaShell> createState() => _Shell();
 }
@@ -1754,10 +1763,17 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       if (control.context case final BuildContext ctx) Scrollable.ensureVisible(ctx);
     } else if (target == chat?.screen || target == 'studio.journal') {
       setState(() {
-        chat!.epoch++;
+        chat?.epoch++;
         section = '';
         account = target == 'studio.journal';
+        if (target == 'studio.journal') {
+          _journalChainState = const JournalChainState(kind: JournalChainKind.loading);
+          _setPanel('inspector', pushReturn: false);
+        }
       });
+      if (target == 'studio.journal') {
+        unawaited(_loadJournalChain(_contextEpoch, _resolvedJournalDocId()));
+      }
     } else {
       throw StateError('Target unavailable');
     }
@@ -2012,6 +2028,16 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   String ownerFilter = '', ownerSearchQuery = '', ownerNavNotice = '', _ownerSelectedRowId = '';
   String _pendingRefusedOwnerRoute = '';
   String _ownerActionUnavailableLabel = '', _ownerActionUnavailableReason = '';
+  String _ownerInspectorMode = '';
+  TaxDeadlinePanelState _taxDeadlineState = const TaxDeadlinePanelState(
+    kind: TaxDeadlinePanelKind.idle,
+  );
+  LogisticsPanelState _logisticsState = const LogisticsPanelState(
+    kind: LogisticsPanelKind.idle,
+  );
+  JournalChainState _journalChainState = const JournalChainState(
+    kind: JournalChainKind.idle,
+  );
   OwnerApprovalsSourceState _ownerApprovalsState = OwnerApprovalsSourceState.unknown;
   String _ownerApprovalsError = '', _ownerApprovalsSupportRef = '';
   int _ownerApprovalsRequestEpoch = 0;
@@ -2548,6 +2574,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _openedCorrectionFromInspector = false;
       _ownerActionUnavailableLabel = '';
       _ownerActionUnavailableReason = '';
+      _ownerInspectorMode = '';
       final restoreTarget = _panelOriginFocus;
       _panelOriginFocus = null;
       _restoreFocusNode(restoreTarget);
@@ -3036,6 +3063,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _pendingRefusedOwnerRoute = '';
     _ownerActionUnavailableLabel = '';
     _ownerActionUnavailableReason = '';
+    _ownerInspectorMode = '';
+    _taxDeadlineState = const TaxDeadlinePanelState(kind: TaxDeadlinePanelKind.idle);
+    _logisticsState = const LogisticsPanelState(kind: LogisticsPanelKind.idle);
+    _journalChainState = const JournalChainState(kind: JournalChainKind.idle);
     _ownerApprovalsState = OwnerApprovalsSourceState.unknown;
     _ownerApprovalsError = '';
     _ownerApprovalsSupportRef = '';
@@ -5013,24 +5044,233 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         }
       case OwnerRouteKey.taxes:
         setState(() {
-          _ownerActionUnavailableLabel = item.primary.label;
-          _ownerActionUnavailableReason =
-              'Подтверждённый налоговый календарь компании и карточка ближайшего обязательства не подключены в текущем профиле. Справочные дни 5 / 25 / 28 не заменяют обязательство.';
+          _ownerActionUnavailableLabel = '';
+          _ownerActionUnavailableReason = '';
+          _ownerInspectorMode = 'tax_deadline';
+          _taxDeadlineState = const TaxDeadlinePanelState(
+            kind: TaxDeadlinePanelKind.loading,
+          );
           _setPanel('inspector', origin: _ownerInspectorOrigin());
         });
+        unawaited(_loadTaxDeadline(_contextEpoch));
       case OwnerRouteKey.pnl:
         setState(() {
-          _ownerActionUnavailableLabel = item.primary.label;
-          _ownerActionUnavailableReason =
-              'Получатель детализации прибыли по статьям и направлениям не подключён в текущем профиле.';
+          _ownerActionUnavailableLabel = '';
+          _ownerActionUnavailableReason = '';
+          _ownerInspectorMode = 'logistics_variance';
+          _logisticsState = const LogisticsPanelState(
+            kind: LogisticsPanelKind.loading,
+          );
           _setPanel('inspector', origin: _ownerInspectorOrigin());
         });
+        unawaited(_loadLogisticsVariance(_contextEpoch));
       case OwnerRouteKey.approvals:
         setState(() {
           _ownerActionUnavailableLabel = '';
           _ownerActionUnavailableReason = '';
           _setPanel('review', origin: _ownerInspectorOrigin());
         });
+    }
+  }
+
+  String _resolvedJournalDocId() {
+    final explicit = widget.journalEntryDocId?.trim() ?? '';
+    if (explicit.isNotEmpty) return explicit;
+    if (_activeLastDraft.trim().isNotEmpty) return _activeLastDraft.trim();
+    return '';
+  }
+
+  bool _isDeniedFailure(Object failure) {
+    final code = _safeCode(failure).toLowerCase();
+    return code.contains('permission_denied') ||
+        code.contains('access_denied') ||
+        code.contains('forbidden') ||
+        code.contains('unauthenticated') ||
+        code.contains('org_mismatch') ||
+        (failure is ProblemDetails && (failure.status == 401 || failure.status == 403));
+  }
+
+  Future<void> _loadTaxDeadline(int epoch) async {
+    final orgId = (pages[active]?['orgId'] as String?) ?? widget.orgId ?? '';
+    final source = widget.taxDeadlineSource ??
+        (widget.api is HttpPersonaTransport
+            ? HttpTaxDeadlineDataSource(widget.api as HttpPersonaTransport)
+            : null);
+    if (source == null) {
+      final screen = pages[active]?['screen'] as PersonaJson?;
+      final bindings = screen?['bindings'] as PersonaJson?;
+      final legacy = bindings?['tax_reserve'];
+      if (!mounted || epoch != _contextEpoch) return;
+      if (legacy is PersonaJson && legacy['value'] is PersonaJson) {
+        final deadline = TaxDeadlineObligation.fromLegacyBinding(
+          legacy,
+          orgId: orgId,
+          permissionsVersion: _permissionsVersion,
+        );
+        setState(() {
+          _taxDeadlineState = TaxDeadlinePanelState(
+            kind: TaxDeadlinePanelKind.ready,
+            deadline: deadline,
+            coverage: evaluateTaxCoverage(deadline),
+            fromLegacyFallback: true,
+          );
+        });
+      } else {
+        setState(() {
+          _taxDeadlineState = const TaxDeadlinePanelState(
+            kind: TaxDeadlinePanelKind.empty,
+          );
+        });
+      }
+      return;
+    }
+    try {
+      final deadline = await source.loadNearestDeadline(
+        orgId: orgId,
+        permissionsVersion: _permissionsVersion,
+      );
+      if (!mounted || epoch != _contextEpoch) return;
+      if (deadline == null) {
+        setState(() {
+          _taxDeadlineState = const TaxDeadlinePanelState(
+            kind: TaxDeadlinePanelKind.empty,
+          );
+        });
+        return;
+      }
+      if (deadline.orgId != null && deadline.orgId!.isNotEmpty && orgId.isNotEmpty && deadline.orgId != orgId) {
+        setState(() {
+          _taxDeadlineState = const TaxDeadlinePanelState(
+            kind: TaxDeadlinePanelKind.denied,
+            message: 'Организация ответа не совпадает с активной компанией.',
+          );
+        });
+        return;
+      }
+      setState(() {
+        _taxDeadlineState = TaxDeadlinePanelState(
+          kind: TaxDeadlinePanelKind.ready,
+          deadline: deadline,
+          coverage: evaluateTaxCoverage(deadline),
+        );
+      });
+    } catch (failure) {
+      if (!mounted || epoch != _contextEpoch) return;
+      final denied = _isDeniedFailure(failure);
+      setState(() {
+        _taxDeadlineState = TaxDeadlinePanelState(
+          kind: denied ? TaxDeadlinePanelKind.denied : TaxDeadlinePanelKind.error,
+          message: _message(failure),
+          supportRef: _safeSupportRef(failure),
+        );
+      });
+    }
+  }
+
+  Future<void> _loadLogisticsVariance(int epoch) async {
+    final orgId = (pages[active]?['orgId'] as String?) ?? widget.orgId ?? '';
+    final source = widget.logisticsVarianceSource ??
+        (widget.api is HttpPersonaTransport
+            ? HttpLogisticsVarianceDataSource(widget.api as HttpPersonaTransport)
+            : null);
+    if (source == null) {
+      if (!mounted || epoch != _contextEpoch) return;
+      setState(() {
+        _logisticsState = const LogisticsPanelState(
+          kind: LogisticsPanelKind.empty,
+          message: 'Источник детализации прибыли не подключён в текущем профиле.',
+        );
+      });
+      return;
+    }
+    try {
+      final baseEnd = _asOfDay.isNotEmpty ? _asOfDay : '2026-12-20';
+      final currency = _currency.isNotEmpty ? _currency : 'RUB';
+      final comp = await source.evaluatePeriods(
+        id: 'owner-pnl-variance',
+        orgId: orgId,
+        basisRef: 'ledger.pnl.logistics',
+        currency: currency,
+        baseStart: '2026-12-07',
+        baseEnd: '2026-12-13',
+        currentStart: '2026-12-14',
+        currentEnd: baseEnd,
+      );
+      if (!mounted || epoch != _contextEpoch) return;
+      if (comp.reasonCode == 'org_mismatch') {
+        setState(() {
+          _logisticsState = LogisticsPanelState(
+            kind: LogisticsPanelKind.denied,
+            message: comp.message,
+          );
+        });
+        return;
+      }
+      if (comp.reasonCode == 'empty_period') {
+        setState(() {
+          _logisticsState = const LogisticsPanelState(
+            kind: LogisticsPanelKind.empty,
+          );
+        });
+        return;
+      }
+      setState(() {
+        _logisticsState = LogisticsPanelState(
+          kind: LogisticsPanelKind.ready,
+          comparison: comp,
+        );
+      });
+    } catch (failure) {
+      if (!mounted || epoch != _contextEpoch) return;
+      final denied = _isDeniedFailure(failure);
+      setState(() {
+        _logisticsState = LogisticsPanelState(
+          kind: denied ? LogisticsPanelKind.denied : LogisticsPanelKind.error,
+          message: _message(failure),
+          supportRef: _safeSupportRef(failure),
+        );
+      });
+    }
+  }
+
+  Future<void> _loadJournalChain(int epoch, String docId) async {
+    if (docId.trim().isEmpty) {
+      if (!mounted || epoch != _contextEpoch) return;
+      setState(() {
+        _journalChainState = const JournalChainState(kind: JournalChainKind.empty);
+      });
+      return;
+    }
+    final orgId = (pages[active]?['orgId'] as String?) ?? widget.orgId ?? '';
+    try {
+      final raw = await widget.api.load('studio.journal', docId);
+      if (!mounted || epoch != _contextEpoch) return;
+      final snap = JournalChainSnapshot.fromStudioJournal(
+        raw,
+        expectedOrgId: orgId,
+      );
+      if (snap.entries.isEmpty) {
+        setState(() {
+          _journalChainState = const JournalChainState(kind: JournalChainKind.empty);
+        });
+        return;
+      }
+      setState(() {
+        _journalChainState = JournalChainState(
+          kind: JournalChainKind.ready,
+          snapshot: snap,
+        );
+      });
+    } catch (failure) {
+      if (!mounted || epoch != _contextEpoch) return;
+      final denied = _isDeniedFailure(failure);
+      setState(() {
+        _journalChainState = JournalChainState(
+          kind: denied ? JournalChainKind.denied : JournalChainKind.error,
+          message: _message(failure),
+          supportRef: _safeSupportRef(failure),
+        );
+      });
     }
   }
 
@@ -6588,6 +6828,22 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                 : 'Закрыть',
             onReturn: _closeTopPanel,
           )
+        else if (active == 'owner' && _ownerInspectorMode == 'tax_deadline')
+          AfTaxDeadlinePanel(
+            state: _taxDeadlineState,
+            onCheckCalendar: () => setState(() {
+              _setPanel('help', pushReturn: true);
+            }),
+            onRetry: () => unawaited(_loadTaxDeadline(_contextEpoch)),
+            onBack: _closeTopPanel,
+          )
+        else if (active == 'owner' && _ownerInspectorMode == 'logistics_variance')
+          AfLogisticsVariancePanel(
+            state: _logisticsState,
+            onChangePeriod: _closeTopPanel,
+            onRetry: () => unawaited(_loadLogisticsVariance(_contextEpoch)),
+            onBack: _closeTopPanel,
+          )
         else if (active == 'owner' &&
             ownerAllowedKeys.contains(OwnerRouteKey.cash) &&
             (_activeDayTarget != null || _dayLoading || _dayError.isNotEmpty || _daySnapshot != null))
@@ -6621,7 +6877,38 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           )
         else if (active != 'owner')
           for (final tab in ['Учёт', 'Связи', 'Предприятие', 'Файлы и аудит'])
-            AfDisclosure(title: Text(tab), children: [Text(_activeLastDraft.isEmpty ? 'Документ не выбран' : _activeLastDraft)]),
+            AfDisclosure(
+              title: Text(tab),
+              children: [
+                if (tab == 'Учёт') ...[
+                  AfButton(
+                    key: const ValueKey('ledger_open_entry_btn'),
+                    onPressed: () {
+                      setState(() {
+                        _journalChainState = const JournalChainState(
+                          kind: JournalChainKind.loading,
+                        );
+                      });
+                      unawaited(_loadJournalChain(_contextEpoch, _resolvedJournalDocId()));
+                    },
+                    child: const Text('Открыть проводку'),
+                  ),
+                  AfJournalEntryChainView(
+                    state: _journalChainState,
+                    onChangePeriod: _closeTopPanel,
+                    onOpenCorrection: () => setState(() {
+                      _openedCorrectionFromInspector = true;
+                      _setPanel('correction', pushReturn: true);
+                    }),
+                    onRetry: () => unawaited(
+                      _loadJournalChain(_contextEpoch, _resolvedJournalDocId()),
+                    ),
+                    onBack: _closeTopPanel,
+                  ),
+                ] else
+                  Text(_activeLastDraft.isEmpty ? 'Документ не выбран' : _activeLastDraft),
+              ],
+            ),
       ],
     ),
   };

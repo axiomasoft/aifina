@@ -15,6 +15,9 @@ pub struct LogisticsSourceRow {
     pub day: BusinessDate,
     /// Exact row amount in minor units and ISO 4217 currency.
     pub amount: WireMoney,
+    /// Optional direction scope ID backing this row (server-filtered when scoped).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction_id: Option<String>,
 }
 
 /// One period snapshot containing reported logistics expense, optional revenue denominator,

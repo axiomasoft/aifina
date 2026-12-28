@@ -36,17 +36,30 @@ final class JournalChainEntry {
   bool get isReversal => kind == 'reversal' || (reversesEntryId?.isNotEmpty ?? false);
 
   factory JournalChainEntry.fromJson(JournalJson raw) {
+    final rawId =
+        raw['journalEntryId']?.toString() ??
+        raw['entryId']?.toString() ??
+        raw['id']?.toString() ??
+        '';
+    if (rawId.trim().isEmpty) {
+      throw const FormatException('Missing journalEntryId/entryId in studio.journal entry');
+    }
     final amountRaw = raw['amount'];
-    final amount = amountRaw is JournalJson
-        ? MoneyDto.fromJson(amountRaw)
-        : MoneyDto.fromJson(const <String, Object?>{'minor': '0', 'currency': 'RUB'});
+    if (amountRaw is! JournalJson) {
+      throw FormatException('Missing structured amount in studio.journal entry $rawId');
+    }
+    final amount = MoneyDto.fromJson(amountRaw);
+    final rawReverses = raw['reversesEntryId']?.toString();
+    final rawReplaces = raw['replacesEntryId']?.toString();
     return JournalChainEntry(
-      entryId: raw['entryId']?.toString() ?? raw['id']?.toString() ?? '',
-      kind: raw['kind']?.toString() ?? 'original',
+      entryId: rawId.trim(),
+      kind: (raw['kind']?.toString().trim().isNotEmpty ?? false)
+          ? raw['kind']!.toString().trim()
+          : 'original',
       amount: amount,
       reason: raw['reason']?.toString() ?? '',
-      reversesEntryId: raw['reversesEntryId'] as String?,
-      replacesEntryId: raw['replacesEntryId'] as String?,
+      reversesEntryId: (rawReverses != null && rawReverses.isNotEmpty) ? rawReverses : null,
+      replacesEntryId: (rawReplaces != null && rawReplaces.isNotEmpty) ? rawReplaces : null,
     );
   }
 }
@@ -97,7 +110,10 @@ final class JournalChainSnapshot {
     if (orgId.isNotEmpty && orgId != expectedOrgId) {
       throw StateError('aifina.auth.org_mismatch');
     }
-    final rawEntries = payload['entries'];
+    final rawChain = payload['chain'];
+    final rawEntries = (rawChain is List<Object?> && rawChain.isNotEmpty)
+        ? rawChain
+        : payload['entries'];
     final entries = rawEntries is List<Object?>
         ? rawEntries
               .whereType<JournalJson>()

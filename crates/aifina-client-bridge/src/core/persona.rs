@@ -58,7 +58,7 @@ impl LocalBasisAuthority {
                     id: format!("asn_local_{}", actor_id.as_str()),
                     org_id: org_id.clone(),
                     user_id: actor_id.as_str().to_owned(),
-                    role_id: PersonaId::ChiefAccountant.builtin_role_key().to_owned(),
+                    role_id: PersonaId::Owner.builtin_role_key().to_owned(),
                     valid_from_secs: now_secs.saturating_sub(1),
                     valid_to_secs: None,
                     granted_by: actor_id.as_str().to_owned(),
@@ -91,7 +91,7 @@ impl LocalBasisAuthority {
         now_secs: i64,
     ) -> Result<(Option<SubjectSnapshot>, LiveBasisState), ProblemDetailsDto> {
         let persona = if self.active_role_id == "standalone_owner" {
-            PersonaId::ChiefAccountant
+            PersonaId::Owner
         } else {
             PersonaId::parse(&self.active_role_id).ok_or_else(|| {
                 problem_from_core(
@@ -765,8 +765,34 @@ mod tests {
             .local_tenant_context(CommandReceiptId::generate())
             .map_err(|e| format!("{e:?}"))?;
 
-        // 1. Separate standalone local desktop profile opens doc_open via fetch_ui_schema_v2
-        //    and matches the legacy NativeSemanticQuery read on the same input (rollback parity).
+        // 1. Standalone desktop owner profile maps to PersonaId::Owner (never elevates to
+        //    ChiefAccountant), so opening a primary basis document is denied while summary
+        //    remains available.
+        let standalone_val = fetch_basis(&init.core, &format!("docId={doc_open}")).await?;
+        assert_eq!(standalone_val["cleared"], json!(true));
+        assert_eq!(standalone_val["document"], Value::Null);
+        assert_eq!(standalone_val["decision"]["allowed"], json!(false));
+        assert_eq!(
+            standalone_val["decision"]["reason"],
+            json!("missing_primary_read")
+        );
+        assert_eq!(standalone_val["decision"]["retainSummary"], json!(true));
+        assert_eq!(
+            standalone_val["decision"]["nextStep"],
+            json!("return_to_summary_with_contact")
+        );
+        let standalone_wire = canonicalize_jcs_string(&standalone_val)?;
+        assert!(!standalone_wire.contains("SUP-OPEN-180"));
+        assert!(!standalone_wire.contains("18000000"));
+
+        // Explicit ChiefAccountant switch opens doc_open via fetch_ui_schema_v2 and matches the
+        // legacy NativeSemanticQuery read on the same input (rollback parity).
+        authority.write().map_err(|_| "poison")?.switch_role(
+            "chief_accountant",
+            vec!["*".to_owned()],
+            Some(("builtin.chief_accountant", None)),
+            now,
+        )?;
         let local_val = fetch_basis(&init.core, &format!("docId={doc_open}")).await?;
         let legacy_page = crate::adapters::NativeSemanticQuery(init.core.engine.host.clone())
             .execute(
@@ -989,42 +1015,91 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn standalone_owner_separates_owner_and_chief_masks() {
-        let owner_mask = PersonaId::Owner.spec().ability_mask;
-        let chief_mask = PersonaId::ChiefAccountant.spec().ability_mask;
-        let permits = |mask: aifina_authz::AbilityBitMask, key: &str| {
-            aifina_authz::lookup_ability(key).is_some_and(|spec| mask.contains_bit(spec.bit_index))
-        };
-        assert!(permits(owner_mask, "treasury.calendar.read"));
-        assert!(permits(owner_mask, "report.mgmt.read"));
-        assert!(!permits(owner_mask, "doc.primary.draft"));
-        assert!(!permits(owner_mask, "doc.primary.post"));
-        assert!(permits(chief_mask, "doc.primary.read"));
-        assert!(permits(chief_mask, "doc.primary.draft"));
-        assert!(!permits(chief_mask, "bank.draft.push_signed"));
+    #[tokio::test]
+    async fn standalone_owner_separates_owner_and_chief_masks() -> Check {
+        let (_root, _db, _seal, org, init) = initialize().await?;
+        let doc_id = "doc_01J00000000000000000000021";
+        let dir_id = "dir_01J00000000000000000000001";
+        seed_basis_doc(
+            &init.core.engine.host,
+            &org,
+            doc_id,
+            dir_id,
+            "OWNER-HIDDEN-21",
+            18_000_000,
+        )
+        .await?;
 
-        // Verify per-screen mask selection matches the standalone_owner dispatch rule.
-        let mask_for = |key: &str| match key {
-            "studio.owner_cockpit" | "analytics.cfo_whatif" => owner_mask,
-            _ => chief_mask,
-        };
-        assert!(!permits(
-            mask_for("studio.owner_cockpit"),
-            "doc.primary.read"
-        ));
-        assert!(!permits(
-            mask_for("studio.owner_cockpit"),
-            "doc.primary.post"
-        ));
-        assert!(permits(
-            mask_for("studio.owner_cockpit"),
-            "treasury.calendar.read"
-        ));
-        assert!(permits(mask_for("studio.journal"), "ledger.entry.read"));
-        assert!(!permits(
-            mask_for("studio.journal"),
-            "bank.draft.push_signed"
-        ));
+        let now = jiff::Timestamp::now().as_second();
+        // 1. Default standalone_owner compiled through real LocalBasisAuthority is strictly Owner.
+        let (snapshot_opt, _state) = init
+            .core
+            .engine
+            .basis_authority
+            .read()
+            .map_err(|_| "poison")?
+            .compile_snapshot_and_state(now)
+            .map_err(|e| format!("{e:?}"))?;
+        let snapshot = snapshot_opt.ok_or("expected standalone_owner snapshot")?;
+        assert_eq!(snapshot.active_persona, PersonaId::Owner);
+        assert!(snapshot.has_effective_ability("treasury.calendar.read"));
+        assert!(snapshot.has_effective_ability("report.mgmt.read"));
+        assert!(!snapshot.has_effective_ability("doc.primary.read"));
+        assert!(!snapshot.has_effective_ability("doc.primary.draft"));
+        assert!(!snapshot.has_effective_ability("doc.primary.post"));
+
+        // 2. Real LocalCoreEngine::fetch_ui_schema_v2 denies studio.basis_document for standalone_owner
+        //    without leaking primary document fields (no silent ChiefAccountant escalation).
+        let denied_wire = init
+            .core
+            .engine
+            .fetch_ui_schema_v2(&format!("{BASIS_SCREEN_KEY}?docId={doc_id}"))
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        let denied: Value = serde_json::from_str(&denied_wire)?;
+        assert_eq!(denied["cleared"], json!(true));
+        assert_eq!(denied["document"], Value::Null);
+        assert_eq!(denied["decision"]["allowed"], json!(false));
+        assert_eq!(denied["decision"]["reason"], json!("missing_primary_read"));
+        assert_eq!(denied["decision"]["retainSummary"], json!(true));
+        assert!(!denied_wire.contains("OWNER-HIDDEN-21"));
+        assert!(!denied_wire.contains("18000000"));
+
+        // 3. Explicit switch to chief_accountant through real LocalBasisAuthority grants doc.primary.read.
+        init.core
+            .engine
+            .basis_authority
+            .write()
+            .map_err(|_| "poison")?
+            .switch_role(
+                "chief_accountant",
+                vec!["*".to_owned()],
+                Some(("builtin.chief_accountant", None)),
+                now,
+            )?;
+        let (chief_snap_opt, _) = init
+            .core
+            .engine
+            .basis_authority
+            .read()
+            .map_err(|_| "poison")?
+            .compile_snapshot_and_state(now)
+            .map_err(|e| format!("{e:?}"))?;
+        let chief_snap = chief_snap_opt.ok_or("expected chief_accountant snapshot")?;
+        assert_eq!(chief_snap.active_persona, PersonaId::ChiefAccountant);
+        assert!(chief_snap.has_effective_ability("doc.primary.read"));
+        assert!(!chief_snap.has_effective_ability("bank.draft.push_signed"));
+
+        let allowed_wire = init
+            .core
+            .engine
+            .fetch_ui_schema_v2(&format!("{BASIS_SCREEN_KEY}?docId={doc_id}"))
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        let allowed: Value = serde_json::from_str(&allowed_wire)?;
+        assert_eq!(allowed["cleared"], json!(false));
+        assert_eq!(allowed["decision"]["allowed"], json!(true));
+        assert_eq!(allowed["document"]["header"]["id"], json!(doc_id));
+        Ok(())
     }
 }

@@ -170,8 +170,16 @@ pub async fn resolve(
                         if let Some(entries) = g_obj.get("entries") {
                             obj.insert("entries".into(), entries.clone());
                         }
+                        if let Some(chain) = g_obj.get("chain") {
+                            obj.insert("chain".into(), chain.clone());
+                        }
                         if let Some(pg) = g_obj.get("postingGroupId").filter(|v| !v.is_null()) {
                             obj.insert("postingGroupId".into(), pg.clone());
+                        }
+                        if obj.get("journalEntryId").is_none_or(Value::is_null)
+                            && let Some(eid) = g_obj.get("journalEntryId").filter(|v| !v.is_null())
+                        {
+                            obj.insert("journalEntryId".into(), eid.clone());
                         }
                         if let Some(org) = g_obj.get("orgId") {
                             obj.insert("orgId".into(), org.clone());
@@ -181,16 +189,21 @@ pub async fn resolve(
                 Err(e) if matches!(e.status, 401 | 403) => return Err(e),
                 Err(_) => {}
             }
+            let mut source_attached = false;
             if page["journalEntryId"].is_string() && permits("doc.primary.read") {
                 match read("docs.workbench.posted_snapshot", json!({"id":term})).await {
                     Ok(snapshot) => {
                         if let Some(obj) = page.as_object_mut() {
                             obj.insert("draft".into(), snapshot);
+                            source_attached = true;
                         }
                     }
                     Err(e) if matches!(e.status, 401 | 403) => return Err(e),
                     Err(_) => {}
                 }
+            }
+            if !source_attached && let Some(obj) = page.as_object_mut() {
+                obj.insert("sourceDenied".into(), json!(true));
             }
             Ok(page)
         }

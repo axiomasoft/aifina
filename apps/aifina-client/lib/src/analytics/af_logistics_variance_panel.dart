@@ -274,13 +274,46 @@ class HttpLogisticsVarianceDataSource {
 
   final HttpPersonaTransport _api;
 
+  Future<LogisticsComparisonResult> evaluatePeriods({
+    required String id,
+    required String orgId,
+    required String basisRef,
+    required String currency,
+    required String baseStart,
+    required String baseEnd,
+    required String currentStart,
+    required String currentEnd,
+    String categoryKey = 'logistics',
+  }) async {
+    final raw = await _api.request(
+      'analytics/logistics-variance',
+      key: 'logistics-$id-$baseStart-$currentEnd',
+      body: <String, Object?>{
+        'id': id,
+        'basisRef': basisRef,
+        'currency': currency,
+        'categoryKey': categoryKey,
+        'baseStart': baseStart,
+        'baseEnd': baseEnd,
+        'currentStart': currentStart,
+        'currentEnd': currentEnd,
+      },
+    );
+    return _parseResponse(orgId, raw);
+  }
+
   Future<LogisticsComparisonResult> evaluate(LogisticsVarianceRequest req) async {
     final raw = await _api.request(
       'analytics/logistics-variance',
+      key: 'logistics-${req.id}-${req.basePeriod.startDay}-${req.currentPeriod.endDay}',
       body: req.toJson(),
     );
+    return _parseResponse(req.orgId, raw);
+  }
+
+  LogisticsComparisonResult _parseResponse(String expectedOrgId, LogisticsJson raw) {
     final respOrg = raw['orgId'] as String?;
-    if (respOrg != null && respOrg != req.orgId) {
+    if (respOrg != null && respOrg != expectedOrgId) {
       return const LogisticsComparisonResult(
         comparable: false,
         reasonCode: 'org_mismatch',
@@ -288,28 +321,33 @@ class HttpLogisticsVarianceDataSource {
       );
     }
     final comp = raw['comparison'];
-    if (comp is! LogisticsJson || comp['comparable'] != true) {
+    final isComparable = comp is LogisticsJson &&
+        (comp['comparable'] == true || comp['comparable'] == 'true');
+    if (!isComparable) {
       return LogisticsComparisonResult(
         comparable: false,
-        reasonCode: (comp is LogisticsJson ? comp['reasonCode'] as String? : null) ??
+        reasonCode: (comp is LogisticsJson
+                ? (comp['reason_code'] ?? comp['reasonCode']) as String?
+                : null) ??
             'incomparable',
         message: (comp is LogisticsJson ? comp['message'] as String? : null) ??
             'Периоды несопоставимы.',
       );
     }
-    final baseShareRaw = comp['baseShare'] as LogisticsJson?;
-    final currShareRaw = comp['currentShare'] as LogisticsJson?;
+    final baseShareRaw = (comp['base_share'] ?? comp['baseShare']) as LogisticsJson?;
+    final currShareRaw = (comp['current_share'] ?? comp['currentShare']) as LogisticsJson?;
+    final expenseDeltaRaw = comp['expense_delta'] ?? comp['expenseDelta'];
     return LogisticsComparisonResult(
       comparable: true,
-      expenseDelta: comp['expenseDelta'] is LogisticsJson
-          ? MoneyDto.fromJson(comp['expenseDelta']! as LogisticsJson)
+      expenseDelta: expenseDeltaRaw is LogisticsJson
+          ? MoneyDto.fromJson(expenseDeltaRaw)
           : null,
       baseShare: baseShareRaw == null
           ? null
           : LogisticsShareEvaluation(
               known: baseShareRaw['known'] == true,
-              exactNum: baseShareRaw['exactNum'] as String?,
-              exactDen: baseShareRaw['exactDen'] as String?,
+              exactNum: (baseShareRaw['exactNum'] ?? baseShareRaw['exact_num']) as String?,
+              exactDen: (baseShareRaw['exactDen'] ?? baseShareRaw['exact_den']) as String?,
               display: baseShareRaw['display']?.toString() ?? 'неизвестна',
               reason: baseShareRaw['reason'] as String?,
             ),
@@ -317,12 +355,12 @@ class HttpLogisticsVarianceDataSource {
           ? null
           : LogisticsShareEvaluation(
               known: currShareRaw['known'] == true,
-              exactNum: currShareRaw['exactNum'] as String?,
-              exactDen: currShareRaw['exactDen'] as String?,
+              exactNum: (currShareRaw['exactNum'] ?? currShareRaw['exact_num']) as String?,
+              exactDen: (currShareRaw['exactDen'] ?? currShareRaw['exact_den']) as String?,
               display: currShareRaw['display']?.toString() ?? 'неизвестна',
               reason: currShareRaw['reason'] as String?,
             ),
-      exactShareEqual: comp['exactShareEqual'] as bool?,
+      exactShareEqual: (comp['exact_share_equal'] ?? comp['exactShareEqual']) as bool?,
     );
   }
 }
@@ -446,6 +484,12 @@ class AfLogisticsVariancePanel extends StatelessWidget {
                       key: const ValueKey('logistics_empty_change_period'),
                       onPressed: onChangePeriod,
                       child: const Text('Выбрать другой период', softWrap: true),
+                    ),
+                  if (onBack != null)
+                    AfButton(
+                      key: const ValueKey('logistics_variance_back'),
+                      onPressed: onBack,
+                      child: const Text('Вернуться к сопоставимым неделям', softWrap: true),
                     ),
                 ],
               ),

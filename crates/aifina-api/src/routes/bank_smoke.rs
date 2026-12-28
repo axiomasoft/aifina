@@ -482,6 +482,8 @@ mod edo;
 mod edo_delivery_queue;
 #[path = "forecast_smoke.rs"]
 mod forecast;
+#[path = "owner_insights_smoke.rs"]
+mod owner_insights;
 #[path = "primary_doc_smoke.rs"]
 mod primary_docs;
 #[path = "ukep/confirmation_receipt_tests.rs"]

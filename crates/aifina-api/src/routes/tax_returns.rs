@@ -74,6 +74,7 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
         .route("/api/v1/tax/vat/books", get(books))
         .route("/api/v1/tax/usn/kudir", get(kudir))
         .route(GENERATE_PATH, post(generate))
+        .route("/api/v1/tax/deadline", get(deadline))
         .route("/api/v1/tax/returns/history", get(history))
         .route("/api/v1/tax/returns/{returnId}/submit", post(submit))
         .route("/api/v1/tax/demands", get(demands))
@@ -202,6 +203,24 @@ pub(crate) async fn build_package(
         PACKAGE
     };
     dispatch_idempotent_command(s, c, key, StatusCode::CREATED, |_| json!({})).await
+}
+#[utoipa::path(get,path="/api/v1/tax/deadline",tag="tax",responses((status=200,description="Nearest unpaid tax obligation and exact coverage against reserve snapshot (never promises coverage when calendar is unconfirmed)"),(status=403,description="Missing tax.register.read")))]
+pub(crate) async fn deadline(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    let now = current_epoch_secs(&s);
+    match s.authz.evaluate_and_record_trace(
+        &c.tenant_ctx,
+        "tax.register.read",
+        &Default::default(),
+        now,
+    ) {
+        Ok((_, Some(denial))) => return jcs_problem_response(&denial),
+        Err(e) => return jcs_problem_response(&e),
+        Ok((_, None)) => {}
+    }
+    execute_query_view(s, c, "tax.deadline.nearest", json!({})).await
 }
 #[utoipa::path(get,path="/api/v1/tax/returns/history",tag="tax",params(("attemptKey"=Option<String>,Query),("submissionId"=Option<String>,Query),("returnId"=Option<String>,Query)),responses((status=200,description="Read-only submission exchange history (never triggers outbound dispatch)"),(status=403,description="Missing tax.register.read or revoked session"),(status=404,description="No history for requested key in this organization"),(status=409,description="Conflicting key bindings")))]
 pub(crate) async fn history(
