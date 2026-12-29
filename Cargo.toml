@@ -172,19 +172,20 @@ erp-sdk-cli            = { git = "https://github.com/axiomasoft/erp-sdk.git", re
 erp-sdk-release-gate   = { git = "https://github.com/axiomasoft/erp-sdk.git", rev = "5f9437b65a583fb82c5362cd9f6f9d2130cb0855", default-features = false }
 
 # 0a-sdk. Autonomous AiFina SDK (typed application SDK, zero DB/PG/Axum/Tokio)
-aifina-sdk            = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "66c4e763f2cbc599db02c2054b5d1d88c8e01959", default-features = false }
-aifina-sdk-contracts  = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "66c4e763f2cbc599db02c2054b5d1d88c8e01959", default-features = false }
-aifina-sdk-metadata   = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "66c4e763f2cbc599db02c2054b5d1d88c8e01959", default-features = false }
-aifina-sdk-domain     = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "66c4e763f2cbc599db02c2054b5d1d88c8e01959", default-features = false }
-aifina-sdk-accounting = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "66c4e763f2cbc599db02c2054b5d1d88c8e01959", default-features = false }
-aifina-sdk-inventory  = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "66c4e763f2cbc599db02c2054b5d1d88c8e01959", default-features = false }
-aifina-sdk-documents  = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "66c4e763f2cbc599db02c2054b5d1d88c8e01959", default-features = false }
-aifina-sdk-treasury   = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "66c4e763f2cbc599db02c2054b5d1d88c8e01959", default-features = false }
-aifina-sdk-tax-core   = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "66c4e763f2cbc599db02c2054b5d1d88c8e01959", default-features = false }
-aifina-sdk-reporting  = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "66c4e763f2cbc599db02c2054b5d1d88c8e01959", default-features = false }
-aifina-sdk-forms      = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "66c4e763f2cbc599db02c2054b5d1d88c8e01959", default-features = false }
-aifina-sdk-workflow   = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "66c4e763f2cbc599db02c2054b5d1d88c8e01959", default-features = false }
-aifina-sdk-testing    = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "66c4e763f2cbc599db02c2054b5d1d88c8e01959", default-features = false }
+aifina-sdk            = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "c13ee4d0a76028ac7d4c4d081cdd60eb8b4b26ff", default-features = false }
+aifina-sdk-contracts  = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "c13ee4d0a76028ac7d4c4d081cdd60eb8b4b26ff", default-features = false }
+aifina-sdk-metadata   = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "c13ee4d0a76028ac7d4c4d081cdd60eb8b4b26ff", default-features = false }
+aifina-sdk-domain     = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "c13ee4d0a76028ac7d4c4d081cdd60eb8b4b26ff", default-features = false }
+aifina-sdk-ledger     = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "c13ee4d0a76028ac7d4c4d081cdd60eb8b4b26ff", default-features = false }
+aifina-sdk-accounting = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "c13ee4d0a76028ac7d4c4d081cdd60eb8b4b26ff", default-features = false }
+aifina-sdk-inventory  = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "c13ee4d0a76028ac7d4c4d081cdd60eb8b4b26ff", default-features = false }
+aifina-sdk-documents  = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "c13ee4d0a76028ac7d4c4d081cdd60eb8b4b26ff", default-features = false }
+aifina-sdk-treasury   = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "c13ee4d0a76028ac7d4c4d081cdd60eb8b4b26ff", default-features = false }
+aifina-sdk-tax-core   = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "c13ee4d0a76028ac7d4c4d081cdd60eb8b4b26ff", default-features = false }
+aifina-sdk-reporting  = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "c13ee4d0a76028ac7d4c4d081cdd60eb8b4b26ff", default-features = false }
+aifina-sdk-forms      = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "c13ee4d0a76028ac7d4c4d081cdd60eb8b4b26ff", default-features = false }
+aifina-sdk-workflow   = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "c13ee4d0a76028ac7d4c4d081cdd60eb8b4b26ff", default-features = false }
+aifina-sdk-testing    = { git = "https://github.com/axiomasoft/aifina-sdk.git", rev = "c13ee4d0a76028ac7d4c4d081cdd60eb8b4b26ff", default-features = false }
 
 # 0b. Internal workspace crates
 aifina-core           = { path = "crates/core", default-features = false }

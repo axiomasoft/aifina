@@ -202,7 +202,7 @@ impl Pbu18BalanceService {
             let sum_i64 = i64::try_from(sum_abs).map_err(|_| ovf("TD sum"))?;
             let tgt = apply_rational_rate(sum_i64, rate, pol.rounding)
                 .map_err(|e| ovf(&e.to_string()))?;
-            if orig == Pbu18Origin::Pnl99 && tgt > 0 {
+            if orig == Pbu18Origin::Pnl && tgt > 0 {
                 pnl_k += 1;
             }
             let keys: Vec<_> = idxs
@@ -311,9 +311,9 @@ impl Pbu18BalanceService {
             s.delta_ona_09_minor = sub_minor(s.target_ona_09_minor, o09)?;
             s.delta_ono_77_minor = sub_minor(s.target_ono_77_minor, o77)?;
             let ch = |dr: bool| match s.pbu18_origin {
-                Pbu18Origin::Pnl99 => c_pnl,
-                Pbu18Origin::Oci83 => c_oci,
-                Pbu18Origin::Equity84 => {
+                Pbu18Origin::Pnl => c_pnl,
+                Pbu18Origin::Oci => c_oci,
+                Pbu18Origin::Equity => {
                     if dr {
                         c_loss
                     } else {
@@ -356,12 +356,12 @@ impl Pbu18BalanceService {
             }
             let net = sub_minor(s.delta_ono_77_minor, s.delta_ona_09_minor)?;
             match s.pbu18_origin {
-                Pbu18Origin::Pnl99 => {
+                Pbu18Origin::Pnl => {
                     net_pnl = sum_minor([net_pnl, net])?;
                     rem_pnl = sum_minor([rem_pnl, s.rate_change_remeasure_minor])?;
                 }
-                Pbu18Origin::Oci83 => net_oci = sum_minor([net_oci, net])?,
-                Pbu18Origin::Equity84 => net_eq = sum_minor([net_eq, net])?,
+                Pbu18Origin::Oci => net_oci = sum_minor([net_oci, net])?,
+                Pbu18Origin::Equity => net_eq = sum_minor([net_eq, net])?,
             }
             balances.push(DeferredTaxBalancePlan {
                 snapshot: s,

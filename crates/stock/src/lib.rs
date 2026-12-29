@@ -2,11 +2,11 @@
 //! (thin product facade over [`erp_sdk_stock`] preserving `AccountId` defaults).
 #![forbid(unsafe_code)]
 
+use aifina_core::{AccountId, OrgId, PrefixedUlid};
 pub use erp_sdk_stock::{
     Balance, Consumption, CostPool, CostPoolKey, Custody, Lineage, Method, Movement, Origin,
     Position, Posting, Receipt, StockError, stocktake,
 };
-use aifina_core::{AccountId, OrgId, PrefixedUlid};
 
 /// Provisional valuation of a physical issue and FIFO settlement with `AccountId` defaults.
 pub mod shortage {
@@ -45,6 +45,3 @@ pub trait StockPostingPort {
     fn apply(&mut self, plan: &PostingPlan)
     -> impl Future<Output = Result<(), Self::Error>> + Send;
 }
-
-/// Re-exported pure inventory/costing engine from `aifina-sdk-inventory`.
-pub use aifina_sdk_inventory as sdk_inventory;

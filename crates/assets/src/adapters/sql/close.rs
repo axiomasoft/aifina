@@ -111,7 +111,7 @@ pub async fn load_schedules(
             data.deferred_tax_objects.push(DeferredTaxObjectInput {
                 object_ulid: input.object_id,
                 pbu18_category: "DEPRECIATION".into(),
-                pbu18_origin: Pbu18Origin::Pnl99,
+                pbu18_origin: Pbu18Origin::Pnl,
                 object_kind: "FA_ASSET".into(),
                 balance_nature: BalanceNature::Asset,
                 carrying_bu_minor: e.closing_nbv.into(),

@@ -10,7 +10,6 @@ publish.workspace = true
 
 [dependencies]
 aifina-core.workspace = true
-aifina-sdk-inventory.workspace = true
 erp-sdk-stock.workspace = true
 
 [lints]

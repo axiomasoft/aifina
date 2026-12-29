@@ -85,7 +85,7 @@ pub async fn load_reserves(
         if !policy.special_tax_regime {
             items.push(DeferredTaxObjectInput {
                 pbu18_category: "LIABILITY_PROVISION_96".into(),
-                pbu18_origin: Pbu18Origin::Pnl99,
+                pbu18_origin: Pbu18Origin::Pnl,
                 object_kind: "PROVISION_96".into(),
                 balance_nature: BalanceNature::Liability,
                 object_ulid: id,

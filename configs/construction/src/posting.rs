@@ -119,7 +119,7 @@ fn pbu18(
     let (ebt, cur_tax, wip_nu) = c.period_amounts;
     let mk = |cat: &str, kind: &str, nat, bu, nu, op| DeferredTaxObjectInput {
         pbu18_category: cat.into(),
-        pbu18_origin: Pbu18Origin::Pnl99,
+        pbu18_origin: Pbu18Origin::Pnl,
         object_kind: kind.into(),
         balance_nature: nat,
         object_ulid: c.contract_ulid.clone(),

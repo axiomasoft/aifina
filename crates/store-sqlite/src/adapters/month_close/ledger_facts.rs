@@ -354,9 +354,9 @@ pub(super) fn load_prior_deferred_balances(
     for item in rows {
         let (cat, orig_s, rn, rd, o09, o77) = item.map_err(db_err)?;
         let origin = match orig_s.as_str() {
-            "pnl_99" => Pbu18Origin::Pnl99,
-            "oci_83" => Pbu18Origin::Oci83,
-            "equity_84" => Pbu18Origin::Equity84,
+            "pnl_99" => Pbu18Origin::Pnl,
+            "oci_83" => Pbu18Origin::Oci,
+            "equity_84" => Pbu18Origin::Equity,
             o => return Err(db_err(format!("invalid pbu18_origin `{o}`"))),
         };
         out.push(PriorDeferredTaxBalance {

@@ -7,9 +7,10 @@ mod close_policy;
 
 use std::collections::BTreeMap;
 
-use close_policy::policy;
 use aifina_core::{BusinessDate, CurrencyCode, PrefixedUlid, RationalRate, RoundingMode};
-use aifina_ledger::domain::month_close::deferred_tax::{Pbu18BalanceService, Pbu18ReconciliationInput};
+use aifina_ledger::domain::month_close::deferred_tax::{
+    Pbu18BalanceService, Pbu18ReconciliationInput,
+};
 use aifina_ledger::domain::month_close::inputs::{
     BalanceNature, CostAllocationTarget, CostClosingInput, DeferredTaxObjectInput, Pbu18Origin,
     PrecheckFacts, PriorDeferredTaxBalance, Vat170Input,
@@ -21,6 +22,7 @@ use aifina_ledger::domain::month_close::stages_ops::{
 use aifina_ledger::domain::month_close::stages_tax::{
     plan_stage_6v_vat_proportion, plan_stage_8_current_tax, plan_stage_11_year_reformation,
 };
+use close_policy::policy;
 
 fn rr(n: i64, d: i64) -> RationalRate {
     RationalRate::new(n, d).unwrap_or_else(|_| unreachable!())
@@ -145,7 +147,7 @@ fn golden_e2e_05_and_06_month_close_three_channel_pbu18_and_reformation() -> Res
     let objs = vec![
         dt_obj(
             "FA_DEPR",
-            Pbu18Origin::Pnl99,
+            Pbu18Origin::Pnl,
             BalanceNature::Asset,
             1,
             28_500_000,
@@ -154,7 +156,7 @@ fn golden_e2e_05_and_06_month_close_three_channel_pbu18_and_reformation() -> Res
         ),
         dt_obj(
             "FX_363",
-            Pbu18Origin::Pnl99,
+            Pbu18Origin::Pnl,
             BalanceNature::Asset,
             2,
             4_000_000,
@@ -163,7 +165,7 @@ fn golden_e2e_05_and_06_month_close_three_channel_pbu18_and_reformation() -> Res
         ),
         dt_obj(
             "OCI",
-            Pbu18Origin::Oci83,
+            Pbu18Origin::Oci,
             BalanceNature::Asset,
             3,
             10_000_000,
@@ -172,7 +174,7 @@ fn golden_e2e_05_and_06_month_close_three_channel_pbu18_and_reformation() -> Res
         ),
         dt_obj(
             "EQ84",
-            Pbu18Origin::Equity84,
+            Pbu18Origin::Equity,
             BalanceNature::Liability,
             4,
             4_000_000,
@@ -189,7 +191,7 @@ fn golden_e2e_05_and_06_month_close_three_channel_pbu18_and_reformation() -> Res
     );
     let dt = Pbu18BalanceService::compute(
         &objs,
-        &[pb("FA_DEPR", Pbu18Origin::Pnl99, 7_500_000)],
+        &[pb("FA_DEPR", Pbu18Origin::Pnl, 7_500_000)],
         r_in,
         &p,
         cur,
@@ -241,7 +243,7 @@ fn pbu18_two_period_edge_cases_300_objects_rate_change_and_6v() -> Result<(), St
     let mix = [
         dt_obj(
             "M",
-            Pbu18Origin::Pnl99,
+            Pbu18Origin::Pnl,
             BalanceNature::Asset,
             10,
             100,
@@ -250,7 +252,7 @@ fn pbu18_two_period_edge_cases_300_objects_rate_change_and_6v() -> Result<(), St
         ),
         dt_obj(
             "M",
-            Pbu18Origin::Pnl99,
+            Pbu18Origin::Pnl,
             BalanceNature::Liability,
             10,
             100,
@@ -272,7 +274,7 @@ fn pbu18_two_period_edge_cases_300_objects_rate_change_and_6v() -> Result<(), St
         .map(|i| {
             dt_obj(
                 "FL",
-                Pbu18Origin::Pnl99,
+                Pbu18Origin::Pnl,
                 BalanceNature::Asset,
                 i,
                 3_334,
@@ -295,7 +297,7 @@ fn pbu18_two_period_edge_cases_300_objects_rate_change_and_6v() -> Result<(), St
 
     let dis = Pbu18BalanceService::compute(
         &[],
-        &[pb("FL", Pbu18Origin::Pnl99, 250_050)],
+        &[pb("FL", Pbu18Origin::Pnl, 250_050)],
         rec(0, 0, 0, 250_050, 1),
         &p,
         cur,
@@ -306,7 +308,7 @@ fn pbu18_two_period_edge_cases_300_objects_rate_change_and_6v() -> Result<(), St
     let rco = [
         dt_obj(
             "RP",
-            Pbu18Origin::Pnl99,
+            Pbu18Origin::Pnl,
             BalanceNature::Asset,
             501,
             1_000_000,
@@ -315,7 +317,7 @@ fn pbu18_two_period_edge_cases_300_objects_rate_change_and_6v() -> Result<(), St
         ),
         dt_obj(
             "RO",
-            Pbu18Origin::Oci83,
+            Pbu18Origin::Oci,
             BalanceNature::Asset,
             502,
             1_000_000,
@@ -324,7 +326,7 @@ fn pbu18_two_period_edge_cases_300_objects_rate_change_and_6v() -> Result<(), St
         ),
         dt_obj(
             "RE",
-            Pbu18Origin::Equity84,
+            Pbu18Origin::Equity,
             BalanceNature::Asset,
             503,
             1_000_000,
@@ -333,9 +335,9 @@ fn pbu18_two_period_edge_cases_300_objects_rate_change_and_6v() -> Result<(), St
         ),
     ];
     let rcp_in = [
-        pb("RP", Pbu18Origin::Pnl99, 200_000),
-        pb("RO", Pbu18Origin::Oci83, 200_000),
-        pb("RE", Pbu18Origin::Equity84, 200_000),
+        pb("RP", Pbu18Origin::Pnl, 200_000),
+        pb("RO", Pbu18Origin::Oci, 200_000),
+        pb("RE", Pbu18Origin::Equity, 200_000),
     ];
     let rcp = Pbu18BalanceService::compute(&rco, &rcp_in, rec(0, 0, 0, 0, 0), &p, cur)
         .map_err(|e| e.detail)?;

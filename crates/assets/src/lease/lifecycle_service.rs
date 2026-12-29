@@ -10,7 +10,9 @@ use crate::{
     model::{AssetClass, AssetError},
 };
 use aifina_core::{BusinessDate, Money, MoneyError, RationalRate};
-use aifina_ledger::domain::month_close::inputs::{BalanceNature, DeferredTaxObjectInput, Pbu18Origin};
+use aifina_ledger::domain::month_close::inputs::{
+    BalanceNature, DeferredTaxObjectInput, Pbu18Origin,
+};
 
 const LIABILITY: &str = "76.07";
 const ROU: &str = AssetClass::LeasePpa01_03.account();
@@ -139,7 +141,7 @@ impl Lease {
             let (kind, nature, id, carrying) = objects[i];
             DeferredTaxObjectInput {
                 pbu18_category: "LEASE".into(),
-                pbu18_origin: Pbu18Origin::Pnl99,
+                pbu18_origin: Pbu18Origin::Pnl,
                 object_kind: kind.into(),
                 balance_nature: nature,
                 object_ulid: id.clone(),

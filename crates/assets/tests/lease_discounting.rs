@@ -116,7 +116,7 @@ fn check_pair(lease: &Lease, before: LeaseBalances, after: LeaseBalances) -> Res
         assert_eq!(&leg.object_ulid, id);
         assert_eq!(leg.balance_nature, nature);
         assert_eq!(leg.pbu18_category, "LEASE");
-        assert_eq!(leg.pbu18_origin, Pbu18Origin::Pnl99);
+        assert_eq!(leg.pbu18_origin, Pbu18Origin::Pnl);
         assert_eq!(leg.rate, rate);
         assert_eq!(leg.opening_td_minor, prior[i]);
         assert_eq!(

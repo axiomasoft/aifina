@@ -95,93 +95,9 @@ pub struct Vat170Input<Amount = i64> {
     pub object_items: Vec<Vat170ObjectItemInput>,
 }
 
-/// Balance-sheet nature determining TD sign (`ASSET` vs `LIABILITY`/`CONTRA_ASSET`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum BalanceNature {
-    /// Asset (`TD = BU - NU`).
-    Asset,
-    /// Liability (`TD = NU - BU`).
-    Liability,
-    /// Contra-asset (`TD = NU - BU`).
-    ContraAsset,
-}
-
-impl BalanceNature {
-    /// Canonical SQL literal.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Asset => "ASSET",
-            Self::Liability => "LIABILITY",
-            Self::ContraAsset => "CONTRA_ASSET",
-        }
-    }
-    /// Computes signed temporary difference (`> 0` DTL 77, `< 0` DTA 09).
-    pub fn signed_td(self, bu: i64, nu: i64) -> Option<i64> {
-        match self {
-            Self::Asset => bu.checked_sub(nu),
-            Self::Liability | Self::ContraAsset => nu.checked_sub(bu),
-        }
-    }
-}
-
-/// PBU 18/02 recognition channel (`Order No. 121n`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Pbu18Origin {
-    /// P&L channel (`99.02.О`).
-    #[serde(rename = "pnl_99", alias = "pnl99")]
-    Pnl99,
-    /// OCI channel (`83.09`).
-    #[serde(rename = "oci_83", alias = "oci83")]
-    Oci83,
-    /// Direct equity channel (`84.01`/`84.02`).
-    #[serde(rename = "equity_84", alias = "equity84")]
-    Equity84,
-}
-
-impl Pbu18Origin {
-    /// Canonical SQL literal.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Pnl99 => "pnl_99",
-            Self::Oci83 => "oci_83",
-            Self::Equity84 => "equity_84",
-        }
-    }
-}
-
-/// Per-object Stage 9 balance-sheet valuation input.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DeferredTaxObjectInput<Amount = i64> {
-    /// PBU 18 category.
-    pub pbu18_category: String,
-    /// Recognition channel.
-    pub pbu18_origin: Pbu18Origin,
-    /// Object kind (`FA_ASSET`, `PROVISION_96`, `OPEN_ITEM_FX`, ...).
-    pub object_kind: String,
-    /// Balance nature.
-    pub balance_nature: BalanceNature,
-    /// Underlying object ULID.
-    pub object_ulid: PrefixedUlid,
-    /// BU carrying value.
-    pub carrying_bu_minor: Amount,
-    /// NU carrying value.
-    pub carrying_nu_minor: Amount,
-    /// Opening TD from prior period.
-    pub opening_td_minor: Amount,
-    /// Applicable profit tax rate.
-    pub rate: RationalRate,
-    /// Prior period rate if changed.
-    #[serde(default)]
-    pub prior_rate: Option<RationalRate>,
-    /// Optional source document ULID.
-    #[serde(default)]
-    pub source_document_id: Option<PrefixedUlid>,
-}
+pub use aifina_sdk_ledger::month_close::inputs::{
+    BalanceNature, DeferredTaxObjectInput, TaxRecognitionChannel as Pbu18Origin,
+};
 
 /// Prior closing `09`/`77` balance for cumulative delta calculation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

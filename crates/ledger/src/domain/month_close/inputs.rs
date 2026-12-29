@@ -10,21 +10,7 @@ pub use super::inputs_tax::{
 };
 use super::wire_i64;
 
-/// Stage 1A asset depreciation or lease interest input.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AssetScheduleInput<Amount = i64> {
-    /// Asset or lease ULID.
-    pub object_id: PrefixedUlid,
-    /// Kind (`FA_DEPR`, `INTANGIBLE_AMORT`, `LEASE_INTEREST`).
-    pub kind: String,
-    /// Monthly BU minor units.
-    pub bu_minor: Amount,
-    /// Monthly NU minor units.
-    pub nu_minor: Amount,
-    /// Whether required schedule is configured (false blocks Stage 0).
-    pub schedule_present: bool,
-}
+pub use aifina_sdk_ledger::month_close::inputs::AssetScheduleInput;
 
 /// Stage 1B calendar-day prepaid (`97.21`) or deferred revenue (`98.01`) input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

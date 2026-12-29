@@ -23,28 +23,9 @@ pub fn generate_id(prefix: &'static str) -> Result<String, crate::ProblemDetails
         })
 }
 
-/// Accounting, tax, treasury, and fixed-asset domain identifiers (AiFina-only).
+/// Accounting, tax, treasury, and fixed-asset domain identifiers (re-exported from `aifina-sdk-domain`).
 pub mod accounting {
-    erp_sdk_core::define_typed_id!(
-        /// Chart-of-accounts account identifier (`acc_...`).
-        AccountId,
-        "acc"
-    );
-    erp_sdk_core::define_typed_id!(
-        /// Fixed asset / intangible / lease identifier (`ast_...`).
-        AssetId,
-        "ast"
-    );
-    erp_sdk_core::define_typed_id!(
-        /// General Ledger journal entry identifier (`jrn_...`).
-        JournalEntryId,
-        "jrn"
-    );
-    erp_sdk_core::define_typed_id!(
-        /// Tax event / rule / filing unit identifier (`tax_...`).
-        TaxId,
-        "tax"
-    );
+    pub use aifina_sdk_domain::ids::{AccountId, AssetId, JournalEntryId, TaxId};
 }
 
 pub use accounting::{AccountId, AssetId, JournalEntryId, TaxId};
