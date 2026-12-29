@@ -3,10 +3,10 @@
 use std::collections::BTreeMap;
 
 use aifina_core::{BusinessDate, ProblemDetails, RationalRate, RoundingMode};
-use aifina_ledger::domain::periods::statutory_policy::{
+use aifina_sdk::aifina_sdk_accounting::domain::periods::statutory_policy::{
     MonthCloseAccountRoles, PinnedMonthClosePolicy, VatFallbacks,
 };
-use aifina_tax::domain::pack::PackData;
+use aifina_sdk::aifina_sdk_tax_core::domain::pack::PackData;
 
 fn bad_pack(detail: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code("aifina.tax.invalid_pack_data", detail.to_string()).with_status(422)

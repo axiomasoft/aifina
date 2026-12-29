@@ -2,12 +2,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use aifina_docs::model::{AdvanceInvoiceLink, Amounts, DocPrimaryLine, PrimaryDocument, PrimaryKind};
 use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, Money, OrgId, PrefixedUlid, ProblemDetails, TaxId,
     apply_rational_rate,
 };
-use aifina_ledger::domain::coa::{LegInput, LegSide, OffBalanceBridge};
+use aifina_sdk::aifina_sdk_accounting::domain::coa::{LegInput, LegSide, OffBalanceBridge};
+use aifina_sdk::aifina_sdk_documents::model::{
+    AdvanceInvoiceLink, Amounts, DocPrimaryLine, PrimaryDocument, PrimaryKind,
+};
 use serde::{Deserialize, Serialize};
 
 use super::{ERR_UNRESOLVED_ICMR_DIFF, IcmrMatchStatus, TaxCreditMode, bad_input, holding_problem};

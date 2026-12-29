@@ -21,7 +21,7 @@ use aifina_core::{
     AccountId, BusinessDate, CurrencyCode, DocumentId, Money, OrgId, PrefixedUlid, QtyMicro,
     RationalRate, RoundingMode, StockId,
 };
-use aifina_ledger::domain::coa::LegSide;
+use aifina_sdk::aifina_sdk_accounting::domain::coa::LegSide;
 use aifina_stock::{Balance, Custody, LockedItem, Method, Pool, Position, Posting, Receipt};
 
 type Res = Result<(), Box<dyn std::error::Error>>;

@@ -13,7 +13,6 @@ publish.workspace = true
 aifina-authz.workspace = true
 aifina-bridges.workspace = true
 aifina-core.workspace = true
-aifina-ledger.workspace = true
 aifina-org.workspace = true
 aifina-ports.workspace = true
 aifina-sdk.workspace = true

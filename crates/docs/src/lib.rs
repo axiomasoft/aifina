@@ -5,14 +5,11 @@ pub mod adapters;
 pub mod application;
 pub mod archive;
 pub mod commands;
-pub mod handoff;
-pub mod model;
+pub use aifina_sdk_documents::{handoff, model, posting, scaled_qty_price};
 pub mod ocr;
 pub mod ports;
-pub mod posting;
 pub mod posting_pipeline;
 pub mod posting_sandbox;
-pub mod scaled_qty_price;
 pub mod storage;
 pub mod transaction;
 pub mod workbench;
@@ -201,6 +198,3 @@ mod tests {
 }
 
 pub mod legal_rag;
-
-/// Re-exported pure document lifecycle/derivation engine from `aifina-sdk-documents`.
-pub use aifina_sdk_documents as sdk_documents;

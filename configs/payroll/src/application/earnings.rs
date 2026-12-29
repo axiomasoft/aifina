@@ -8,10 +8,10 @@ pub use crate::domain::{
     vacation_reserve::ReserveBasis,
 };
 use aifina_core::{CurrencyCode, DateRange, JournalEntryId, Money, PrefixedUlid};
-use aifina_ledger::domain::month_close::inputs::VacationReserveInput;
 use aifina_ports::ports::payroll::{
     HrEmploymentRecord, PayCalcRegisterRecord, adjustment::CatalogAttributes,
 };
+use aifina_sdk::aifina_sdk_accounting::domain::month_close::inputs::VacationReserveInput;
 
 #[cfg(test)]
 mod smoke;

@@ -10,7 +10,7 @@ use crate::domain::{
 };
 use aifina_bridges::construction::M15OperationWire;
 use aifina_core::{CurrencyCode, Money, PrefixedUlid, ProblemDetails, RationalRate};
-use aifina_ledger::domain::{
+use aifina_sdk::aifina_sdk_accounting::domain::{
     coa::BookScope,
     month_close::{
         deferred_tax::{DeferredTaxPlan, Pbu18BalanceService, Pbu18ReconciliationInput},

@@ -1,6 +1,6 @@
 use super::{average_earnings::*, invalid};
 use aifina_core::{Money, RationalRate, RoundingMode};
-use aifina_ledger::domain::month_close::inputs::VacationReserveInput;
+use aifina_sdk::aifina_sdk_accounting::domain::month_close::inputs::VacationReserveInput;
 
 /// Month-close inputs after reserve consumption, in one ledger currency.
 pub struct ReserveBasis {

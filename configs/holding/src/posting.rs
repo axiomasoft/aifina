@@ -6,11 +6,11 @@ use crate::domain::{
     mirror_and_icmr::{IcmrMatchOutcome, IcmrPairInput, IcmrReconciliationMatcher},
     urp_shadow::ShadowLotState,
 };
-use aifina_docs::model::Amounts;
 use aifina_core::{
     BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid, ProblemDetails, RationalRate,
     apply_rational_rate,
 };
+use aifina_sdk::aifina_sdk_documents::model::Amounts;
 
 use crate::policy::{RuHoldingPolicy, bad_pack};
 
