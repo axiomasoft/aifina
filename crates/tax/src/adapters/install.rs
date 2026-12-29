@@ -13,8 +13,8 @@ use crate::{
     },
     ports::{Param, TaxStorePort, contracts::InstallRequest},
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use aifina_core::{ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use semver::{Version, VersionReq};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -236,7 +236,7 @@ async fn install_import_inner(
     let publication = target.authenticate(&ctx.org_id, evidence)?;
     if !install {
         if let Some(p) = publication {
-            p.persist(db, org, &hash, now, false).await?;
+            super::regcloud::persist_publication(&p, db, org, &hash, now, false).await?;
         }
         let id = TaxId::parse(field(&current[0], "id")?).map_err(missing)?;
         return Ok(InstallReceipt {
@@ -474,7 +474,7 @@ async fn install_import_inner(
     )
     .await?;
     if let Some(p) = publication {
-        p.persist(db, org, &hash, now, true).await?;
+        super::regcloud::persist_publication(&p, db, org, &hash, now, true).await?;
     }
     if previous.is_some() {
         super::amendments::stage(
