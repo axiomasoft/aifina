@@ -458,6 +458,33 @@ impl ApiState {
         state
     }
 
+    /// Constructs a standalone [`ApiState`] whose embedded `aifina-sdk` runtime persists all
+    /// 20 domain ports inside an on-disk SQLite 3.54 `STRICT` file at `sqlite_path`.
+    pub fn with_sdk_sqlite_file(
+        config: ApiConfig,
+        sqlite_path: &std::path::Path,
+        shutdown_token: CancellationToken,
+    ) -> Result<Self, aifina_core::ProblemDetails> {
+        let mut state = Self::new(config, shutdown_token);
+        let clock_fn = make_clock_fn(Arc::clone(&state.clock_override_secs));
+        let sqlite_store = Arc::new(
+            aifina_store_sqlite::sdk_adapters::SqliteSdkStore::open_file(
+                sqlite_path,
+                Arc::clone(&state.custody),
+            )?,
+        );
+        state.sdk_runtime = Arc::new(crate::sdk_host::ApiSdkRuntime::build_with_sqlite(
+            state.authz.clone(),
+            clock_fn,
+            Arc::clone(&state.ws_hub),
+            Arc::clone(&state.custody),
+            Arc::clone(&state.pii_vault),
+            sqlite_store,
+            aifina_sdk::AifinaRuntimeConfig::default(),
+        )?);
+        Ok(state)
+    }
+
     /// Installs composition-root transport registries onto [`ApiState`].
     #[must_use]
     pub fn with_registries(

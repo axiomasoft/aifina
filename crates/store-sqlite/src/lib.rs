@@ -68,3 +68,6 @@ pub use adapters::settlement::apply_settlement_migration;
 
 /// Bank connector transactions and writer fencing.
 pub mod treasury;
+
+/// Real persistent SQLite 3.54 `STRICT` adapters for all `aifina-sdk-domain` ports.
+pub mod sdk_adapters;

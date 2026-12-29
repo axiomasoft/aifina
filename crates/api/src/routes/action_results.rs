@@ -51,25 +51,12 @@ pub(crate) struct CompatibilityDecision {
 /// Evaluates compatibility between an HTTP client contract version and core `1.0`.
 #[must_use]
 pub(crate) fn evaluate_compatibility(client_version: &str) -> CompatibilityDecision {
-    match client_version.trim() {
-        "1" | "1.0" => CompatibilityDecision {
-            mode: "new_client_new_core",
-            write_allowed: true,
-            read_allowed: true,
-            action_prompt: None,
-        },
-        "0.9" => CompatibilityDecision {
-            mode: "old_client_new_core",
-            write_allowed: false,
-            read_allowed: true,
-            action_prompt: Some("read prior outcome allowed; upgrade client for new writes"),
-        },
-        _ => CompatibilityDecision {
-            mode: "incompatible_client_core",
-            write_allowed: false,
-            read_allowed: false,
-            action_prompt: Some("use supported client entry for contract v1"),
-        },
+    let d = erp_sdk_core::action_contract::evaluate_client_core_compatibility(client_version);
+    CompatibilityDecision {
+        mode: d.mode.as_str(),
+        write_allowed: d.write_allowed,
+        read_allowed: d.read_allowed,
+        action_prompt: d.action_prompt,
     }
 }
 

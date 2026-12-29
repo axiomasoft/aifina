@@ -11,9 +11,21 @@ publish.workspace = true
 [dependencies]
 aifina-app-mcp.workspace = true
 erp-sdk-api.workspace = true
+erp-sdk-core.workspace = true
 erp-sdk-authz.workspace = true
+erp-sdk-metadata.workspace = true
+erp-sdk-ports.workspace = true
 erp-sdk-runtime.workspace = true
 aifina-sdk.workspace = true
+aifina-sdk-accounting.workspace = true
+aifina-sdk-documents.workspace = true
+aifina-sdk-domain.workspace = true
+aifina-sdk-metadata.workspace = true
+aifina-sdk-reporting.workspace = true
+aifina-sdk-tax-core.workspace = true
+aifina-sdk-treasury.workspace = true
+aifina-sdk-workflow.workspace = true
+aifina-schema-gen.workspace = true
 aifina-assets.workspace = true
 aifina-bridges.workspace = true
 aifina-migration = { workspace = true, features = ["opening"] }

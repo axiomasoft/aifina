@@ -1,13 +1,9 @@
 //! Versioned, URL-safe HMAC-SHA256 tokens over canonical report-cell selections.
 use crate::reports::ReportLine;
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as BASE64};
-use hmac::{Hmac, Mac};
-use aifina_core::{
-    AccountId, ActorId, CurrencyCode, DateRange, Money, OrgId, PrefixedUlid, canonicalize_jcs_bytes,
-};
+use aifina_core::{AccountId, ActorId, CurrencyCode, DateRange, Money, OrgId, PrefixedUlid};
 use aifina_ledger::domain::coa::{AccountKind, BookScope};
+use erp_sdk_core::drilldown_codec::{encode_signed_uri, verify_signed_uri};
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
 use std::collections::BTreeSet;
 
 const PREFIX: &str = "aifina://drilldown/v1?payload=";
@@ -98,21 +94,7 @@ impl DrilldownCell {
             scope.currency,
         )
         .map_err(|_| SCOPE)?;
-        let payload = canonicalize_jcs_bytes(&self.payload).map_err(|_| INVALID)?;
-        let mut mac = Hmac::<Sha256>::new_from_slice(key).map_err(|_| INVALID)?;
-        mac.update(&payload);
-        // A cell can include tens of thousands of IDs. Encode directly into
-        // the URI so its complete base64 payload never needs a second buffer.
-        let signature = BASE64.encode(mac.finalize().into_bytes());
-        let capacity = base64::encoded_len(payload.len(), false)
-            .and_then(|n| n.checked_add(PREFIX.len() + "&sig=".len() + signature.len()))
-            .ok_or(INVALID)?;
-        let mut uri = String::with_capacity(capacity);
-        uri.push_str(PREFIX);
-        BASE64.encode_string(payload, &mut uri);
-        uri.push_str("&sig=");
-        uri.push_str(&signature);
-        Ok(uri)
+        encode_signed_uri(PREFIX, &self.payload, key).map_err(|_| INVALID)
     }
 }
 
@@ -149,19 +131,7 @@ impl DrilldownToken {
         expected: &DrilldownScope,
         key: &[u8; 32],
     ) -> Result<Self, &'static str> {
-        let (payload, signature) = uri
-            .strip_prefix(PREFIX)
-            .and_then(|p| p.split_once("&sig="))
-            .ok_or(INVALID)?;
-        let payload = BASE64.decode(payload).map_err(|_| INVALID)?;
-        let signature = BASE64.decode(signature).map_err(|_| INVALID)?;
-        let mut mac = Hmac::<Sha256>::new_from_slice(key).map_err(|_| INVALID)?;
-        mac.update(&payload);
-        mac.verify_slice(&signature).map_err(|_| INVALID)?;
-        let token: Payload = serde_json::from_slice(&payload).map_err(|_| INVALID)?;
-        if canonicalize_jcs_bytes(&token).map_err(|_| INVALID)? != payload {
-            return Err(INVALID);
-        }
+        let token: Payload = verify_signed_uri(uri, PREFIX, key).map_err(|_| INVALID)?;
         if &token.scope != expected {
             return Err(SCOPE);
         }
@@ -250,6 +220,7 @@ mod tests {
             ..scope.clone()
         };
         assert!(DrilldownToken::verify(&uri, &other_actor, &key).is_err());
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as BASE64};
         let (payload, sig) = uri.split_once("&sig=").ok_or(INVALID)?;
         let mut forged = BASE64.decode(sig)?;
         forged[0] ^= 1;

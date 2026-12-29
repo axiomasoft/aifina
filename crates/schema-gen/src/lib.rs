@@ -8,6 +8,7 @@
 
 pub mod dual_db_ddl_generator;
 pub mod entity_envelope;
+pub use erp_sdk_schema_gen::metadata_compiler;
 pub mod promote_ddl;
 pub mod release_identifiers;
 mod release_parity;

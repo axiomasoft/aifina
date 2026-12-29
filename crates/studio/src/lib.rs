@@ -19,6 +19,7 @@ pub use product_shells::personas;
 pub mod application {
     pub use erp_sdk_studio::application::{
         StudioConfig, StudioMetadataKernel, custom_report_compiler, form_session,
+        metadata_ui_compiler,
     };
     /// Canonical IR bundle parsing and attestation.
     pub mod bundle_service {

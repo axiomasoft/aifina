@@ -1,5 +1,6 @@
 //! Embedded [`aifina_sdk::AifinaHost`] runtime powering dogfooded modules, dynamic
-//! command/query/event dispatch, UI extension projection, and DI overrides in `aifina-api`.
+//! command/query/event dispatch, UI extension projection, ecosystem ports, and persistent SQLite
+//! domain storage in `aifina-api`.
 
 #![forbid(unsafe_code)]
 
@@ -9,25 +10,34 @@ use std::sync::{Arc, RwLock};
 use aifina_authz::ABILITY_CATALOG;
 use aifina_bridges::sdk_adapters::{FinBridgeBillingAdapter, SiblingFederationAdapter};
 use aifina_core::{
-    AccessRequirement, EventEnvelope, OutcomeState, ProblemDetails, TenantCtx, TrustTier,
+    AccessRequirement, BusinessDate, EventEnvelope, OutcomeState, ProblemDetails, TenantCtx,
+    TrustTier,
 };
 use aifina_licensing::AxlicQuotaMeteringAdapter;
 use aifina_ports::integrations::{
     BillingPort, FederationBridgePort, NotificationChannel, NotificationDeliveryReceipt,
     NotificationPort, NotificationRequest, QuotaMeteringPort,
 };
-use aifina_ports::{BoxFuture, FileCustodyPort};
+use aifina_ports::{BoxFuture, CustodyBlobRef, FileCustodyPort};
 use aifina_sdk::erp_sdk_ports::{ErpModule, EventSubscriber};
 use aifina_sdk::{
     AifinaEntitlementSlot, AifinaHost, AifinaModuleBuilder, AifinaNavGroup, AifinaRuntimeConfig,
     BuiltAifinaModule,
 };
+use aifina_sdk_domain::{PiiVaultPort, PiiVaultToken, RealtimeIntentPort, WormArchivePort, WormArchiveReceipt};
+use aifina_store_sqlite::sdk_adapters::SqliteSdkStore;
+use chacha20poly1305::aead::{Aead, KeyInit};
+use chacha20poly1305::{ChaCha20Poly1305, Nonce};
 use erp_sdk_authz::{CapabilitySet, PolicySnapshotProvider, ScopePolicySnapshot};
 use erp_sdk_runtime::{
     InMemoryIdempotencyStore, InMemoryInboxPort, InMemoryOutboxPort, block_on_sync,
 };
+use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 use crate::authz_runtime::AuthzRuntime;
+use crate::pii_vault_runtime::PiiVaultRuntime;
+use crate::sdk_core_erp_module::{CoreErpHostHandle, core_erp_module};
 use crate::ws::WsIntentHub;
 
 /// Fail-closed policy snapshot resolver bridging `AuthzRuntime` with dynamic module grants.
@@ -245,6 +255,230 @@ impl NotificationPort for WsIntentNotificationAdapter {
     }
 }
 
+/// Real-time WebSocket intent broadcaster backed by [`WsIntentHub`].
+pub struct WsRealtimeIntentAdapter {
+    ws_hub: Arc<WsIntentHub>,
+}
+
+impl RealtimeIntentPort for WsRealtimeIntentAdapter {
+    fn emit_intent<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        channel: &'a str,
+        event_type: &'a str,
+        payload: serde_json::Value,
+    ) -> BoxFuture<'a, Result<(), ProblemDetails>> {
+        Box::pin(async move {
+            let _ = self.ws_hub.publish_event(
+                &ctx.org_id,
+                channel.to_owned(),
+                event_type.to_owned(),
+                payload,
+            );
+            Ok(())
+        })
+    }
+}
+
+/// Immutable WORM archive port backed by [`FileCustodyPort`].
+pub struct CustodyWormArchiveAdapter {
+    custody: Arc<dyn FileCustodyPort>,
+}
+
+impl WormArchivePort for CustodyWormArchiveAdapter {
+    fn seal_package<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        package_key: &'a str,
+        payload_bytes: Vec<u8>,
+        retain_until: BusinessDate,
+    ) -> BoxFuture<'a, Result<WormArchiveReceipt, ProblemDetails>> {
+        Box::pin(async move {
+            let put = self
+                .custody
+                .put_immutable_blob(&ctx.org_id, &payload_bytes, "application/octet-stream", package_key)
+                .await?;
+            Ok(WormArchiveReceipt {
+                archive_id: put.blob_ref.0,
+                sha256_hex: put.sha256_hex,
+                retain_until,
+                size_bytes: put.size_bytes,
+            })
+        })
+    }
+
+    fn verify_package<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        archive_id: &'a str,
+        expected_sha256_hex: &'a str,
+    ) -> BoxFuture<'a, Result<bool, ProblemDetails>> {
+        Box::pin(async move {
+            let verdict = self
+                .custody
+                .verify_custody_integrity(&ctx.org_id, &CustodyBlobRef(archive_id.to_owned()))
+                .await?;
+            Ok(verdict.intact && verdict.actual_sha256_hex == expected_sha256_hex)
+        })
+    }
+}
+
+struct SealedPiiEntry {
+    org_id: String,
+    subject_id: String,
+    nonce: [u8; 12],
+    ciphertext: Vec<u8>,
+}
+
+/// Host tenant-isolated AEAD PII Vault port anchored alongside [`PiiVaultRuntime`].
+pub struct HostPiiVaultAdapter {
+    _runtime: Arc<PiiVaultRuntime>,
+    master_key: Zeroizing<[u8; 32]>,
+    entries: RwLock<BTreeMap<String, SealedPiiEntry>>,
+    seq: std::sync::atomic::AtomicU64,
+}
+
+impl HostPiiVaultAdapter {
+    /// Creates a new adapter deriving per-org keys via SHA-256 domain separation.
+    #[must_use]
+    pub fn new(runtime: Arc<PiiVaultRuntime>) -> Self {
+        let mut key = Zeroizing::new([0u8; 32]);
+        let _ = getrandom::fill(key.as_mut());
+        Self {
+            _runtime: runtime,
+            master_key: key,
+            entries: RwLock::new(BTreeMap::new()),
+            seq: std::sync::atomic::AtomicU64::new(1),
+        }
+    }
+
+    fn derive_org_key(&self, org_id: &str) -> Zeroizing<[u8; 32]> {
+        let mut hasher = Sha256::new();
+        hasher.update(b"aifina.pii_vault.org_key.v1:");
+        hasher.update(self.master_key.as_slice());
+        hasher.update(org_id.as_bytes());
+        let mut out = Zeroizing::new([0u8; 32]);
+        out.copy_from_slice(&hasher.finalize());
+        out
+    }
+
+    fn compute_blind_index(&self, org_id: &str, field_name: &str, value: &str) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(b"aifina.pii_vault.blind_index.v1:");
+        hasher.update(self.master_key.as_slice());
+        hasher.update(org_id.as_bytes());
+        hasher.update(b":");
+        hasher.update(field_name.as_bytes());
+        hasher.update(b":");
+        hasher.update(value.trim().to_lowercase().as_bytes());
+        hex::encode(hasher.finalize())
+    }
+}
+
+impl PiiVaultPort for HostPiiVaultAdapter {
+    fn seal_field<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        subject_id: &'a str,
+        field_name: &'a str,
+        plaintext: &'a str,
+    ) -> BoxFuture<'a, Result<PiiVaultToken, ProblemDetails>> {
+        Box::pin(async move {
+            let org_key = self.derive_org_key(ctx.org_id.as_str());
+            let cipher = ChaCha20Poly1305::new(org_key.as_slice().into());
+            let mut nonce_bytes = [0u8; 12];
+            getrandom::fill(&mut nonce_bytes).map_err(|e| {
+                ProblemDetails::from_code("aifina.pii.rng_failed", e.to_string()).with_status(500)
+            })?;
+            let ciphertext = cipher
+                .encrypt(Nonce::from_slice(&nonce_bytes), plaintext.as_bytes())
+                .map_err(|_| {
+                    ProblemDetails::from_code("aifina.pii.encrypt_failed", "AEAD encrypt failed")
+                        .with_status(500)
+                })?;
+            let n = self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let token_id = format!("pii_{n:08}");
+            let blind_index_hex = self.compute_blind_index(ctx.org_id.as_str(), field_name, plaintext);
+            self.entries
+                .write()
+                .map_err(|_| ProblemDetails::from_code("aifina.infra.lock", "pii vault poisoned"))?
+                .insert(
+                    token_id.clone(),
+                    SealedPiiEntry {
+                        org_id: ctx.org_id.to_string(),
+                        subject_id: subject_id.to_owned(),
+                        nonce: nonce_bytes,
+                        ciphertext,
+                    },
+                );
+            Ok(PiiVaultToken {
+                token_id,
+                subject_id: subject_id.to_owned(),
+                blind_index_hex,
+            })
+        })
+    }
+
+    fn unseal_field<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        token_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<String>, ProblemDetails>> {
+        Box::pin(async move {
+            let guard = self
+                .entries
+                .read()
+                .map_err(|_| ProblemDetails::from_code("aifina.infra.lock", "pii vault poisoned"))?;
+            let Some(entry) = guard.get(token_id) else {
+                return Ok(None);
+            };
+            if entry.org_id != ctx.org_id.as_str() {
+                return Ok(None);
+            }
+            let org_key = self.derive_org_key(ctx.org_id.as_str());
+            let cipher = ChaCha20Poly1305::new(org_key.as_slice().into());
+            let plain = cipher
+                .decrypt(Nonce::from_slice(&entry.nonce), entry.ciphertext.as_slice())
+                .map_err(|_| {
+                    ProblemDetails::from_code("aifina.pii.decrypt_failed", "AEAD decrypt failed")
+                        .with_status(500)
+                })?;
+            let text = String::from_utf8(plain).map_err(|_| {
+                ProblemDetails::from_code("aifina.pii.utf8_failed", "decrypted PII not UTF-8")
+                    .with_status(500)
+            })?;
+            Ok(Some(text))
+        })
+    }
+
+    fn blind_index<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        field_name: &'a str,
+        value: &'a str,
+    ) -> BoxFuture<'a, Result<String, ProblemDetails>> {
+        Box::pin(async move {
+            Ok(self.compute_blind_index(ctx.org_id.as_str(), field_name, value))
+        })
+    }
+
+    fn shred_subject<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        subject_id: &'a str,
+    ) -> BoxFuture<'a, Result<u64, ProblemDetails>> {
+        Box::pin(async move {
+            let mut guard = self
+                .entries
+                .write()
+                .map_err(|_| ProblemDetails::from_code("aifina.infra.lock", "pii vault poisoned"))?;
+            let before = guard.len();
+            guard.retain(|_, v| !(v.org_id == ctx.org_id.as_str() && v.subject_id == subject_id));
+            Ok(u64::try_from(before.saturating_sub(guard.len())).unwrap_or(0))
+        })
+    }
+}
+
 /// Builds the built-in first-party `aifina.core.shell` module registered on startup.
 pub fn core_shell_module() -> Result<BuiltAifinaModule, ProblemDetails> {
     AifinaModuleBuilder::new("aifina.core.shell", "0.1.0")
@@ -271,7 +505,7 @@ pub fn core_shell_module() -> Result<BuiltAifinaModule, ProblemDetails> {
         .build()
 }
 
-/// Runtime container bundling the embedded [`AifinaHost`], policy resolver, and outbox mirror.
+/// Runtime container bundling the embedded [`AifinaHost`], policy resolver, SQLite store, and outbox mirror.
 pub struct ApiSdkRuntime {
     /// Embedded modular SDK host.
     pub host: Arc<AifinaHost>,
@@ -279,35 +513,47 @@ pub struct ApiSdkRuntime {
     pub policy_resolver: Arc<AifinaPolicySnapshotResolver>,
     /// Transactional outbox mirror recording all `Integration` events published via `EventBus`.
     pub outbox: Arc<InMemoryOutboxPort>,
+    /// Persistent SQLite 3.54 `STRICT` store backing all 20 domain ports.
+    pub sqlite_store: Arc<SqliteSdkStore>,
 }
 
 impl ApiSdkRuntime {
-    /// Builds, wires default bridge/platform DI ports, registers core + enterprise modules,
-    /// and boots the embedded [`AifinaHost`] to `Ready`.
-    pub fn build_default(
+    /// Builds and boots [`ApiSdkRuntime`] using an explicit persistent [`SqliteSdkStore`].
+    pub fn build_with_sqlite(
         authz: AuthzRuntime,
         clock_fn: Arc<dyn Fn() -> i64 + Send + Sync>,
         ws_hub: Arc<WsIntentHub>,
         custody: Arc<dyn FileCustodyPort>,
+        pii_vault: Arc<PiiVaultRuntime>,
+        sqlite_store: Arc<SqliteSdkStore>,
         config: AifinaRuntimeConfig,
     ) -> Result<Self, ProblemDetails> {
         let policy_resolver = Arc::new(AifinaPolicySnapshotResolver::new(authz, clock_fn));
         let outbox = Arc::new(InMemoryOutboxPort::default());
+        let host_handle = Arc::new(CoreErpHostHandle::default());
         let core_mod = Arc::new(core_shell_module()?);
+        let core_erp_mod = Arc::new(core_erp_module(
+            Arc::clone(&sqlite_store),
+            Arc::clone(&host_handle),
+        )?);
         let enterprise_mod = Arc::new(aifina_config_enterprise::sdk_module::enterprise_module()?);
 
-        let host = AifinaHost::builder()
-            .with_runtime_config(config)
-            .with_policy_resolver(Arc::clone(&policy_resolver) as Arc<dyn PolicySnapshotProvider>)
-            .with_idempotency_store(Arc::new(InMemoryIdempotencyStore::default()))
-            .with_outbox(Arc::clone(&outbox) as _)
-            .with_inbox(Arc::new(InMemoryInboxPort::default()))
-            .with_aifina_module(core_mod)
-            .with_aifina_module(enterprise_mod)
-            .build()?;
+        let host = Arc::new(
+            AifinaHost::builder()
+                .with_runtime_config(config)
+                .with_policy_resolver(Arc::clone(&policy_resolver) as Arc<dyn PolicySnapshotProvider>)
+                .with_idempotency_store(Arc::new(InMemoryIdempotencyStore::default()))
+                .with_outbox(Arc::clone(&outbox) as _)
+                .with_inbox(Arc::new(InMemoryInboxPort::default()))
+                .with_aifina_module(core_mod)
+                .with_aifina_module(core_erp_mod)
+                .with_aifina_module(enterprise_mod)
+                .build()?,
+        );
+        host_handle.bind(&host);
 
         let di = host.services();
-        crate::sdk_domain_adapters::register_default_domain_ports(&di)?;
+        crate::sdk_domain_adapters::register_sqlite_domain_ports(&di, &sqlite_store)?;
         di.register_default::<dyn BillingPort>(
             "billing.port",
             Arc::new(FinBridgeBillingAdapter::new()),
@@ -326,7 +572,21 @@ impl ApiSdkRuntime {
                 ws_hub: Arc::clone(&ws_hub),
             }),
         )?;
-        di.register_default::<dyn FileCustodyPort>("storage.port", custody)?;
+        di.register_default::<dyn FileCustodyPort>("storage.port", Arc::clone(&custody))?;
+        di.register_default::<dyn RealtimeIntentPort>(
+            "eco.realtime_intent",
+            Arc::new(WsRealtimeIntentAdapter {
+                ws_hub: Arc::clone(&ws_hub),
+            }),
+        )?;
+        di.register_default::<dyn WormArchivePort>(
+            "eco.worm_archive",
+            Arc::new(CustodyWormArchiveAdapter { custody }),
+        )?;
+        di.register_default::<dyn PiiVaultPort>(
+            "eco.pii_vault",
+            Arc::new(HostPiiVaultAdapter::new(pii_vault)),
+        )?;
 
         host.event_bus()
             .register_subscriber(None, Arc::new(WsIntentEventSubscriber::new(ws_hub)))?;
@@ -335,10 +595,25 @@ impl ApiSdkRuntime {
         block_on_sync(host.ready_all())?;
 
         Ok(Self {
-            host: Arc::new(host),
+            host,
             policy_resolver,
             outbox,
+            sqlite_store,
         })
+    }
+
+    /// Builds, wires default SQLite-backed domain ports + ecosystem ports, registers core/ERP/enterprise
+    /// modules, and boots the embedded [`AifinaHost`] to `Ready`.
+    pub fn build_default(
+        authz: AuthzRuntime,
+        clock_fn: Arc<dyn Fn() -> i64 + Send + Sync>,
+        ws_hub: Arc<WsIntentHub>,
+        custody: Arc<dyn FileCustodyPort>,
+        config: AifinaRuntimeConfig,
+    ) -> Result<Self, ProblemDetails> {
+        let sqlite_store = Arc::new(SqliteSdkStore::open_in_memory(Arc::clone(&custody))?);
+        let pii_vault = Arc::new(PiiVaultRuntime::new_standalone_sqlite());
+        Self::build_with_sqlite(authz, clock_fn, ws_hub, custody, pii_vault, sqlite_store, config)
     }
 
     /// Dynamically registers, boots, and readies an additional module on the running host.

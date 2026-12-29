@@ -1,0 +1,63 @@
+# Optional local multi-repo override for lockstep development.
+# Copy to `.cargo/config.local.toml` (gitignored); Cargo includes it automatically.
+#
+# [patch.crates-io]
+# libsqlite3-sys = { path = "../packages/erp-sdk/kernel/libsqlite3-sys" }
+#
+# [patch."https://github.com/axiomasoft/erp-sdk.git"]
+# erp-sdk-core              = { path = "../packages/erp-sdk/kernel/core" }
+# erp-sdk-ports             = { path = "../packages/erp-sdk/kernel/ports" }
+# erp-sdk-authz             = { path = "../packages/erp-sdk/kernel/authz" }
+# erp-sdk-runtime           = { path = "../packages/erp-sdk/kernel/runtime" }
+# erp-sdk-schema-gen        = { path = "../packages/erp-sdk/kernel/schema-gen" }
+# erp-sdk-store-pg          = { path = "../packages/erp-sdk/kernel/store-pg" }
+# erp-sdk-store-sqlite      = { path = "../packages/erp-sdk/kernel/store-sqlite" }
+# erp-sdk-mode-migration    = { path = "../packages/erp-sdk/kernel/mode-migration" }
+# erp-sdk-wasm-host         = { path = "../packages/erp-sdk/kernel/wasm-host" }
+# erp-sdk-api               = { path = "../packages/erp-sdk/kernel/api" }
+# erp-sdk-client-bridge     = { path = "../packages/erp-sdk/kernel/client-bridge" }
+# erp-sdk-oem-runtime       = { path = "../packages/erp-sdk/kernel/oem-runtime" }
+# erp-sdk-launcher          = { path = "../packages/erp-sdk/kernel/launcher" }
+# erp-sdk-metadata          = { path = "../packages/erp-sdk/platform/metadata" }
+# erp-sdk-workflow          = { path = "../packages/erp-sdk/platform/workflow" }
+# erp-sdk-studio            = { path = "../packages/erp-sdk/platform/studio" }
+# erp-sdk-org               = { path = "../packages/erp-sdk/platform/org" }
+# erp-sdk-parties           = { path = "../packages/erp-sdk/platform/parties" }
+# erp-sdk-stock             = { path = "../packages/erp-sdk/platform/stock" }
+# erp-sdk-analytics         = { path = "../packages/erp-sdk/platform/analytics" }
+# erp-sdk-olap              = { path = "../packages/erp-sdk/platform/olap" }
+# erp-sdk-render            = { path = "../packages/erp-sdk/platform/render" }
+# erp-sdk-licensing         = { path = "../packages/erp-sdk/platform/licensing" }
+# erp-sdk-edo               = { path = "../packages/erp-sdk/integrations/edo" }
+# erp-sdk-banking           = { path = "../packages/erp-sdk/integrations/banking" }
+# erp-sdk-integrations      = { path = "../packages/erp-sdk/integrations/integrations" }
+# erp-sdk-submission        = { path = "../packages/erp-sdk/integrations/submission" }
+# erp-sdk-ocr               = { path = "../packages/erp-sdk/integrations/ocr" }
+# erp-sdk-archive           = { path = "../packages/erp-sdk/integrations/archive" }
+# erp-sdk-content-watch     = { path = "../packages/erp-sdk/integrations/content-watch" }
+# erp-sdk-xml-xsd           = { path = "../packages/erp-sdk/integrations/xml-xsd" }
+# erp-sdk-parser-sandbox    = { path = "../packages/erp-sdk/integrations/parser-sandbox" }
+# erp-sdk-partners          = { path = "../packages/erp-sdk/integrations/partners" }
+# erp-sdk-marketplace       = { path = "../packages/erp-sdk/integrations/marketplace" }
+# erp-sdk-ci                = { path = "../packages/erp-sdk/tooling/ci" }
+# erp-sdk-ctx               = { path = "../packages/erp-sdk/tooling/ctx" }
+# erp-sdk-cli               = { path = "../packages/erp-sdk/tooling/cli" }
+# erp-sdk-testkit           = { path = "../packages/erp-sdk/tooling/testkit" }
+# erp-sdk-vopr              = { path = "../packages/erp-sdk/tooling/vopr" }
+# erp-sdk-chaos             = { path = "../packages/erp-sdk/tooling/chaos" }
+# erp-sdk-release-gate      = { path = "../packages/erp-sdk/tooling/release-gate" }
+#
+# [patch."https://github.com/axiomasoft/aifina-sdk.git"]
+# aifina-sdk                = { path = "../packages/aifina-sdk/crates/sdk" }
+# aifina-sdk-contracts      = { path = "../packages/aifina-sdk/crates/contracts" }
+# aifina-sdk-metadata       = { path = "../packages/aifina-sdk/crates/metadata" }
+# aifina-sdk-domain         = { path = "../packages/aifina-sdk/crates/domain" }
+# aifina-sdk-forms          = { path = "../packages/aifina-sdk/crates/forms" }
+# aifina-sdk-workflow       = { path = "../packages/aifina-sdk/crates/workflow" }
+# aifina-sdk-testing        = { path = "../packages/aifina-sdk/crates/testing" }
+# aifina-sdk-accounting     = { path = "../packages/aifina-sdk/crates/accounting" }
+# aifina-sdk-inventory      = { path = "../packages/aifina-sdk/crates/inventory" }
+# aifina-sdk-documents      = { path = "../packages/aifina-sdk/crates/documents" }
+# aifina-sdk-treasury       = { path = "../packages/aifina-sdk/crates/treasury" }
+# aifina-sdk-tax-core       = { path = "../packages/aifina-sdk/crates/tax-core" }
+# aifina-sdk-reporting      = { path = "../packages/aifina-sdk/crates/reporting" }

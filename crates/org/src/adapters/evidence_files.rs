@@ -1,30 +1,28 @@
 //! Persistent snapshots of signed privacy evidence.
 
 use crate::pii_vault::{PiiVaultError, ScheduledRetentionMandate, SignedWormActHistory};
-use aifina_core::canonicalize_jcs_bytes;
-use serde::Serialize;
-use std::{fs, io::Write, path::Path};
+use erp_sdk_org::adapters::evidence_files::{load_json_evidence_file, replace_jcs_atomic};
+use std::path::Path;
+
+fn map_err(err: erp_sdk_org::pii_vault::PiiVaultError) -> PiiVaultError {
+    match err {
+        erp_sdk_org::pii_vault::PiiVaultError::WormHistoryUnverifiable(s) => {
+            PiiVaultError::WormHistoryUnverifiable(s)
+        }
+        erp_sdk_org::pii_vault::PiiVaultError::Storage(s) => PiiVaultError::Storage(s),
+        other => PiiVaultError::Storage(other.to_string()),
+    }
+}
 
 impl SignedWormActHistory {
     /// Loads and parses a persisted [`SignedWormActHistory`] from `path`.
     pub fn load_from_file(path: &Path) -> Result<Self, PiiVaultError> {
-        let bytes = fs::read(path).map_err(|e| {
-            PiiVaultError::WormHistoryUnverifiable(format!(
-                "failed to read external WORM history '{}': {e}",
-                path.display()
-            ))
-        })?;
-        serde_json::from_slice(&bytes).map_err(|e| {
-            PiiVaultError::WormHistoryUnverifiable(format!(
-                "corrupted external WORM history '{}': {e}",
-                path.display()
-            ))
-        })
+        load_json_evidence_file(path, "WORM history").map_err(map_err)
     }
 
     /// Atomically persists this [`SignedWormActHistory`] as canonical RFC 8785 JCS to `path`.
     pub fn save_atomic_jcs(&self, path: &Path) -> Result<(), PiiVaultError> {
-        replace_jcs(path, self, "WORM history")
+        replace_jcs_atomic(path, self, "WORM history").map_err(map_err)
     }
 }
 
@@ -33,39 +31,14 @@ pub fn persist_mandates_atomic_jcs(
     path: &Path,
     mandates: &[ScheduledRetentionMandate],
 ) -> Result<(), PiiVaultError> {
-    replace_jcs(path, mandates, "retention mandates")
-}
-
-fn replace_jcs<T: Serialize + ?Sized>(
-    path: &Path,
-    value: &T,
-    kind: &str,
-) -> Result<(), PiiVaultError> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let storage = |e: std::io::Error| {
-        PiiVaultError::Storage(format!("persist {kind} '{}': {e}", path.display()))
-    };
-    let jcs = canonicalize_jcs_bytes(value)
-        .map_err(|e| PiiVaultError::Storage(format!("{kind} JCS encode: {e}")))?;
-    fs::create_dir_all(parent).map_err(storage)?;
-    #[cfg(unix)]
-    let directory = fs::File::open(parent).map_err(storage)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(storage)?;
-    tmp.write_all(&jcs).map_err(storage)?;
-    tmp.as_file().sync_all().map_err(storage)?;
-    tmp.persist(path).map_err(|e| storage(e.error))?;
-    #[cfg(unix)]
-    directory.sync_all().map_err(storage)?;
-    Ok(())
+    replace_jcs_atomic(path, mandates, "retention mandates").map_err(map_err)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;
+    use std::fs;
 
     #[test]
     fn failed_history_replacement_returns_storage_error_and_cleans_up()

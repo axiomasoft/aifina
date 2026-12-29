@@ -16,7 +16,7 @@ pub use erp_sdk_wasm_host::{
     WasmtimeDeterminismFlags, WorkloadClass, aot_cache, build_hardened_engine,
     configure_strict_7_interface_linker, create_sandboxed_store, engine, error, executor,
     hard_revoke_and_bump_epochs, kernel_release_allows_pagemap_scan, killswitch_hook, limiter,
-    linker, load_verified_cwasm_ram, local_cwasm_cache, map_trap_to_rfc9457, policy,
+    linker, load_verified_cwasm_ram, local_cwasm_cache, map_trap_to_rfc9457, plugin_world, policy,
     precompile_from_verified_wasm, run_preinstantiated_blocking, spawn_shared_epoch_ticker,
     validate_wasm_policy, wasmparser, wasmtime,
 };

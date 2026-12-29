@@ -24,7 +24,20 @@ aifina-config-marketplaces.workspace = true
 aifina-config-payroll.workspace = true
 aifina-config-trade.workspace = true
 aifina-render.workspace = true
+erp-sdk-core.workspace = true
+erp-sdk-ports.workspace = true
+erp-sdk-render.workspace = true
+erp-sdk-runtime.workspace = true
+erp-sdk-metadata.workspace = true
 erp-sdk-store-sqlite.workspace = true
+aifina-sdk-domain.workspace = true
+aifina-sdk-accounting.workspace = true
+aifina-sdk-documents.workspace = true
+aifina-sdk-treasury.workspace = true
+aifina-sdk-tax-core.workspace = true
+aifina-sdk-reporting.workspace = true
+aifina-sdk-metadata.workspace = true
+aifina-sdk-workflow.workspace = true
 base64.workspace = true
 aifina-bridges.workspace = true
 aifina-crypto-gost.workspace = true
@@ -101,6 +114,7 @@ ndk-context = { workspace = true }
 jni = { workspace = true }
 
 [dev-dependencies]
+aifina-sdk-testing.workspace = true
 aifina-schema-gen = { workspace = true, features = ["test-hooks"] }
 proptest.workspace = true
 aifina-bridges = { workspace = true, features = ["finbridge-test-fixtures"] }
