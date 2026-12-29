@@ -1,7 +1,7 @@
 //! Seeded `SOD-01..SOD-10` rule catalog, re-exporting [`SodGovernanceMode`], [`SodScope`],
 //! and [`SodRuleSpec`] from [`erp_sdk_authz::spi`].
 
-use aifina_core::{OrgId, ProblemDetails};
+use aifina_core::OrgId;
 use serde::{Deserialize, Serialize};
 
 pub use erp_sdk_authz::spi::{SodGovernanceMode, SodRuleSpec, SodScope};
@@ -98,20 +98,9 @@ pub const SOD_RULES: &[SodRuleSpec] = &[
     },
 ];
 
-/// Computes canonical real-human `principal_id = coalesce(on_behalf_of, initiator_user_id, actor_id)`
-/// (`Access 02 §1.1`, preventing SoD laundering via AI or delegated worker).
-#[must_use]
-pub fn resolve_effective_principal<'a>(
-    on_behalf_of: Option<&'a str>,
-    initiator_user_id: Option<&'a str>,
-    actor_id: &'a str,
-) -> &'a str {
-    on_behalf_of
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| initiator_user_id.map(str::trim).filter(|s| !s.is_empty()))
-        .unwrap_or(actor_id)
-}
+pub use erp_sdk_authz::sod_engine::{
+    InMemorySodAuditSink, SodAuditRecord, SodAuditSink, resolve_effective_principal,
+};
 
 /// Target item in a batch signing request checked by `SOD-08`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,52 +111,4 @@ pub struct BatchSignItem {
     /// Optional organization ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub org_id: Option<OrgId>,
-}
-
-/// Audit record emitted synchronously inside the same transaction for advisory bypass or Break-Glass.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SodAuditRecord {
-    /// Action (`"authz.sod.advisory_bypass"` or `"authz.sod.owner_break_glass"`).
-    pub action: String,
-    /// Severity (`"advisory"` or `"critical"`).
-    pub severity: String,
-    /// Organization ID.
-    pub org_id: OrgId,
-    /// Real human `principal_id`.
-    pub principal_id: String,
-    /// Triggered SoD rule (`SOD-01..SOD-10`).
-    pub rule_code: String,
-    /// Resource ID.
-    pub object_id: String,
-    /// Justification / alert detail.
-    pub reason: String,
-}
-
-/// Transactional audit sink; returning `Err` MUST roll back the parent mutation!
-pub trait SodAuditSink {
-    /// Persists an audit record inside the active mutation transaction.
-    fn record_in_tx(&mut self, entry: SodAuditRecord) -> Result<(), ProblemDetails>;
-}
-
-/// In-memory transactional audit log for tests & local engine validation.
-#[derive(Debug, Default, Clone)]
-pub struct InMemorySodAuditSink {
-    /// Recorded entries.
-    pub entries: Vec<SodAuditRecord>,
-    /// Failure injection toggle to verify atomic rollback when audit fails.
-    pub inject_failure: bool,
-}
-
-impl SodAuditSink for InMemorySodAuditSink {
-    fn record_in_tx(&mut self, entry: SodAuditRecord) -> Result<(), ProblemDetails> {
-        if self.inject_failure {
-            return Err(ProblemDetails::from_code(
-                "aifina.infra.upstream_unavailable",
-                "injected sys_audit_record write failure",
-            ));
-        }
-        self.entries.push(entry);
-        Ok(())
-    }
 }

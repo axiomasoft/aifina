@@ -83,13 +83,13 @@ impl Vault {
                     subject_category: SubjectCategory::GphContractor,
                     max_retention_basis: RetentionBasis::Fz402Nk5y,
                     effective_retain_until: Some(until.into()),
-                    active_fz402_hold: false,
+                    active_statutory_hold: false,
                     litigation_hold: false,
                     core_pii_json: Zeroizing::new(br#"{"fio":"test"}"#.to_vec()),
                     operational_pii_json: Zeroizing::new(br#"{"phone":"test"}"#.to_vec()),
                     blind_index_fields: vec![],
                     kek_version: 1,
-                    active_biks: vec![(1, Zeroizing::new([1; 32]))],
+                    active_index_keys: vec![(1, Zeroizing::new([1; 32]))],
                     created_at_ms: seconds(created)? * 1000,
                     creation_date_utc: created.into(),
                 })
@@ -124,7 +124,7 @@ impl Vault {
             subject.effective_retain_until.as_deref(),
             Some("2032-12-31")
         );
-        assert!(subject.active_fz402_hold);
+        assert!(subject.active_statutory_hold);
         assert_eq!((keys.len(), ciphers.len(), holds.len()), (2, 2, 2));
         assert!(
             keys.iter()
@@ -287,7 +287,7 @@ impl Vault {
                 Some(BusinessDate::parse(last)?)
             );
             assert_eq!(s.effective_retain_until.as_deref(), Some(deadline));
-            assert_eq!(s.active_fz402_hold, open);
+            assert_eq!(s.active_statutory_hold, open);
             assert!(s.litigation_hold);
         }
         let contested = auth(org, "2048-01-02")?;
@@ -307,7 +307,7 @@ impl Vault {
         assert_eq!((error.status, error.code.as_str()), (423, LOCKED));
         assert_eq!(sweep("2048-01-02").await?.0.candidates_inspected, 0);
         let released = svc.release_hold(&contested, SUBJECT, lawsuit).await?;
-        assert!(!released.litigation_hold && !released.active_fz402_hold);
+        assert!(!released.litigation_hold && !released.active_statutory_hold);
         assert_eq!(
             released.effective_retain_until.as_deref(),
             Some("2049-01-01")
@@ -337,7 +337,7 @@ impl Vault {
     }
 }
 
-pub(super) async fn terminal(store: &impl PiiVaultStore, org: &OrgId) -> Res {
+pub(super) async fn terminal(store: &impl PiiVaultStore<aifina_org::pii_vault::Ru152FzProfile>, org: &OrgId) -> Res {
     let (subject, keys, slots, _) = store.load_subject_state(org.as_str(), SUBJECT).await?;
     assert_eq!(subject.vault_status, VaultStatus::RestrictedLegalHold);
     assert_eq!(keys.iter().filter(|k| k.active).count(), 1);

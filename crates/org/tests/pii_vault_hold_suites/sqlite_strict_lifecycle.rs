@@ -2,8 +2,6 @@
 mod subject_payload;
 use std::sync::Arc;
 
-use ed25519_dalek::SigningKey;
-use jiff::ToSpan;
 use aifina_core::{ActorKind, OrgId, PrefixedUlid};
 use aifina_org::pii_vault::retention::utc_date_from_epoch_secs;
 use aifina_org::pii_vault::{
@@ -14,6 +12,8 @@ use aifina_org::pii_vault::{
 };
 use aifina_render::TypstDocumentRenderAdapter;
 use aifina_store_sqlite::rusqlite::params;
+use ed25519_dalek::SigningKey;
+use jiff::ToSpan;
 use zeroize::Zeroizing;
 
 use crate::pii_vault_hold_helpers::{
@@ -67,7 +67,7 @@ async fn sqlite_strict_3_subjects_holds_sod10_midnight_utc_and_direct_sql_guards
         subject_category: SubjectCategory::Candidate,
         max_retention_basis: RetentionBasis::Candidate30d,
         effective_retain_until: Some(yesterday_iso.clone()),
-        active_fz402_hold: false,
+        active_statutory_hold: false,
         litigation_hold: false,
         core_pii_json: Zeroizing::new(r#"{"fio":"Кандидат Тестовый"}"#.as_bytes().to_vec()),
         operational_pii_json: Zeroizing::new(br#"{"phone":"+79990001122"}"#.to_vec()),
@@ -86,7 +86,7 @@ async fn sqlite_strict_3_subjects_holds_sod10_midnight_utc_and_direct_sql_guards
             ),
         ],
         kek_version: 1,
-        active_biks: vec![(1, Zeroizing::new(bik_v1)), (2, Zeroizing::new(bik_v2))],
+        active_index_keys: vec![(1, Zeroizing::new(bik_v1)), (2, Zeroizing::new(bik_v2))],
         created_at_ms: now_secs * 1000,
         creation_date_utc: yesterday_iso.clone(),
     })
@@ -102,7 +102,7 @@ async fn sqlite_strict_3_subjects_holds_sod10_midnight_utc_and_direct_sql_guards
         subject_category: SubjectCategory::GphContractor,
         max_retention_basis: RetentionBasis::Fz402Nk5y,
         effective_retain_until: Some(today_iso.clone()),
-        active_fz402_hold: false,
+        active_statutory_hold: false,
         litigation_hold: false,
         core_pii_json: Zeroizing::new(r#"{"fio":"Подрядчик ГПХ"}"#.as_bytes().to_vec()),
         operational_pii_json: Zeroizing::new(br#"{"phone":"+79990002233"}"#.to_vec()),
@@ -111,7 +111,7 @@ async fn sqlite_strict_3_subjects_holds_sod10_midnight_utc_and_direct_sql_guards
             Zeroizing::new("+79990002233".to_owned()),
         )],
         kek_version: 1,
-        active_biks: vec![(1, Zeroizing::new(bik_v1))],
+        active_index_keys: vec![(1, Zeroizing::new(bik_v1))],
         created_at_ms: now_secs * 1000,
         creation_date_utc: today_iso.clone(),
     })
@@ -127,7 +127,7 @@ async fn sqlite_strict_3_subjects_holds_sod10_midnight_utc_and_direct_sql_guards
         subject_category: SubjectCategory::Employee,
         max_retention_basis: RetentionBasis::Fz125Hr50y,
         effective_retain_until: Some("2076-01-01".to_owned()),
-        active_fz402_hold: true,
+        active_statutory_hold: true,
         litigation_hold: false,
         core_pii_json: Zeroizing::new(r#"{"fio":"Сотрудник Архивный"}"#.as_bytes().to_vec()),
         operational_pii_json: Zeroizing::new(
@@ -148,7 +148,7 @@ async fn sqlite_strict_3_subjects_holds_sod10_midnight_utc_and_direct_sql_guards
             ),
         ],
         kek_version: 1,
-        active_biks: vec![(1, Zeroizing::new(bik_v1)), (2, Zeroizing::new(bik_v2))],
+        active_index_keys: vec![(1, Zeroizing::new(bik_v1)), (2, Zeroizing::new(bik_v2))],
         created_at_ms: now_secs * 1000,
         creation_date_utc: today_iso.clone(),
     })
@@ -169,9 +169,9 @@ async fn sqlite_strict_3_subjects_holds_sod10_midnight_utc_and_direct_sql_guards
         .await
         .err()
         .ok_or("midnight UTC equality MUST be rejected with 423")?;
-    assert_eq!(mid_err.to_problem_details().status, 423);
+    assert_eq!(mid_err.to_problem_details_with_prefix("aifina").status, 423);
     assert_eq!(
-        mid_err.to_problem_details().code,
+        mid_err.to_problem_details_with_prefix("aifina").code,
         "aifina.archive.legal_hold_locked"
     );
 
@@ -188,7 +188,10 @@ async fn sqlite_strict_3_subjects_holds_sod10_midnight_utc_and_direct_sql_guards
         .await
         .err()
         .ok_or("explicit ALL_SUBJECT_KEYS under hold must return 423")?;
-    assert_eq!(emp_full_err.to_problem_details().status, 423);
+    assert_eq!(
+        emp_full_err.to_problem_details_with_prefix("aifina").status,
+        423
+    );
     let (emp_state, emp_keys, _, _) = store
         .load_subject_state(org_id.as_str(), &s_emp)
         .await
@@ -259,7 +262,7 @@ async fn sqlite_strict_3_subjects_holds_sod10_midnight_utc_and_direct_sql_guards
         .err()
         .ok_or("AI archive read must fail")?;
     assert_eq!(
-        ai_err.to_problem_details().code,
+        ai_err.to_problem_details_with_prefix("aifina").code,
         "aifina.auth.ai_execution_forbidden"
     );
 

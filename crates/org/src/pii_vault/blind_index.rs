@@ -1,17 +1,16 @@
-//! Canonicalization, checksum validation, and versioned `HMAC-SHA256` blind indexes
-//! for the 5 normative PII lookup kinds (`INN_FL_12`, `SNILS_11`, `PHONE_E164`,
-//! `EMAIL_NORM`, `PASSPORT_HASH`, `ADR-013 §2`).
+//! RU 152-FZ blind-index canonicalization facade delegating HMAC, Luhn, email normalization,
+//! and digit helpers to [`erp_sdk_org::pii_vault::blind_index`].
 
-use hmac::{Hmac, Mac};
+pub use erp_sdk_org::pii_vault::blind_index::{
+    BlindIndexCanonicalizer, canonicalize_email, compute_blind_index_hmac_canonical,
+    digits_to_string, extract_digits_allowing, is_valid_luhn_digits,
+};
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
 
 use crate::pii_vault::PiiVaultError;
 use crate::pii_vault::envelope_crypto::DEK_LEN;
 
-type HmacSha256 = Hmac<Sha256>;
-
-/// Exact 5 supported blind-index field kinds (`pii_vault_blind_index.field_kind`).
+/// Exact 5 supported RU blind-index field kinds (`pii_vault_blind_index.field_kind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum BlindIndexFieldKind {
@@ -109,46 +108,6 @@ pub fn is_valid_snils_digits(d: &[u8]) -> bool {
     actual == expected
 }
 
-/// Validates Luhn checksum for payment card PANs (`13..=19` digits).
-#[must_use]
-pub fn is_valid_luhn_digits(d: &[u8]) -> bool {
-    if !(13..=19).contains(&d.len()) || d.iter().any(|&x| x > 9) {
-        return false;
-    }
-    let mut sum = 0u32;
-    let mut double = false;
-    for &digit in d.iter().rev() {
-        let mut val = u32::from(digit);
-        if double {
-            val *= 2;
-            if val > 9 {
-                val -= 9;
-            }
-        }
-        sum += val;
-        double = !double;
-    }
-    sum.is_multiple_of(10)
-}
-
-fn extract_digits_allowing(raw: &str, allowed_seps: &[char]) -> Result<Vec<u8>, PiiVaultError> {
-    let mut digits = Vec::with_capacity(raw.len());
-    for ch in raw.chars() {
-        if ch.is_ascii_digit() {
-            digits.push((ch as u8) - b'0');
-        } else if !allowed_seps.contains(&ch) {
-            return Err(PiiVaultError::InvalidIdentifier(
-                "unexpected character in numeric PII identifier".to_owned(),
-            ));
-        }
-    }
-    Ok(digits)
-}
-
-fn digits_to_string(digits: &[u8]) -> String {
-    digits.iter().map(|&d| char::from(b'0' + d)).collect()
-}
-
 /// Canonicalizes Russian 12-digit FL INN (`12` digits, dual check digits verified).
 pub fn canonicalize_inn_fl_12(raw: &str) -> Result<String, PiiVaultError> {
     let digits = extract_digits_allowing(raw.trim(), &[' ', '-'])?;
@@ -207,33 +166,6 @@ pub fn canonicalize_phone_e164(raw: &str) -> Result<String, PiiVaultError> {
     Ok(format!("+{}", digits_to_string(&digits)))
 }
 
-/// Canonicalizes email address via `trim().to_lowercase()` with structural validation.
-pub fn canonicalize_email(raw: &str) -> Result<String, PiiVaultError> {
-    let norm = raw.trim().to_lowercase();
-    if norm.is_empty() || norm.chars().any(char::is_whitespace) {
-        return Err(PiiVaultError::InvalidIdentifier(
-            "email contains whitespace or is empty".to_owned(),
-        ));
-    }
-    let Some((local, domain)) = norm.split_once('@') else {
-        return Err(PiiVaultError::InvalidIdentifier(
-            "email missing '@' separator".to_owned(),
-        ));
-    };
-    if local.is_empty()
-        || domain.is_empty()
-        || domain.contains('@')
-        || !domain.contains('.')
-        || domain.starts_with('.')
-        || domain.ends_with('.')
-    {
-        return Err(PiiVaultError::InvalidIdentifier(
-            "invalid email local/domain syntax".to_owned(),
-        ));
-    }
-    Ok(norm)
-}
-
 /// Canonicalizes Russian domestic passport to `SSSS:NNNNNN` (`4` series digits : `6` number digits).
 pub fn canonicalize_passport_rf(raw: &str) -> Result<String, PiiVaultError> {
     let digits = extract_digits_allowing(raw.trim(), &[' ', '-', ':', '№'])?;
@@ -268,10 +200,5 @@ pub fn compute_blind_index_hmac(
     raw_value: &str,
 ) -> Result<String, PiiVaultError> {
     let canonical = canonicalize_field(field_kind, raw_value)?;
-    let mut mac = HmacSha256::new_from_slice(bik_org)
-        .map_err(|_| PiiVaultError::Crypto("HMAC-SHA256 key init failed".to_owned()))?;
-    mac.update(field_kind.as_sql().as_bytes());
-    mac.update(b":");
-    mac.update(canonical.as_bytes());
-    Ok(hex::encode(mac.finalize().into_bytes()))
+    compute_blind_index_hmac_canonical(bik_org, field_kind.as_sql(), &canonical)
 }

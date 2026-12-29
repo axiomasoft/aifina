@@ -134,7 +134,7 @@ impl SqlitePiiVaultStore {
     }
 }
 
-impl PiiVaultStore for SqlitePiiVaultStore {
+impl PiiVaultStore<aifina_org::pii_vault::Ru152FzProfile> for SqlitePiiVaultStore {
     fn insert_subject_bundle<'a>(
         &'a self,
         subject: &'a SubjectRecord,

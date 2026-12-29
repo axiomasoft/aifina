@@ -68,7 +68,9 @@ impl PiiVaultRuntime {
         }
     }
 
-    pub(crate) async fn replay_worm_history<S: PiiVaultStore>(
+    pub(crate) async fn replay_worm_history<
+        S: PiiVaultStore<aifina_org::pii_vault::Ru152FzProfile>,
+    >(
         &self,
         store: &S,
         org_id: &str,
@@ -88,7 +90,11 @@ impl PiiVaultRuntime {
             (cfg.path.clone(), cfg.signing_key.verifying_key())
         };
 
-        let history = SignedWormActHistory::load_from_file(&path)?;
+        let history: SignedWormActHistory =
+            aifina_org::adapters::evidence_files::load_json_evidence_file(
+                &path,
+                "WORM destruction history",
+            )?;
         reapply_post_cutoff_destruction_acts(
             store,
             self.keyring().as_ref(),

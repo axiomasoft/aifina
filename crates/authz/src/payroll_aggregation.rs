@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use aifina_core::{ActorKind, OrgId, ProblemDetails, ulid::generate_id};
+use aifina_core::{OrgId, ProblemDetails};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::ability_catalog::SensitivityLevel;
@@ -188,56 +188,23 @@ impl StickyPayrollRouter {
     }
 }
 
-/// WORM audit entry inserted into `authz_read_audit` inside the same transaction as the read (`Δ1`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReadAuditEntry {
-    /// Entry ULID.
-    pub id: String,
-    /// Organization ID.
-    pub org_id: OrgId,
-    /// Authenticated user ID.
-    pub user_id: String,
-    /// Caller actor kind.
-    pub actor_kind: ActorKind,
-    /// Optional initiator user ID.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub initiator_user_id: Option<String>,
-    /// Resource type.
-    pub resource_type: String,
-    /// Resource ID.
-    pub resource_id: String,
-    /// Sensitivity classification.
-    pub sensitivity: SensitivityLevel,
-    /// Timestamp (Unix epoch ms).
-    pub occurred_at_ms: i64,
-    /// Delivery channel (`flutter_ui`, `web_ui`, `rest_export`, `mcp_tool`).
-    pub channel: String,
-    /// Number of protected records/rows accessed.
-    pub row_count: i64,
-}
-
-/// Transactional storage port for fail-closed `AuditReadObligation` (`Δ1`).
-pub trait AuditReadTx {
-    /// Inserts the WORM `authz_read_audit` row inside the open read/export transaction.
-    fn insert_read_audit(&mut self, entry: &ReadAuditEntry) -> Result<(), ProblemDetails>;
-    /// Commits the transaction BEFORE any protected byte is returned to caller.
-    fn commit(self) -> Result<(), ProblemDetails>;
-    /// Rolls back the transaction on failure.
-    fn rollback(self);
-}
+pub use erp_sdk_authz::audit_read::{AuditReadTx, ReadAuditEntry};
 
 /// Returns `true` iff `AuditReadObligation` (`Δ1`) is mandatory for this read/export.
 #[must_use]
 pub fn requires_audit_read(persona: PersonaId, sensitivity: SensitivityLevel) -> bool {
-    sensitivity.requires_audit_read() || persona == PersonaId::ExternalAuditor
+    erp_sdk_authz::audit_read::requires_audit_read_for_persona(
+        persona.as_str(),
+        &[PersonaId::ExternalAuditor.as_str()],
+        sensitivity,
+    )
 }
 
 /// Executes a protected read or pre-committed export under `Δ1`:
 /// inserts into `authz_read_audit` AND commits BEFORE releasing any protected result byte.
 #[allow(clippy::too_many_arguments)]
 pub fn execute_fail_closed_audited_read<Tx, T, F>(
-    mut tx: Tx,
+    tx: Tx,
     snapshot: &SubjectSnapshot,
     initiator_user_id: Option<&str>,
     resource_type: &str,
@@ -251,40 +218,30 @@ where
     Tx: AuditReadTx,
     F: FnOnce(&mut Tx) -> Result<(T, i64), ProblemDetails>,
 {
-    let (payload, row_count) = match read_fn(&mut tx) {
-        Ok(res) => res,
-        Err(err) => {
-            tx.rollback();
-            return Err(err);
-        }
+    let generic = erp_sdk_authz::pdp::GenericSubjectSnapshot {
+        org_id: snapshot.org_id.clone(),
+        user_id: snapshot.user_id.clone(),
+        actor_kind: snapshot.actor_kind,
+        delegated_by_ai: snapshot.delegated_by_ai,
+        active_persona: snapshot.active_persona.as_str().to_owned(),
+        effective_mask: erp_sdk_authz::AbilityBitMask(snapshot.effective_mask.0),
+        raw_user_mask: erp_sdk_authz::AbilityBitMask(snapshot.effective_mask.0),
+        persona_mask: erp_sdk_authz::AbilityBitMask(snapshot.effective_mask.0),
+        ability_conditions: BTreeMap::new(),
+        direction_scope: snapshot.direction_scope.clone(),
+        executive_secret_grants: snapshot.executive_secret_grants.clone(),
+        rules_version: i64::try_from(snapshot.rules_version).unwrap_or(0),
     };
-
-    if requires_audit_read(snapshot.active_persona, sensitivity) {
-        let entry = ReadAuditEntry {
-            id: match generate_id("aud") {
-                Ok(id) => id,
-                Err(err) => {
-                    tx.rollback();
-                    return Err(err);
-                }
-            },
-            org_id: snapshot.org_id.clone(),
-            user_id: snapshot.user_id.clone(),
-            actor_kind: snapshot.actor_kind,
-            initiator_user_id: initiator_user_id.map(str::to_owned),
-            resource_type: resource_type.to_owned(),
-            resource_id: resource_id.to_owned(),
-            sensitivity,
-            occurred_at_ms,
-            channel: channel.to_owned(),
-            row_count,
-        };
-        if let Err(err) = tx.insert_read_audit(&entry) {
-            tx.rollback();
-            return Err(err);
-        }
-    }
-
-    tx.commit()?;
-    Ok(payload)
+    erp_sdk_authz::audit_read::execute_fail_closed_audited_read(
+        tx,
+        &generic,
+        &[PersonaId::ExternalAuditor.as_str()],
+        initiator_user_id,
+        resource_type,
+        resource_id,
+        sensitivity,
+        channel,
+        occurred_at_ms,
+        read_fn,
+    )
 }

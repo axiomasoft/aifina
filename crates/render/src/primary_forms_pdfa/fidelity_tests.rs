@@ -55,7 +55,7 @@ fn blue() -> StampMode {
         signer_fio: "Иванов Иван Иванович".into(),
         signer_title: "Главный бухгалтер".into(),
         tsp_utc: "2026-03-30T10:15:00Z".into(),
-        mchd_003_guid: Some("550e8400-e29b-41d4-a716-446655440000".into()),
+        mandate_guid: Some("550e8400-e29b-41d4-a716-446655440000".into()),
     })
 }
 fn payment() -> GostSt00012Payload {

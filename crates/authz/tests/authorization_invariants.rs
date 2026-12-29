@@ -211,7 +211,7 @@ fn unsigned_bank_draft_requires_bound_proof() -> Result<(), String> {
     };
 
     let err = AiForbiddenCommitGuard::check(
-        ExecutionPhase::Commit,
+        ExecutionPhase::Tx2Commit,
         "bank.draft.push_unsigned",
         ActorKind::Human,
         false,

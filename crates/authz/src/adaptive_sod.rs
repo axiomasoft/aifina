@@ -1,20 +1,21 @@
-//! Adaptive Segregation of Duties (`SOD-01..SOD-10`), `SOLO_FASTTRACK` vs `CONTROLLED_MATRIX`,
-//! static role-union checks (`409`), dynamic `principal_id` checks (`403` / `428`), `SOD-01`
-//! bank-account verification latch, non-disableable `SOD-08`, and `builtin.owner` Break-Glass
-//! (`Access 02 §1`).
+//! Adaptive Segregation of Duties (`SOD-01..SOD-10`) facade delegating evaluation,
+//! dual-control verification, latches, and break-glass to [`erp_sdk_authz::sod_engine`].
 
 mod latches;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use aifina_core::{ActorId, ActorKind, OrgId, ProblemDetails, ProblemViolation, SessionId};
+use aifina_core::{ActorId, ActorKind, OrgId, ProblemDetails, SessionId};
 use aifina_ports::HumanActorProof;
+use erp_sdk_authz::sod_engine::{
+    BatchSignItem as SdkBatchSignItem, GenericAdaptiveSodEngine, GenericBreakGlassInput,
+    GenericSodContext, SodPolicyHooks,
+};
 use serde::{Deserialize, Serialize};
 
-use crate::human_actor_proof::{
-    HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence,
-};
+use crate::human_actor_proof::TrustedMfaEvidence;
 use crate::persona_registry::PersonaId;
+use crate::product_catalogs::AifinaSodRuleCatalog;
 pub use crate::sod_approvals::{
     ApprovalDecision, ApprovalStatus, BackgroundJobStatus, BackgroundRunAsStep,
     BankAccountLatchState, DUAL_CONTROL_ESCALATION_SECS, DelegationRecord, DualControlApproval,
@@ -24,9 +25,40 @@ pub use crate::sod_rules::{
     BatchSignItem, InMemorySodAuditSink, SOD_RULES, SodAuditRecord, SodAuditSink,
     SodGovernanceMode, SodRuleSpec, SodScope, resolve_effective_principal,
 };
+pub use erp_sdk_authz::sod_engine::BREAK_GLASS_MIN_REASON_CHARS;
 
-/// Minimum character count (trimmed) required for `builtin.owner` Break-Glass justification.
-pub const BREAK_GLASS_MIN_REASON_CHARS: usize = 15;
+const AIFINA_SOD_POLICY: SodPolicyHooks<'static> = SodPolicyHooks {
+    latch_rule_code: "SOD-01",
+    threshold_rule_code: "SOD-06",
+    mfa_solo_rules: &["SOD-03", "SOD-10"],
+    reason_solo_rule: "SOD-04",
+    publish_gate_solo_rule: "SOD-09",
+    shred_ability_key: "pii.subject.shred",
+    default_dual_control_rule: "SOD-02",
+    cross_entity_error_code: "aifina.auth.tax_hygiene_cross_inn_ban",
+    retention_lock_error_code: "aifina.archive.legal_hold_locked",
+};
+
+const LATCH_CHECKED_ABILITIES: [&str; 2] =
+    ["treasury.payment_request.approve", "bank.payment.sign_send"];
+
+fn remap_problem(mut pd: ProblemDetails) -> ProblemDetails {
+    if let Some(rest) = pd.code.strip_prefix("axioma.") {
+        pd.code = format!("aifina.{rest}");
+    }
+    for v in &mut pd.violations {
+        if v.code == "sod.batch.no_cross_entity_sign" {
+            v.code = "sod.tax_hygiene.no_batch_cross_inn_sign".to_owned();
+        }
+    }
+    if pd.status == 500 && pd.code.starts_with("aifina.") {
+        let violations = pd.violations;
+        let mut enriched = aifina_core::problem_from_code(&pd.code, &pd.detail);
+        enriched.violations = violations;
+        return enriched;
+    }
+    pd
+}
 
 /// Owner Break-Glass override input (`CONTROLLED_MATRIX` only, `builtin.owner` only).
 #[derive(Debug, Clone)]
@@ -153,7 +185,7 @@ pub struct SodEvalOutcome {
 /// Adaptive Segregation of Duties engine (`SOD-01..SOD-10`).
 #[derive(Debug, Default, Clone)]
 pub struct AdaptiveSodEngine {
-    bank_account_latches: BTreeMap<(String, String), BankAccountLatchState>,
+    inner: GenericAdaptiveSodEngine,
     /// `DualControlApproval` store.
     pub approvals: DualControlStore,
 }
@@ -166,264 +198,70 @@ impl AdaptiveSodEngine {
         break_glass: Option<&BreakGlassInput<'_>>,
         audit_sink: &mut S,
     ) -> Result<SodEvalOutcome, ProblemDetails> {
-        let mode = ctx.mode.unwrap_or(SodGovernanceMode::ControlledMatrix);
-
-        if !ctx.batch_sign_items.is_empty() {
-            let mut distinct_inns = BTreeSet::new();
-            let mut distinct_orgs = BTreeSet::new();
-            for item in &ctx.batch_sign_items {
-                distinct_inns.insert(item.inn.trim());
-                if let Some(oid) = &item.org_id {
-                    distinct_orgs.insert(oid.as_str());
-                }
-            }
-            if distinct_inns.len() > 1 || distinct_orgs.len() > 1 {
-                return Err(aifina_core::problem_from_code(
-                    "aifina.auth.tax_hygiene_cross_inn_ban",
-                    "SOD-08 (Art. 86 NK RF): batch signing across multiple legal entity INNs is prohibited in all modes",
-                )
-                .with_violations(vec![ProblemViolation {
-                    field: "targets".to_owned(),
-                    code: "sod.tax_hygiene.no_batch_cross_inn_sign".to_owned(),
-                    message: "All batch-signed documents must share one INN and org_id".to_owned(),
-                }]));
-            }
-        }
-
-        if ctx.ability_key == "pii.subject.shred"
-            && let Some(retain_until) = ctx.statutory_retain_until_secs
-            && retain_until > ctx.now_secs
-        {
-            return Err(aifina_core::problem_from_code(
-                "aifina.archive.legal_hold_locked",
-                format!(
-                    "SOD-10: statutory retention deadline ({retain_until} > {}) is binding and cannot be bypassed",
-                    ctx.now_secs
-                ),
-            ));
-        }
-
-        let conflict_rule = self.detect_dynamic_conflict(ctx);
-        let Some(rule) = conflict_rule else {
-            if mode == SodGovernanceMode::ControlledMatrix && ctx.requires_dual_control {
-                if let Some(bg) = break_glass {
-                    return self.execute_owner_break_glass(&SOD_RULES[1], ctx, bg, audit_sink);
-                }
-                let Some(approval_id) = ctx.completed_approval_id.as_deref() else {
-                    return Err(ProblemDetails::from_code(
-                        "aifina.auth.dual_control_required",
-                        "DualControlObligation pending second approver decision",
-                    ));
-                };
-                let expected_digest = ctx.operation_digest.as_deref().ok_or_else(|| {
-                    ProblemDetails::from_code(
-                        "aifina.validation.invalid_payload",
-                        "dual-control execution requires canonical operation_digest",
-                    )
-                })?;
-                self.approvals.verify_and_consume(
-                    approval_id,
-                    &ctx.org_id,
-                    &ctx.ability_key,
-                    &ctx.resource_id,
-                    expected_digest,
-                    |uid| ctx.live_staff_epochs.get(uid).copied().unwrap_or(1),
-                )?;
-            }
-            return Ok(SodEvalOutcome {
-                allowed: true,
-                bec_alert: false,
-                audit_action: None,
-            });
-        };
-
-        if mode == SodGovernanceMode::SoloFasttrack {
-            self.enforce_solo_obligations(rule.code, ctx)?;
-            let action = "authz.sod.advisory_bypass".to_owned();
-            audit_sink.record_in_tx(SodAuditRecord {
-                action: action.clone(),
-                severity: "advisory".to_owned(),
-                org_id: ctx.org_id.clone(),
-                principal_id: ctx.principal_id.clone(),
-                rule_code: rule.code.to_owned(),
-                object_id: ctx.resource_id.clone(),
-                reason: ctx
-                    .reason
-                    .clone()
-                    .unwrap_or_else(|| format!("solo advisory bypass for {}", rule.code)),
-            })?;
-            return Ok(SodEvalOutcome {
-                allowed: true,
-                bec_alert: rule.code == "SOD-01",
-                audit_action: Some(action),
-            });
-        }
-
-        if let Some(bg) = break_glass {
-            return self.execute_owner_break_glass(rule, ctx, bg, audit_sink);
-        }
-
-        if ctx.requires_dual_control && ctx.completed_approval_id.is_none() {
-            return Err(ProblemDetails::from_code(
-                "aifina.auth.dual_control_required",
-                format!("{}: second approver required via authz_approval", rule.code),
-            ));
-        }
-
-        Err(ProblemDetails::from_code(
-            "aifina.auth.sod_conflict",
-            format!(
-                "{} violation: principal `{}` cannot perform both sides (`{}`)",
-                rule.code, ctx.principal_id, rule.rationale
-            ),
-        )
-        .with_violations(vec![ProblemViolation {
-            field: "principalId".to_owned(),
-            code: rule.code.to_owned(),
-            message: rule.rationale.to_owned(),
-        }]))
-    }
-
-    fn detect_dynamic_conflict(&self, ctx: &SodExecutionContext) -> Option<&'static SodRuleSpec> {
-        if let Some(acct_key) = ctx.bank_account_key.as_deref()
-            && matches!(
-                ctx.ability_key.as_str(),
-                "treasury.payment_request.approve" | "bank.payment.sign_send"
-            )
-            && let Some(BankAccountLatchState::UnverifiedFirstPayment {
-                creator_principal_id,
-                ..
-            }) = self.bank_account_latch(&ctx.org_id, acct_key)
-            && self.is_same_principal(ctx, creator_principal_id)
-        {
-            return SOD_RULES.iter().find(|r| r.code == "SOD-01");
-        }
-
-        let prior_principal = ctx.prior_step_principal_id.as_deref()?;
-        if !self.is_same_principal(ctx, prior_principal) {
-            return None;
-        }
-        let prior_ab = ctx.prior_step_ability.as_deref()?;
-
-        for rule in SOD_RULES {
-            if rule.scope == SodScope::BatchExecution {
-                continue;
-            }
-            if rule.ability_a.contains(&prior_ab)
-                && rule.ability_b.contains(&ctx.ability_key.as_str())
-            {
-                if rule.code == "SOD-06"
-                    && let (Some(amt), Some(limit)) =
-                        (ctx.amount_minor, ctx.three_way_match_limit_minor)
-                    && amt <= limit
-                {
-                    return None;
-                }
-                return Some(rule);
-            }
-        }
-        None
-    }
-
-    fn is_same_principal(&self, ctx: &SodExecutionContext, other: &str) -> bool {
-        ctx.principal_id == other || ctx.delegated_from_principals.contains(other)
-    }
-
-    fn enforce_solo_obligations(
-        &self,
-        rule_code: &str,
-        ctx: &SodExecutionContext,
-    ) -> Result<(), ProblemDetails> {
-        match rule_code {
-            "SOD-03" if !ctx.solo_mfa_verified => {
-                return Err(ProblemDetails::from_code(
-                    "aifina.auth.ai_execution_forbidden",
-                    "SOD-03 in SOLO_FASTTRACK requires step-up MFA verification",
-                ));
-            }
-            "SOD-04"
-                if ctx
-                    .reason
-                    .as_deref()
-                    .map(str::trim)
-                    .is_none_or(str::is_empty) =>
-            {
-                return Err(ProblemDetails::from_code(
-                    "aifina.validation.invalid_payload",
-                    "SOD-04 requires non-empty reason (ReasonRequiredObligation)",
-                ));
-            }
-            "SOD-09" if !ctx.publish_gates_passed => {
-                return Err(ProblemDetails::from_code(
-                    "aifina.validation.invalid_payload",
-                    "SOD-09 in SOLO_FASTTRACK requires all 4 PublishGatekeeper gates to pass",
-                ));
-            }
-            "SOD-10" if !ctx.solo_mfa_verified => {
-                return Err(ProblemDetails::from_code(
-                    "aifina.auth.ai_execution_forbidden",
-                    "SOD-10 in SOLO_FASTTRACK requires MFA verification",
-                ));
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
-    fn execute_owner_break_glass<S: SodAuditSink>(
-        &self,
-        rule: &SodRuleSpec,
-        ctx: &SodExecutionContext,
-        bg: &BreakGlassInput<'_>,
-        audit_sink: &mut S,
-    ) -> Result<SodEvalOutcome, ProblemDetails> {
-        if bg.active_persona != PersonaId::Owner || bg.actor_kind != ActorKind::Human {
-            return Err(ProblemDetails::from_code(
-                "aifina.auth.sod_conflict",
-                "Break-Glass override is restricted strictly to interactive human builtin.owner",
-            ));
-        }
-        let trimmed_reason = bg.reason.trim();
-        if trimmed_reason.chars().count() < BREAK_GLASS_MIN_REASON_CHARS {
-            return Err(ProblemDetails::from_code(
-                "aifina.validation.invalid_payload",
-                format!(
-                    "Break-Glass reason must be at least {BREAK_GLASS_MIN_REASON_CHARS} non-whitespace characters"
-                ),
-            ));
-        }
-        let op_binding = OperationProofBinding {
-            payment_scope: ctx
-                .resource_id
-                .parse()
-                .ok()
-                .map(|id| (ctx.org_id.clone(), id)),
-            ability_key: ctx.ability_key.clone(),
-            amount_minor: ctx.amount_minor,
-            account: ctx.bank_account_key.clone(),
-        };
-        HumanActorProofVerifier::verify(
-            bg.proof,
-            bg.trusted_evidence,
-            bg.actor_user_id,
-            bg.session_id,
-            Some(&op_binding),
-            bg.now_secs,
-        )?;
-        let action = "authz.sod.owner_break_glass".to_owned();
-        audit_sink.record_in_tx(SodAuditRecord {
-            action: action.clone(),
-            severity: "critical".to_owned(),
+        let sdk_ctx = GenericSodContext {
             org_id: ctx.org_id.clone(),
+            mode: ctx.mode,
+            resource_type: ctx.resource_type.clone(),
+            resource_id: ctx.resource_id.clone(),
+            ability_key: ctx.ability_key.clone(),
             principal_id: ctx.principal_id.clone(),
-            rule_code: rule.code.to_owned(),
-            object_id: ctx.resource_id.clone(),
-            reason: trimmed_reason.to_owned(),
-        })?;
+            delegated_from_principals: ctx.delegated_from_principals.clone(),
+            prior_step_principal_id: ctx.prior_step_principal_id.clone(),
+            prior_step_ability: ctx.prior_step_ability.clone(),
+            amount_minor: ctx.amount_minor,
+            threshold_limit_minor: ctx.three_way_match_limit_minor,
+            latched_resource_key: ctx.bank_account_key.clone(),
+            latch_checked_abilities: LATCH_CHECKED_ABILITIES
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+            batch_sign_items: ctx
+                .batch_sign_items
+                .iter()
+                .map(|item| SdkBatchSignItem {
+                    entity_tax_id: item.inn.clone(),
+                    org_id: item.org_id.clone(),
+                })
+                .collect(),
+            reason: ctx.reason.clone(),
+            publish_gates_passed: ctx.publish_gates_passed,
+            statutory_retain_until_secs: ctx.statutory_retain_until_secs,
+            solo_mfa_verified: ctx.solo_mfa_verified,
+            requires_dual_control: ctx.requires_dual_control,
+            completed_approval_id: ctx.completed_approval_id.clone(),
+            operation_digest: ctx.operation_digest.clone(),
+            live_staff_epochs: ctx.live_staff_epochs.clone(),
+            now_secs: ctx.now_secs,
+        };
+        let sdk_trusted = break_glass
+            .and_then(|bg| bg.trusted_evidence)
+            .map(TrustedMfaEvidence::to_axioma);
+        let sdk_bg = break_glass.map(|bg| GenericBreakGlassInput {
+            is_owner_persona: bg.active_persona == PersonaId::Owner,
+            actor_kind: bg.actor_kind,
+            actor_user_id: bg.actor_user_id,
+            session_id: bg.session_id,
+            reason: bg.reason,
+            proof: bg.proof,
+            trusted_evidence: sdk_trusted.as_ref(),
+            now_secs: bg.now_secs,
+        });
+
+        std::mem::swap(&mut self.inner.approvals, &mut self.approvals);
+        let result = self.inner.evaluate_and_record(
+            &AifinaSodRuleCatalog,
+            &AIFINA_SOD_POLICY,
+            &sdk_ctx,
+            sdk_bg.as_ref(),
+            audit_sink,
+        );
+        std::mem::swap(&mut self.inner.approvals, &mut self.approvals);
+
+        let outcome = result.map_err(remap_problem)?;
         Ok(SodEvalOutcome {
-            allowed: true,
-            bec_alert: rule.code == "SOD-01",
-            audit_action: Some(action),
+            allowed: outcome.allowed,
+            bec_alert: outcome.alert_raised,
+            audit_action: outcome.audit_action,
         })
     }
 }

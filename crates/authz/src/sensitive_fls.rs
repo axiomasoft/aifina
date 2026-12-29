@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use aifina_core::{Money, ProblemDetails};
+use aifina_core::Money;
 use serde::{Deserialize, Serialize};
 
 use crate::ability_catalog::SensitivityLevel;
@@ -15,39 +15,9 @@ pub use crate::payroll_aggregation::{
     StickyPayrollRouter, execute_fail_closed_audited_read, requires_audit_read,
 };
 
-/// Canonical semantic rejection code for protected drill-down (`Access 02 §2.1`).
-pub const ERR_SENSITIVE_SCOPE_DENIED: &str = "ERR_SENSITIVE_SCOPE_DENIED";
-
-/// Reporting obligations returned alongside every `SemanticQuery` / report result (`INV-SEM-2`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReportingObligations {
-    /// `true` iff one or more sensitive journal entries or bank rows were withheld.
-    pub masked_sensitive_rows: bool,
-    /// `true` iff department payroll rows were rolled up to `direction_id = None`.
-    pub anonymized_payroll_rollup: bool,
-}
-
-/// Semantic rejection emitted when drilling down directly into a withheld sensitive node.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SensitiveScopeDeniedError {
-    /// Stable rejection code (`"ERR_SENSITIVE_SCOPE_DENIED"`).
-    pub code: String,
-    /// Diagnostic explanation.
-    pub message: String,
-}
-
-impl SensitiveScopeDeniedError {
-    /// Converts into canonical RFC 9457 [`ProblemDetails`] (`HTTP 403`).
-    #[must_use]
-    pub fn to_problem_details(&self) -> ProblemDetails {
-        ProblemDetails::from_code(
-            "aifina.auth.permission_denied",
-            format!("{}: {}", self.code, self.message),
-        )
-    }
-}
+pub use erp_sdk_authz::fls::{
+    ERR_SENSITIVE_SCOPE_DENIED, QuerySecurityMode, ReportingObligations, SensitiveScopeDeniedError,
+};
 
 /// Journal line record fed through [`MandatorySecurityRewriter`].
 /// Serializes monetary amounts strictly as L0 [`Money`] (`{"currency":"RUB","minor":"1250050"}`).
@@ -98,16 +68,6 @@ pub struct BankStatementRow {
     /// Optional executive resource ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub executive_resource_id: Option<String>,
-}
-
-/// Execution context for [`MandatorySecurityRewriter`] (enforces parity across live, export, and
-/// `OverlaySandbox`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct QuerySecurityMode {
-    /// `true` inside `OverlaySandbox` / `What-If` (`is_sandbox = 1`).
-    pub is_sandbox: bool,
-    /// `true` for XLSX/PDF/CSV exports (`report.export.download`).
-    pub is_export: bool,
 }
 
 /// Filtered ledger result guaranteeing `SUM(debit_minor) == SUM(credit_minor)` on visible lines.

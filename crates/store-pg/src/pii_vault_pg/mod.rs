@@ -36,7 +36,7 @@ use self::queries::{
     load_subject_blind_indexes_in_conn, load_subject_state_in_conn, map_sqlx_pii_err,
 };
 
-impl PiiVaultStore for PgPiiVaultStore {
+impl PiiVaultStore<aifina_org::pii_vault::Ru152FzProfile> for PgPiiVaultStore {
     fn insert_subject_bundle<'a>(
         &'a self,
         subject: &'a SubjectRecord,

@@ -4,8 +4,6 @@ use aifina_core::{
     TenantCtx, TenantId,
 };
 use aifina_ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
-use serde_json::{Value, json};
-use std::sync::Mutex;
 use aifina_studio::{
     adapters::{
         palette_search::{
@@ -16,6 +14,8 @@ use aifina_studio::{
     },
     ui_plugin_l1::{ModuleEpochStatus, PlgModuleEpoch},
 };
+use serde_json::{Value, json};
+use std::sync::Mutex;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -66,11 +66,18 @@ impl SemanticQuery for LabeledTargetsStub {
             }
             assert_eq!(req.view_key, TARGETS_VIEW_KEY);
             // Match live `aifina_store_sqlite::adapters::tax::query` contract: JSON payload lives in `filters["id"]`.
-            let raw_id = req.filters["id"]
-                .as_str()
-                .expect("filters[\"id\"] must carry serialized TargetSearchRequest JSON");
-            let parsed_req: Value =
-                serde_json::from_str(raw_id).expect("filters[\"id\"] must be valid JSON");
+            let raw_id = req.filters["id"].as_str().ok_or_else(|| {
+                ProblemDetails::from_code(
+                    "aifina.validation.invalid_payload",
+                    "filters[\"id\"] must carry serialized TargetSearchRequest JSON",
+                )
+            })?;
+            let parsed_req: Value = serde_json::from_str(raw_id).map_err(|e| {
+                ProblemDetails::from_code(
+                    "aifina.validation.invalid_payload",
+                    format!("filters[\"id\"] must be valid JSON: {e}"),
+                )
+            })?;
             assert_eq!(parsed_req["schemaVersion"], SEARCH_SCHEMA_V1);
             let q = parsed_req["query"]
                 .as_str()

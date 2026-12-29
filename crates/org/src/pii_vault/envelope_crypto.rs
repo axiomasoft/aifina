@@ -1,305 +1,203 @@
-//! Per-subject `XChaCha20-Poly1305` envelope cryptography, trusted AAD reconstruction,
-//! O(1) KEK rotation rewrapping, `ExternalRetentionKeyringPort` custody, and versioned
-//! `HKDF-SHA256` organization blind-index key (`BIK_org`) derivation (`ADR-013 §2`).
+//! Thin facade over [`erp_sdk_org::pii_vault::envelope_crypto`] using `aifina.pii.*` domains.
 
-mod memory_keyring;
-pub use memory_keyring::InMemoryExternalRetentionKeyring;
+use erp_sdk_org::pii_vault::{PiiVaultError, PiiVaultProfile};
+use erp_sdk_ports::{ExternalRetentionKeyringPort, SubjectKeySlotRef};
+use zeroize::Zeroizing;
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+pub use erp_sdk_org::pii_vault::envelope_crypto::{AadContextParts, DEK_LEN, SubjectDekPair, XCHACHA_NONCE_LEN};
 
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use hkdf::Hkdf;
-use aifina_ports::{ExternalRetentionKeyringPort, RetentionKeyringError, SubjectKeySlotRef};
-use sha2::{Digest, Sha256};
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use crate::pii_vault::ru_profile::Ru152FzProfile;
 
-use crate::pii_vault::PiiVaultError;
+/// In-memory external retention keyring seeded with `aifina.pii.external_slot_kek.v1`.
+#[derive(Debug)]
+pub struct InMemoryExternalRetentionKeyring(
+    erp_sdk_org::pii_vault::InMemoryExternalRetentionKeyring,
+);
 
-/// Exact 24-byte nonce length for `XChaCha20-Poly1305`.
-pub const XCHACHA_NONCE_LEN: usize = 24;
-/// Exact 32-byte key length for 256-bit `XChaCha20-Poly1305` DEKs and BIKs.
-pub const DEK_LEN: usize = 32;
-
-/// Trusted row-identity components bound into AEAD AAD (`{org_id}:{subject_id}:{key_id}:{schema_version}`).
-///
-/// Intentionally excludes `kek_version` so KEK rotation rewraps `wrapped_dek_blob` in O(1)
-/// without re-encrypting `pii_vault_cipher.ciphertext_blob` (`OPUS-Z7-13`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AadContextParts<'a> {
-    /// Trusted tenant organization ID (`org_...`).
-    pub org_id: &'a str,
-    /// Trusted subject ID (`pii_...`).
-    pub subject_id: &'a str,
-    /// Trusted `pii_vault_key.id`.
-    pub key_id: &'a str,
-    /// Payload schema version (`>= 1`).
-    pub schema_version: u32,
+impl Default for InMemoryExternalRetentionKeyring {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
-impl AadContextParts<'_> {
-    /// Reconstructs the canonical AAD string from trusted row identity.
+impl InMemoryExternalRetentionKeyring {
+    /// Creates an empty in-memory retention keyring using AiFina's HKDF `info` label.
     #[must_use]
-    pub fn to_aad_string(&self) -> String {
-        format!(
-            "{}:{}:{}:{}",
-            self.org_id, self.subject_id, self.key_id, self.schema_version
+    pub fn new() -> Self {
+        Self(
+            erp_sdk_org::pii_vault::InMemoryExternalRetentionKeyring::with_slot_kek_info(
+                Ru152FzProfile::crypto_domain().external_slot_kek_info,
+            ),
         )
     }
 }
 
-/// Pair of two independent 256-bit CSPRNG DEKs generated for a new PII subject.
-/// Automatically zeroized on [`Drop`].
-#[derive(Zeroize, ZeroizeOnDrop)]
-pub struct SubjectDekPair {
-    /// Statutory core slot DEK (`CORE_STATUTORY_DEK`).
-    pub core_statutory_dek: [u8; DEK_LEN],
-    /// Operational slot DEK (`OPT_OPERATIONAL_DEK`).
-    pub opt_operational_dek: [u8; DEK_LEN],
-}
-
-impl SubjectDekPair {
-    /// Returns a zeroizing copy of the `CORE_STATUTORY_DEK`.
-    #[must_use]
-    pub fn core_zeroizing(&self) -> Zeroizing<[u8; DEK_LEN]> {
-        Zeroizing::new(self.core_statutory_dek)
+impl ExternalRetentionKeyringPort for InMemoryExternalRetentionKeyring {
+    fn get_or_create_bucket_key(
+        &self,
+        bucket_id: &str,
+    ) -> Result<Zeroizing<[u8; DEK_LEN]>, erp_sdk_ports::RetentionKeyringError> {
+        self.0.get_or_create_bucket_key(bucket_id)
     }
 
-    /// Returns a zeroizing copy of the `OPT_OPERATIONAL_DEK`.
-    #[must_use]
-    pub fn opt_zeroizing(&self) -> Zeroizing<[u8; DEK_LEN]> {
-        Zeroizing::new(self.opt_operational_dek)
+    fn get_bucket_key(
+        &self,
+        bucket_id: &str,
+    ) -> Result<Zeroizing<[u8; DEK_LEN]>, erp_sdk_ports::RetentionKeyringError> {
+        self.0.get_bucket_key(bucket_id)
+    }
+
+    fn shred_bucket(&self, bucket_id: &str) -> Result<(), erp_sdk_ports::RetentionKeyringError> {
+        self.0.shred_bucket(bucket_id)
+    }
+
+    fn get_or_create_subject_slot_key(
+        &self,
+        slot: &SubjectKeySlotRef,
+    ) -> Result<Zeroizing<[u8; DEK_LEN]>, erp_sdk_ports::RetentionKeyringError> {
+        self.0.get_or_create_subject_slot_key(slot)
+    }
+
+    fn get_subject_slot_key(
+        &self,
+        slot: &SubjectKeySlotRef,
+    ) -> Result<Zeroizing<[u8; DEK_LEN]>, erp_sdk_ports::RetentionKeyringError> {
+        self.0.get_subject_slot_key(slot)
+    }
+
+    fn revoke_subject_slot(
+        &self,
+        slot: &SubjectKeySlotRef,
+    ) -> Result<(), erp_sdk_ports::RetentionKeyringError> {
+        self.0.revoke_subject_slot(slot)
+    }
+
+    fn is_subject_slot_revoked(
+        &self,
+        slot: &SubjectKeySlotRef,
+    ) -> Result<bool, erp_sdk_ports::RetentionKeyringError> {
+        self.0.is_subject_slot_revoked(slot)
     }
 }
 
-/// Stateless RustCrypto envelope encryption facade (`XChaCha20-Poly1305` + `HKDF-SHA256` + `Zeroizing`).
+/// Envelope cryptography facade binding `aifina.pii.*` domain-separation prefixes.
 pub struct PiiEnvelopeCrypto;
 
 impl PiiEnvelopeCrypto {
-    /// Generates two independent, nonzero 256-bit DEKs via OS CSPRNG (`getrandom`).
+    /// Generates two independent 256-bit DEKs via OS CSPRNG.
     pub fn generate_subject_deks() -> Result<SubjectDekPair, PiiVaultError> {
-        let core = Self::generate_nonzero_key_32()?;
-        let opt = Self::generate_nonzero_key_32()?;
-        if core.as_slice() == opt.as_slice() {
-            return Err(PiiVaultError::Crypto(
-                "CSPRNG produced identical CORE and OPT DEKs".to_owned(),
-            ));
-        }
-        Ok(SubjectDekPair {
-            core_statutory_dek: *core,
-            opt_operational_dek: *opt,
-        })
+        erp_sdk_org::pii_vault::PiiEnvelopeCrypto::generate_subject_deks()
     }
 
-    /// Generates a fresh, guaranteed nonzero 32-byte key via OS CSPRNG.
+    /// Generates a fresh nonzero 32-byte key via OS CSPRNG.
     pub fn generate_nonzero_key_32() -> Result<Zeroizing<[u8; DEK_LEN]>, PiiVaultError> {
-        let mut buf = Zeroizing::new([0u8; DEK_LEN]);
-        getrandom::fill(buf.as_mut())
-            .map_err(|e| PiiVaultError::Crypto(format!("CSPRNG key failure: {e}")))?;
-        if buf.iter().all(|&b| b == 0) {
-            return Err(PiiVaultError::Crypto(
-                "CSPRNG returned all-zero 32-byte key".to_owned(),
-            ));
-        }
-        Ok(buf)
+        erp_sdk_org::pii_vault::PiiEnvelopeCrypto::generate_nonzero_key_32()
     }
 
-    /// Generates a fresh, guaranteed nonzero 24-byte XChaCha20 nonce via OS CSPRNG.
+    /// Generates a fresh nonzero 24-byte nonce via OS CSPRNG.
     pub fn generate_nonce_24() -> Result<[u8; XCHACHA_NONCE_LEN], PiiVaultError> {
-        let mut nonce = [0u8; XCHACHA_NONCE_LEN];
-        getrandom::fill(&mut nonce)
-            .map_err(|e| PiiVaultError::Crypto(format!("CSPRNG nonce failure: {e}")))?;
-        if nonce.iter().all(|&b| b == 0) {
-            return Err(PiiVaultError::Crypto(
-                "CSPRNG returned all-zero 24-byte nonce".to_owned(),
-            ));
-        }
-        Ok(nonce)
+        erp_sdk_org::pii_vault::PiiEnvelopeCrypto::generate_nonce_24()
     }
 
-    /// Computes lowercase SHA-256 hex digest of a 32-byte DEK (stored as `dek_sha256_hex`).
+    /// Computes lowercase SHA-256 hex digest of a 32-byte DEK.
     #[must_use]
     pub fn dek_sha256_hex(dek: &[u8; DEK_LEN]) -> String {
-        hex::encode(Sha256::digest(dek))
+        erp_sdk_org::pii_vault::PiiEnvelopeCrypto::dek_sha256_hex(dek)
     }
 
-    /// Computes combined deterministic SHA-256 hex fingerprint over multiple destroyed DEK digests.
+    /// Combines multiple destroyed DEK digests into one deterministic SHA-256 hex fingerprint.
     #[must_use]
     pub fn combine_destroyed_key_digests(digests: &[&str]) -> String {
-        let mut sorted: Vec<&str> = digests.to_vec();
-        sorted.sort_unstable();
-        let mut h = Sha256::new();
-        for d in sorted {
-            h.update(d.as_bytes());
-            h.update(b"\n");
-        }
-        hex::encode(h.finalize())
+        erp_sdk_org::pii_vault::PiiEnvelopeCrypto::combine_destroyed_key_digests(digests)
     }
 
-    /// Reconstructs canonical AAD from trusted row identity (`{org_id}:{subject_id}:{key_id}:{schema_version}`).
+    /// Reconstructs canonical AAD from trusted row identity.
     #[must_use]
     pub fn build_aad(parts: &AadContextParts<'_>) -> String {
-        parts.to_aad_string()
+        erp_sdk_org::pii_vault::PiiEnvelopeCrypto::build_aad(parts)
     }
 
-    /// Encrypts plaintext PII bytes under `dek` using `XChaCha20-Poly1305` with a fresh 24-byte nonce
-    /// and AAD reconstructed from trusted row identity.
+    /// Encrypts plaintext PII bytes under `dek` using `XChaCha20-Poly1305`.
     pub fn encrypt_payload(
         dek: &[u8; DEK_LEN],
         aad_parts: &AadContextParts<'_>,
         plaintext: &[u8],
     ) -> Result<([u8; XCHACHA_NONCE_LEN], String, Vec<u8>), PiiVaultError> {
-        if aad_parts.schema_version == 0 {
-            return Err(PiiVaultError::Crypto(
-                "schema_version must be >= 1".to_owned(),
-            ));
-        }
-        let nonce = Self::generate_nonce_24()?;
-        let aad = aad_parts.to_aad_string();
-        let cipher = XChaCha20Poly1305::new(chacha20poly1305::Key::from_slice(dek));
-        let ct = cipher
-            .encrypt(
-                XNonce::from_slice(&nonce),
-                Payload {
-                    msg: plaintext,
-                    aad: aad.as_bytes(),
-                },
-            )
-            .map_err(|_| PiiVaultError::Crypto("XChaCha20-Poly1305 encrypt failed".to_owned()))?;
-        Ok((nonce, aad, ct))
+        erp_sdk_org::pii_vault::PiiEnvelopeCrypto::encrypt_payload(dek, aad_parts, plaintext)
     }
 
-    /// Decrypts ciphertext PII bytes under `dek`, reconstructing AAD from trusted row identity.
-    /// Rejects all-zero nonces, mismatched length, or any tampered `(org_id, subject_id, key_id, schema_version)`.
+    /// Decrypts ciphertext bytes under `dek` using `XChaCha20-Poly1305`.
     pub fn decrypt_payload(
         dek: &[u8; DEK_LEN],
         aad_parts: &AadContextParts<'_>,
-        nonce_24: &[u8],
+        nonce_24b: &[u8],
         ciphertext: &[u8],
     ) -> Result<Zeroizing<Vec<u8>>, PiiVaultError> {
-        if nonce_24.len() != XCHACHA_NONCE_LEN || nonce_24.iter().all(|&b| b == 0) {
-            return Err(PiiVaultError::Crypto(
-                "invalid or all-zero 24-byte XChaCha20 nonce".to_owned(),
-            ));
-        }
-        let aad = aad_parts.to_aad_string();
-        let cipher = XChaCha20Poly1305::new(chacha20poly1305::Key::from_slice(dek));
-        let pt = cipher
-            .decrypt(
-                XNonce::from_slice(nonce_24),
-                Payload {
-                    msg: ciphertext,
-                    aad: aad.as_bytes(),
-                },
-            )
-            .map_err(|_| {
-                PiiVaultError::Crypto(
-                    "XChaCha20-Poly1305 Poly1305 authentication failed".to_owned(),
-                )
-            })?;
-        Ok(Zeroizing::new(pt))
+        erp_sdk_org::pii_vault::PiiEnvelopeCrypto::decrypt_payload(
+            dek,
+            aad_parts,
+            nonce_24b,
+            ciphertext,
+        )
     }
 
-    /// Wraps a 32-byte subject DEK under the external per-subject-slot custody key (`KEK_org_ret_<YYYYQn>`).
-    /// Output layout: `nonce_24b (24 B) || aead_ciphertext (32 + 16 B)`.
+    /// Wraps a DEK using the external retention keyring and `aifina.pii.wrap.v1` AAD prefix.
     pub fn wrap_dek_external(
         keyring: &dyn ExternalRetentionKeyringPort,
         slot: &SubjectKeySlotRef,
         dek: &[u8; DEK_LEN],
     ) -> Result<Vec<u8>, PiiVaultError> {
-        let wrapping_key = keyring.get_or_create_subject_slot_key(slot)?;
-        let nonce = Self::generate_nonce_24()?;
-        let aad = format!("aifina.pii.wrap.v1:{}", slot.canonical_id());
-        let cipher = XChaCha20Poly1305::new(chacha20poly1305::Key::from_slice(&wrapping_key[..]));
-        let ct = cipher
-            .encrypt(
-                XNonce::from_slice(&nonce),
-                Payload {
-                    msg: dek,
-                    aad: aad.as_bytes(),
-                },
-            )
-            .map_err(|_| PiiVaultError::Crypto("DEK wrap failed".to_owned()))?;
-        let mut wrapped = Vec::with_capacity(XCHACHA_NONCE_LEN + ct.len());
-        wrapped.extend_from_slice(&nonce);
-        wrapped.extend_from_slice(&ct);
-        Ok(wrapped)
+        erp_sdk_org::pii_vault::PiiEnvelopeCrypto::wrap_dek_external_with_prefix(
+            keyring,
+            slot,
+            dek,
+            &Ru152FzProfile::crypto_domain().wrap_aad_prefix,
+        )
     }
 
-    /// Unwraps a 32-byte subject DEK using the external keyring. Fails if the slot was revoked,
-    /// the quarterly bucket was shredded, or the slot identity does not match.
+    /// Unwraps a DEK using the external retention keyring and `aifina.pii.wrap.v1` AAD prefix.
     pub fn unwrap_dek_external(
         keyring: &dyn ExternalRetentionKeyringPort,
         slot: &SubjectKeySlotRef,
         wrapped_blob: &[u8],
     ) -> Result<Zeroizing<[u8; DEK_LEN]>, PiiVaultError> {
-        if wrapped_blob.len() != XCHACHA_NONCE_LEN + DEK_LEN + 16 {
-            return Err(PiiVaultError::Crypto(
-                "invalid wrapped DEK length".to_owned(),
-            ));
-        }
-        let nonce = &wrapped_blob[..XCHACHA_NONCE_LEN];
-        if nonce.iter().all(|&b| b == 0) {
-            return Err(PiiVaultError::Crypto("all-zero DEK wrap nonce".to_owned()));
-        }
-        let wrapping_key = keyring.get_subject_slot_key(slot)?;
-        let aad = format!("aifina.pii.wrap.v1:{}", slot.canonical_id());
-        let cipher = XChaCha20Poly1305::new(chacha20poly1305::Key::from_slice(&wrapping_key[..]));
-        let plain = Zeroizing::new(
-            cipher
-                .decrypt(
-                    XNonce::from_slice(nonce),
-                    Payload {
-                        msg: &wrapped_blob[XCHACHA_NONCE_LEN..],
-                        aad: aad.as_bytes(),
-                    },
-                )
-                .map_err(|_| {
-                    PiiVaultError::Crypto("DEK unwrap authentication failed".to_owned())
-                })?,
-        );
-        if plain.len() != DEK_LEN {
-            return Err(PiiVaultError::Crypto(
-                "unwrapped DEK length mismatch".to_owned(),
-            ));
-        }
-        let mut dek = Zeroizing::new([0u8; DEK_LEN]);
-        dek.copy_from_slice(&plain);
-        Ok(dek)
+        erp_sdk_org::pii_vault::PiiEnvelopeCrypto::unwrap_dek_external_with_prefix(
+            keyring,
+            slot,
+            wrapped_blob,
+            &Ru152FzProfile::crypto_domain().wrap_aad_prefix,
+        )
     }
 
-    /// Performs O(1) KEK rotation by unwrapping `wrapped_blob` from `old_slot` and rewrapping
-    /// under `new_slot` (new `kek_version` / bucket) while leaving all `pii_vault_cipher` payload
-    /// bytes and nonces untouched!
+    /// Performs O(1) KEK rotation rewrap with `aifina.pii.wrap.v1`.
     pub fn rewrap_dek_for_kek_rotation(
         keyring: &dyn ExternalRetentionKeyringPort,
         old_slot: &SubjectKeySlotRef,
         new_slot: &SubjectKeySlotRef,
         wrapped_blob: &[u8],
     ) -> Result<Vec<u8>, PiiVaultError> {
-        let dek = Self::unwrap_dek_external(keyring, old_slot, wrapped_blob)?;
-        Self::wrap_dek_external(keyring, new_slot, &dek)
+        erp_sdk_org::pii_vault::PiiEnvelopeCrypto::rewrap_dek_for_kek_rotation_with_prefix(
+            keyring,
+            old_slot,
+            new_slot,
+            wrapped_blob,
+            &Ru152FzProfile::crypto_domain().wrap_aad_prefix,
+        )
     }
 
-    /// Derives an organization-specific, versioned 256-bit Blind Index Key (`BIK_org`) via
-    /// `HKDF-SHA256(ikm = org_kek, salt = bik_salt, info = "aifina.pii.bik.v1:{org_id}:v{bik_version}")`.
+    /// Derives an organization-specific versioned 256-bit Blind Index Key (`BIK_org`).
     pub fn derive_bik_org(
         org_id: &str,
         org_kek: &[u8; DEK_LEN],
         bik_version: u32,
         bik_salt: &[u8],
     ) -> Result<Zeroizing<[u8; DEK_LEN]>, PiiVaultError> {
-        if bik_version == 0 || bik_salt.len() < 16 {
-            return Err(PiiVaultError::Crypto(
-                "BIK derivation requires bik_version >= 1 and >= 16-byte salt".to_owned(),
-            ));
-        }
-        let hk = Hkdf::<Sha256>::new(Some(bik_salt), org_kek);
-        let info = format!("aifina.pii.bik.v1:{org_id}:v{bik_version}");
-        let mut bik = Zeroizing::new([0u8; DEK_LEN]);
-        hk.expand(info.as_bytes(), bik.as_mut())
-            .map_err(|_| PiiVaultError::Crypto("HKDF-SHA256 BIK expansion failed".to_owned()))?;
-        Ok(bik)
+        erp_sdk_org::pii_vault::PiiEnvelopeCrypto::derive_index_key_org_with_prefix(
+            org_id,
+            org_kek,
+            bik_version,
+            bik_salt,
+            &Ru152FzProfile::crypto_domain().index_key_info_prefix,
+        )
     }
 }

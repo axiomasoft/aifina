@@ -208,7 +208,7 @@ async fn live_axum_pii_vault_423_ai_403_sanitizer_422_person_surrogate_and_sched
     .ok_or("missing committed act")?;
     let sig_ref = aifina_ports::CustodyBlobRef(
         committed_act
-            .ukep_signature_id
+            .signature_id
             .clone()
             .ok_or("missing signature ref")?,
     );

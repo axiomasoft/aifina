@@ -38,13 +38,13 @@ async fn commission_signatures_and_worm_history_recover_after_crash() -> Result<
             subject_category: SubjectCategory::Employee,
             max_retention_basis: RetentionBasis::Fz125Hr50y,
             effective_retain_until: Some("2076-01-01".to_owned()),
-            active_fz402_hold: true,
+            active_statutory_hold: true,
             litigation_hold: false,
             core_pii_json: Zeroizing::new(r#"{"fio":"Архивный Субъект"}"#.as_bytes().to_vec()),
             operational_pii_json: Zeroizing::new(br#"{"phone":"+79991110099"}"#.to_vec()),
             blind_index_fields: vec![],
             kek_version: 1,
-            active_biks: vec![],
+            active_index_keys: vec![],
             created_at_ms: now_secs * 1000,
             creation_date_utc: today_iso.clone(),
         })
@@ -87,13 +87,13 @@ async fn commission_signatures_and_worm_history_recover_after_crash() -> Result<
             subject_category: SubjectCategory::Candidate,
             max_retention_basis: RetentionBasis::Candidate30d,
             effective_retain_until: Some(yesterday_iso.clone()),
-            active_fz402_hold: true,
+            active_statutory_hold: true,
             litigation_hold: false,
             core_pii_json: Zeroizing::new(r#"{"fio":"Скоуп Тест"}"#.as_bytes().to_vec()),
             operational_pii_json: Zeroizing::new(br#"{"phone":"+79991110088"}"#.to_vec()),
             blind_index_fields: vec![],
             kek_version: 1,
-            active_biks: vec![],
+            active_index_keys: vec![],
             created_at_ms: now_secs * 1000,
             creation_date_utc: yesterday_iso.clone(),
         })
@@ -206,13 +206,13 @@ async fn commission_signatures_and_worm_history_recover_after_crash() -> Result<
             subject_category: SubjectCategory::Candidate,
             max_retention_basis: RetentionBasis::Candidate30d,
             effective_retain_until: Some(yesterday_iso),
-            active_fz402_hold: false,
+            active_statutory_hold: false,
             litigation_hold: false,
             core_pii_json: Zeroizing::new(r#"{"fio":"Фейк Серт"}"#.as_bytes().to_vec()),
             operational_pii_json: Zeroizing::new(b"{}".to_vec()),
             blind_index_fields: vec![],
             kek_version: 1,
-            active_biks: vec![],
+            active_index_keys: vec![],
             created_at_ms: now_secs * 1000,
             creation_date_utc: today_iso,
         })
@@ -237,7 +237,7 @@ async fn commission_signatures_and_worm_history_recover_after_crash() -> Result<
     // 1) If external WORM sink fails BEFORE Phase 4 DB commit, DB MUST NOT commit destruction!
     use aifina_org::pii_vault::{PiiVaultStore as _, VaultStatus};
     struct FailingWormSink;
-    impl aifina_org::pii_vault::WormDestructionHistorySink for FailingWormSink {
+    impl aifina_org::pii_vault::WormDestructionHistorySink<aifina_org::pii_vault::Ru152FzProfile> for FailingWormSink {
         fn append_and_fsync_act(
             &self,
             _act: &aifina_org::pii_vault::DestructionActRecord,
@@ -302,7 +302,7 @@ async fn commission_signatures_and_worm_history_recover_after_crash() -> Result<
     struct RecordingWormSink(
         Arc<std::sync::Mutex<Vec<(aifina_org::pii_vault::DestructionActRecord, String, i64)>>>,
     );
-    impl aifina_org::pii_vault::WormDestructionHistorySink for RecordingWormSink {
+    impl aifina_org::pii_vault::WormDestructionHistorySink<aifina_org::pii_vault::Ru152FzProfile> for RecordingWormSink {
         fn append_and_fsync_act(
             &self,
             act: &aifina_org::pii_vault::DestructionActRecord,

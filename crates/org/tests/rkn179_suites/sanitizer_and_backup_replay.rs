@@ -122,7 +122,7 @@ async fn backup_restore_and_bundle_import_reapply_partial_and_full_acts_fail_clo
             subject_category: SubjectCategory::Employee,
             max_retention_basis: RetentionBasis::Fz402Nk5y,
             effective_retain_until: Some(retain.to_owned()),
-            active_fz402_hold: fz_hold,
+            active_statutory_hold: fz_hold,
             litigation_hold: false,
             core_pii_json: Zeroizing::new(
                 format!(r#"{{"fio":"Архив {sid}","statutoryBasis":"FZ402_NK_5Y"}}"#).into_bytes(),
@@ -133,7 +133,7 @@ async fn backup_restore_and_bundle_import_reapply_partial_and_full_acts_fail_clo
                 Zeroizing::new(phone.to_owned()),
             )],
             kek_version: 1,
-            active_biks: vec![(1, Zeroizing::new(bik_v1))],
+            active_index_keys: vec![(1, Zeroizing::new(bik_v1))],
             created_at_ms: now_secs * 1000,
             creation_date_utc: today_iso.clone(),
         })

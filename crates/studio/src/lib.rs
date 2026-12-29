@@ -3,11 +3,14 @@
 
 pub mod adapters;
 pub mod axf_compiler;
-pub mod compat_catalog;
+pub use erp_sdk_studio::{compat_catalog, ui_plugin_l1};
 pub mod ir_canonical;
 pub mod product_shells;
-pub mod promote_cutover;
-pub mod ui_plugin_l1;
+/// Promotion cutover thresholds, version guards, parity verification, and REPACK space checks.
+pub mod promote_cutover {
+    pub use erp_sdk_studio::promote::cutover_policy::*;
+    pub use erp_sdk_studio::promote::cutover_policy::verify_cutover_sample_parity as verify_cutover_parity;
+}
 
 pub use erp_sdk_studio::{domain, hooks};
 pub use ir_canonical::CANONICAL_POSTING_HOOK_WORLD;

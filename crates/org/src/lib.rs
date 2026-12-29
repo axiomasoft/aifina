@@ -21,8 +21,25 @@ pub use erp_sdk_org::{application, domain, ports, tenancy_hierarchy};
 
 /// Organization directory command registration and PII vault evidence files.
 pub mod adapters {
-    pub mod evidence_files;
     pub use erp_sdk_org::adapters::dispatch;
+    /// Atomic RFC 8785 JCS evidence file persistence facade over [`erp_sdk_org::adapters::evidence_files`].
+    pub mod evidence_files {
+        use std::path::Path;
+
+        pub use erp_sdk_org::adapters::evidence_files::{
+            load_json_evidence_file, replace_jcs_atomic,
+        };
+
+        use crate::pii_vault::{PiiVaultError, ScheduledRetentionMandate};
+
+        /// Atomically persists scheduled retention mandates as canonical RFC 8785 JCS.
+        pub fn persist_mandates_atomic_jcs(
+            path: &Path,
+            mandates: &[ScheduledRetentionMandate],
+        ) -> Result<(), PiiVaultError> {
+            replace_jcs_atomic(path, mandates, "retention mandates")
+        }
+    }
 }
 
 /// PostgreSQL 19.0 Dual-DB parity DDL for `core_organization`, `ref_direction`,

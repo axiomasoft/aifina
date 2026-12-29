@@ -167,7 +167,7 @@ fn pdfa_3u_upd_503_deterministic_blake3_speed_and_xml_attachment() {
         signer_fio: "Иванов Иван Иванович".to_owned(),
         signer_title: "Главный бухгалтер".to_owned(),
         tsp_utc: "2026-12-06T01:00:00Z".to_owned(),
-        mchd_003_guid: Some("550e8400-e29b-41d4-a716-446655440000".to_owned()),
+        mandate_guid: Some("550e8400-e29b-41d4-a716-446655440000".to_owned()),
     };
     let stamp_svg = render_blue_esig_stamp_svg(&stamp);
     let mut virtual_files = BTreeMap::new();

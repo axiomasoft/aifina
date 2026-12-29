@@ -169,7 +169,7 @@ async fn e2e_07_advance_12200000_line_5b_rnpt_books_11a_7a_and_render_saved() {
         signer_fio: "Иванов Иван Иванович".into(),
         signer_title: "Главный бухгалтер".into(),
         tsp_utc: "2026-03-30T12:00:00Z".into(),
-        mchd_003_guid: Some("550e8400-e29b-41d4-a716-446655440000".into()),
+        mandate_guid: Some("550e8400-e29b-41d4-a716-446655440000".into()),
     });
     let pdf1 = render_saved(&snap, blue.clone()).await.expect("render 1");
     let pdf2 = render_saved(&snap, blue).await.expect("render 2");
