@@ -265,7 +265,10 @@ pub(super) async fn check_source_execution_limit(
 
     let exec_limit = limits.1;
     let (_, exec_res, executed) = balances;
-    if executed.saturating_add(exec_res) > exec_limit {
+    if executed
+        .checked_add(exec_res)
+        .is_none_or(|sum| sum > exec_limit)
+    {
         return Ok(false);
     }
     let mut pool = build_pool(ctx, period, line_id, obligation.currency, limits, balances)?;

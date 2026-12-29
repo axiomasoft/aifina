@@ -1081,7 +1081,7 @@ dependencies = [
 [[package]]
 name = "aifina-sdk"
 version = "0.1.0"
-source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=b7151e02a407b87986b5a8e3a04b700727d03734#b7151e02a407b87986b5a8e3a04b700727d03734"
+source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=f4a980cad3698f7d3aa9070196067fb24dbbf4fd#f4a980cad3698f7d3aa9070196067fb24dbbf4fd"
 dependencies = [
  "aifina-sdk-accounting",
  "aifina-sdk-contracts",
@@ -1111,7 +1111,7 @@ dependencies = [
 [[package]]
 name = "aifina-sdk-accounting"
 version = "0.1.0"
-source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=b7151e02a407b87986b5a8e3a04b700727d03734#b7151e02a407b87986b5a8e3a04b700727d03734"
+source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=f4a980cad3698f7d3aa9070196067fb24dbbf4fd#f4a980cad3698f7d3aa9070196067fb24dbbf4fd"
 dependencies = [
  "aifina-sdk-domain",
  "aifina-sdk-ledger",
@@ -1128,7 +1128,7 @@ dependencies = [
 [[package]]
 name = "aifina-sdk-contracts"
 version = "0.1.0"
-source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=b7151e02a407b87986b5a8e3a04b700727d03734#b7151e02a407b87986b5a8e3a04b700727d03734"
+source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=f4a980cad3698f7d3aa9070196067fb24dbbf4fd#f4a980cad3698f7d3aa9070196067fb24dbbf4fd"
 dependencies = [
  "erp-sdk-core",
  "hex",
@@ -1141,7 +1141,7 @@ dependencies = [
 [[package]]
 name = "aifina-sdk-documents"
 version = "0.1.0"
-source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=b7151e02a407b87986b5a8e3a04b700727d03734#b7151e02a407b87986b5a8e3a04b700727d03734"
+source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=f4a980cad3698f7d3aa9070196067fb24dbbf4fd#f4a980cad3698f7d3aa9070196067fb24dbbf4fd"
 dependencies = [
  "erp-sdk-core",
  "erp-sdk-ports",
@@ -1153,7 +1153,7 @@ dependencies = [
 [[package]]
 name = "aifina-sdk-domain"
 version = "0.1.0"
-source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=b7151e02a407b87986b5a8e3a04b700727d03734#b7151e02a407b87986b5a8e3a04b700727d03734"
+source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=f4a980cad3698f7d3aa9070196067fb24dbbf4fd#f4a980cad3698f7d3aa9070196067fb24dbbf4fd"
 dependencies = [
  "erp-sdk-core",
  "erp-sdk-metadata",
@@ -1166,7 +1166,7 @@ dependencies = [
 [[package]]
 name = "aifina-sdk-forms"
 version = "0.1.0"
-source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=b7151e02a407b87986b5a8e3a04b700727d03734#b7151e02a407b87986b5a8e3a04b700727d03734"
+source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=f4a980cad3698f7d3aa9070196067fb24dbbf4fd#f4a980cad3698f7d3aa9070196067fb24dbbf4fd"
 dependencies = [
  "erp-sdk-core",
  "erp-sdk-metadata",
@@ -1177,7 +1177,7 @@ dependencies = [
 [[package]]
 name = "aifina-sdk-inventory"
 version = "0.1.0"
-source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=b7151e02a407b87986b5a8e3a04b700727d03734#b7151e02a407b87986b5a8e3a04b700727d03734"
+source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=f4a980cad3698f7d3aa9070196067fb24dbbf4fd#f4a980cad3698f7d3aa9070196067fb24dbbf4fd"
 dependencies = [
  "erp-sdk-core",
  "serde",
@@ -1188,7 +1188,7 @@ dependencies = [
 [[package]]
 name = "aifina-sdk-ledger"
 version = "0.1.0"
-source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=b7151e02a407b87986b5a8e3a04b700727d03734#b7151e02a407b87986b5a8e3a04b700727d03734"
+source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=f4a980cad3698f7d3aa9070196067fb24dbbf4fd#f4a980cad3698f7d3aa9070196067fb24dbbf4fd"
 dependencies = [
  "aifina-sdk-domain",
  "blake3",
@@ -1201,7 +1201,7 @@ dependencies = [
 [[package]]
 name = "aifina-sdk-metadata"
 version = "0.1.0"
-source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=b7151e02a407b87986b5a8e3a04b700727d03734#b7151e02a407b87986b5a8e3a04b700727d03734"
+source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=f4a980cad3698f7d3aa9070196067fb24dbbf4fd#f4a980cad3698f7d3aa9070196067fb24dbbf4fd"
 dependencies = [
  "erp-sdk-core",
  "erp-sdk-metadata",
@@ -1212,7 +1212,7 @@ dependencies = [
 [[package]]
 name = "aifina-sdk-reporting"
 version = "0.1.0"
-source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=b7151e02a407b87986b5a8e3a04b700727d03734#b7151e02a407b87986b5a8e3a04b700727d03734"
+source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=f4a980cad3698f7d3aa9070196067fb24dbbf4fd#f4a980cad3698f7d3aa9070196067fb24dbbf4fd"
 dependencies = [
  "aifina-sdk-domain",
  "aifina-sdk-ledger",
@@ -1230,7 +1230,7 @@ dependencies = [
 [[package]]
 name = "aifina-sdk-tax-core"
 version = "0.1.0"
-source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=b7151e02a407b87986b5a8e3a04b700727d03734#b7151e02a407b87986b5a8e3a04b700727d03734"
+source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=f4a980cad3698f7d3aa9070196067fb24dbbf4fd#f4a980cad3698f7d3aa9070196067fb24dbbf4fd"
 dependencies = [
  "erp-sdk-core",
  "erp-sdk-ports",
@@ -1242,7 +1242,7 @@ dependencies = [
 [[package]]
 name = "aifina-sdk-testing"
 version = "0.1.0"
-source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=b7151e02a407b87986b5a8e3a04b700727d03734#b7151e02a407b87986b5a8e3a04b700727d03734"
+source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=f4a980cad3698f7d3aa9070196067fb24dbbf4fd#f4a980cad3698f7d3aa9070196067fb24dbbf4fd"
 dependencies = [
  "aifina-sdk",
  "aifina-sdk-domain",
@@ -1263,9 +1263,11 @@ dependencies = [
 [[package]]
 name = "aifina-sdk-treasury"
 version = "0.1.0"
-source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=b7151e02a407b87986b5a8e3a04b700727d03734#b7151e02a407b87986b5a8e3a04b700727d03734"
+source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=f4a980cad3698f7d3aa9070196067fb24dbbf4fd#f4a980cad3698f7d3aa9070196067fb24dbbf4fd"
 dependencies = [
+ "aifina-sdk-domain",
  "erp-sdk-core",
+ "erp-sdk-ports",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1274,7 +1276,7 @@ dependencies = [
 [[package]]
 name = "aifina-sdk-workflow"
 version = "0.1.0"
-source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=b7151e02a407b87986b5a8e3a04b700727d03734#b7151e02a407b87986b5a8e3a04b700727d03734"
+source = "git+https://github.com/axiomasoft/aifina-sdk.git?rev=f4a980cad3698f7d3aa9070196067fb24dbbf4fd#f4a980cad3698f7d3aa9070196067fb24dbbf4fd"
 dependencies = [
  "aifina-sdk-domain",
  "erp-sdk-core",

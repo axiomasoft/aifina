@@ -346,12 +346,16 @@ pub async fn approval_queue(
         let limit_amount = Money::new(limit_minor, limit_currency).map_err(invalid)?;
         let reserved_before = Money::new(reserved_minor, limit_currency).map_err(invalid)?;
         let (available_before, overrun_amount) = if req_currency == limit_currency {
-            let avail_raw = limit_minor.saturating_sub(reserved_minor);
+            let avail_raw = i128::from(limit_minor) - i128::from(reserved_minor);
             let avail = avail_raw.max(0);
-            let over = amount_minor.saturating_sub(avail_raw).max(0);
+            let over = (i128::from(amount_minor) - avail_raw).max(0);
+            let avail_i64 =
+                i64::try_from(avail).map_err(|_| invalid("available_before overflows i64"))?;
+            let over_i64 =
+                i64::try_from(over).map_err(|_| invalid("overrun_amount overflows i64"))?;
             (
-                Money::new(avail, limit_currency).map_err(invalid)?,
-                Money::new(over, req_currency).map_err(invalid)?,
+                Money::new(avail_i64, limit_currency).map_err(invalid)?,
+                Money::new(over_i64, req_currency).map_err(invalid)?,
             )
         } else {
             (Money::zero(limit_currency), Money::zero(req_currency))

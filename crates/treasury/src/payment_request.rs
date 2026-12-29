@@ -46,25 +46,7 @@ pub struct PaymentRequestDraft {
     pub amount: Money,
 }
 
-/// States persisted in trs_payment_request.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum PaymentRequestState {
-    /// Awaiting admission.
-    Draft,
-    /// Independent confirmation of changed bank details is pending.
-    BecHold,
-    /// Blocked by the budget limit.
-    EscalatedCfo,
-    /// Budget reserved in full.
-    ApprovedInCalendar,
-    /// Some reserved cash has settled.
-    PartiallyPaid,
-    /// The entire commitment has settled.
-    Paid,
-    /// Remaining commitment released.
-    Cancelled,
-}
+pub use aifina_sdk_treasury::payment_request_state::PaymentRequestState;
 
 /// Request and accumulated settlement evidence. Persist alongside the budget in one transaction.
 #[derive(Clone, Debug)]

@@ -247,7 +247,7 @@ impl AdaptiveSodEngine {
             now_secs: bg.now_secs,
         });
 
-        std::mem::swap(&mut self.inner.approvals, &mut self.approvals);
+        std::mem::swap(&mut self.inner.approvals, &mut self.approvals.0);
         let result = self.inner.evaluate_and_record(
             &AifinaSodRuleCatalog,
             &AIFINA_SOD_POLICY,
@@ -255,7 +255,7 @@ impl AdaptiveSodEngine {
             sdk_bg.as_ref(),
             audit_sink,
         );
-        std::mem::swap(&mut self.inner.approvals, &mut self.approvals);
+        std::mem::swap(&mut self.inner.approvals, &mut self.approvals.0);
 
         let outcome = result.map_err(remap_problem)?;
         Ok(SodEvalOutcome {
