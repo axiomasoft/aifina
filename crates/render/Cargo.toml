@@ -15,6 +15,7 @@ legacy-typst-world = []
 [dependencies]
 aifina-core = { workspace = true }
 aifina-ports = { workspace = true }
+erp-sdk-ports = { workspace = true }
 erp-sdk-render = { workspace = true }
 lopdf = { workspace = true }
 sha2 = { workspace = true }

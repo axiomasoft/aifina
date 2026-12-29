@@ -1,48 +1,59 @@
-//! `PiiLedgerSanitizerMiddleware` (`INV-PII-ZERO-LEDGER`, `L16`, `ADR-013`).
-//!
-//! Wraps the shared [`aifina_ports::CommandBus`] to enforce BEFORE any database or audit write:
-//! 1. `party_party` with `kind = "person"` MUST persist `name = "Физлицо #<party_id>"` (raw FIO
-//!    is stripped from `party_party.name` and isolated in `pii_vault_cipher`).
-//! 2. Free-text fields (`description`, `memo`, `reason`, `comment`, `note`, `narration`, `purpose`)
-//!    are scanned for raw RF passports, `SNILS mod 101`, 12-digit FL INNs (exempting explicit
-//!    sole-proprietor EGRIP counterparty INN fields), Luhn card PANs, `40817*`/`40820*` personal
-//!    accounts, and Cyrillic FIO triplets.
-//! 3. Any detected leak is rejected with RFC 9457 `HTTP 422` (`violations[].code =
-//!    "pii_raw_leak_in_ledger_forbidden"`) **without echoing the leaking PII value**.
+//! RU 152-FZ policy facade over [`erp_sdk_org::pii_vault::ledger_sanitizer`].
 
 use std::sync::Arc;
 
-use aifina_core::{ProblemDetails, ProblemViolation, TenantCtx};
+use aifina_core::{ProblemDetails, TenantCtx};
 use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
-use serde_json::Value;
+pub use erp_sdk_org::pii_vault::ledger_sanitizer::{
+    LedgerSanitizerPolicy, PII_LEAK_VIOLATION_CODE, PiiLeakFinding,
+    PiiLedgerSanitizerMiddleware as SdkPiiLedgerSanitizerMiddleware,
+    sanitize_command_envelope_with_policy,
+};
 
 use crate::pii_vault::blind_index::{
     is_valid_inn_12_digits, is_valid_luhn_digits, is_valid_snils_digits,
 };
 
-/// Canonical machine violation code for raw PII rejected before ledger/audit persistence.
-pub const PII_LEAK_VIOLATION_CODE: &str = "pii_raw_leak_in_ledger_forbidden";
+/// Russian 152-FZ policy plugging surrogate naming, sole-proprietor INN exemption,
+/// and RU/Cyrillic PII detectors into [`SdkPiiLedgerSanitizerMiddleware`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RuLedgerSanitizerPolicy;
 
-/// Detected raw PII leak finding (strictly without echoing the raw sensitive value!).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PiiLeakFinding {
-    /// JSON field path where the leak was found.
-    pub field: String,
-    /// Stable PII class tag (`rf_passport`, `snils`, `inn_fl_12`, `card_pan`, `account_fl`, `fio`).
-    pub kind: &'static str,
+impl LedgerSanitizerPolicy for RuLedgerSanitizerPolicy {
+    fn person_surrogate_name(&self, party_id: &str) -> String {
+        format!("Физлицо #{party_id}")
+    }
+
+    fn is_exempt_public_tax_id_field(&self, key: &str, is_sole_proprietor_ctx: bool) -> bool {
+        is_sole_proprietor_ctx
+            && matches!(
+                key,
+                "inn" | "counterpartyInn" | "soleProprietorInn" | "taxRegistrationId" | "egripInn"
+            )
+    }
+
+    fn scan_text(&self, input: &str, allow_public_tax_id: bool) -> Vec<&'static str> {
+        scan_text_for_raw_pii(input, allow_public_tax_id)
+    }
+
+    fn invalid_payload_code(&self) -> &str {
+        "aifina.validation.invalid_payload"
+    }
 }
 
-/// Shared [`CommandBus`] middleware blocking raw PII from entering ledger/document/audit writes
+/// Shared [`CommandBus`] middleware blocking raw RU PII from ledger/document/audit writes
 /// and enforcing `Физлицо #<party_id>` surrogate naming for `party_party(kind = 'person')`.
 pub struct PiiLedgerSanitizerMiddleware {
-    inner: Arc<dyn CommandBus>,
+    inner: SdkPiiLedgerSanitizerMiddleware,
 }
 
 impl PiiLedgerSanitizerMiddleware {
-    /// Wraps an inner [`CommandBus`] with zero-ledger PII sanitization.
+    /// Wraps an inner [`CommandBus`] with zero-ledger RU PII sanitization.
     #[must_use]
     pub fn new(inner: Arc<dyn CommandBus>) -> Self {
-        Self { inner }
+        Self {
+            inner: SdkPiiLedgerSanitizerMiddleware::new(inner, Arc::new(RuLedgerSanitizerPolicy)),
+        }
     }
 }
 
@@ -50,186 +61,16 @@ impl CommandBus for PiiLedgerSanitizerMiddleware {
     fn dispatch<'a>(
         &'a self,
         ctx: &'a TenantCtx,
-        mut cmd: CommandEnvelope,
+        cmd: CommandEnvelope,
     ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
-        Box::pin(async move {
-            sanitize_command_envelope(&mut cmd)?;
-            self.inner.dispatch(ctx, cmd).await
-        })
+        self.inner.dispatch(ctx, cmd)
     }
 }
 
-/// Enforces `party_party.name = "Физлицо #<party_id>"` when `kind == "person"` and scans
-/// EVERY field in `cmd.payload` for raw PII before any write enters `CommandBus`, `sys_outbox`,
-/// `cmd_receipt`, or audit tables (Blocker 2 invariant: ZERO skipped subtrees!).
+/// Enforces `party_party.name = "Физлицо #<party_id>"` and scans EVERY field in `cmd.payload`
+/// using [`RuLedgerSanitizerPolicy`].
 pub fn sanitize_command_envelope(cmd: &mut CommandEnvelope) -> Result<(), ProblemDetails> {
-    if is_party_upsert_command(&cmd.command_key) {
-        enforce_person_party_surrogate(&mut cmd.payload)?;
-    }
-
-    let mut findings = Vec::new();
-    let is_sole_proprietor_ctx = payload_is_sole_proprietor(&cmd.payload);
-    scan_json_value(&cmd.payload, "", is_sole_proprietor_ctx, &mut findings);
-
-    if !findings.is_empty() {
-        let mut problem = ProblemDetails::from_code(
-            "aifina.validation.invalid_payload",
-            "raw personal data is forbidden in CommandBus/outbox/ledger/audit payloads; encrypt in PII Vault and pass piiSubjectId instead",
-        )
-        .with_status(422);
-        problem.violations = findings
-            .into_iter()
-            .map(|f| ProblemViolation {
-                field: f.field,
-                code: PII_LEAK_VIOLATION_CODE.to_owned(),
-                message: format!(
-                    "detected forbidden raw PII class '{}' in CommandBus payload (value redacted)",
-                    f.kind
-                ),
-            })
-            .collect();
-        return Err(problem);
-    }
-
-    Ok(())
-}
-
-fn is_party_upsert_command(command_key: &str) -> bool {
-    matches!(
-        command_key,
-        "org.party.upsert" | "party.upsert" | "party.create"
-    )
-}
-
-fn payload_is_sole_proprietor(payload: &Value) -> bool {
-    payload
-        .get("kind")
-        .or_else(|| payload.get("partyKind"))
-        .and_then(Value::as_str)
-        .is_some_and(|k| k.eq_ignore_ascii_case("sole_proprietor"))
-}
-
-/// Enforces `name = "Физлицо #<party_id>"` for `party_party` payloads with `kind == "person"`.
-pub(crate) fn enforce_person_party_surrogate(payload: &mut Value) -> Result<(), ProblemDetails> {
-    let Some(obj) = payload.as_object_mut() else {
-        return Ok(());
-    };
-    let is_person = obj
-        .get("kind")
-        .and_then(Value::as_str)
-        .is_some_and(|k| k.eq_ignore_ascii_case("person"));
-    if !is_person {
-        return Ok(());
-    }
-    let party_id = obj
-        .get("partyId")
-        .or_else(|| obj.get("id"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-        .ok_or_else(|| {
-            ProblemDetails::from_code(
-                "aifina.validation.invalid_payload",
-                "person party requires partyId (pty_...) to construct surrogate name",
-            )
-            .with_status(422)
-        })?;
-    let surrogate = format!("Физлицо #{party_id}");
-    obj.insert("name".to_owned(), Value::String(surrogate.clone()));
-    obj.insert("nameSortKey".to_owned(), Value::String(surrogate));
-    Ok(())
-}
-
-fn is_egrip_sole_proprietor_inn_field(key: &str, is_sole_proprietor_ctx: bool) -> bool {
-    is_sole_proprietor_ctx
-        && matches!(
-            key,
-            "inn" | "counterpartyInn" | "soleProprietorInn" | "taxRegistrationId" | "egripInn"
-        )
-}
-
-fn is_always_scanned_text_key(key: &str) -> bool {
-    matches!(
-        key,
-        "description"
-            | "memo"
-            | "reason"
-            | "comment"
-            | "note"
-            | "notes"
-            | "narration"
-            | "purpose"
-            | "paymentPurpose"
-            | "breakGlassReason"
-            | "text"
-            | "title"
-            | "name"
-    )
-}
-
-fn scan_json_value(
-    value: &Value,
-    path: &str,
-    is_sole_proprietor_ctx: bool,
-    out: &mut Vec<PiiLeakFinding>,
-) {
-    match value {
-        Value::Object(map) => {
-            let local_sp = is_sole_proprietor_ctx || payload_is_sole_proprietor(value);
-            for (k, v) in map {
-                let child_path = if path.is_empty() {
-                    k.clone()
-                } else {
-                    format!("{path}.{k}")
-                };
-                if k == "piiPayload" && !v.is_null() {
-                    out.push(PiiLeakFinding {
-                        field: child_path,
-                        kind: "raw_pii_payload",
-                    });
-                    continue;
-                }
-                if let Value::String(s) = v {
-                    let allow_inn_12 = is_egrip_sole_proprietor_inn_field(k, local_sp);
-                    if is_always_scanned_text_key(k) || !allow_inn_12 {
-                        for kind in scan_text_for_raw_pii(s, allow_inn_12) {
-                            out.push(PiiLeakFinding {
-                                field: child_path.clone(),
-                                kind,
-                            });
-                        }
-                    }
-                } else {
-                    scan_json_value(v, &child_path, local_sp, out);
-                }
-            }
-        }
-        Value::Array(arr) => {
-            for (idx, item) in arr.iter().enumerate() {
-                let child_path = format!("{path}[{idx}]");
-                if let Value::String(s) = item {
-                    for kind in scan_text_for_raw_pii(s, false) {
-                        out.push(PiiLeakFinding {
-                            field: child_path.clone(),
-                            kind,
-                        });
-                    }
-                } else {
-                    scan_json_value(item, &child_path, is_sole_proprietor_ctx, out);
-                }
-            }
-        }
-        Value::String(s) => {
-            for kind in scan_text_for_raw_pii(s, false) {
-                out.push(PiiLeakFinding {
-                    field: path.to_owned(),
-                    kind,
-                });
-            }
-        }
-        _ => {}
-    }
+    sanitize_command_envelope_with_policy(cmd, &RuLedgerSanitizerPolicy)
 }
 
 /// Scans `input` for raw RF passports, `SNILS mod 101`, 12-digit FL INNs (unless

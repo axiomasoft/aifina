@@ -336,6 +336,11 @@ async fn command(
                 .with_status(400),
             );
         };
+        let mut tx_guard = crate::router::ActiveTxCommitGuard::enter(
+            Arc::clone(&s),
+            ctx.tenant_ctx.org_id.as_str().to_owned(),
+            &claim,
+        );
         if let Err(prob) = s.idempotency.begin_commit_cas(
             ctx.tenant_ctx.org_id.as_str(),
             &claim.command_key,
@@ -344,6 +349,7 @@ async fn command(
         ) {
             return jcs_problem_response(&prob);
         }
+        tx_guard.arm_ambiguous();
         let env = aifina_ports::CommandEnvelope {
             command_key: key,
             idempotency_key: claim.idempotency_key.clone(),
@@ -389,6 +395,7 @@ async fn command(
                 ) {
                     return jcs_problem_response(&prob);
                 }
+                tx_guard.disarm();
                 Response::builder()
                     .status(status)
                     .header(
@@ -399,7 +406,28 @@ async fn command(
                     .body(Body::from(frozen_jcs.into_bytes()))
                     .unwrap_or_else(|_| jcs_json_response(status, &body, &[]))
             }
-            Err(problem) => jcs_problem_response(&problem),
+            Err(problem) => {
+                if problem.status < 500
+                    && let Ok(frozen_jcs) = aifina_core::canonicalize_jcs_string(&problem)
+                    && s.idempotency
+                        .commit_cas(
+                            ctx.tenant_ctx.org_id.as_str(),
+                            &claim.command_key,
+                            &claim.idempotency_key,
+                            &claim.lease_token,
+                            crate::idempotency::StoredReceiptOutcome::UnaryJson {
+                                status_code: problem.status,
+                                cached_response_jcs: frozen_jcs,
+                            },
+                        )
+                        .is_ok()
+                {
+                    tx_guard.disarm();
+                }
+                // On 5xx or serialization/CAS failure, tx_guard stays armed and marks
+                // the Committing claim as Ambiguous on drop so retries cannot double-commit.
+                jcs_problem_response(&problem)
+            }
         };
     }
     if command_ability(&key).is_none() {

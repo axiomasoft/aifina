@@ -1,4 +1,4 @@
-//! Full 1C-grade `aifina-sdk` module descriptor for the first-party Enterprise configuration.
+//! Full-featured `aifina-sdk` module descriptor for the first-party Enterprise configuration.
 
 use aifina_core::{AccessRequirement, ProblemDetails, TrustTier};
 use aifina_sdk::aifina_sdk_forms::{

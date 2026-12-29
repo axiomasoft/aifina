@@ -106,7 +106,7 @@ pub(super) async fn load_subject_state_in_conn(
         vault_status: parse_vault_status(&row.try_get::<String, _>(4).map_err(map_sqlx_pii_err)?),
         max_retention_basis: RetentionBasis::from_sql(row.try_get(5).map_err(map_sqlx_pii_err)?)?,
         effective_retain_until: row.try_get(6).map_err(map_sqlx_pii_err)?,
-        active_fz402_hold: row.try_get(7).map_err(map_sqlx_pii_err)?,
+        active_statutory_hold: row.try_get(7).map_err(map_sqlx_pii_err)?,
         litigation_hold: row.try_get(8).map_err(map_sqlx_pii_err)?,
         pending_destruction_op_id: row.try_get(9).map_err(map_sqlx_pii_err)?,
         pending_destruction_slot: pending_slot.as_deref().map(parse_destruction_slot),
@@ -253,10 +253,10 @@ pub(super) async fn load_committed_destruction_acts_in_conn(
             destruction_reason_code: parse_reason(
                 &r.try_get::<String, _>(7).map_err(map_sqlx_pii_err)?,
             ),
-            ispdn_identifier: r.try_get(8).map_err(map_sqlx_pii_err)?,
+            system_identifier: r.try_get(8).map_err(map_sqlx_pii_err)?,
             destruction_method: r.try_get(9).map_err(map_sqlx_pii_err)?,
             executed_by_actor_id: r.try_get(10).map_err(map_sqlx_pii_err)?,
-            ukep_signature_id: r.try_get(11).map_err(map_sqlx_pii_err)?,
+            signature_id: r.try_get(11).map_err(map_sqlx_pii_err)?,
             vaulter_pdfa_node_ref: r.try_get(12).map_err(map_sqlx_pii_err)?,
             journal_extract_node_ref: r.try_get(13).map_err(map_sqlx_pii_err)?,
             pdfa_sha256_hex: r.try_get(14).map_err(map_sqlx_pii_err)?,
@@ -307,10 +307,10 @@ pub(super) async fn load_destruction_act_in_conn(
         destruction_reason_code: parse_reason(
             &r.try_get::<String, _>(7).map_err(map_sqlx_pii_err)?,
         ),
-        ispdn_identifier: r.try_get(8).map_err(map_sqlx_pii_err)?,
+        system_identifier: r.try_get(8).map_err(map_sqlx_pii_err)?,
         destruction_method: r.try_get(9).map_err(map_sqlx_pii_err)?,
         executed_by_actor_id: r.try_get(10).map_err(map_sqlx_pii_err)?,
-        ukep_signature_id: r.try_get(11).map_err(map_sqlx_pii_err)?,
+        signature_id: r.try_get(11).map_err(map_sqlx_pii_err)?,
         vaulter_pdfa_node_ref: r.try_get(12).map_err(map_sqlx_pii_err)?,
         journal_extract_node_ref: r.try_get(13).map_err(map_sqlx_pii_err)?,
         pdfa_sha256_hex: r.try_get(14).map_err(map_sqlx_pii_err)?,
@@ -355,7 +355,7 @@ pub(super) async fn load_subject_blind_indexes_in_conn(
             org_id: r.try_get(1).map_err(map_sqlx_pii_err)?,
             subject_id: r.try_get(2).map_err(map_sqlx_pii_err)?,
             field_kind: parse_blind_index_field_kind(&fk),
-            bik_version: u32::try_from(r.try_get::<i32, _>(4).map_err(map_sqlx_pii_err)?)
+            index_key_version: u32::try_from(r.try_get::<i32, _>(4).map_err(map_sqlx_pii_err)?)
                 .unwrap_or(1),
             hmac_sha256_hex: r.try_get(5).map_err(map_sqlx_pii_err)?,
             created_at: r.try_get(6).map_err(map_sqlx_pii_err)?,

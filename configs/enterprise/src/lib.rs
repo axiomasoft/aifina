@@ -1,16 +1,30 @@
 //! Enterprise configuration for the data plane.
 #![forbid(unsafe_code)]
 
-mod package;
-mod schema;
-
 use aifina_core::ProblemDetails;
-/// Sales-order contract types and scalar re-exports backed by the single `axioma-core` owner.
+/// Sales-order contract types and scalar re-exports backed by the single `erp-sdk-core` owner.
 pub use aifina_sdk_contracts::{
     BusinessDate, ECONOMIC_DATE_DESCRIPTOR, QtyScaled11, SALES_ORDER_CONTRACT_DESCRIPTOR,
     SalesOrderDraftDto, SalesOrderLineDto, ValidatedSalesOrderDraft,
 };
-pub use package::Package;
+use std::sync::LazyLock;
+
+/// Embedded YAML definition of the first-party Enterprise configuration.
+pub const CONFIG_YAML: &str = include_str!("../enterprise-config.v2.yaml");
+/// Embedded Typst template for the Enterprise sales order confirmation.
+pub const ORDER_TEMPLATE: &str = include_str!("../templates/order.typ");
+
+static SOURCE: LazyLock<Result<Value>> =
+    LazyLock::new(|| serde_saphyr::from_str(CONFIG_YAML).map_err(invalid));
+
+/// Parsed embedded Enterprise configuration YAML (shared with host-side DDL/package compilers).
+pub fn config_source() -> Result<&'static Value> {
+    SOURCE.as_ref().map_err(Clone::clone)
+}
+
+pub(crate) fn source() -> Result<&'static Value> {
+    config_source()
+}
 
 type Result<T> = std::result::Result<T, ProblemDetails>;
 const SLOT: &str = "conf:enterprise";
@@ -23,7 +37,6 @@ fn invalid(_: impl std::fmt::Display) -> ProblemDetails {
 }
 
 mod contracts;
-mod local;
 mod orders;
 mod pricing;
 pub mod sdk_module;
@@ -34,10 +47,40 @@ pub use contracts::{
     ApprovalGraph, ApprovalInstance, ApprovalNode, ContractVersion, EscalationEvent,
     OptionalCapabilityGuard, StepState, TransitionOutcome,
 };
-pub use local::LocalEnterprise;
 pub use pricing::{BitemporalPrice, PricedLine, compute_discounted_price};
 use serde_json::Value;
 pub use views::{query, query_ability};
+
+pub(crate) fn authorize(ctx: &TenantCtx, ability: Option<&str>, standalone: bool) -> Result<()> {
+    if standalone && ctx.active_role_id == "standalone_owner" {
+        return Ok(());
+    }
+    let role = ctx.active_role_id.as_str();
+    let allowed = match ability {
+        Some("plugin.org.enable") => role == "org_admin",
+        Some("doc.primary.draft") => matches!(
+            role,
+            "chief_accountant" | "primary_accountant" | "warehouse_marketplace"
+        ),
+        Some("doc.primary.read") => matches!(
+            role,
+            "cfo"
+                | "chief_accountant"
+                | "primary_accountant"
+                | "bank_treasury_operator"
+                | "warehouse_marketplace"
+        ),
+        _ => false,
+    };
+    if allowed {
+        return Ok(());
+    }
+    let detail = match ability {
+        Some(ability) => format!("role lacks capability {ability}"),
+        None => "role lacks capability".to_owned(),
+    };
+    Err(ProblemDetails::from_code("aifina.authz.access_denied", detail).with_status(403))
+}
 
 fn conflict(code: &'static str) -> ProblemDetails {
     ProblemDetails::from_code(code, "Enterprise state conflict").with_status(409)
@@ -174,7 +217,7 @@ pub async fn dispatch(
     pg: bool,
     invoice: Option<&DocumentId>,
 ) -> Result<()> {
-    aifina_tax::adapters::dispatch::authorize(ctx, command_ability(command), !pg)?;
+    authorize(ctx, command_ability(command), !pg)?;
     db.verify_org(ctx).await?;
     db.lock_entity(ctx.org_id.as_str(), SLOT).await?;
     if command == "ent.configure" {

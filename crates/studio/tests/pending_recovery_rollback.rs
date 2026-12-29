@@ -11,7 +11,6 @@ use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, CurrencyCode, Money, OrgId, PrefixedUlid, SessionId,
     TenantCtx, TenantId,
 };
-use serde_json::json;
 use aifina_studio::adapters::{
     DraftState,
     pending_recovery::{
@@ -20,6 +19,7 @@ use aifina_studio::adapters::{
         RecoveryOwnerScope, RecoveryPayload, TenantPolicyAccessVerifier,
     },
 };
+use serde_json::json;
 
 static DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -257,14 +257,14 @@ fn atomic_bundle_crash_concurrency_cas_conflict_and_rollback_transfer() {
         .expect("sc");
     assert_eq!(
         store.commit(sc).expect_err("conflict").code,
-        "aifina.studio.idempotency_conflict"
+        "axioma.studio.idempotency_conflict"
     );
     let ss = store
         .begin_write(&ctx, "local-sqlite", &scope, &e3, Some(7), &verifier)
         .expect("ss");
     assert_eq!(
         store.commit(ss).expect_err("stale rev").code,
-        "aifina.studio.revision_conflict"
+        "axioma.studio.revision_conflict"
     );
 
     // Concurrent race between two writers on rev 8: exactly one commits seq 3, the other gets 409.

@@ -69,6 +69,7 @@ fn sod01_73h_latch_delegation_run_as_dual_control_and_break_glass()
 
     // 2. One-hop delegation (max_depth=1, re_delegable=false) + pool_epoch.
     let del = DelegationRecord::create_one_hop(
+        &aifina_authz::AifinaAbilityCatalog,
         org.clone(),
         "usr_lead",
         "usr_junior",
@@ -82,6 +83,7 @@ fn sod01_73h_latch_delegation_run_as_dual_control_and_break_glass()
     assert!(!del.re_delegable);
     assert!(
         DelegationRecord::create_one_hop(
+            &aifina_authz::AifinaAbilityCatalog,
             org.clone(),
             "usr_junior",
             "usr_third",

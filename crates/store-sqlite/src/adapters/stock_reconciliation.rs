@@ -8,13 +8,13 @@ use super::{
 };
 use aifina_config_trade::{TradePolicy, stocktake::*, unbilled::*};
 use aifina_core::*;
-use serde::Deserialize;
-use serde_json::{Value, json};
 use aifina_stock::{
     shortage::{ShortCover, ShortPosition},
     *,
 };
 use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
+use serde::Deserialize;
+use serde_json::{Value, json};
 
 #[derive(Default)]
 pub(super) struct Effects {
@@ -406,7 +406,9 @@ pub(super) async fn command(
         return Err(conflict("count missing"));
     }
     let mode = rows::settings(db, &ctx.org_id).await?.governance;
-    if let Some(record) = approval_all(ctx, &id, &recorders, mode, run.now)? {
+    if let Some(record) =
+        super::stock_reconciliation_audit::approval_all(ctx, &id, &recorders, mode, run.now)?
+    {
         audit(db, run, &id, &record.action, &record.reason).await?;
     }
     if state.attested_members.len() != mandate.members.len() {
@@ -440,7 +442,7 @@ pub(super) async fn command(
             doc: None,
             currency: pool.currency,
             date,
-            dims: Dimensions::default(),
+            dims: rows::Dimensions::default(),
         };
         entry = ground
             .post(

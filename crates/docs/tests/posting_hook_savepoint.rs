@@ -1,19 +1,19 @@
 //! Dual-DB (SQLite 3.54+ STRICT & PG 19 FORCE RLS) production verification of
 //! `422 WASM_FLOAT_FORBIDDEN`, 6-phase posting savepoints, quarantine backlog, and UI L1 Kill-Switch.
 #![forbid(unsafe_code)]
-use aifina_docs::posting_sandbox::PostingSandbox;
 use aifina_core::*;
+use aifina_docs::posting_sandbox::PostingSandbox;
 use aifina_ports::{CommandBus, CommandEnvelope};
-use serde_json::{Value, json};
-use sqlx::AssertSqlSafe;
-use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock, atomic::AtomicU8, atomic::Ordering};
-use std::time::Instant;
 use aifina_store_pg::{adapters::metadata::apply_metadata_migration as pg_mig, *};
 use aifina_store_sqlite::adapters::metadata::{apply_metadata_migration as sq_mig, dispatch};
 use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
 use aifina_studio::ui_plugin_l1::*;
 use aifina_testkit::{TestPg19, journal_fixture::*, posting_guest as pg_w};
+use serde_json::{Value, json};
+use sqlx::AssertSqlSafe;
+use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock, atomic::AtomicU8, atomic::Ordering};
+use std::time::Instant;
 use wasm_encoder::{Instruction::*, MemArg};
 use zeroize::Zeroizing;
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -304,8 +304,8 @@ async fn dual_db_six_phase_posting_savepoints_float_guard_and_force_rls() -> Res
 }
 #[test]
 fn ui_plugin_l1_forbids_sidebar_for_third_party_and_kill_switch_under_50ms() -> Res {
-    use ModuleEpochStatus::{Active, Parked, SecurityRevoked};
     use PluginTrustTier::{Community, Verified};
+    use aifina_studio::ui_plugin_l1::ModuleEpochStatus::{Active, Parked, SecurityRevoked};
     let reg = ContributionRegistry::default();
     let ok = json!({"component":"AfSection","id":"sec","children":[{"component":"AfCard","id":"c","children":[]}]});
     let bad = json!({"component":"AfSection","id":"s1","tenant_id":"forged"});

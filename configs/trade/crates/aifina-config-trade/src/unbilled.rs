@@ -1,9 +1,4 @@
 //! Trade account roles and two-book postings on the current ledger repository.
-use aifina_core::PrefixedUlid;
-use aifina_ledger::domain::dimensions::{ExtraDimTypeCode, HotDimensionSlots};
-use serde::Deserialize;
-use std::collections::BTreeMap;
-
 /// Statutory and management account codes.
 pub type Accounts<'a> = (&'a str, &'a str);
 /// Inventory carrying cost in the management book.
@@ -22,18 +17,6 @@ pub const WRITE_OFF: Accounts = ("94", "M.OPEX");
 pub const INVOICE: &str = "UPD_503";
 /// Supplier correction.
 pub const CORRECTION: &str = "UKD_502";
-
-/// Accounting dimensions saved with the document.
-#[derive(Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct Dimensions {
-    /// Common journal slots.
-    pub hot_slots: HotDimensionSlots,
-    /// Interned inventory dimensions.
-    pub inventory_dimension_set_id: Option<PrefixedUlid>,
-    /// Members of the interned set.
-    pub inventory_extra_dims: BTreeMap<ExtraDimTypeCode, PrefixedUlid>,
-}
 
 /// Start the resale expense lattice with actual receipt cost and settled sales. Payment recognition
 /// belongs to the existing signed-pack payment handler.

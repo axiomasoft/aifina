@@ -2,6 +2,10 @@
 
 use super::tax::transaction::Transaction;
 use crate::standalone_db_opener::{LocalImmediateTx, verify_foreign_keys_barrier};
+use aifina_bridges::{
+    construction::{ConstructionRoleWire, KsPackageEnvelope, M15OperationWire, M15ReportEnvelope},
+    sibling::{deal::invalid, denied, unavailable},
+};
 use aifina_config_construction::{
     RuConstructionPolicy,
     domain::{
@@ -11,20 +15,16 @@ use aifina_config_construction::{
     },
     posting::{Pbu18CloseCtx, plan_ru_acceptance, plan_ru_progress, plan_ru_tolling_off_balance},
 };
-use aifina_bridges::{
-    construction::{ConstructionRoleWire, KsPackageEnvelope, M15OperationWire, M15ReportEnvelope},
-    sibling::{deal::invalid, denied, unavailable},
-};
 use aifina_core::{
     CommandReceiptId, CurrencyCode, Money, PrefixedUlid, ProblemDetails, TenantCtx,
     apply_rational_rate, canonicalize_jcs_bytes, canonicalize_jcs_string, jcs_sha256_hex,
 };
 use aifina_ledger::domain::month_close::inputs::{Pbu18Origin, PriorDeferredTaxBalance};
 use aifina_ports::{CommandEnvelope, CommandReceipt};
+use aifina_tax::ports::TaxStorePort;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use aifina_tax::ports::TaxStorePort;
 
 /// Command key for signed KS-2/KS-3 package admission.
 pub const CMD_KS_PACKAGE: &str = "seams.construction.ks_package.apply";
@@ -122,7 +122,7 @@ fn jcs_digest(raw: &[u8]) -> Result<String> {
 fn pdt(cat: &str, pol: &RuConstructionPolicy<'_>, ona: i64, ono: i64) -> PriorDeferredTaxBalance {
     PriorDeferredTaxBalance {
         pbu18_category: cat.into(),
-        pbu18_origin: Pbu18Origin::Pnl99,
+        pbu18_origin: Pbu18Origin::Pnl,
         rate: pol.profit_tax_rate,
         opening_ona_09_minor: ona,
         opening_ono_77_minor: ono,

@@ -10,7 +10,7 @@ use aifina_core::{
     BusinessDate, CurrencyCode, JournalEntryId, Money, PrefixedUlid, ProblemDetails, QtyMicro,
     domain::temporal::TemporalSlice,
 };
-use aifina_ledger::{
+use aifina_sdk::aifina_sdk_accounting::{
     application::{
         posting_pipeline::PostingPipeline,
         red_storno_service::{RedStornoService, ReverseCommand},

@@ -12,10 +12,13 @@ pub mod replay_and_bundle;
 pub mod retention;
 pub mod rkn179_act_builder;
 pub mod rkn179_verifier;
+pub mod ru_profile;
 pub mod store_port;
 pub mod types;
 pub mod vault_orchestrator;
 pub mod vault_service;
+
+pub use ru_profile::{Rkn179EvidenceBuilder, Ru152FzProfile};
 
 pub use blind_index::{
     BlindIndexFieldKind, canonicalize_email, canonicalize_inn_fl_12, canonicalize_passport_rf,

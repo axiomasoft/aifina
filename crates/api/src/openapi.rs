@@ -597,6 +597,110 @@ fn openapi_ru_vat_view() {}
 )]
 pub struct RuVatOpenApi;
 
+#[utoipa::path(get, path = "/api/v1/sdk/modules", tag = "sdk", responses((status = 200, description = "Registered SDK modules and DI diagnostics")))]
+#[expect(dead_code, reason = "utoipa path marker for SDK extensions")]
+fn openapi_sdk_modules() {}
+
+#[utoipa::path(get, path = "/api/v1/sdk/metadata", tag = "sdk", responses((status = 200, description = "Merged SDK MetadataSnapshot")))]
+#[expect(dead_code, reason = "utoipa path marker for SDK extensions")]
+fn openapi_sdk_metadata() {}
+
+#[utoipa::path(get, path = "/api/v1/sdk/ui/navigation", tag = "sdk", responses((status = 200, description = "Authorized SDK navigation items")))]
+#[expect(dead_code, reason = "utoipa path marker for SDK extensions")]
+fn openapi_sdk_navigation() {}
+
+#[utoipa::path(get, path = "/api/v1/sdk/ui/catalogue", tag = "sdk", responses((status = 200, description = "Ed25519-signed UI contribution catalogue")))]
+#[expect(dead_code, reason = "utoipa path marker for SDK extensions")]
+fn openapi_sdk_ui_catalogue() {}
+
+#[utoipa::path(get, path = "/api/v1/sdk/ui/slots/{slot_id}", tag = "sdk", params(("slot_id" = String, Path)), responses((status = 200, description = "UI slot contributions")))]
+#[expect(dead_code, reason = "utoipa path marker for SDK extensions")]
+fn openapi_sdk_ui_slot() {}
+
+#[utoipa::path(get, path = "/api/v1/sdk/objects/{object_key}", tag = "sdk", params(("object_key" = String, Path)), responses((status = 200, description = "List dynamic SDK objects")))]
+#[expect(dead_code, reason = "utoipa path marker for SDK extensions")]
+fn openapi_sdk_objects_list() {}
+
+#[utoipa::path(post, path = "/api/v1/sdk/objects/{object_key}", tag = "sdk", params(("object_key" = String, Path)), responses((status = 201, description = "Create dynamic SDK object")))]
+#[expect(dead_code, reason = "utoipa path marker for SDK extensions")]
+fn openapi_sdk_objects_create() {}
+
+#[utoipa::path(get, path = "/api/v1/sdk/objects/{object_key}/lookup", tag = "sdk", params(("object_key" = String, Path)), responses((status = 200, description = "Reference lookup")))]
+#[expect(dead_code, reason = "utoipa path marker for SDK extensions")]
+fn openapi_sdk_objects_lookup() {}
+
+#[utoipa::path(get, path = "/api/v1/sdk/objects/{object_key}/{id}", tag = "sdk", params(("object_key" = String, Path), ("id" = String, Path)), responses((status = 200, description = "Get dynamic SDK object")))]
+#[expect(dead_code, reason = "utoipa path marker for SDK extensions")]
+fn openapi_sdk_object_get() {}
+
+#[utoipa::path(patch, path = "/api/v1/sdk/objects/{object_key}/{id}", tag = "sdk", params(("object_key" = String, Path), ("id" = String, Path)), responses((status = 200, description = "Patch dynamic SDK object with optimistic version CAS")))]
+#[expect(dead_code, reason = "utoipa path marker for SDK extensions")]
+fn openapi_sdk_object_patch() {}
+
+#[utoipa::path(delete, path = "/api/v1/sdk/objects/{object_key}/{id}", tag = "sdk", params(("object_key" = String, Path), ("id" = String, Path)), responses((status = 200, description = "Delete dynamic SDK object")))]
+#[expect(dead_code, reason = "utoipa path marker for SDK extensions")]
+fn openapi_sdk_object_delete() {}
+
+#[utoipa::path(post, path = "/api/v1/sdk/documents/{doc_key}/{id}/post", tag = "sdk", params(("doc_key" = String, Path), ("id" = String, Path)), responses((status = 200, description = "Atomically post document")))]
+#[expect(dead_code, reason = "utoipa path marker for SDK extensions")]
+fn openapi_sdk_doc_post() {}
+
+#[utoipa::path(post, path = "/api/v1/sdk/documents/{doc_key}/{id}/unpost", tag = "sdk", params(("doc_key" = String, Path), ("id" = String, Path)), responses((status = 200, description = "Atomically unpost/reverse document")))]
+#[expect(dead_code, reason = "utoipa path marker for SDK extensions")]
+fn openapi_sdk_doc_unpost() {}
+
+#[utoipa::path(post, path = "/api/v1/sdk/documents/{doc_key}/{id}/derive", tag = "sdk", params(("doc_key" = String, Path), ("id" = String, Path)), responses((status = 201, description = "Derive new document from basis")))]
+#[expect(dead_code, reason = "utoipa path marker for SDK extensions")]
+fn openapi_sdk_doc_derive() {}
+
+#[utoipa::path(get, path = "/api/v1/sdk/forms/{object_key}/{kind}", tag = "sdk", params(("object_key" = String, Path), ("kind" = String, Path)), responses((status = 200, description = "Compiled Studio UiSchemaV2 form")))]
+#[expect(dead_code, reason = "utoipa path marker for SDK extensions")]
+fn openapi_sdk_form() {}
+
+#[utoipa::path(get, path = "/api/v1/sdk/lists/{object_key}", tag = "sdk", params(("object_key" = String, Path)), responses((status = 200, description = "Compiled Studio list view")))]
+#[expect(dead_code, reason = "utoipa path marker for SDK extensions")]
+fn openapi_sdk_list() {}
+
+#[utoipa::path(post, path = "/api/v1/sdk/reports/{report_key}/run", tag = "sdk", params(("report_key" = String, Path)), responses((status = 200, description = "Execute analytical report")))]
+#[expect(dead_code, reason = "utoipa path marker for SDK extensions")]
+fn openapi_sdk_report_run() {}
+
+#[utoipa::path(post, path = "/api/v1/sdk/print/{template_key}", tag = "sdk", params(("template_key" = String, Path)), responses((status = 200, description = "Render printable PDF/A or XLSX artifact")))]
+#[expect(dead_code, reason = "utoipa path marker for SDK extensions")]
+fn openapi_sdk_print() {}
+
+#[utoipa::path(post, path = "/api/v1/sdk/plugins/wasm", tag = "sdk", responses((status = 201, description = "Hot-load validated zero-float WASM plugin"), (status = 422, description = "WASM_FLOAT_FORBIDDEN or policy violation")))]
+#[expect(dead_code, reason = "utoipa path marker for SDK extensions")]
+fn openapi_sdk_wasm_plugin_load() {}
+
+/// OpenAPI 3.1.0 paths for universal `aifina-sdk` extension endpoints.
+#[derive(OpenApi)]
+#[openapi(
+    info(title = "AiFina 2.0 SDK Extensions API", version = "1.0.0"),
+    paths(
+        openapi_sdk_modules,
+        openapi_sdk_metadata,
+        openapi_sdk_navigation,
+        openapi_sdk_ui_catalogue,
+        openapi_sdk_ui_slot,
+        openapi_sdk_objects_list,
+        openapi_sdk_objects_create,
+        openapi_sdk_objects_lookup,
+        openapi_sdk_object_get,
+        openapi_sdk_object_patch,
+        openapi_sdk_object_delete,
+        openapi_sdk_doc_post,
+        openapi_sdk_doc_unpost,
+        openapi_sdk_doc_derive,
+        openapi_sdk_form,
+        openapi_sdk_list,
+        openapi_sdk_report_run,
+        openapi_sdk_print,
+        openapi_sdk_wasm_plugin_load
+    )
+)]
+pub struct SdkExtensionsOpenApi;
+
 mod security;
 #[cfg(test)]
 pub(crate) use security::apply_security;
@@ -611,6 +715,14 @@ pub fn build_canonical_openapi_document() -> Value {
 // before computing the schema hash so caches distinguish publication and rollback.
 pub(crate) fn document(module: Option<Value>) -> Value {
     let mut doc = serde_json::to_value(AifinaOpenApi::openapi()).unwrap_or_else(|_| json!({}));
+    if let Ok(sdk_val) = serde_json::to_value(SdkExtensionsOpenApi::openapi())
+        && let Some(sdk_paths) = sdk_val.get("paths").and_then(Value::as_object)
+        && let Some(paths) = doc.get_mut("paths").and_then(Value::as_object_mut)
+    {
+        for (k, v) in sdk_paths {
+            paths.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
     if let Some(obj) = doc.as_object_mut() {
         obj.insert("openapi".to_owned(), Value::String("3.1.0".to_owned()));
         if let Some(minor_prop) = obj

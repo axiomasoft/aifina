@@ -168,7 +168,7 @@ fn corrupt_v2_and_future_v99_block_direct_write_across_restart_and_preserve_byte
             .begin_write(&ctx, "local-sqlite", &scope, &valid_new, None, &verifier)
             .expect_err("v99 write blocked")
             .code,
-        "aifina.studio.recovery_write_closed"
+        "axioma.studio.recovery_write_closed"
     );
     assert!(store.is_slot_write_closed(&scope));
     assert_eq!(fs::read(&rec_path).expect("read"), future_bytes);
@@ -201,7 +201,7 @@ fn corrupt_v2_and_future_v99_block_direct_write_across_restart_and_preserve_byte
             .begin_write(&ctx, "local-sqlite", &scope_t, &valid_t, Some(2), &verifier)
             .expect_err("tampered v2 direct write must fail closed")
             .code,
-        "aifina.studio.recovery_write_closed"
+        "axioma.studio.recovery_write_closed"
     );
     assert_eq!(fs::read(&t_path).expect("read"), tampered_bytes);
 
@@ -318,6 +318,6 @@ fn u32_max_revision_overflow_fails_closed_on_reconciliation() {
             .open_and_verify(&ctx, "local-sqlite", &scope, &verifier, &reconciler)
             .expect_err("u32::MAX overflow must fail closed")
             .code,
-        "aifina.studio.reconciliation_mismatch"
+        "axioma.studio.reconciliation_mismatch"
     );
 }

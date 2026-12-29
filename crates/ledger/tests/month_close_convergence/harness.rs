@@ -8,11 +8,15 @@ use aifina_core::{
 };
 use aifina_ledger::domain::coa::{BookScope, FxRevalMode, LegInput, LegSide};
 use aifina_ledger::domain::dimensions::HotDimensionSlots;
-use aifina_ledger::domain::fx::{ExchangeQuote, FxPolicySnapshot, MultimodeFxValuation, TaxSystemKind};
+use aifina_ledger::domain::fx::{
+    ExchangeQuote, FxPolicySnapshot, MultimodeFxValuation, TaxSystemKind,
+};
 use aifina_ledger::domain::journal::storno::{StornoMode, reverse_full_entry};
 use aifina_ledger::domain::journal::{JournalEntry, JournalLine, JournalPair};
 use aifina_ledger::domain::month_close::PlannedCloseEntry;
-use aifina_ledger::domain::month_close::deferred_tax::{Pbu18BalanceService, Pbu18ReconciliationInput};
+use aifina_ledger::domain::month_close::deferred_tax::{
+    Pbu18BalanceService, Pbu18ReconciliationInput,
+};
 use aifina_ledger::domain::month_close::inputs::{
     BalanceNature, CostAllocationTarget, CostClosingInput, CostPoolDiffBucket,
     DeferredTaxObjectInput, Pbu18Origin,
@@ -297,7 +301,7 @@ impl LedgerHarness {
             .iter()
             .map(|(u, _, bu, nu)| DeferredTaxObjectInput {
                 pbu18_category: "FX_DEFERRED_363FZ".into(),
-                pbu18_origin: Pbu18Origin::Pnl99,
+                pbu18_origin: Pbu18Origin::Pnl,
                 object_kind: "OPEN_ITEM_FX".into(),
                 balance_nature: BalanceNature::Asset,
                 object_ulid: PrefixedUlid::parse(u).unwrap_or_else(|_| unreachable!()),
@@ -312,7 +316,7 @@ impl LedgerHarness {
         if ebt_nu < 0 {
             objs.push(DeferredTaxObjectInput {
                 pbu18_category: "TAX_LOSS_CARRYFORWARD".into(),
-                pbu18_origin: Pbu18Origin::Pnl99,
+                pbu18_origin: Pbu18Origin::Pnl,
                 object_kind: "LOSS_LOT_283".into(),
                 balance_nature: BalanceNature::Liability,
                 object_ulid: PrefixedUlid::parse("tax_01J00000000000000000000001")

@@ -18,7 +18,7 @@ fn ids(org: &OrgId) -> (String, String) {
     )
 }
 
-pub(super) async fn protect(store: &impl PiiVaultStore, org: &OrgId) -> Res {
+pub(super) async fn protect(store: &impl PiiVaultStore<aifina_org::pii_vault::Ru152FzProfile>, org: &OrgId) -> Res {
     let (subject_id, hold_id) = ids(org);
     store
         .insert_subject_bundle(
@@ -30,7 +30,7 @@ pub(super) async fn protect(store: &impl PiiVaultStore, org: &OrgId) -> Res {
                 vault_status: VaultStatus::Active,
                 max_retention_basis: RetentionBasis::FixedAsset5yPostExit,
                 effective_retain_until: None,
-                active_fz402_hold: true,
+                active_statutory_hold: true,
                 litigation_hold: false,
                 pending_destruction_op_id: None,
                 pending_destruction_slot: None,
@@ -57,12 +57,12 @@ pub(super) async fn protect(store: &impl PiiVaultStore, org: &OrgId) -> Res {
             released_by_actor_id: None,
         })
         .await?;
-    assert!(open.active_fz402_hold);
+    assert!(open.active_statutory_hold);
     assert_eq!(open.effective_retain_until, None);
     Ok(())
 }
 
-pub(super) async fn consume(store: &impl PiiVaultStore, org: &OrgId, payload: &str) -> Res {
+pub(super) async fn consume(store: &impl PiiVaultStore<aifina_org::pii_vault::Ru152FzProfile>, org: &OrgId, payload: &str) -> Res {
     let (subject_id, hold_id) = ids(org);
     scan_json_strict(payload.as_bytes())?;
     let event: serde_json::Value = serde_json::from_str(payload)?;
@@ -114,7 +114,7 @@ pub(super) async fn consume(store: &impl PiiVaultStore, org: &OrgId, payload: &s
             )
             .await;
         if attempt == 0 {
-            assert!(!result?.active_fz402_hold);
+            assert!(!result?.active_statutory_hold);
         } else {
             let PiiVaultError::Storage(message) = result.err().ok_or("duplicate release")? else {
                 return Err("wrong redelivery failure".into());
@@ -138,7 +138,7 @@ pub(super) async fn consume(store: &impl PiiVaultStore, org: &OrgId, payload: &s
             subject.effective_retain_until.as_deref(),
             Some("2032-01-01")
         );
-        assert!(!subject.active_fz402_hold);
+        assert!(!subject.active_statutory_hold);
     }
     Ok(())
 }

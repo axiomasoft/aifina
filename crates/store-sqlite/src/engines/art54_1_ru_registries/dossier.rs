@@ -83,6 +83,10 @@ pub async fn prepare(
     );
     let payload = serde_json::json!({"operationId":id,"party":deal.party_id,"org":org,"date":deal.as_of,"score":decision.score,"disposition":decision.disposition,"digest":hex::encode(Sha256::digest(&signed))});
     let pdf = aifina_render::port_adapter::TypstDocumentRenderAdapter::new()
+        .with_template_source(
+            StatutoryFormTemplate::DueDiligenceDossier,
+            include_str!("../../../../../packs/ru/assets/typst/art54_1_due_diligence_dossier.typ"),
+        )
         .render_statutory_pdf(&StatutoryPdfRenderRequest {
             org_id: org.clone(),
             template: StatutoryFormTemplate::DueDiligenceDossier,

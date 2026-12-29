@@ -3,12 +3,10 @@
 
 pub mod adapters;
 pub mod bfo_balancer;
-pub mod capex_and_commissioning;
-pub mod commands;
-pub mod depreciation_engine;
-pub mod lease;
-pub mod model;
-pub mod temporal_revision;
+pub use aifina_sdk_accounting::assets::{
+    capex_and_commissioning, commands, depreciation_engine, model, temporal_revision,
+};
+pub use aifina_sdk_accounting::lease;
 
 pub use bfo_balancer::{BalanceLine, BalancedStatement, MaturitySplit};
 

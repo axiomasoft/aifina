@@ -18,7 +18,7 @@ use aifina_store_pg::{HttpTx2Bridge, PgStoreError, PgTx2Hook, with_http_tx2_brid
 /// RAII guard ensuring `active_tx_count` is decremented and that any claim which entered
 /// side-effect dispatch (`Committing`) transitions to non-stealable `Ambiguous` on drop/cancel
 /// (NEVER deleting the claim, so a retry cannot duplicate a potentially committed financial write).
-pub(super) struct ActiveTxCommitGuard {
+pub(crate) struct ActiveTxCommitGuard {
     state: Arc<ApiState>,
     org_id: String,
     command_key: String,
@@ -28,7 +28,7 @@ pub(super) struct ActiveTxCommitGuard {
 }
 
 impl ActiveTxCommitGuard {
-    pub(super) fn enter(
+    pub(crate) fn enter(
         state: Arc<ApiState>,
         org_id: String,
         claim: &crate::middleware::ActiveIdempotencyClaim,
@@ -44,11 +44,11 @@ impl ActiveTxCommitGuard {
         }
     }
 
-    pub(super) fn arm_ambiguous(&mut self) {
+    pub(crate) fn arm_ambiguous(&mut self) {
         self.mark_ambiguous_on_drop = true;
     }
 
-    pub(super) fn disarm(&mut self) {
+    pub(crate) fn disarm(&mut self) {
         self.mark_ambiguous_on_drop = false;
     }
 }

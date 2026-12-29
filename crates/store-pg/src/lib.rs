@@ -41,6 +41,7 @@ pub mod partners;
 pub mod pii_vault_pg;
 pub mod placement_router;
 pub mod pool_factory;
+pub mod sdk_adapters;
 pub(crate) mod sqlite_pod_ops;
 pub mod tenant_tx;
 

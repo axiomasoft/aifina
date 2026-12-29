@@ -8,5 +8,7 @@ pub mod domain;
 pub mod policy;
 /// Holding VGO posting coordinator.
 pub mod posting;
+/// First-party `aifina-sdk` module descriptor and consolidation hook.
+pub mod sdk_module;
 
 pub use policy::RuHoldingPolicy;

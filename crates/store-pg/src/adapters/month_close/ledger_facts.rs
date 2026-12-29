@@ -343,9 +343,9 @@ pub(super) async fn load_prior_deferred_balances(
     for r in &rows {
         let orig_s: String = r.try_get("pbu18_origin").map_err(db_err)?;
         let origin = match orig_s.as_str() {
-            "pnl_99" => Pbu18Origin::Pnl99,
-            "oci_83" => Pbu18Origin::Oci83,
-            "equity_84" => Pbu18Origin::Equity84,
+            "pnl_99" => Pbu18Origin::Pnl,
+            "oci_83" => Pbu18Origin::Oci,
+            "equity_84" => Pbu18Origin::Equity,
             o => return Err(db_err(format!("invalid pbu18_origin `{o}`"))),
         };
         let rn: i64 = r.try_get("profit_tax_rate_num").map_err(db_err)?;

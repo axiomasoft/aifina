@@ -7,15 +7,17 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ed25519_dalek::VerifyingKey;
-use aifina_core::{ActorId, ActorKind, CommandReceiptId, PrefixedUlid, SessionId, TenantCtx, TenantId};
+use aifina_core::{
+    ActorId, ActorKind, CommandReceiptId, PrefixedUlid, SessionId, TenantCtx, TenantId,
+};
 use aifina_org::pii_vault::retention::utc_date_from_epoch_secs;
 use aifina_org::pii_vault::{
     DestructionOutcome, PiiVaultError, PiiVaultService, PiiVaultStore, Rkn179Signer,
-    ScheduledRetentionMandate,
+    Ru152FzProfile, ScheduledRetentionMandate,
 };
-use serde::{Deserialize, Serialize};
 use aifina_store_pg::with_pg_custody_context;
+use ed25519_dalek::VerifyingKey;
+use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use crate::pii_vault_runtime::ResolvedPiiVaultStore;
@@ -41,7 +43,7 @@ pub struct SchedulerSweepReport {
 }
 
 /// Runs one serialized retention-expiry sweep for `mandate.org_id` at `now_epoch_secs`.
-pub async fn run_expiry_sweep_for_org<S: PiiVaultStore>(
+pub async fn run_expiry_sweep_for_org<S: PiiVaultStore<Ru152FzProfile>>(
     store: &S,
     service: &PiiVaultService<S>,
     mandate: &ScheduledRetentionMandate,

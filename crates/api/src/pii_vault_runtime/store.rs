@@ -94,7 +94,7 @@ impl PiiVaultRuntime {
     /// Builds a typed [`PiiVaultService`] bound to a specific responsible signer's [`SigningKey`],
     /// the configured operator details, and the write-ahead external WORM history sink (`Blocker 6`).
     /// Fails closed if operator details are missing or if PG-backed without configured WORM history!
-    pub fn service_for_signer<S: PiiVaultStore>(
+    pub fn service_for_signer<S: PiiVaultStore<aifina_org::pii_vault::Ru152FzProfile>>(
         &self,
         store: Arc<S>,
         custody: Arc<dyn FileCustodyPort>,
@@ -153,7 +153,7 @@ impl PiiVaultRuntime {
 
     /// Builds a read/create [`PiiVaultService`] (does not require a destruction signer key; uses
     /// an ephemeral key solely to satisfy non-signing reads/creates).
-    pub fn service_for_read_or_create<S: PiiVaultStore>(
+    pub fn service_for_read_or_create<S: PiiVaultStore<aifina_org::pii_vault::Ru152FzProfile>>(
         &self,
         store: Arc<S>,
         custody: Arc<dyn FileCustodyPort>,

@@ -25,8 +25,10 @@ pub mod production;
 pub mod router;
 pub mod routes;
 pub mod sdk_domain_adapters;
+pub mod sdk_ecosystem_adapters;
 pub mod sdk_host;
 pub mod tenancy;
+pub mod wasm_bridge;
 pub mod wire;
 pub mod workers;
 pub mod ws;
@@ -80,6 +82,7 @@ pub use router::{
     NINE_BARRIER_ORDER, PartnerSessionBinding, build_router, build_router_with_openapi,
 };
 pub use routes::bank_payment_orders::handoff::ApprovedOrderVersion;
+pub use sdk_host::SdkCompositionOptions;
 pub use tenancy::{
     ClientDirectEgressPolicy, EgressMode, EgressRouteRequest, PartnerClientGrantRecord,
     SessionHygieneTracker, SignableTarget, SodGovernanceMode, TaxHygieneAdvisorySignal,

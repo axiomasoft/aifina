@@ -402,7 +402,7 @@ impl AuthzCommandBus {
         }) {
             // B4: ALWAYS pass `Some(&binding)` — zero unbound-proof bypass for unsigned bank egress!
             AiForbiddenCommitGuard::check(
-                ExecutionPhase::Commit,
+                ExecutionPhase::Tx2Commit,
                 ability_key,
                 ctx.actor_kind,
                 delegated_by_ai,

@@ -2,22 +2,22 @@
 
 use std::collections::BTreeMap;
 
-use aifina_assets::{
-    lease::{Installment, LeaseBalances, LeaseKey, LeasePeriod},
-    model::{
-        AssetClass, AssetId, AssetKey, AssetRevision, BookEstimate, DepreciationMethod, TaxSchedule,
-    },
-};
-use aifina_docs::model::{
-    AdvanceInvoiceLink, Amounts, DocPrimaryHeader, DocPrimaryLine, PrimaryDocument, PrimaryKind,
-};
 use aifina_core::{
     AccountId, BusinessDate, CurrencyCode, DocumentId, Money, OrgId, PrefixedUlid, QtyMicro,
     QtyScaled11, RationalRate, RoundingMode, StockId, TaxId, canonicalize_jcs_string,
     domain::temporal::ValidInterval,
 };
-use aifina_ledger::domain::{coa::BookScope, journal::ReconBridgeCode};
 use aifina_org::tenancy_hierarchy::OrgKind;
+use aifina_sdk::aifina_sdk_accounting::domain::{coa::BookScope, journal::ReconBridgeCode};
+use aifina_sdk::aifina_sdk_accounting::{
+    assets::model::{
+        AssetClass, AssetId, AssetKey, AssetRevision, BookEstimate, DepreciationMethod, TaxSchedule,
+    },
+    lease::{Installment, LeaseBalances, LeaseKey, LeasePeriod},
+};
+use aifina_sdk::aifina_sdk_documents::model::{
+    AdvanceInvoiceLink, Amounts, DocPrimaryHeader, DocPrimaryLine, PrimaryDocument, PrimaryKind,
+};
 use aifina_stock::{Balance, Consumption, Custody, Lineage, Lot, Method, Origin, Pool, Position};
 
 use super::{

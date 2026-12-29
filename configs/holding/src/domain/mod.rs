@@ -9,8 +9,8 @@ pub mod urp_shadow;
 use std::collections::BTreeMap;
 
 use aifina_core::{OrgId, ProblemDetails, RationalRate, RoundingMode};
-use aifina_ledger::domain::{coa::BookScope, journal::ReconBridgeCode};
 use aifina_org::tenancy_hierarchy::OrgKind;
+use aifina_sdk::aifina_sdk_accounting::domain::{coa::BookScope, journal::ReconBridgeCode};
 use serde::{Deserialize, Serialize};
 
 /// RFC 9457 error code when an elimination write targets a statutory book or real legal entity.

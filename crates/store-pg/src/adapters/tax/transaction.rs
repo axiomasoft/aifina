@@ -3,11 +3,11 @@ use std::collections::BTreeMap;
 
 use aifina_core::{ProblemDetails, TenantCtx};
 use aifina_ports::sql::{DualDbSqlTx, SqlParam, SqlRow};
-use sqlx::{AssertSqlSafe, Column, PgConnection, Row};
 use aifina_tax::{
     adapters::storage::failure,
     ports::{Param, TaxStorePort},
 };
+use sqlx::{AssertSqlSafe, Column, PgConnection, Row};
 
 use crate::tenant_tx::dual_db_sql::{bind_sql_params, decode_pg_rows, verify_org_pg};
 
@@ -15,7 +15,8 @@ pub(crate) fn pg_json_value_sql(index: usize) -> String {
     format!("CAST(${index} AS jsonb)")
 }
 
-pub(crate) struct Transaction<'a>(pub &'a mut PgConnection);
+/// PostgreSQL transaction wrapper implementing dual-DB SQL and tax storage ports.
+pub struct Transaction<'a>(pub &'a mut PgConnection);
 
 impl DualDbSqlTx for Transaction<'_> {
     async fn lock_entity(&mut self, org_id: &str, key: &str) -> Result<(), ProblemDetails> {

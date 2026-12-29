@@ -3,7 +3,24 @@
 //! Splits table definitions into focused domain builders and exposes
 //! deterministic category queries for `aifina-ci` (`C01..C08` and `M01..M14`).
 
-pub mod sync_registry;
+/// Baseline sync-class registry bound to AiFina's `baseline_table_specs()`.
+pub mod sync_registry {
+    pub use erp_sdk_schema_gen::sync_registry::*;
+
+    /// Returns the baseline sync registry bound to AiFina's `baseline_table_specs()`.
+    #[must_use]
+    pub fn sync_registry() -> Vec<SyncTableEntry> {
+        erp_sdk_schema_gen::sync_registry::sync_registry(&super::baseline_table_specs())
+    }
+
+    /// Reconciles dialect tables bound to AiFina's `baseline_table_specs()`.
+    #[must_use]
+    pub fn reconcile_dialect_tables() -> DialectParityReport {
+        erp_sdk_schema_gen::sync_registry::reconcile_dialect_tables(
+            &super::baseline_table_specs(),
+        )
+    }
+}
 pub(crate) mod tables;
 pub use crate::ai_chat_tables::tables as ai_chat_tables;
 pub use sync_registry::{

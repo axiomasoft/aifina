@@ -1,13 +1,7 @@
 //! Authenticated semantic turnover report over the canonical response pipeline.
 use crate::{middleware::PipelineRequestContext, router::ApiState, wire::jcs_problem_response};
-use axum::{
-    extract::{Extension, State},
-    http::HeaderMap,
-    response::Response,
-};
 use aifina_core::ProblemDetails;
 use aifina_ports::QueryRequest;
-use std::sync::Arc;
 use aifina_store_pg::adapters::journal::analytics::VIEW;
 use aifina_studio::adapters::{
     DraftState, WindowSession,
@@ -16,6 +10,12 @@ use aifina_studio::adapters::{
         TypedCellValue, TypedPasteDocument, TypedPasteRequest,
     },
 };
+use axum::{
+    extract::{Extension, State},
+    http::HeaderMap,
+    response::Response,
+};
+use std::sync::Arc;
 
 #[utoipa::path(post,path="/api/v1/analytics/query", operation_id="analytics_query",tag="analytics",
     params(("X-Axioma-Write-Lsn"=Option<String>,Header,description="Minimum replay position")),
@@ -325,7 +325,8 @@ struct ScopedFormRegistry {
     instances: std::collections::BTreeMap<ScopedInstanceKey, ScopedDocumentForm>,
     doc_owners: std::collections::BTreeMap<String, (aifina_core::TenantId, aifina_core::OrgId)>,
     doc_schemas: std::collections::BTreeMap<String, (String, aifina_core::CurrencyCode)>,
-    row_owners: std::collections::BTreeMap<(aifina_core::TenantId, aifina_core::OrgId, String), String>,
+    row_owners:
+        std::collections::BTreeMap<(aifina_core::TenantId, aifina_core::OrgId, String), String>,
     /// Session-independent committed operation receipts for cross-session recovery reconciliation.
     op_outcomes: std::collections::BTreeMap<AttemptOutcomeKey, (u64, u64, serde_json::Value)>,
 }
@@ -833,7 +834,8 @@ impl FormSessions {
                 .get("clientOpId")
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| invalid("missing operation"))?;
-            let op = aifina_core::PrefixedUlid::parse(op_str).map_err(|e| invalid(&e.to_string()))?;
+            let op =
+                aifina_core::PrefixedUlid::parse(op_str).map_err(|e| invalid(&e.to_string()))?;
             let outcome_key = (
                 ctx.tenant_id.clone(),
                 ctx.org_id.clone(),
@@ -920,9 +922,13 @@ impl FormSessions {
                 ]) & !0xFFFF;
                 while form.range_keys.len() < needed {
                     let next_idx = form.range_keys.len() as u64 + 1;
-                    let row_ulid =
-                        aifina_core::PrefixedUlid::from_parts("row", 0, rand_hi, base_lo | next_idx)
-                            .map_err(|e| invalid(&e.to_string()))?;
+                    let row_ulid = aifina_core::PrefixedUlid::from_parts(
+                        "row",
+                        0,
+                        rand_hi,
+                        base_lo | next_idx,
+                    )
+                    .map_err(|e| invalid(&e.to_string()))?;
                     form.range_keys.push(row_ulid);
                 }
             }
@@ -970,13 +976,14 @@ impl FormSessions {
                 .with_status(422)
                 .into());
             }
-            let doc_ulid =
-                aifina_core::PrefixedUlid::parse(&document_id).map_err(|e| invalid(&e.to_string()))?;
+            let doc_ulid = aifina_core::PrefixedUlid::parse(&document_id)
+                .map_err(|e| invalid(&e.to_string()))?;
             let op_str = body
                 .get("clientOpId")
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| invalid("missing operation"))?;
-            let op = aifina_core::PrefixedUlid::parse(op_str).map_err(|e| invalid(&e.to_string()))?;
+            let op =
+                aifina_core::PrefixedUlid::parse(op_str).map_err(|e| invalid(&e.to_string()))?;
             let currency: aifina_core::CurrencyCode = serde_json::from_value(
                 body.get("currency")
                     .cloned()
@@ -1002,7 +1009,9 @@ impl FormSessions {
             let mut row_ids = Vec::with_capacity(raw_rows.len());
             for item in raw_rows {
                 let s = item.as_str().ok_or_else(|| invalid("invalid row key"))?;
-                row_ids.push(aifina_core::PrefixedUlid::parse(s).map_err(|e| invalid(&e.to_string()))?);
+                row_ids.push(
+                    aifina_core::PrefixedUlid::parse(s).map_err(|e| invalid(&e.to_string()))?,
+                );
             }
             let raw_cols = body
                 .get("columns")
@@ -1064,7 +1073,12 @@ impl FormSessions {
                 Some(exp) => paste_doc.apply_paste_versioned(exp, req),
                 None => paste_doc.apply_paste(req),
             }
-            .map_err(|rej| FormHandleError::PasteRejection(Box::new(rej)))?;
+            .map_err(|mut rej| {
+                if let Some(rest) = rej.problem.code.strip_prefix("axioma.") {
+                    rej.problem.code = format!("aifina.{rest}");
+                }
+                FormHandleError::PasteRejection(Box::new(rej))
+            })?;
 
             let mut patch = Vec::with_capacity(row_ids.len() * col_specs.len());
             for rid in &row_ids {
@@ -1149,7 +1163,8 @@ impl FormSessions {
             .get("field")
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| invalid("missing field binding"))?;
-        let field_kind = aifina_studio::adapters::receipt_profile::validate_edit_field(&schema_id, field)?;
+        let field_kind =
+            aifina_studio::adapters::receipt_profile::validate_edit_field(&schema_id, field)?;
         // Verify trusted row ownership BEFORE calculation or advancing sequence/latest_op.
         verify_owned_row(&reg, ctx, &document_id, row_id.as_str())?;
         let raw_value = body
@@ -1425,12 +1440,9 @@ mod tests {
     use super::*;
     use crate::{ApiConfig, BearerSession, build_router};
     use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
-    use axum::{body::Body, http::Request};
-    use http_body_util::BodyExt;
     use aifina_core::{
         ActorId, ActorKind, JournalEntryId, OrgId, SessionId, TenantId, canonicalize_jcs_bytes,
     };
-    use serde_json::{Value, json};
     use aifina_store_pg::{
         PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, PlacementFreezeState,
         PlacementRouter, PodRoute, PodTierKind,
@@ -1438,6 +1450,9 @@ mod tests {
     use aifina_testkit::journal_fixture::{
         CASH_VERSION, JournalFixture, RECEIVABLE_VERSION, cash_and_receivable_accounts,
     };
+    use axum::{body::Body, http::Request};
+    use http_body_util::BodyExt;
+    use serde_json::{Value, json};
     use tower::ServiceExt;
 
     fn seeded_router(
@@ -1593,11 +1608,18 @@ mod tests {
         };
         for limit in [79, 201] {
             assert_eq!(
-                post(url, aifina_testkit::journal_grid::request(limit)).await?.0,
+                post(url, aifina_testkit::journal_grid::request(limit))
+                    .await?
+                    .0,
                 422
             );
         }
-        assert_eq!(post(url, aifina_testkit::journal_grid::request(200)).await?.0, 200);
+        assert_eq!(
+            post(url, aifina_testkit::journal_grid::request(200))
+                .await?
+                .0,
+            200
+        );
         aifina_testkit::journal_grid::verify(async |q| {
             let (status, value) = post(url, q).await?;
             assert_eq!(status, 200, "{value}");
@@ -2280,7 +2302,9 @@ mod tests {
     #[test]
     fn query_attempt_outcome_recovers_across_sessions_and_isolates_revocation()
     -> Result<(), Box<dyn std::error::Error>> {
-        use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
+        use aifina_core::{
+            ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId,
+        };
         let forms = FormSessions::default();
         let tenant = TenantId::generate();
         let org_a = OrgId::generate();

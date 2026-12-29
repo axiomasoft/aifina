@@ -7,7 +7,11 @@
 #![forbid(unsafe_code)]
 
 pub mod dual_db_ddl_generator;
-pub mod entity_envelope;
+pub use erp_sdk_schema_gen::entity_envelope;
+pub use erp_sdk_schema_gen::schemas::core::{
+    agent_tables, ai_chat_tables, assistant_metering_tables, metadata_tables, reghub_tables,
+    seat_lease_tables, sibling_basis,
+};
 pub mod promote_ddl;
 pub mod release_identifiers;
 mod release_parity;
@@ -15,8 +19,6 @@ mod released_migrations;
 pub mod rls_compiler;
 pub mod rls_manifest;
 pub mod schemas;
-pub mod seat_lease_tables;
-pub mod sibling_basis;
 
 pub use dual_db_ddl_generator::{
     ColumnSemantic, ColumnSpec, DialectScope, DualDbDdlCompiler, IndexSpec, LogicalType,
@@ -47,13 +49,10 @@ pub use schemas::{
 /// Crate identifier.
 pub const CRATE_NAME: &str = "aifina-schema-gen";
 
-pub mod agent_tables;
-mod ai_chat_tables;
 pub mod analytics_tables;
 pub mod archive_tables;
 pub mod asset_tables;
 pub use rls_manifest::ai_chat_tables;
-mod assistant_metering_tables;
 pub mod bank_statement_tables;
 pub mod bank_tables;
 pub mod budget_version_tables;
@@ -65,7 +64,6 @@ pub mod finbridge_tables;
 pub mod holding_tables;
 pub mod lease_tables;
 pub mod legal_tables;
-mod metadata_tables;
 pub mod seller_report_tables;
 
 pub use coa_dimensions_tables::is_coa_dimensions_table;
@@ -131,7 +129,6 @@ pub use settlement_tables::is_settlement_table;
 pub mod period_tables;
 pub mod primary_doc_tables;
 pub mod regcloud_tables;
-pub mod reghub_tables;
 pub mod scenario_tables;
 
 /// OSNO loss pool, AUSN monthly settlement, and PSN patent registry schema.

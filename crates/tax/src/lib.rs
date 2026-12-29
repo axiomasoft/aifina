@@ -2,6 +2,4 @@
 #![forbid(unsafe_code)]
 
 pub mod adapters;
-pub mod application;
-pub mod domain;
-pub mod ports;
+pub use aifina_sdk_tax_core::{application, domain, ports};

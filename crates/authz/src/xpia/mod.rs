@@ -80,7 +80,7 @@ mod tests {
             issued_at_epoch_seconds: 100,
             payment_scope: None,
             bound_operation: Some(frozen.decision(&HitlDecision::Approve)?.challenge().into()),
-            bound_amount_minor: None,
+            bound_amount_minor: Some(105),
             bound_account: None,
         };
         let approve = frozen.decision(&HitlDecision::Approve)?;
@@ -107,6 +107,7 @@ mod tests {
         };
         evidence.issued_at_epoch_seconds = proof.issued_at_epoch_seconds;
         evidence.bound_operation = Some(edited.challenge().into());
+        evidence.bound_amount_minor = Some(205);
         let ConfirmedDecision::Commit(approved) =
             edited.verify(&ctx, &airlock, &proof, &evidence, 110)?
         else {
@@ -116,6 +117,7 @@ mod tests {
         assert_eq!(p.preview.after.minor, 105);
         let reject = frozen.decision(&HitlDecision::Reject)?;
         evidence.bound_operation = Some(reject.challenge().into());
+        evidence.bound_amount_minor = Some(105);
         assert!(matches!(
             reject.verify(&ctx, &airlock, &proof, &evidence, 110)?,
             ConfirmedDecision::Rejected

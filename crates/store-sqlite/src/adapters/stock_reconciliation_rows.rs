@@ -2,12 +2,25 @@
 use super::{hitl::invalid, stock_storage::*};
 use aifina_config_trade::{TradePolicy, unbilled::*};
 use aifina_core::*;
+use aifina_ledger::domain::dimensions::{ExtraDimTypeCode, HotDimensionSlots};
+use aifina_stock::{Pool, shortage::ShortPosition};
+use aifina_tax::ports::TaxStorePort;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeMap;
-use aifina_stock::{Pool, shortage::ShortPosition};
-use aifina_tax::ports::TaxStorePort;
 pub(super) type Result<T> = std::result::Result<T, ProblemDetails>;
+
+/// Accounting dimensions saved with the document.
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct Dimensions {
+    /// Common journal slots.
+    pub hot_slots: HotDimensionSlots,
+    /// Interned inventory dimensions.
+    pub inventory_dimension_set_id: Option<PrefixedUlid>,
+    /// Members of the interned set.
+    pub inventory_extra_dims: BTreeMap<ExtraDimTypeCode, PrefixedUlid>,
+}
 
 #[derive(Deserialize, Default)]
 pub(super) struct Settings {
@@ -61,8 +74,9 @@ impl Ground {
             let closed=db.rows("SELECT lock_status FROM fin_period_lock WHERE org_id=$1 AND book_code='RSBU' AND period_id=substr($2,1,7) AND lock_status IN ('HARD_CLOSED','BFO_APPROVED_SEALED')",vec![org.into(),economic.to_string().into()]).await?;
             if let Some(lock) = closed.first() {
                 let row=one(db,"SELECT CAST(policy_jcs AS TEXT) AS policy FROM fin_statutory_policy_version WHERE org_id=$1 AND valid_from<=$2 AND recorded_at<=$3 ORDER BY valid_from DESC,recorded_at DESC,id DESC LIMIT 1",vec![org.into(),self.date.to_string().into(),run.now.into()]).await?;
-                let p =
-                    aifina_ledger::adapters::periods::storage::decode_policy(row.get("policy").cloned())?;
+                let p = aifina_ledger::adapters::periods::storage::decode_policy(
+                    row.get("policy").cloned(),
+                )?;
                 let router = LateDocumentRouter {
                     materiality: p.materiality,
                     simplified: p.simplified,
@@ -95,7 +109,8 @@ impl Ground {
                 let av=one(db,"SELECT v.id,CAST(v.subkonto_schema AS TEXT) AS dims FROM fin_account_version v JOIN fin_account a ON a.org_id=v.org_id AND a.id=v.account_id
                     WHERE a.org_id=$1 AND a.code=$2 AND a.book_scope=$3 AND a.currency=$4 AND v.valid_from<=$5 AND (v.valid_to IS NULL OR v.valid_to>$5) AND v.recorded_at<=$6 AND (v.superseded_at IS NULL OR v.superseded_at>$6) ORDER BY v.recorded_at DESC,v.id DESC LIMIT 1",
                     vec![run.ctx.org_id.as_str().into(),code.into(),book.into(),amount.currency.as_str().into(),self.date.to_string().into(),run.now.into()]).await?;
-                let dims = aifina_ledger::domain::dimensions::SubkontoSchema::parse_json(&av["dims"])?;
+                let dims =
+                    aifina_ledger::domain::dimensions::SubkontoSchema::parse_json(&av["dims"])?;
                 let extra = dims
                     .required_dims
                     .iter()

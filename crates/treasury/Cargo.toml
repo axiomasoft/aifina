@@ -16,6 +16,7 @@ aifina-authz.workspace = true
 aifina-ledger.workspace = true
 aifina-core.workspace = true
 aifina-ports.workspace = true
+aifina-sdk-treasury.workspace = true
 erp-sdk-banking.workspace = true
 serde.workspace = true
 serde_json.workspace = true

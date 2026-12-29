@@ -1,7 +1,7 @@
 //! Register maintenance on the order's transaction. No later order is rewritten.
 use super::*;
-use aifina_sdk_contracts::{BusinessDate, QtyScaled11, exact_qty_micro, validate_economic_date};
 use aifina_core::canonicalize_jcs_string;
+use aifina_sdk_contracts::{BusinessDate, QtyScaled11, exact_qty_micro, validate_economic_date};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -25,7 +25,7 @@ pub(super) fn parse_economic_date(v: &Value) -> Result<BusinessDate> {
 }
 
 fn quantities(v: &Value) -> Result<BTreeMap<String, i64>> {
-    let source = &package::source()?["ir"]["documents"][0]["lineCollections"][0];
+    let source = &crate::source()?["ir"]["documents"][0]["lineCollections"][0];
     let predicate = cel::Program::compile(
         source["fields"][1]["cel_expr"]
             .as_str()
@@ -296,7 +296,7 @@ mod tests {
             TypeId::of::<aifina_core::QtyScaled11>()
         );
 
-        let raw = package::source().expect("embedded enterprise YAML").clone();
+        let raw = crate::source().expect("embedded enterprise YAML").clone();
         let field = &raw["ir"]["documents"][0]["headerFields"][1];
         assert_eq!(field["key"], ECONOMIC_DATE_DESCRIPTOR.schema_key);
         assert_eq!(field["irUid"], ECONOMIC_DATE_DESCRIPTOR.ir_uid);

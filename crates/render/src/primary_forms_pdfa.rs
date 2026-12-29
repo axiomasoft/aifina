@@ -2,7 +2,7 @@
 use crate::{
     DocKind, EmbeddedXmlAttachment, GostSt00012Payload, PdfaProfile, RenderError,
     RenderSignaturePolicyGuard, RenderTypstPdfaRequest, RenderedPdfaArtifact, StampMode,
-    TypstTemplateBundle, pdfa_compiler::compile_with_relationship, render_blue_esig_stamp_svg,
+    TypstTemplateBundle, pdfa_compiler::compile_pdfa_with_relationship, render_blue_esig_stamp_svg,
     render_gost_st00012_qr_svg, render_sbp_qr_svg,
 };
 use serde::Deserialize;
@@ -119,7 +119,7 @@ pub fn render(
         }
         StampMode::None => main.push_str("\nПодпись __________________"),
     }
-    compile_with_relationship(
+    compile_pdfa_with_relationship(
         &RenderTypstPdfaRequest {
             doc_id: input.id.into(),
             revision: 1,

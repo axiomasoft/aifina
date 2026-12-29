@@ -17,7 +17,7 @@ mod readiness;
 mod sessions;
 
 pub use axioma_builder::{AxiomaRouterBuilder, NINE_BARRIER_ORDER};
-pub(crate) use command_dispatch::dispatch_idempotent_command;
+pub(crate) use command_dispatch::{ActiveTxCommitGuard, dispatch_idempotent_command};
 pub use defaults::InMemoryFileCustody;
 pub(crate) use export::{serve_artifact, serve_pinned_artifact};
 
@@ -102,6 +102,8 @@ pub struct ApiConfig {
     pub lease_ttl_secs: Option<i64>,
     /// Per-org WebSocket `RingBuffer` capacity.
     pub ws_ring_capacity: usize,
+    /// Declarative SDK module disabling, priority, and DI override settings.
+    pub sdk_composition: crate::sdk_host::SdkCompositionOptions,
 }
 
 impl Default for ApiConfig {
@@ -112,6 +114,7 @@ impl Default for ApiConfig {
             request_deadline_ms: DEFAULT_REQUEST_DEADLINE_SECS * 1000,
             lease_ttl_secs: None,
             ws_ring_capacity: 64,
+            sdk_composition: crate::sdk_host::SdkCompositionOptions::default(),
         }
     }
 }

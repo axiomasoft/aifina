@@ -7,5 +7,7 @@ pub mod domain;
 pub mod policy;
 /// Construction posting plan builders.
 pub mod posting;
+/// First-party `aifina-sdk` module descriptor for construction.
+pub mod sdk_module;
 
 pub use policy::RuConstructionPolicy;

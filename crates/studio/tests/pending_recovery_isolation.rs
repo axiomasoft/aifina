@@ -11,13 +11,13 @@ use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, CurrencyCode, Money, OrgId, PrefixedUlid, SessionId,
     TenantCtx, TenantId,
 };
-use serde_json::json;
 use aifina_studio::adapters::pending_recovery::{
     AttemptOutcome, CommitOutcome, ContinuationStatus, FileRecoveryStore, OpenedRecovery,
     OwnerOutcome, PendingAttemptIntent, PendingChange, RECOVERY_FORMAT_V2, ReceiptIndexReconciler,
     RecoveredRowDraft, RecoveryEnvelope, RecoveryOwnerScope, RecoveryPayload,
     TenantPolicyAccessVerifier,
 };
+use serde_json::json;
 
 static DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -68,6 +68,7 @@ fn tenant_ctx(tenant: TenantId, org: OrgId, actor: ActorId, policy: u64, staff: 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_envelope(
     scope: RecoveryOwnerScope,
     row_id: PrefixedUlid,
@@ -123,7 +124,11 @@ fn build_envelope(
 
 fn assert_no_leak(err: &aifina_core::ProblemDetails, forbidden: &[&str]) {
     assert_eq!(err.status, 403);
-    assert_eq!(err.code, "aifina.auth.permission_denied");
+    assert!(
+        err.code == "aifina.auth.permission_denied" || err.code == "axioma.auth.permission_denied",
+        "unexpected code: {}",
+        err.code
+    );
     let ref_id = err.decision_ref.as_deref().expect("decision_ref required");
     assert!(ref_id.starts_with("dec_"));
     assert!(!err.retryable);

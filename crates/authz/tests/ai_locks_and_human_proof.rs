@@ -87,7 +87,7 @@ fn nine_ai_locks_mcp_registration_and_human_proof_edges() -> Result<(), String> 
 
     for key in AI_FORBIDDEN_KEYS {
         for (kind, del) in [(ActorKind::Ai, false), (ActorKind::Human, true)] {
-            for phase in [ExecutionPhase::Prepare, ExecutionPhase::Commit] {
+            for phase in [ExecutionPhase::PdpPrepare, ExecutionPhase::Tx2Commit] {
                 let err = AiForbiddenCommitGuard::check(
                     phase,
                     key,
@@ -169,7 +169,7 @@ fn nine_ai_locks_mcp_registration_and_human_proof_edges() -> Result<(), String> 
     assert!(!proof_300.is_valid_at(now + 1));
     assert!(
         AiForbiddenCommitGuard::check(
-            ExecutionPhase::Commit,
+            ExecutionPhase::Tx2Commit,
             "bank.draft.push_unsigned",
             ActorKind::Human,
             false,

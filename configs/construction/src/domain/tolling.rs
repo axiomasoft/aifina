@@ -4,9 +4,9 @@ use aifina_core::{
     CurrencyCode, Money, PrefixedUlid, ProblemDetails, QtyMicro, RationalRate, RoundingMode,
     StockId, apply_rational_rate,
 };
-use aifina_ledger::domain::coa::{LegInput, LegSide, OffBalanceBridge};
-use serde::{Deserialize, Serialize};
+use aifina_sdk::aifina_sdk_accounting::domain::coa::{LegInput, LegSide, OffBalanceBridge};
 use aifina_stock::{Custody, LockedItem, Method, Pool, Posting, PostingPlan, Receipt, StockError};
+use serde::{Deserialize, Serialize};
 
 use super::{bad, err, me, money, same_cur};
 

@@ -1,21 +1,12 @@
-//! Production [`aifina_ports::DocumentRenderPort`] adapter backed by `Typst 0.15.1`
-//! (`compile_pdfa` -> `PDF/A-2u` / `PDF/A-3u`) and `rust_xlsxwriter` (`constant_memory`).
-
-use std::collections::BTreeMap;
+//! Thin AiFina wrapper around [`erp_sdk_render::port_adapter::TypstDocumentRenderAdapter`]
+//! registering only Russian statutory default templates (`Rkn179DestructionAct`).
 
 use aifina_core::ProblemDetails;
 use aifina_ports::{
     BoxFuture, DocumentRenderPort, StatutoryFormTemplate, StatutoryPdfArtifact,
     StatutoryPdfRenderRequest, TabularExportSpec,
 };
-use serde_json::Value;
-use sha2::{Digest, Sha256};
-
-use crate::pdfa_compiler::{
-    EmbeddedXmlAttachment, PdfaProfile, RenderTypstPdfaRequest, TypstTemplateBundle, compile_pdfa,
-};
-use crate::signature_guard::{DocKind, StampMode};
-use crate::xlsx_writer::{XlsxCell, write_xlsx_constant_memory};
+use erp_sdk_ports::DocumentRenderPort as SdkDocumentRenderPort;
 
 const RKN179_ACT_TYPST_TEMPLATE: &str = r##"
 #set page(paper: "a4", margin: 18mm)
@@ -75,24 +66,50 @@ const RKN179_ACT_TYPST_TEMPLATE: &str = r##"
 )
 "##;
 
-const GENERIC_STATUTORY_TYPST_TEMPLATE: &str = r##"
-#set page(paper: "a4", margin: 18mm)
-#set text(font: "Liberation Sans", size: 10pt)
-#let data = sys.inputs.at("payload_json", default: "{}")
-= AiFina Statutory Document
-#text(size: 8pt)[#data]
-"##;
+/// AiFina [`DocumentRenderPort`] adapter delegating PDF/A and XLSX rendering to
+/// [`erp_sdk_render::port_adapter::TypstDocumentRenderAdapter`].
+#[derive(Debug, Clone)]
+pub struct TypstDocumentRenderAdapter {
+    inner: erp_sdk_render::port_adapter::TypstDocumentRenderAdapter,
+}
 
-/// Production [`DocumentRenderPort`] backed by sandboxed `Typst 0.15.1` (`compile_pdfa`)
-/// and streaming `rust_xlsxwriter`.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct TypstDocumentRenderAdapter;
+impl Default for TypstDocumentRenderAdapter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl TypstDocumentRenderAdapter {
-    /// Creates a new [`TypstDocumentRenderAdapter`].
+    /// Creates a new adapter pre-registered with the RKN-179 destruction act template.
     #[must_use]
-    pub const fn new() -> Self {
-        Self
+    pub fn new() -> Self {
+        let inner = erp_sdk_render::port_adapter::TypstDocumentRenderAdapter::new();
+        inner.register_template_shared(
+            format!("{:?}", StatutoryFormTemplate::Rkn179DestructionAct),
+            RKN179_ACT_TYPST_TEMPLATE,
+        );
+        Self { inner }
+    }
+
+    /// Registers a custom Typst template source for `template` and returns `self`.
+    #[must_use]
+    pub fn with_template_source(
+        self,
+        template: StatutoryFormTemplate,
+        source: impl Into<String>,
+    ) -> Self {
+        self.register_template_source(template, source);
+        self
+    }
+
+    /// Registers or replaces the Typst template source for `template`.
+    pub fn register_template_source(
+        &self,
+        template: StatutoryFormTemplate,
+        source: impl Into<String>,
+    ) {
+        self.inner
+            .register_template_shared(format!("{template:?}"), source);
     }
 }
 
@@ -102,96 +119,14 @@ impl DocumentRenderPort for TypstDocumentRenderAdapter {
         request: &'a StatutoryPdfRenderRequest,
     ) -> BoxFuture<'a, Result<StatutoryPdfArtifact, ProblemDetails>> {
         Box::pin(async move {
-            let parsed_payload: Value = serde_json::from_str(&request.canonical_payload_jcs)
-                .map_err(|e| {
-                    ProblemDetails::from_code(
-                        "aifina.validation.invalid_payload",
-                        format!("invalid canonical_payload_jcs: {e}"),
-                    )
-                })?;
-
-            let doc_id = parsed_payload
-                .get("actNumber")
-                .or_else(|| parsed_payload.get("operationId"))
-                .and_then(Value::as_str)
-                .map_or_else(
-                    || format!("{}:{:?}", request.org_id.as_str(), request.template),
-                    ToOwned::to_owned,
-                );
-
-            let main_typ = match request.template {
-                StatutoryFormTemplate::DueDiligenceDossier => {
-                    include_str!("../../../packs/ru/assets/typst/art54_1_due_diligence_dossier.typ")
-                        .to_owned()
-                }
-                StatutoryFormTemplate::Rkn179DestructionAct => RKN179_ACT_TYPST_TEMPLATE.to_owned(),
-                _ => GENERIC_STATUTORY_TYPST_TEMPLATE.to_owned(),
+            let sdk_req = erp_sdk_ports::PdfRenderRequest {
+                org_id: request.org_id.clone(),
+                template: format!("{:?}", request.template),
+                canonical_payload_jcs: request.canonical_payload_jcs.clone(),
+                pdf_a3u_hybrid: request.pdf_a3u_hybrid,
+                embedded_xml_bytes: request.embedded_xml_bytes.clone(),
             };
-
-            let profile = if request.pdf_a3u_hybrid {
-                PdfaProfile::Pdfa3uHybridXml
-            } else {
-                PdfaProfile::Pdfa2uArchival
-            };
-
-            let embedded_xml_win1251 =
-                request
-                    .embedded_xml_bytes
-                    .as_ref()
-                    .map(|bytes| EmbeddedXmlAttachment {
-                        filename: "embedded_statutory.xml".to_owned(),
-                        bytes: bytes.clone(),
-                    });
-
-            let typst_inputs = serde_json::json!({
-                "payload_json": request.canonical_payload_jcs,
-            });
-            let inputs_jcs = aifina_core::canonicalize_jcs_bytes(&typst_inputs).map_err(|e| {
-                ProblemDetails::from_code(
-                    "aifina.validation.invalid_payload",
-                    format!("failed to canonicalize typst inputs: {e}"),
-                )
-            })?;
-
-            let doc_kind = match request.template {
-                StatutoryFormTemplate::Upd503 => DocKind::Upd,
-                StatutoryFormTemplate::Ukd502 => DocKind::Ukd,
-                StatutoryFormTemplate::InvoiceQrSt00012 => DocKind::InvoiceToPay,
-                StatutoryFormTemplate::Kudir => DocKind::Kudir,
-                StatutoryFormTemplate::BfoPdf417 => DocKind::Bfo,
-                StatutoryFormTemplate::Rkn179DestructionAct
-                | StatutoryFormTemplate::DueDiligenceDossier
-                | StatutoryFormTemplate::GenericTable => DocKind::Act,
-            };
-
-            let compiled = compile_pdfa(&RenderTypstPdfaRequest {
-                doc_id,
-                revision: 1,
-                doc_kind,
-                stamp_mode: StampMode::None,
-                profile,
-                template_bundle: TypstTemplateBundle {
-                    main_typ,
-                    virtual_files: BTreeMap::new(),
-                    custom_fonts: None,
-                },
-                inputs_jcs,
-                embedded_xml_win1251,
-            })
-            .map_err(|e| {
-                ProblemDetails::from_code(
-                    "aifina.infra.upstream_unavailable",
-                    format!("Typst 0.15.1 PDF/A compilation failed: {e}"),
-                )
-            })?;
-
-            let sha256_hex = hex::encode(Sha256::digest(&compiled.pdf_bytes));
-            Ok(StatutoryPdfArtifact {
-                pdf_bytes: compiled.pdf_bytes,
-                sha256_hex,
-                profile: compiled.profile.label().to_owned(),
-                render_duration_ms: compiled.elapsed_micros / 1_000,
-            })
+            SdkDocumentRenderPort::render_pdf(&self.inner, &sdk_req).await
         })
     }
 
@@ -200,23 +135,6 @@ impl DocumentRenderPort for TypstDocumentRenderAdapter {
         spec: &'a TabularExportSpec,
         rows: &'a [Vec<String>],
     ) -> BoxFuture<'a, Result<Vec<u8>, ProblemDetails>> {
-        Box::pin(async move {
-            let typed_rows: Vec<Vec<XlsxCell>> = rows
-                .iter()
-                .map(|r| {
-                    r.iter()
-                        .cloned()
-                        .map(|value| XlsxCell::Text { value })
-                        .collect()
-                })
-                .collect();
-            write_xlsx_constant_memory(&spec.sheet_title, &spec.column_headers, &typed_rows, None)
-                .map_err(|e| {
-                    ProblemDetails::from_code(
-                        "aifina.infra.upstream_unavailable",
-                        format!("xlsx export failed: {e}"),
-                    )
-                })
-        })
+        SdkDocumentRenderPort::export_tabular_xlsx(&self.inner, spec, rows)
     }
 }

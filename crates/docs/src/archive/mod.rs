@@ -1,7 +1,7 @@
 //! Archive retention and immutable manifest identity.
 
+pub use aifina_sdk_documents::archive::retention_policy;
 pub mod org_archive_v1;
-pub mod retention_policy;
 pub mod worm_custody_service;
 
 #[cfg(test)]

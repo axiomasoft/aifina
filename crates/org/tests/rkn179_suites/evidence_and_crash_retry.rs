@@ -94,7 +94,7 @@ async fn rkn179_typst_pdfa_evidence_worm_guard_ledger_hash_and_crash_retry() -> 
         subject_category: SubjectCategory::Candidate,
         max_retention_basis: RetentionBasis::Candidate30d,
         effective_retain_until: Some(yesterday_iso.clone()),
-        active_fz402_hold: false,
+        active_statutory_hold: false,
         litigation_hold: false,
         core_pii_json: Zeroizing::new(
             format!(
@@ -114,7 +114,7 @@ async fn rkn179_typst_pdfa_evidence_worm_guard_ledger_hash_and_crash_retry() -> 
             ),
         ],
         kek_version: 1,
-        active_biks: vec![(1, Zeroizing::new([0x77u8; 32]))],
+        active_index_keys: vec![(1, Zeroizing::new([0x77u8; 32]))],
         created_at_ms: now_secs * 1000,
         creation_date_utc: yesterday_iso.clone(),
     })
@@ -172,7 +172,7 @@ async fn rkn179_typst_pdfa_evidence_worm_guard_ledger_hash_and_crash_retry() -> 
         )
         .await
         .map_err(|e| e.to_string())?;
-    assert_eq!(done.act.ispdn_identifier, ISPDN_IDENTIFIER);
+    assert_eq!(done.act.system_identifier, ISPDN_IDENTIFIER);
     assert_eq!(done.act.destroyed_slot, DestructionSlot::AllSubjectKeys);
     assert!(!done.idempotent_replay);
 

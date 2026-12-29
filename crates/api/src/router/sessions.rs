@@ -3,12 +3,12 @@ use crate::middleware::KillSwitchSnapshot;
 use crate::tenancy::{
     PartnerClientGrantRecord, TaxHygieneAdvisorySignal, TreasurerSessionObservation,
 };
-use ed25519_dalek::VerifyingKey;
 use aifina_core::{ActorId, OrgId, ProblemDetails, SessionId, TenantId};
 use aifina_ports::{EntitlementMode, HumanActorProof};
+use aifina_store_pg::EpochPair as Ep;
+use ed25519_dalek::VerifyingKey;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use aifina_store_pg::EpochPair as Ep;
 /// Upper bound on retained tax hygiene advisories (oldest are dropped first).
 const MAX_RETAINED_TAX_HYGIENE_ADVISORIES: usize = 1_024;
 
@@ -251,6 +251,13 @@ impl ApiState {
         self.auth_epochs
             .observe_epoch("policy", org_id.as_str(), Ep::new(1, epoch));
         self.ws_hub.notify_partner_invalidation();
+        let _ = self.ws_hub.publish_event(
+            org_id,
+            format!("org.{org_id}.events"),
+            aifina_store_sqlite::sdk_adapters::kernel_events::EVT_AUTHZ_POLICY_EPOCH_BUMPED
+                .to_owned(),
+            serde_json::json!({ "orgId": org_id.as_str(), "policyEpoch": epoch }),
+        );
     }
 
     /// Clears the active in-memory `policy_epoch` for `org_id` (marking local policy version unknown).

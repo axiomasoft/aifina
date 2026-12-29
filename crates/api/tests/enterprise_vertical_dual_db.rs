@@ -8,16 +8,18 @@ mod journal_host;
 #[path = "support/seat_client.rs"]
 mod seat_client;
 use seat_client::license as licensed_bus;
+#[path = "enterprise_vertical_dual_db/legacy_host.rs"]
+mod legacy_host;
 #[path = "support/seated_bus.rs"]
 mod seated_bus;
-use aifina_config_enterprise::{LocalEnterprise, Package};
 use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx};
 use aifina_ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
-use serde_json::{Value, json};
-use std::sync::Arc;
 use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
 use aifina_testkit::human_ctx;
 use aifina_wasm_host::{DeploymentProfile, WasmHostRuntime};
+use legacy_host::{LocalEnterprise, Package};
+use serde_json::{Value, json};
+use std::sync::Arc;
 use zeroize::Zeroizing;
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const PROJECT: &str = "prj_01J00000000000000000000001";
@@ -269,13 +271,13 @@ async fn encrypted_orders_and_tombstones() -> Test {
     Ok(())
 }
 
-use axum::{body::Body, http::Request};
-use http_body_util::BodyExt;
-use std::sync::OnceLock;
 use aifina_store_pg::{
     PgPool, PgSemanticQuery, PlacementRouter, TenantPrologueCtx, begin_write_tx, metadata_database,
 };
 use aifina_testkit::TestPg19;
+use axum::{body::Body, http::Request};
+use http_body_util::BodyExt;
+use std::sync::OnceLock;
 use tower::ServiceExt;
 
 #[path = "metadata_restart/http_host.rs"]
@@ -373,7 +375,8 @@ async fn tenant_orders_and_archived_invoice_http() -> Test {
         body["data"],
         json!({"id":PROJECT,"name":"Harbor","archived":true})
     );
-    let header = axum::http::HeaderValue::from_str(&aifina_core::canonicalize_jcs_string(&bus.grant)?)?;
+    let header =
+        axum::http::HeaderValue::from_str(&aifina_core::canonicalize_jcs_string(&bus.grant)?)?;
     let app = app.layer(axum::middleware::map_request(
         move |mut req: Request<Body>| {
             req.headers_mut().insert("x-seat-grant", header.clone());

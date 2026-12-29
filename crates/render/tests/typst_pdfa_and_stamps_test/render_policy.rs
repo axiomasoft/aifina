@@ -63,7 +63,7 @@ fn signature_policy_guard_forbids_facsimile_on_statutory_docs_only_allows_invoic
         DocKind::Ks2,
         DocKind::Ks3,
         DocKind::Bfo,
-        DocKind::Kudir,
+        DocKind::IncomeExpenseLedger,
         DocKind::Osv,
         DocKind::ReconAct,
     ];

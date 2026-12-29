@@ -3,11 +3,73 @@
 
 pub mod adapters;
 pub mod axf_compiler;
-pub mod compat_catalog;
+pub use erp_sdk_studio::compat_catalog;
+/// UI Plugin L1 facade adding AiFina document tab slots and remapping error prefixes to `aifina.ui_plugin.*`.
+pub mod ui_plugin_l1 {
+    pub use erp_sdk_studio::ui_plugin_l1::{
+        FALLBACK_EXTRA_ATTRIBUTES_SLOT, FORBIDDEN_BOUNDARY_KEYS, FORBIDDEN_THIRD_PARTY_SLOT,
+        KILL_SWITCH_HARD_REVOKED, ModuleEpochStatus, PlgModuleEpoch, PluginTrustTier,
+        UiPluginContributionV1,
+    };
+
+    use aifina_core::ProblemDetails;
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, atomic::AtomicU8};
+
+    /// Known AiFina host slots accepted without fallback redirection.
+    pub const KNOWN_SLOTS: &[&str] = &[
+        "doc.sales_invoice.tabs",
+        "doc.waybill.tabs",
+        "doc.common.extra_attributes",
+        "nav.extensions.hub",
+        "nav.sidebar.after",
+    ];
+
+    fn remap(mut pd: ProblemDetails) -> ProblemDetails {
+        if let Some(rest) = pd.code.strip_prefix("axioma.ui_plugin.") {
+            pd.code = format!("aifina.ui_plugin.{rest}");
+        }
+        pd
+    }
+
+    /// Lock-free `plg_module_epoch`-fenced UI L1 contribution registry bound to AiFina slots.
+    #[derive(Default)]
+    pub struct ContributionRegistry(pub erp_sdk_studio::ui_plugin_l1::ContributionRegistry);
+
+    impl ContributionRegistry {
+        /// Associates a runtime WASM kill-switch atomic with `module_id`.
+        pub fn bind_kill_flag(&self, module_id: impl Into<String>, flag: Arc<AtomicU8>) {
+            self.0.bind_kill_flag(module_id, flag);
+        }
+
+        /// Validates `UiSchemaV2` against AiFina known slots and remaps error codes to `aifina.ui_plugin.*`.
+        pub fn register(&self, c: UiPluginContributionV1) -> Result<String, ProblemDetails> {
+            self.0.register_with_slots(c, KNOWN_SLOTS).map_err(remap)
+        }
+
+        /// Applies a `plg_module_epoch` update synchronously.
+        pub fn apply_module_epoch(&self, ep: PlgModuleEpoch) {
+            self.0.apply_module_epoch(ep);
+        }
+
+        /// Resolves active, deterministically sorted L1 contributions for `slot`.
+        #[must_use]
+        pub fn resolve_slot(
+            &self,
+            slot: &str,
+            exp: &BTreeMap<String, i64>,
+        ) -> Vec<UiPluginContributionV1> {
+            self.0.resolve_slot(slot, exp)
+        }
+    }
+}
 pub mod ir_canonical;
 pub mod product_shells;
-pub mod promote_cutover;
-pub mod ui_plugin_l1;
+/// Promotion cutover thresholds, version guards, parity verification, and REPACK space checks.
+pub mod promote_cutover {
+    pub use erp_sdk_studio::promote::cutover_policy::verify_cutover_sample_parity as verify_cutover_parity;
+    pub use erp_sdk_studio::promote::cutover_policy::*;
+}
 
 pub use erp_sdk_studio::{domain, hooks};
 pub use ir_canonical::CANONICAL_POSTING_HOOK_WORLD;

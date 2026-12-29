@@ -1,32 +1,17 @@
-//! Conversation-scoped reverse mapping. Only completed responses may be restored.
+//! Conversation-scoped reverse mapping delegating token restoration to
+//! [`erp_sdk_authz::pii_vault_isolated::unscrub_with_placeholder`].
 use crate::PiiScrubber;
 use aifina_core::{PrefixedUlid, ProblemDetails};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-/// A dictionary for exactly one conversation. No recursive substitution of literals.
-pub type Surrogates = BTreeMap<String, String>;
+pub use erp_sdk_authz::pii_vault_isolated::Surrogates;
+
+const RU_REDACTED: &str = "[скрыто]";
 
 /// Restore a buffered reply in one pass. Unknown tokens never reach another dictionary.
 pub fn unscrub(answer: &str, entries: Option<&Surrogates>) -> String {
-    let mut rest = answer;
-    let mut out = String::with_capacity(answer.len());
-    while let Some((before, tail)) = rest.split_once("[[") {
-        out.push_str(before);
-        let Some(end) = tail.find("]]") else {
-            out.push_str("[скрыто]");
-            return out;
-        };
-        let token = &rest[before.len()..before.len() + end + 4];
-        out.push_str(
-            entries
-                .and_then(|m| m.get(token))
-                .map_or("[скрыто]", String::as_str),
-        );
-        rest = &tail[end + 2..];
-    }
-    out.push_str(rest);
-    out
+    erp_sdk_authz::pii_vault_isolated::unscrub_with_placeholder(answer, entries, RU_REDACTED)
 }
 
 /// Server-side ephemeral vault. No persistent or chat database handle.

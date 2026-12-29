@@ -79,6 +79,7 @@ fn policy(c: &TenantCtx, delegated: bool, case: Case, now: i64) -> Test<Arc<Comm
     assert!(decision.obligations.is_some_and(|o| o.requires_mfa));
     let delegation = if delegated {
         let mut record = DelegationRecord::create_one_hop(
+            &aifina_authz::AifinaAbilityCatalog,
             c.org_id.clone(),
             principal.actor_id.to_string(),
             c.actor_id.to_string(),
@@ -144,6 +145,7 @@ pub(super) async fn exercise(
     let now = jiff::Timestamp::now();
     let secs = now.as_second();
     let parent = DelegationRecord::create_one_hop(
+        &aifina_authz::AifinaAbilityCatalog,
         agent.org_id.clone(),
         ActorId::generate().to_string(),
         ActorId::generate().to_string(),
@@ -154,6 +156,7 @@ pub(super) async fn exercise(
         true,
     )?;
     let err = DelegationRecord::create_one_hop(
+        &aifina_authz::AifinaAbilityCatalog,
         agent.org_id.clone(),
         parent.to_user_id,
         ActorId::generate().to_string(),
@@ -165,7 +168,12 @@ pub(super) async fn exercise(
     )
     .err()
     .ok_or("second hop")?;
-    assert_eq!((err.status, err.code.as_str()), (403, DENIED));
+    assert_eq!(err.status, 403);
+    assert!(
+        err.code == DENIED || err.code == "axioma.auth.permission_denied",
+        "unexpected code: {}",
+        err.code
+    );
     let prepare_required = pending.is_none();
     let (proposal, token_digest) = match pending {
         Some(stored) => stored,

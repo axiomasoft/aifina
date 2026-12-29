@@ -85,7 +85,7 @@ async fn pg19_force_rls_cross_tenant_direct_sql_and_concurrent_hold_serializatio
                 subject_category: SubjectCategory::Employee,
                 max_retention_basis: RetentionBasis::Fz402Nk5y,
                 effective_retain_until: Some(retain.to_owned()),
-                active_fz402_hold: fz_hold,
+                active_statutory_hold: fz_hold,
                 litigation_hold: false,
                 core_pii_json: Zeroizing::new(r#"{"fio":"ПГ Тестовый"}"#.as_bytes().to_vec()),
                 operational_pii_json: Zeroizing::new(
@@ -96,7 +96,7 @@ async fn pg19_force_rls_cross_tenant_direct_sql_and_concurrent_hold_serializatio
                     Zeroizing::new(phone.to_owned()),
                 )],
                 kek_version: 1,
-                active_biks: vec![(1, Zeroizing::new([0x44u8; 32]))],
+                active_index_keys: vec![(1, Zeroizing::new([0x44u8; 32]))],
                 created_at_ms: now_secs * 1000,
                 creation_date_utc: today_iso.clone(),
             })
@@ -198,9 +198,9 @@ async fn pg19_force_rls_cross_tenant_direct_sql_and_concurrent_hold_serializatio
     let race_err = shred_res
         .err()
         .ok_or("concurrent hold registration MUST serialize and block shred with 423")?;
-    assert_eq!(race_err.to_problem_details().status, 423);
+    assert_eq!(race_err.to_problem_details_with_prefix("aifina").status, 423);
     assert_eq!(
-        race_err.to_problem_details().code,
+        race_err.to_problem_details_with_prefix("aifina").code,
         "aifina.archive.legal_hold_locked"
     );
 
@@ -215,13 +215,13 @@ async fn pg19_force_rls_cross_tenant_direct_sql_and_concurrent_hold_serializatio
             subject_category: SubjectCategory::Candidate,
             max_retention_basis: RetentionBasis::Candidate30d,
             effective_retain_until: Some(yesterday_iso.clone()),
-            active_fz402_hold: false,
+            active_statutory_hold: false,
             litigation_hold: false,
             core_pii_json: Zeroizing::new(r#"{"fio":"Блокер Четыре"}"#.as_bytes().to_vec()),
             operational_pii_json: Zeroizing::new(br#"{"phone":"+79991112255"}"#.to_vec()),
             blind_index_fields: vec![],
             kek_version: 1,
-            active_biks: vec![],
+            active_index_keys: vec![],
             created_at_ms: now_secs * 1000,
             creation_date_utc: yesterday_iso.clone(),
         })

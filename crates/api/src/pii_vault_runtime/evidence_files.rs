@@ -21,7 +21,9 @@ pub(super) struct FileWormDestructionHistorySink {
     pub(super) config: Arc<Mutex<Option<ExternalWormHistoryConfig>>>,
 }
 
-impl WormDestructionHistorySink for FileWormDestructionHistorySink {
+impl WormDestructionHistorySink<aifina_org::pii_vault::Ru152FzProfile>
+    for FileWormDestructionHistorySink
+{
     fn append_and_fsync_act(
         &self,
         act: &DestructionActRecord,
@@ -69,8 +71,13 @@ impl ExternalWormHistoryConfig {
             .map_err(storage)?;
         lock.lock().map_err(storage)?;
 
-        let existing = if evidence_file_exists(&self.path)? {
-            Some(SignedWormActHistory::load_from_file(&self.path)?)
+        let existing: Option<SignedWormActHistory> = if evidence_file_exists(&self.path)? {
+            Some(
+                aifina_org::adapters::evidence_files::load_json_evidence_file(
+                    &self.path,
+                    "WORM destruction history",
+                )?,
+            )
         } else {
             None
         };
@@ -103,7 +110,11 @@ impl ExternalWormHistoryConfig {
                 )?
             }
         };
-        updated.save_atomic_jcs(&self.path)
+        aifina_org::adapters::evidence_files::replace_jcs_atomic(
+            &self.path,
+            &updated,
+            "WORM destruction history",
+        )
     }
 }
 
@@ -191,10 +202,10 @@ mod tests {
             destroyed_slot: DestructionSlot::AllSubjectKeys,
             destroyed_key_sha256: "ab".repeat(32),
             destruction_reason_code: DestructionReasonCode::RetentionExpired,
-            ispdn_identifier: ISPDN_IDENTIFIER.to_owned(),
+            system_identifier: ISPDN_IDENTIFIER.to_owned(),
             destruction_method: CANONICAL_DESTRUCTION_METHOD.to_owned(),
             executed_by_actor_id: ActorId::from_parts(1, 0, 1).to_string(),
-            ukep_signature_id: None,
+            signature_id: None,
             vaulter_pdfa_node_ref: None,
             journal_extract_node_ref: None,
             pdfa_sha256_hex: None,

@@ -1,8 +1,6 @@
-//! Commission membership and segregation of duties at count approval.
-use aifina_authz::adaptive_sod::{
-    AdaptiveSodEngine, SodAuditRecord, SodAuditSink, SodExecutionContext, SodGovernanceMode,
-};
-use aifina_core::{AccountId, PrefixedUlid, ProblemDetails, TenantCtx};
+//! Commission membership and segregation of duties at count approval (pure over `aifina-sdk`).
+
+use aifina_core::{AccountId, PrefixedUlid, ProblemDetails};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -30,57 +28,14 @@ pub struct Mandate {
     /// Pool valuation method.
     pub method: String,
 }
-/// Evaluate SOD-07 using the authenticated human and the saved recorder's principal.
-pub fn approval(
-    ctx: &TenantCtx,
-    id: &PrefixedUlid,
-    recorder: String,
-    mode: Option<SodGovernanceMode>,
-    now: i64,
-) -> Result<Option<SodAuditRecord>, ProblemDetails> {
-    #[derive(Default)]
-    struct Audit(Option<SodAuditRecord>);
-    impl SodAuditSink for Audit {
-        fn record_in_tx(&mut self, entry: SodAuditRecord) -> Result<(), ProblemDetails> {
-            self.0 = Some(entry);
-            Ok(())
-        }
-    }
-    let mut execution = SodExecutionContext::new(
-        ctx.org_id.clone(),
-        ctx.actor_id.to_string(),
-        APPROVE,
-        "stocktake",
-        id.to_string(),
-        now / 1000,
-    );
-    execution.mode = mode;
-    execution.prior_step_principal_id = Some(recorder);
-    execution.prior_step_ability = Some(RECORD.into());
-    let mut audit = Audit::default();
-    AdaptiveSodEngine::default().evaluate_and_record(&execution, None, &mut audit)?;
-    Ok(audit.0)
-}
 
-/// Evaluate SOD-07 against every distinct principal who attested a count for this stocktake.
-pub fn approval_all(
-    ctx: &TenantCtx,
-    id: &PrefixedUlid,
-    recorders: &[String],
-    mode: Option<SodGovernanceMode>,
-    now: i64,
-) -> Result<Option<SodAuditRecord>, ProblemDetails> {
-    let mut seen = BTreeSet::new();
-    let mut advisory = None;
-    for recorder in recorders {
-        if !seen.insert(recorder.as_str()) {
-            continue;
-        }
-        if let Some(record) = approval(ctx, id, recorder.clone(), mode, now)?
-            && advisory.is_none()
-        {
-            advisory = Some(record);
-        }
+/// Pure SoD-07 guard ensuring the approver is distinct from every recording actor.
+pub fn enforce_count_sod(
+    approver_actor_id: &str,
+    recorder_actor_ids: &[String],
+) -> Result<(), ProblemDetails> {
+    for recorder in recorder_actor_ids {
+        aifina_sdk::aifina_sdk_inventory::enforce_stocktake_sod(recorder, approver_actor_id)?;
     }
-    Ok(advisory)
+    Ok(())
 }

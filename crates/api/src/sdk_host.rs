@@ -271,7 +271,50 @@ pub fn core_shell_module() -> Result<BuiltAifinaModule, ProblemDetails> {
         .build()
 }
 
-/// Runtime container bundling the embedded [`AifinaHost`], policy resolver, and outbox mirror.
+/// Declarative module composition, disabling, override, and priority options for `aifina-sdk`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SdkCompositionOptions {
+    /// Base module IDs (or short suffixes such as `"enterprise"`, `"trade"`) to skip at boot.
+    pub disabled_base_modules: BTreeSet<String>,
+    /// Explicit DI service overrides (`service_key -> impl_name`), validated fail-closed.
+    pub service_overrides: BTreeMap<String, String>,
+    /// Deterministic module load/patch order (`module_id -> priority`; lower loads first).
+    pub module_priority: BTreeMap<String, i32>,
+}
+
+impl SdkCompositionOptions {
+    /// Returns `true` when `module_id` (or its `aifina.config.<short>` suffix) is disabled.
+    #[must_use]
+    pub fn is_module_disabled(&self, module_id: &str) -> bool {
+        if self.disabled_base_modules.contains(module_id) {
+            return true;
+        }
+        if let Some(short) = module_id.strip_prefix("aifina.config.")
+            && self.disabled_base_modules.contains(short)
+        {
+            return true;
+        }
+        false
+    }
+
+    /// Resolves configured load priority for `module_id` (exact match, short alias, or `0`).
+    #[must_use]
+    pub fn priority_for(&self, module_id: &str) -> i32 {
+        if let Some(p) = self.module_priority.get(module_id) {
+            return *p;
+        }
+        if let Some(short) = module_id.strip_prefix("aifina.config.")
+            && let Some(p) = self.module_priority.get(short)
+        {
+            return *p;
+        }
+        0
+    }
+}
+
+/// Runtime container bundling the embedded [`AifinaHost`], policy resolver, outbox mirror,
+/// inbox deduplicator, and per-webhook HMAC secrets.
 pub struct ApiSdkRuntime {
     /// Embedded modular SDK host.
     pub host: Arc<AifinaHost>,
@@ -279,35 +322,103 @@ pub struct ApiSdkRuntime {
     pub policy_resolver: Arc<AifinaPolicySnapshotResolver>,
     /// Transactional outbox mirror recording all `Integration` events published via `EventBus`.
     pub outbox: Arc<InMemoryOutboxPort>,
+    /// Inbox deduplicator used for inbound webhook idempotency.
+    pub inbox: Arc<InMemoryInboxPort>,
+    /// Retained SQLite 3.54 `STRICT` adapter bundle backing default domain ports until PG19 is attached.
+    domain_sqlite: RwLock<Option<aifina_store_sqlite::sdk_adapters::SqliteSdkAdapterBundle>>,
+    /// Retained PostgreSQL 19 `FORCE RLS` adapter bundle when PG mode is active.
+    domain_pg: RwLock<Option<aifina_store_pg::sdk_adapters::PgSdkAdapterBundle>>,
+    /// Per-`(module_id, hook_key)` HMAC-SHA256 webhook signing secrets.
+    webhook_secrets: RwLock<BTreeMap<(String, String), Vec<u8>>>,
+    /// Host-registered object/field-level permission specs supplementing `bundle.permissions`.
+    object_permissions:
+        RwLock<BTreeMap<String, aifina_sdk::aifina_sdk_metadata::ObjectPermissionSpec>>,
+    /// Host Ed25519 signing key authenticating `GET /api/v1/sdk/ui/catalogue`.
+    ui_signing_key: ed25519_dalek::SigningKey,
+    /// Authoritative module epoch states (`ACTIVE`, `PARKED`, `SECURITY_REVOKED`).
+    module_epochs: RwLock<BTreeMap<String, aifina_core::ModuleEpochRecord>>,
+    /// Hard (non-optional) dependencies declared by mounted modules.
+    registered_dependencies: RwLock<BTreeMap<String, Vec<String>>>,
+    /// Shared lazily initialized hardened Wasmtime host runtime for dynamic SDK plugins.
+    wasm_runtime: RwLock<Option<Arc<aifina_wasm_host::WasmHostRuntime>>>,
+    /// Hot-loaded dynamic `aifina:sdk/plugin@1.0.0` WASM instances keyed by `module_id`.
+    wasm_plugins: RwLock<BTreeMap<String, Arc<aifina_wasm_host::WasmPluginInstance>>>,
 }
 
 impl ApiSdkRuntime {
-    /// Builds, wires default bridge/platform DI ports, registers core + enterprise modules,
-    /// and boots the embedded [`AifinaHost`] to `Ready`.
+    /// Builds, wires default bridge/platform/ecosystem DI ports, registers core + enterprise
+    /// modules (with default composition options), and boots the embedded [`AifinaHost`] to `Ready`.
     pub fn build_default(
         authz: AuthzRuntime,
         clock_fn: Arc<dyn Fn() -> i64 + Send + Sync>,
         ws_hub: Arc<WsIntentHub>,
         custody: Arc<dyn FileCustodyPort>,
+        pii_vault: Arc<crate::pii_vault_runtime::PiiVaultRuntime>,
         config: AifinaRuntimeConfig,
+    ) -> Result<Self, ProblemDetails> {
+        Self::build_with_options(
+            authz,
+            clock_fn,
+            ws_hub,
+            custody,
+            pii_vault,
+            config,
+            &SdkCompositionOptions::default(),
+        )
+    }
+
+    /// Builds the embedded [`AifinaHost`] honoring [`SdkCompositionOptions`] (disabled base modules).
+    pub fn build_with_options(
+        authz: AuthzRuntime,
+        clock_fn: Arc<dyn Fn() -> i64 + Send + Sync>,
+        ws_hub: Arc<WsIntentHub>,
+        custody: Arc<dyn FileCustodyPort>,
+        pii_vault: Arc<crate::pii_vault_runtime::PiiVaultRuntime>,
+        config: AifinaRuntimeConfig,
+        options: &SdkCompositionOptions,
     ) -> Result<Self, ProblemDetails> {
         let policy_resolver = Arc::new(AifinaPolicySnapshotResolver::new(authz, clock_fn));
         let outbox = Arc::new(InMemoryOutboxPort::default());
+        let inbox = Arc::new(InMemoryInboxPort::default());
         let core_mod = Arc::new(core_shell_module()?);
-        let enterprise_mod = Arc::new(aifina_config_enterprise::sdk_module::enterprise_module()?);
+        let mut initial_deps = BTreeMap::new();
 
-        let host = AifinaHost::builder()
+        let mut builder = AifinaHost::builder()
             .with_runtime_config(config)
             .with_policy_resolver(Arc::clone(&policy_resolver) as Arc<dyn PolicySnapshotProvider>)
             .with_idempotency_store(Arc::new(InMemoryIdempotencyStore::default()))
             .with_outbox(Arc::clone(&outbox) as _)
-            .with_inbox(Arc::new(InMemoryInboxPort::default()))
-            .with_aifina_module(core_mod)
-            .with_aifina_module(enterprise_mod)
-            .build()?;
+            .with_inbox(Arc::clone(&inbox) as _)
+            .with_aifina_module(core_mod);
+
+        if !options.is_module_disabled("aifina.config.enterprise") {
+            let enterprise_mod =
+                Arc::new(aifina_config_enterprise::sdk_module::enterprise_module()?);
+            let m = ErpModule::manifest(&*enterprise_mod);
+            initial_deps.insert(
+                m.id.as_str().to_owned(),
+                m.dependencies
+                    .iter()
+                    .filter(|d| !d.optional)
+                    .map(|d| d.module_id.as_str().to_owned())
+                    .collect(),
+            );
+            builder = builder.with_aifina_module(enterprise_mod);
+        }
+
+        let host = builder.build()?;
+
+        register_enterprise_pg_metadata_hook();
 
         let di = host.services();
-        crate::sdk_domain_adapters::register_default_domain_ports(&di)?;
+        let default_sqlite_bundle = crate::sdk_domain_adapters::register_default_domain_ports(&di)?;
+        crate::sdk_ecosystem_adapters::register_default_ecosystem_ports(
+            &di,
+            pii_vault,
+            Arc::clone(&custody),
+            Arc::clone(&ws_hub),
+            host.event_bus(),
+        )?;
         di.register_default::<dyn BillingPort>(
             "billing.port",
             Arc::new(FinBridgeBillingAdapter::new()),
@@ -327,6 +438,45 @@ impl ApiSdkRuntime {
             }),
         )?;
         di.register_default::<dyn FileCustodyPort>("storage.port", custody)?;
+        // Built-in replaceable inventory costing & treasury budget limit strategies.
+        {
+            use aifina_sdk::aifina_sdk_inventory::{
+                CostingStrategy, FifoCostingStrategy, LifoCostingStrategy,
+                WeightedAverageCostingStrategy,
+            };
+            use aifina_sdk::aifina_sdk_treasury::{BudgetLimitPolicy, DefaultBudgetLimitPolicy};
+            use erp_sdk_runtime::OverrideSource;
+            di.register_named::<dyn CostingStrategy>(
+                "inventory.costing_strategy",
+                "default",
+                OverrideSource::Default,
+                Arc::new(FifoCostingStrategy),
+            )?;
+            di.register_named::<dyn CostingStrategy>(
+                "inventory.costing_strategy",
+                "fifo",
+                OverrideSource::Default,
+                Arc::new(FifoCostingStrategy),
+            )?;
+            di.register_named::<dyn CostingStrategy>(
+                "inventory.costing_strategy",
+                "lifo",
+                OverrideSource::Default,
+                Arc::new(LifoCostingStrategy),
+            )?;
+            di.register_named::<dyn CostingStrategy>(
+                "inventory.costing_strategy",
+                "weighted_average",
+                OverrideSource::Default,
+                Arc::new(WeightedAverageCostingStrategy),
+            )?;
+            di.register_named::<dyn BudgetLimitPolicy>(
+                "treasury.budget_limit_policy",
+                "default",
+                OverrideSource::Default,
+                Arc::new(DefaultBudgetLimitPolicy),
+            )?;
+        }
 
         host.event_bus()
             .register_subscriber(None, Arc::new(WsIntentEventSubscriber::new(ws_hub)))?;
@@ -334,11 +484,190 @@ impl ApiSdkRuntime {
         block_on_sync(host.boot_all())?;
         block_on_sync(host.ready_all())?;
 
+        let mut ui_seed = [0u8; 32];
+        if let Err(err) = getrandom::fill(&mut ui_seed) {
+            return Err(ProblemDetails::from_code(
+                "aifina.crypto.csprng_failed",
+                format!("failed to generate UI catalogue signing key: {err}"),
+            )
+            .with_status(500));
+        }
+        let ui_signing_key = ed25519_dalek::SigningKey::from_bytes(&ui_seed);
+
         Ok(Self {
             host: Arc::new(host),
             policy_resolver,
             outbox,
+            inbox,
+            domain_sqlite: RwLock::new(Some(default_sqlite_bundle)),
+            domain_pg: RwLock::new(None),
+            webhook_secrets: RwLock::new(BTreeMap::new()),
+            object_permissions: RwLock::new(BTreeMap::new()),
+            ui_signing_key,
+            module_epochs: RwLock::new(BTreeMap::new()),
+            registered_dependencies: RwLock::new(initial_deps),
+            wasm_runtime: RwLock::new(None),
+            wasm_plugins: RwLock::new(BTreeMap::new()),
         })
+    }
+
+    /// Switches registered domain ports to a persistent PostgreSQL 19 `FORCE RLS` adapter bundle.
+    pub fn attach_pg_domain_bundle(
+        &self,
+        bundle: aifina_store_pg::sdk_adapters::PgSdkAdapterBundle,
+    ) -> Result<(), ProblemDetails> {
+        let di = self.host.services();
+        crate::sdk_domain_adapters::register_pg_domain_ports(&di, &bundle)?;
+        if let Ok(mut guard) = self.domain_pg.write() {
+            *guard = Some(bundle);
+        }
+        Ok(())
+    }
+
+    /// Switches registered domain ports to an explicit SQLite 3.54 `STRICT` adapter bundle.
+    pub fn attach_sqlite_domain_bundle(
+        &self,
+        bundle: aifina_store_sqlite::sdk_adapters::SqliteSdkAdapterBundle,
+    ) -> Result<(), ProblemDetails> {
+        let di = self.host.services();
+        crate::sdk_domain_adapters::register_sqlite_domain_ports(&di, &bundle)?;
+        if let Ok(mut guard) = self.domain_sqlite.write() {
+            *guard = Some(bundle);
+        }
+        Ok(())
+    }
+
+    /// Returns the active SQLite adapter bundle, if attached.
+    #[must_use]
+    pub fn sqlite_domain_bundle(
+        &self,
+    ) -> Option<aifina_store_sqlite::sdk_adapters::SqliteSdkAdapterBundle> {
+        self.domain_sqlite.read().ok().and_then(|g| g.clone())
+    }
+
+    /// Returns the active PG19 adapter bundle, if attached.
+    #[must_use]
+    pub fn pg_domain_bundle(&self) -> Option<aifina_store_pg::sdk_adapters::PgSdkAdapterBundle> {
+        self.domain_pg.read().ok().and_then(|g| g.clone())
+    }
+
+    /// Registers or replaces an [`ObjectPermissionSpec`](aifina_sdk::aifina_sdk_metadata::ObjectPermissionSpec)
+    /// (including FLS field rules) enforced on `/api/v1/sdk/*` endpoints.
+    pub fn set_object_permission(
+        &self,
+        spec: aifina_sdk::aifina_sdk_metadata::ObjectPermissionSpec,
+    ) {
+        if let Ok(mut guard) = self.object_permissions.write() {
+            guard.insert(spec.object_key.clone(), spec);
+        }
+    }
+
+    /// Looks up the effective object permission spec for `object_key`.
+    #[must_use]
+    pub fn object_permission(
+        &self,
+        object_key: &str,
+    ) -> Option<aifina_sdk::aifina_sdk_metadata::ObjectPermissionSpec> {
+        self.object_permissions
+            .read()
+            .ok()
+            .and_then(|g| g.get(object_key).cloned())
+            .or_else(|| {
+                self.host
+                    .metadata_snapshot()
+                    .bundle
+                    .permissions
+                    .into_iter()
+                    .find(|p| p.object_key == object_key)
+            })
+    }
+
+    /// Promotes the merged (post-`ExtensionPatch`) `MetadataBundle` onto the active Dual-DB
+    /// store (`PG19` if attached, otherwise `SQLite 3.54 STRICT`).
+    pub async fn promote_metadata(
+        &self,
+        enable_migrations: bool,
+    ) -> Result<aifina_store_sqlite::sdk_adapters::PromoteMetadataReceipt, ProblemDetails> {
+        let bundle = self.host.metadata_snapshot().bundle;
+        if let Some(pg) = self.pg_domain_bundle() {
+            return aifina_store_pg::sdk_adapters::metadata_ddl::promote_metadata_bundle(
+                &pg.pool,
+                &bundle,
+                enable_migrations,
+            )
+            .await;
+        }
+        let sq = self.sqlite_domain_bundle().ok_or_else(|| {
+            ProblemDetails::from_code(
+                "aifina.storage.uninitialized",
+                "no active Dual-DB SDK adapter bundle attached",
+            )
+            .with_status(503)
+        })?;
+        aifina_store_sqlite::sdk_adapters::metadata_ddl::promote_metadata_bundle(
+            &sq.host,
+            &bundle,
+            enable_migrations,
+        )
+        .await
+    }
+
+    /// Same as [`Self::promote_metadata`] using an explicit PG admin pool (for RLS migrations).
+    pub async fn promote_metadata_pg_admin(
+        &self,
+        admin_pool: &sqlx::PgPool,
+        enable_migrations: bool,
+    ) -> Result<aifina_store_sqlite::sdk_adapters::PromoteMetadataReceipt, ProblemDetails> {
+        let bundle = self.host.metadata_snapshot().bundle;
+        aifina_store_pg::sdk_adapters::metadata_ddl::promote_metadata_bundle(
+            admin_pool,
+            &bundle,
+            enable_migrations,
+        )
+        .await
+    }
+
+    /// Registers optional host signing and mandate verification ports into DI.
+    pub fn register_signing_ports(
+        &self,
+        signing_port: Option<Arc<dyn aifina_ports::DocumentSigningPort>>,
+        mandate_verifier: Option<Arc<dyn aifina_ports::MandateVerifierPort>>,
+    ) -> Result<(), ProblemDetails> {
+        let di = self.host.services();
+        if let Some(port) = signing_port {
+            di.register_default::<dyn aifina_ports::DocumentSigningPort>(
+                "signing.document.port",
+                port,
+            )?;
+        }
+        if let Some(verifier) = mandate_verifier {
+            di.register_default::<dyn aifina_ports::MandateVerifierPort>(
+                "signing.mandate_verifier.port",
+                verifier,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Configures the HMAC-SHA256 signing secret for `(module_id, hook_key)`.
+    pub fn set_webhook_secret(
+        &self,
+        module_id: impl Into<String>,
+        hook_key: impl Into<String>,
+        secret: Vec<u8>,
+    ) {
+        if let Ok(mut map) = self.webhook_secrets.write() {
+            map.insert((module_id.into(), hook_key.into()), secret);
+        }
+    }
+
+    /// Reads the configured HMAC-SHA256 signing secret for `(module_id, hook_key)`.
+    #[must_use]
+    pub fn webhook_secret(&self, module_id: &str, hook_key: &str) -> Option<Vec<u8>> {
+        self.webhook_secrets
+            .read()
+            .ok()
+            .and_then(|m| m.get(&(module_id.to_owned(), hook_key.to_owned())).cloned())
     }
 
     /// Dynamically registers, boots, and readies an additional module on the running host.
@@ -346,20 +675,285 @@ impl ApiSdkRuntime {
         &self,
         module: Arc<dyn ErpModule>,
     ) -> Result<(), ProblemDetails> {
+        let m = module.manifest();
+        let mod_id = m.id.as_str().to_owned();
+        let hard_deps: Vec<String> = m
+            .dependencies
+            .iter()
+            .filter(|d| !d.optional)
+            .map(|d| d.module_id.as_str().to_owned())
+            .collect();
         self.host.register_module(module)?;
+        if let Ok(mut guard) = self.registered_dependencies.write() {
+            guard.insert(mod_id, hard_deps);
+        }
         block_on_sync(self.host.boot_all())?;
         block_on_sync(self.host.ready_all())?;
         Ok(())
     }
 
-    /// Dynamically registers, boots, and readies a full 1C-grade [`BuiltAifinaModule`].
+    /// Returns the base64-encoded raw 32-byte Ed25519 public key verifying UI catalogue entries.
+    #[must_use]
+    pub fn ui_catalogue_public_key_b64(&self) -> String {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD
+            .encode(self.ui_signing_key.verifying_key().to_bytes())
+    }
+
+    /// Signs a UI contribution JSON object using RFC 8785 JCS + Ed25519, returning base64 signature.
+    pub fn sign_ui_contribution(
+        &self,
+        entry: &serde_json::Value,
+    ) -> Result<String, ProblemDetails> {
+        use base64::Engine;
+        use ed25519_dalek::Signer;
+        let canonical = aifina_core::canonicalize_jcs_string(entry).map_err(|e| {
+            ProblemDetails::from_code("aifina.ui.invalid_contribution", e.to_string())
+                .with_status(500)
+        })?;
+        let sig = self.ui_signing_key.sign(canonical.as_bytes());
+        Ok(base64::engine::general_purpose::STANDARD.encode(sig.to_bytes()))
+    }
+
+    /// Updates authoritative module epoch state and broadcasts `sdk.module_epoch.changed` via WS.
+    pub fn apply_module_epoch(
+        &self,
+        org_id: &aifina_core::OrgId,
+        record: aifina_core::ModuleEpochRecord,
+        ws_hub: &WsIntentHub,
+    ) {
+        let state_str = match record.status {
+            aifina_core::ModuleEpochStatus::Active => "ACTIVE",
+            aifina_core::ModuleEpochStatus::Parked => "PARKED",
+            aifina_core::ModuleEpochStatus::SecurityRevoked => "SECURITY_REVOKED",
+        };
+        if let Ok(mut guard) = self.module_epochs.write() {
+            if let Some(prev) = guard.get(record.module_id.as_str())
+                && prev.status == aifina_core::ModuleEpochStatus::SecurityRevoked
+            {
+                return;
+            }
+            guard.insert(record.module_id.as_str().to_owned(), record.clone());
+        }
+        if record.status != aifina_core::ModuleEpochStatus::Active
+            && let Ok(plugins) = self.wasm_plugins.read()
+            && let Some(plugin) = plugins.get(record.module_id.as_str())
+        {
+            plugin.revoke();
+        }
+        let _ = ws_hub.publish_event(
+            org_id,
+            format!("org.{org_id}.events"),
+            "sdk.module_epoch.changed".to_owned(),
+            serde_json::json!({
+                "moduleId": record.module_id.as_str(),
+                "generation": record.generation,
+                "state": state_str,
+            }),
+        );
+    }
+
+    /// Returns authoritative module epoch records for all registered and tracked modules.
+    #[must_use]
+    pub fn module_epochs_snapshot(&self) -> Vec<aifina_core::ModuleEpochRecord> {
+        let mut map: BTreeMap<String, aifina_core::ModuleEpochRecord> = BTreeMap::new();
+        for entry in self.host.health_report() {
+            let id_str = entry.id.as_str().to_owned();
+            map.insert(
+                id_str,
+                aifina_core::ModuleEpochRecord {
+                    module_id: entry.id,
+                    generation: 1,
+                    status: aifina_core::ModuleEpochStatus::Active,
+                },
+            );
+        }
+        if let Ok(guard) = self.module_epochs.read() {
+            for (k, v) in guard.iter() {
+                map.insert(k.clone(), v.clone());
+            }
+        }
+        map.into_values().collect()
+    }
+
+    /// Returns `true` unless `module_id` is explicitly `PARKED` or `SECURITY_REVOKED`.
+    #[must_use]
+    pub fn is_module_active(&self, module_id: &str) -> bool {
+        self.module_epochs
+            .read()
+            .ok()
+            .and_then(|g| g.get(module_id).map(|r| r.status))
+            .is_none_or(|st| st == aifina_core::ModuleEpochStatus::Active)
+    }
+
+    /// Dynamically registers, boots, and readies a typed [`BuiltAifinaModule`].
     pub fn register_and_boot_aifina_module(
         &self,
         module: Arc<BuiltAifinaModule>,
     ) -> Result<(), ProblemDetails> {
+        let m = ErpModule::manifest(&*module);
+        let mod_id = m.id.as_str().to_owned();
+        let hard_deps: Vec<String> = m
+            .dependencies
+            .iter()
+            .filter(|d| !d.optional)
+            .map(|d| d.module_id.as_str().to_owned())
+            .collect();
         self.host.register_aifina_module(module)?;
+        if let Ok(mut guard) = self.registered_dependencies.write() {
+            guard.insert(mod_id, hard_deps);
+        }
         block_on_sync(self.host.boot_all())?;
         block_on_sync(self.host.ready_all())?;
         Ok(())
     }
+
+    /// Validates disabled-module dependency conflicts and explicit DI overrides fail-closed,
+    /// then applies all verified overrides to [`ServiceContainer`](erp_sdk_runtime::ServiceContainer).
+    pub fn validate_and_apply_overrides(
+        &self,
+        options: &SdkCompositionOptions,
+    ) -> Result<(), ProblemDetails> {
+        if let Ok(deps_map) = self.registered_dependencies.read() {
+            for (mod_id, hard_deps) in deps_map.iter() {
+                for dep in hard_deps {
+                    if options.is_module_disabled(dep) {
+                        return Err(ProblemDetails::from_code(
+                            "aifina.composition.disabled_dependency_conflict",
+                            format!(
+                                "mounted module `{mod_id}` requires disabled base module `{dep}`"
+                            ),
+                        )
+                        .with_status(400));
+                    }
+                }
+            }
+        }
+        let services = self.host.services();
+        let diagnostics = services.diagnostics();
+        for (service_key, impl_name) in &options.service_overrides {
+            let valid = diagnostics
+                .iter()
+                .find(|info| info.service_key == *service_key)
+                .is_some_and(|info| info.candidates.iter().any(|c| c == impl_name));
+            if !valid {
+                return Err(ProblemDetails::from_code(
+                    "aifina.composition.unknown_service_override",
+                    format!(
+                        "override `{impl_name}` is not a registered candidate for service `{service_key}`"
+                    ),
+                )
+                .with_status(400));
+            }
+        }
+        for (service_key, impl_name) in &options.service_overrides {
+            services.select_override(service_key.clone(), impl_name.clone())?;
+        }
+        Ok(())
+    }
+
+    /// Hot-loads a dynamic `aifina:sdk/plugin@1.0.0` `.wasm` module into the running host
+    /// without recompilation or server restart.
+    pub fn load_wasm_plugin(
+        &self,
+        wasm_bytes: &[u8],
+        whitelist: aifina_wasm_host::PluginCapabilityWhitelist,
+        killswitch: Arc<arc_swap::ArcSwap<aifina_reghub::FourBarrierKillSwitchCoordinator>>,
+        fuel_budget: Option<u64>,
+    ) -> Result<crate::wasm_bridge::WasmPluginRegistration, ProblemDetails> {
+        let rt = {
+            let existing = self.wasm_runtime.read().ok().and_then(|g| g.clone());
+            if let Some(r) = existing {
+                r
+            } else {
+                let created = crate::wasm_bridge::init_wasm_runtime()?;
+                if let Ok(mut guard) = self.wasm_runtime.write() {
+                    *guard = Some(Arc::clone(&created));
+                }
+                created
+            }
+        };
+        let (reg, instance, built) = crate::wasm_bridge::build_wasm_sdk_module(
+            rt,
+            wasm_bytes,
+            whitelist,
+            killswitch,
+            fuel_budget,
+        )?;
+        self.register_and_boot_aifina_module(built)?;
+        if let Ok(mut guard) = self.wasm_plugins.write() {
+            guard.insert(reg.module_id.clone(), instance);
+        }
+        Ok(reg)
+    }
+
+    /// Looks up a hot-loaded WASM plugin instance by `module_id`.
+    #[must_use]
+    pub fn wasm_plugin(
+        &self,
+        module_id: &str,
+    ) -> Option<Arc<aifina_wasm_host::WasmPluginInstance>> {
+        self.wasm_plugins
+            .read()
+            .ok()
+            .and_then(|g| g.get(module_id).cloned())
+    }
+}
+
+struct EnterprisePgMetadataHook;
+
+impl aifina_store_pg::adapters::metadata::PgMetadataExtensionHook for EnterprisePgMetadataHook {
+    fn command_ability(&self, key: &str) -> Option<&'static str> {
+        aifina_config_enterprise::command_ability(key)
+    }
+
+    fn dispatch<'a>(
+        &'a self,
+        conn: &'a mut sqlx::PgConnection,
+        ctx: &'a TenantCtx,
+        key: &'a str,
+        value: &'a serde_json::Value,
+        now: i64,
+        _sandbox: bool,
+    ) -> BoxFuture<'a, Result<(), ProblemDetails>> {
+        Box::pin(async move {
+            let invoice = aifina_config_enterprise::invoice_source(key, value)?;
+            if let Some(id) = &invoice
+                && aifina_store_pg::adapters::metadata::query_metadata(
+                    conn,
+                    ctx,
+                    false,
+                    aifina_ledger::adapters::queries::MetadataQuery::Document(id.clone()),
+                )
+                .await?
+                .data
+                .is_null()
+            {
+                return Err(ProblemDetails::from_code(
+                    "aifina.enterprise.not_found",
+                    "Enterprise reference not found",
+                )
+                .with_status(404));
+            }
+            aifina_config_enterprise::dispatch(
+                &mut aifina_store_pg::adapters::tax::transaction::Transaction(conn),
+                ctx,
+                key,
+                value,
+                now,
+                true,
+                invoice.as_ref(),
+            )
+            .await
+        })
+    }
+}
+
+fn register_enterprise_pg_metadata_hook() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        aifina_store_pg::adapters::metadata::register_metadata_extension_hook(Arc::new(
+            EnterprisePgMetadataHook,
+        ));
+    });
 }
