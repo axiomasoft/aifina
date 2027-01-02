@@ -229,7 +229,9 @@ impl Service {
                 .to_string()
                 .into();
         }
-        if matches!(key, INGEST | CONFIRM) {
+        // Owner-bound deliveries use decimal strings from the first command.
+        // Never consult numeric receipt keys for this profile.
+        if !self.source.profile.owned_ack() && matches!(key, INGEST | CONFIRM) {
             let mut legacy = legacy_refused.unwrap_or_else(|| payload.clone());
             let slot = if selection.is_some() {
                 &mut legacy["collection"][field]
