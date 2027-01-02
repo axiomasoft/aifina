@@ -11,7 +11,10 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use aifina_api::{ApiConfig, ApiState, BearerSession, build_router, sign_session_jwt};
+use aifina_api::{
+    ApiConfig, ApiState, BearerSession, DevWasmPluginPolicy, SdkCompositionOptions, build_router,
+    sign_session_jwt,
+};
 use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, DocumentId, ModuleEpochRecord,
     ModuleEpochStatus, ModuleId, OrgId, SessionId, TenantCtx, TenantId,
@@ -41,9 +44,7 @@ fn demo_wasm_path() -> PathBuf {
     if let Some(custom) = std::env::var_os("AIFINA_DEMO_WASM_PATH") {
         return PathBuf::from(custom);
     }
-    PathBuf::from(
-        "/home/vostrikov/.local/state/cross-plan/cargo-target/wasm-plugins/wasm32-wasip2/release/aifina_wasm_demo_plugin.wasm",
-    )
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wasm_bonus_plugin.wasm")
 }
 
 fn make_jwt(state: &ApiState, session: &BearerSession) -> String {
@@ -143,7 +144,17 @@ async fn wasm_plugin_hotload_posting_float_guard_fuel_and_killswitch()
     let (host, bundle) = open_disk_sqlite(&db_path)?;
 
     let state = Arc::new(ApiState::new(
-        ApiConfig::default(),
+        ApiConfig {
+            sdk_composition: SdkCompositionOptions {
+                dev_wasm_plugins: DevWasmPluginPolicy {
+                    enabled: true,
+                    max_fuel_budget: 1_000_000,
+                    ..DevWasmPluginPolicy::default()
+                },
+                ..SdkCompositionOptions::default()
+            },
+            ..ApiConfig::default()
+        },
         CancellationToken::new(),
     ));
     let org_id = state.default_org_id.clone();

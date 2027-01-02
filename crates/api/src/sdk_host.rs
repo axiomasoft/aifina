@@ -281,6 +281,9 @@ pub struct SdkCompositionOptions {
     pub service_overrides: BTreeMap<String, String>,
     /// Deterministic module load/patch order (`module_id -> priority`; lower loads first).
     pub module_priority: BTreeMap<String, i32>,
+    /// Development-only dynamic plugin loading, disabled by default.
+    #[serde(default)]
+    pub dev_wasm_plugins: crate::wasm_policy::DevWasmPluginPolicy,
 }
 
 impl SdkCompositionOptions {
@@ -339,6 +342,7 @@ pub struct ApiSdkRuntime {
     module_epochs: RwLock<BTreeMap<String, aifina_core::ModuleEpochRecord>>,
     /// Hard (non-optional) dependencies declared by mounted modules.
     registered_dependencies: RwLock<BTreeMap<String, Vec<String>>>,
+    dev_wasm_policy: crate::wasm_policy::DevWasmPluginPolicy,
     /// Shared lazily initialized hardened Wasmtime host runtime for dynamic SDK plugins.
     wasm_runtime: RwLock<Option<Arc<aifina_wasm_host::WasmHostRuntime>>>,
     /// Hot-loaded dynamic `aifina:sdk/plugin@1.0.0` WASM instances keyed by `module_id`.
@@ -506,6 +510,7 @@ impl ApiSdkRuntime {
             ui_signing_key,
             module_epochs: RwLock::new(BTreeMap::new()),
             registered_dependencies: RwLock::new(initial_deps),
+            dev_wasm_policy: options.dev_wasm_plugins.clone(),
             wasm_runtime: RwLock::new(None),
             wasm_plugins: RwLock::new(BTreeMap::new()),
         })
@@ -852,6 +857,12 @@ impl ApiSdkRuntime {
         Ok(())
     }
 
+    /// Returns the development plugin limits fixed at startup.
+    #[must_use]
+    pub fn dev_wasm_policy(&self) -> &crate::wasm_policy::DevWasmPluginPolicy {
+        &self.dev_wasm_policy
+    }
+
     /// Hot-loads a dynamic `aifina:sdk/plugin@1.0.0` `.wasm` module into the running host
     /// without recompilation or server restart.
     pub fn load_wasm_plugin(
@@ -861,6 +872,9 @@ impl ApiSdkRuntime {
         killswitch: Arc<arc_swap::ArcSwap<aifina_reghub::FourBarrierKillSwitchCoordinator>>,
         fuel_budget: Option<u64>,
     ) -> Result<crate::wasm_bridge::WasmPluginRegistration, ProblemDetails> {
+        let (validated_whitelist, effective_fuel) = self
+            .dev_wasm_policy
+            .validate_runtime_load(&whitelist, fuel_budget)?;
         let rt = {
             let existing = self.wasm_runtime.read().ok().and_then(|g| g.clone());
             if let Some(r) = existing {
@@ -876,14 +890,39 @@ impl ApiSdkRuntime {
         let (reg, instance, built) = crate::wasm_bridge::build_wasm_sdk_module(
             rt,
             wasm_bytes,
-            whitelist,
+            validated_whitelist,
             killswitch,
-            fuel_budget,
+            Some(effective_fuel),
+        )?;
+        let mut plugins = self.wasm_plugins.write().map_err(|_| {
+            ProblemDetails::from_code("aifina.infra.lock_poisoned", "wasm plugin lock poisoned")
+                .with_status(500)
+        })?;
+        let existing_modules: Vec<String> = self
+            .host
+            .health_report()
+            .into_iter()
+            .map(|h| h.id.as_str().to_owned())
+            .collect();
+        let existing_commands = self.host.command_bus().registered_commands();
+        let existing_registers: Vec<String> = self
+            .host
+            .metadata_snapshot()
+            .bundle
+            .accumulation_registers
+            .into_iter()
+            .map(|r| r.key)
+            .collect();
+        crate::wasm_policy::prevalidate_wasm_registration(
+            &reg.module_id,
+            &reg.commands,
+            &reg.registers,
+            &existing_modules,
+            &existing_commands,
+            &existing_registers,
         )?;
         self.register_and_boot_aifina_module(built)?;
-        if let Ok(mut guard) = self.wasm_plugins.write() {
-            guard.insert(reg.module_id.clone(), instance);
-        }
+        plugins.insert(reg.module_id.clone(), instance);
         Ok(reg)
     }
 
