@@ -10,8 +10,21 @@ pub mod dual_db_ddl_generator;
 pub use erp_sdk_schema_gen::entity_envelope;
 pub use erp_sdk_schema_gen::schemas::core::{
     agent_tables, ai_chat_tables, assistant_metering_tables, metadata_tables, reghub_tables,
-    seat_lease_tables, sibling_basis,
+    sibling_basis,
 };
+/// Seat licensing shares the product's DDL roles and tenant policies.
+pub mod seat_lease_tables {
+    use crate::dual_db_ddl_generator::{AifinaDdlHooks, DdlCompilerHooks};
+    pub use erp_sdk_schema_gen::schemas::core::seat_lease_tables::{
+        SEAT_TABLES, SQLITE, postgres_with_roles,
+    };
+
+    /// Generate seat DDL for the roles provisioned by the AiFina cluster bootstrap.
+    #[must_use]
+    pub fn postgres() -> String {
+        postgres_with_roles(&AifinaDdlHooks.pg_role_names(), "aifina_migrator")
+    }
+}
 pub mod promote_ddl;
 pub mod release_identifiers;
 mod release_parity;

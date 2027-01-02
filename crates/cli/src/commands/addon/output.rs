@@ -1,9 +1,9 @@
 use super::*;
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use aifina_render::{
     DocKind, PdfaProfile, RenderTypstPdfaRequest, StampMode, TypstTemplateBundle, TypstWorkerPool,
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use std::io::Write;
 
 const AFPKG_FORMAT: &str = "afpkg.v1";
@@ -218,7 +218,7 @@ pub(super) fn pack(root: &Path, mut files: Files, ast: &Value, report: &Value) -
         jcs(&json!({
             "moduleKey":ast["moduleKey"],"version":ast["version"],
             "irVersion":EXPECTED_IR_VERSION,"uiSchemaVersion":EXPECTED_UI_SCHEMA_VERSION,
-            "wasiWorld":studio::CANONICAL_POSTING_HOOK_WORLD,
+            "wasiWorld":aifina_studio::CANONICAL_POSTING_HOOK_WORLD,
             "target":EXPECTED_TARGET,"tables":report["tables"]
         }))?,
     );

@@ -56,7 +56,7 @@ fn render(rows: Vec<Row>) -> Result<String, ProblemDetails> {
             CurrencyCode::parse(&row["currency"]).map_err(invalid)?,
         )
         .map_err(invalid)?;
-        if money.currency.scale().decimals() != 2 {
+        if money.currency.try_scale().map_err(invalid)?.decimals() != 2 {
             return Err(invalid("unsupported EnterpriseData scale"));
         }
         let amount = aifina_render::format_minor_kopecks(money.minor);

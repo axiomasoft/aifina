@@ -25,14 +25,13 @@ fn reproduce_and_verify_every_published_migration() -> Result<(), Box<dyn std::e
         "migrations/sqlite/0003_sdk_baseline_tables_strict.sql".to_owned(),
     ];
     for dialect in ["pg", "sqlite"] {
-        paths.push(format!(
-            "crates/aifina-store-{dialect}/sql/treasury/bank.sql"
-        ));
+        paths.push(format!("crates/store-{dialect}/sql/treasury/bank.sql"));
         for file in [
             aifina_schema_gen::ru_usn_tables::MIGRATION,
             aifina_schema_gen::ru_regimes_tables::MIGRATION,
             aifina_schema_gen::regcloud_tables::MIGRATION,
             aifina_schema_gen::ru_tks_tables::MIGRATION,
+            aifina_schema_gen::sdk_domain_tables::MIGRATION,
         ] {
             paths.push(format!("migrations/{dialect}/{file}"));
         }
@@ -47,6 +46,9 @@ fn reproduce_and_verify_every_published_migration() -> Result<(), Box<dyn std::e
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
+    }
+    for dialect in ["pg", "sqlite"] {
+        assert!(!root.join(format!("crates/aifina-store-{dialect}")).exists());
     }
     for path in paths {
         assert!(
