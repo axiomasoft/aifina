@@ -418,21 +418,35 @@ async fn admitted_daily_checkpoint_and_native_pending_survive_worker_shutdown() 
         .into(),
         body_bytes: signed["body"].as_str().unwrap().as_bytes().to_vec(),
     };
+    // Both intervals fire on startup. Poll retries the pending ACK before reconciliation.
+    gateway.expect(&svc, 2, None, None, &signer);
     gateway
         .0
         .lock()
         .unwrap()
         .push_back((EgressHttpMethod::Get, target, request, Some(response)));
-    gateway.expect(&svc, 2, None, None, &signer);
     let state = Arc::new(state);
     let stop = CancellationToken::new();
     let runner = aifina_api::workers::finbridge::start_finbridge(state.clone(), stop.clone()).await;
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while !gateway.0.lock().unwrap().is_empty() {
-            tokio::task::yield_now().await;
+        // The gateway dequeues GET before the worker commits its checkpoint.
+        loop {
+            if gateway.0.lock().unwrap().is_empty() {
+                let result = svc
+                    .inspect(
+                        state.semantic_query.as_ref(),
+                        &ctx,
+                        json!({"currency":"RUB"}),
+                    )
+                    .await?;
+                if result.data["syncStatus"] == "VERIFIED" {
+                    return Ok::<(), ProblemDetails>(());
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     })
-    .await?;
+    .await??;
     stop.cancel();
     runner.await?;
     assert_eq!(worker.tick(&state).await.unwrap_err().status, 403);

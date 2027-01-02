@@ -52,7 +52,7 @@ pub fn with_month_close_write_enabled<F: std::future::Future>(
 }
 
 #[cfg(test)]
-extern crate self as client_bridge;
+extern crate self as aifina_client_bridge;
 
 tokio::task_local! {
     /// A native host binds its configured Proxyma gateway around an online bank command.
