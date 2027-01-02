@@ -258,6 +258,11 @@ fn imported_sequence_is_scoped_without_rewinding_local_writes()
         "INSERT INTO sdk_info_register(org_id,register_key,valid_from,dimensions_json,values_json)
                VALUES ('resident','tax','2026-01-01','{}','{}')";
     db.execute(local, [])?;
+    // An online installer may have indexed the old PK before the column upgrade.
+    db.execute(
+        "CREATE UNIQUE INDEX idx_sdk_info_register_org_seq ON sdk_info_register(org_id,seq)",
+        [],
+    )?;
     let tx = db.unchecked_transaction()?;
     aifina_store_sqlite::adapters::apply_data_plane_migrations(&tx)?;
     tx.commit()?;
