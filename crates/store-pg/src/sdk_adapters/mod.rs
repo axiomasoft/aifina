@@ -107,10 +107,24 @@ impl PgSdkAdapterBundle {
 
     /// Applies the idempotent PG19 `FORCE RLS` schema using `admin_pool`.
     pub async fn apply_schema(admin_pool: &PgPool) -> Result<(), ProblemDetails> {
+        let mut tx = admin_pool.begin().await.map_err(sql_error)?;
         sqlx::raw_sql(SDK_PG19_SCHEMA_SQL)
-            .execute(admin_pool)
+            .execute(&mut *tx)
             .await
             .map_err(sql_error)?;
+        let online: bool =
+            sqlx::query_scalar("SELECT to_regprocedure('axioma.capture_sdk_change()') IS NOT NULL")
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+        if online {
+            let sql = aifina_schema_gen::sdk_domain_tables::postgres_online_sql();
+            sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                .execute(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+        }
+        tx.commit().await.map_err(sql_error)?;
         Ok(())
     }
 

@@ -79,7 +79,9 @@ pub fn apply_data_plane_migrations(
     month_close::apply_month_close_migration(conn)?;
     tax::migrate(conn)?;
     ru_vat::migrate(conn)?;
-    ru_regimes::migrate(conn)
+    ru_regimes::migrate(conn)?;
+    schema_upgrade::sdk::install(conn)
+        .map_err(|e| crate::standalone_db_opener::SqliteOpenError::Backend(e.to_string()))
 }
 
 pub mod archive;

@@ -101,15 +101,33 @@ impl DurableOutboxPort for SqliteDurableOutbox {
                 .checked_add(lease_ms)
                 .ok_or_else(|| db_err("lease timestamp overflow"))?;
             let lim = i64::from(limit.max(1));
+            // A moved source retains pending rows. Do not select a fenced
+            // organization ahead of an active one on the same appliance.
+            let online: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='sys_org_local_epoch')",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(open_err)?;
+            let admission = if online {
+                "AND EXISTS (SELECT 1 FROM core_organization o
+                    JOIN sys_org_local_epoch e ON e.org_id=o.id
+                    JOIN sys_runtime_lineage l ON l.org_id=o.id
+                    WHERE o.id=sdk_outbox.org_id AND o.write_fence_state='ACTIVE'
+                        AND e.active_epoch=o.placement_epoch AND e.write_fenced=0 AND e.effect_admission_open=1
+                        AND l.fenced_read_only=0 AND l.reconciliation_status='CLEAN')"
+            } else {
+                ""
+            };
             let mut stmt = conn
-                .prepare(
+                .prepare(&format!(
                     "SELECT outbox_id, org_id, event_json, attempt_count, fencing_token
                      FROM sdk_outbox
-                     WHERE (status = 'pending' AND next_attempt_at_ms <= ?1)
-                        OR (status = 'claimed' AND lease_until_ms <= ?1)
-                     ORDER BY outbox_id ASC
-                     LIMIT ?2",
-                )
+                     WHERE ((status = 'pending' AND next_attempt_at_ms <= ?1)
+                        OR (status = 'claimed' AND lease_until_ms <= ?1))
+                     {admission} ORDER BY outbox_id ASC LIMIT ?2"
+                ))
                 .map_err(open_err)?;
             let rows: Vec<(String, String, String, i64, i64)> = stmt
                 .query_map(params![now_ms, lim], |r| {

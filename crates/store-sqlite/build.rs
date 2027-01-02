@@ -32,6 +32,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "\n-- === Auto-generated Write-Admission & CDC Triggers (all tenant tables) ===\n",
     );
 
+    let sdk = aifina_schema_gen::sdk_domain_tables::sqlite_online_sql()?;
+    fs::write(
+        PathBuf::from(env::var("OUT_DIR")?).join("sqlite_sdk_online.sql"),
+        &sdk,
+    )?;
+    full.push_str(&sdk);
     // Keep each table's trigger batch addressable by incremental installers.
     let mut ranges = String::from("&[\n");
     for spec in baseline_table_specs() {
@@ -44,6 +50,47 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let start = full.len();
         cdc::emit_table(&mut full, &spec);
         writeln!(ranges, "({:?}, {start}..{}),", spec.name, full.len())?;
+    }
+
+    for table in aifina_schema_gen::sdk_domain_tables::tenant_tables() {
+        use aifina_schema_gen::sdk_domain_tables::Storage;
+        use cdc::ColKind;
+        let start = full.len();
+        let columns: Vec<_> = table
+            .columns()
+            .map(|(name, ty, nullable)| {
+                let kind = match ty {
+                    Storage::Text => ColKind::Text,
+                    Storage::Integer | Storage::BigInt | Storage::Serial => ColKind::Int,
+                    Storage::Bool => ColKind::Bool,
+                };
+                (name, kind, nullable)
+            })
+            .collect();
+        let keys = table
+            .primary_key
+            .iter()
+            .filter(|&&key| key != "org_id")
+            .map(|key| format!(" OR NEW.{key} IS NOT OLD.{key}"))
+            .collect::<String>();
+        writeln!(
+            full,
+            "CREATE TRIGGER IF NOT EXISTS trg_{0}_immutable_key BEFORE UPDATE ON {0}
+            WHEN NEW.org_id IS NOT OLD.org_id{keys}
+            BEGIN SELECT RAISE(ABORT, 'immutable SDK migration key'); END;",
+            table.name
+        )?;
+        emit_admission_triggers(&mut full, table.name, false);
+        emit_cdc_triggers(
+            &mut full,
+            table.name,
+            "org_id",
+            table.primary_key,
+            &columns,
+            false,
+            false,
+        );
+        writeln!(ranges, "({:?}, {start}..{}),", table.name, full.len())?;
     }
 
     for extra in EXTRA_TABLES {

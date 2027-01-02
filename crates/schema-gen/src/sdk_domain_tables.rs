@@ -6,220 +6,25 @@ use crate::SchemaGenError;
 /// Forward installer for the persistent SDK stores.
 pub const MIGRATION: &str = "0018_sdk_domain_storage.sql";
 
-// Keep the original integer widths on PostgreSQL. SQLite STRICT represents both
-// integer widths and booleans with INTEGER, and uses an autoincrement rowid.
-const TABLES: &[(&str, &str)] = &[
-    (
-        "sdk_orgs",
-        "org_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, legal_name TEXT NOT NULL,
-    tax_id TEXT, base_currency TEXT NOT NULL, fiscal_year_start_month INTEGER NOT NULL",
-    ),
-    (
-        "sdk_directions",
-        "org_id TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, active BOOLEAN NOT NULL,
-    PRIMARY KEY (org_id, id)",
-    ),
-    (
-        "sdk_parties",
-        "org_id TEXT NOT NULL, party_id TEXT NOT NULL, kind TEXT NOT NULL,
-    display_name TEXT NOT NULL, tax_id TEXT, is_sensitive BOOLEAN NOT NULL,
-    active BOOLEAN NOT NULL,
-    PRIMARY KEY (org_id, party_id)",
-    ),
-    (
-        "sdk_contracts",
-        "org_id TEXT NOT NULL, contract_id TEXT NOT NULL, party_id TEXT NOT NULL,
-    number TEXT NOT NULL, currency TEXT NOT NULL, signed_on TEXT NOT NULL,
-    active BOOLEAN NOT NULL,
-    PRIMARY KEY (org_id, contract_id)",
-    ),
-    (
-        "sdk_stock_items",
-        "org_id TEXT NOT NULL, item_id TEXT NOT NULL, sku TEXT NOT NULL, name TEXT NOT NULL,
-    unit TEXT NOT NULL, default_price_minor BIGINT, default_price_currency TEXT,
-    active BOOLEAN NOT NULL,
-    PRIMARY KEY (org_id, item_id)",
-    ),
-    (
-        "sdk_warehouses",
-        "org_id TEXT NOT NULL, warehouse_id TEXT NOT NULL, code TEXT NOT NULL,
-    name TEXT NOT NULL, active BOOLEAN NOT NULL,
-    PRIMARY KEY (org_id, warehouse_id)",
-    ),
-    (
-        "sdk_accounts",
-        "org_id TEXT NOT NULL, account_id TEXT NOT NULL, code TEXT NOT NULL,
-    name TEXT NOT NULL, kind TEXT NOT NULL, currency TEXT,
-    allow_manual_posting BOOLEAN NOT NULL, active BOOLEAN NOT NULL,
-    PRIMARY KEY (org_id, account_id)",
-    ),
-    (
-        "sdk_currency_rates",
-        "org_id TEXT NOT NULL, base_currency TEXT NOT NULL, quote_currency TEXT NOT NULL,
-    effective_date TEXT NOT NULL, rate_num BIGINT NOT NULL, rate_den BIGINT NOT NULL,
-    source TEXT NOT NULL,
-    PRIMARY KEY (org_id, base_currency, quote_currency, effective_date)",
-    ),
-    (
-        "sdk_custom_catalogs",
-        "org_id TEXT NOT NULL, catalog_key TEXT NOT NULL, entry_id TEXT NOT NULL,
-    code TEXT NOT NULL, title TEXT NOT NULL, parent_id TEXT, owner_id TEXT,
-    is_folder BOOLEAN NOT NULL, fields_json TEXT NOT NULL, active BOOLEAN NOT NULL,
-    PRIMARY KEY (org_id, catalog_key, entry_id)",
-    ),
-    (
-        "sdk_documents",
-        "org_id TEXT NOT NULL, document_id TEXT NOT NULL, doc_kind TEXT NOT NULL,
-    status TEXT NOT NULL, economic_date TEXT NOT NULL, party_id TEXT,
-    currency TEXT NOT NULL, total_minor BIGINT NOT NULL, required_capability TEXT,
-    version BIGINT NOT NULL, header_json TEXT NOT NULL, lines_json TEXT NOT NULL,
-    PRIMARY KEY (org_id, document_id)",
-    ),
-    (
-        "sdk_document_links",
-        "seq BIGSERIAL PRIMARY KEY, org_id TEXT NOT NULL, source_doc_id TEXT NOT NULL,
-    target_module TEXT NOT NULL, target_entity_id TEXT NOT NULL, relation TEXT NOT NULL",
-    ),
-    (
-        "sdk_document_derivations",
-        "seq BIGSERIAL PRIMARY KEY, org_id TEXT NOT NULL, parent_doc_id TEXT NOT NULL,
-    child_doc_id TEXT NOT NULL, relation TEXT NOT NULL, target_ref TEXT",
-    ),
-    (
-        "sdk_journal_entries",
-        "org_id TEXT NOT NULL, journal_entry_id TEXT NOT NULL, idempotency_key TEXT NOT NULL,
-    source_document_id TEXT NOT NULL, economic_date TEXT NOT NULL,
-    reverses_journal_id TEXT,
-    UNIQUE (org_id, idempotency_key),
-    PRIMARY KEY (org_id, journal_entry_id)",
-    ),
-    (
-        "sdk_journal_legs",
-        "seq BIGSERIAL PRIMARY KEY, org_id TEXT NOT NULL, journal_entry_id TEXT NOT NULL,
-    line_id TEXT NOT NULL, account_code TEXT NOT NULL, side TEXT NOT NULL,
-    amount_minor BIGINT NOT NULL, currency TEXT NOT NULL, economic_date TEXT NOT NULL,
-    memo TEXT NOT NULL, dimensions_json TEXT NOT NULL",
-    ),
-    (
-        "sdk_accum_guard_modes",
-        "org_id TEXT NOT NULL, register_key TEXT NOT NULL, guard_mode TEXT NOT NULL,
-    PRIMARY KEY (org_id, register_key)",
-    ),
-    (
-        "sdk_accum_movements",
-        "seq BIGSERIAL PRIMARY KEY, org_id TEXT NOT NULL, register_key TEXT NOT NULL,
-    source_document_id TEXT NOT NULL, economic_date TEXT NOT NULL, sign TEXT NOT NULL,
-    dimensions_json TEXT NOT NULL, money_deltas_json TEXT NOT NULL,
-    qty_deltas_json TEXT NOT NULL",
-    ),
-    (
-        "sdk_info_register",
-        "seq BIGSERIAL PRIMARY KEY, org_id TEXT NOT NULL, register_key TEXT NOT NULL,
-    valid_from TEXT NOT NULL, dimensions_json TEXT NOT NULL, values_json TEXT NOT NULL",
-    ),
-    (
-        "sdk_calc_register",
-        "seq BIGSERIAL PRIMARY KEY, org_id TEXT NOT NULL, record_id TEXT NOT NULL,
-    register_key TEXT NOT NULL, source_document_id TEXT NOT NULL,
-    calc_kind TEXT NOT NULL, action_period_start TEXT NOT NULL,
-    action_period_end TEXT NOT NULL, base_period_start TEXT, base_period_end TEXT,
-    is_reversal BOOLEAN NOT NULL, dimensions_json TEXT NOT NULL,
-    amount_minor BIGINT NOT NULL, currency TEXT NOT NULL",
-    ),
-    (
-        "sdk_settings",
-        "org_id TEXT NOT NULL, setting_key TEXT NOT NULL, value_json TEXT NOT NULL,
-    version BIGINT NOT NULL, updated_at_ms BIGINT NOT NULL,
-    PRIMARY KEY (org_id, setting_key)",
-    ),
-    (
-        "sdk_treasury_payments",
-        "org_id TEXT NOT NULL, payment_id TEXT NOT NULL, party_id TEXT NOT NULL,
-    amount_minor BIGINT NOT NULL, currency TEXT NOT NULL, due_date TEXT NOT NULL,
-    budget_line_key TEXT NOT NULL, purpose TEXT NOT NULL, status TEXT NOT NULL,
-    PRIMARY KEY (org_id, payment_id)",
-    ),
-    (
-        "sdk_treasury_budgets",
-        "org_id TEXT NOT NULL, budget_line_key TEXT NOT NULL, period_key TEXT NOT NULL,
-    limit_minor BIGINT NOT NULL, committed_minor BIGINT NOT NULL,
-    currency TEXT NOT NULL,
-    PRIMARY KEY (org_id, budget_line_key, period_key)",
-    ),
-    (
-        "sdk_assets",
-        "org_id TEXT NOT NULL, asset_id TEXT NOT NULL, inventory_number TEXT NOT NULL,
-    name TEXT NOT NULL, initial_cost_minor BIGINT NOT NULL,
-    accumulated_depr_minor BIGINT NOT NULL, currency TEXT NOT NULL,
-    commissioned_on TEXT NOT NULL, useful_life_months INTEGER NOT NULL,
-    active BOOLEAN NOT NULL,
-    PRIMARY KEY (org_id, asset_id)",
-    ),
-    (
-        "sdk_outbox",
-        "outbox_id TEXT PRIMARY KEY, org_id TEXT NOT NULL, event_json TEXT NOT NULL,
-    status TEXT NOT NULL, attempt_count INTEGER NOT NULL, fencing_token BIGINT NOT NULL,
-    lease_owner TEXT, lease_until_ms BIGINT NOT NULL,
-    next_attempt_at_ms BIGINT NOT NULL, last_error TEXT",
-    ),
-    (
-        "sdk_event_inbox",
-        "org_id TEXT NOT NULL, subscriber_id TEXT NOT NULL, event_id TEXT NOT NULL,
-    payload_sha256 TEXT NOT NULL, processed BOOLEAN NOT NULL,
-    claimed_at_ms BIGINT NOT NULL,
-    PRIMARY KEY (org_id, subscriber_id, event_id)",
-    ),
-    (
-        "sdk_closed_periods",
-        "org_id TEXT NOT NULL, period_key TEXT NOT NULL, status TEXT NOT NULL,
-    hard_seal BOOLEAN NOT NULL, closed_at_ms BIGINT NOT NULL,
-    PRIMARY KEY (org_id, period_key)",
-    ),
-    (
-        "sdk_scheduled_jobs",
-        "job_key TEXT PRIMARY KEY, module_id TEXT NOT NULL, interval_secs BIGINT NOT NULL,
-    misfire_policy TEXT NOT NULL, lease_ms BIGINT NOT NULL",
-    ),
-    (
-        "sdk_job_leases",
-        "job_key TEXT NOT NULL, org_id TEXT NOT NULL, run_key TEXT NOT NULL,
-    worker_id TEXT NOT NULL, fencing_token BIGINT NOT NULL,
-    lease_until_ms BIGINT NOT NULL, completed BOOLEAN NOT NULL,
-    PRIMARY KEY (job_key, org_id, run_key)",
-    ),
-    (
-        "sdk_job_runs",
-        "seq BIGSERIAL PRIMARY KEY, job_key TEXT NOT NULL, org_id TEXT NOT NULL,
-    run_key TEXT NOT NULL, worker_id TEXT NOT NULL, started_at_ms BIGINT NOT NULL,
-    finished_at_ms BIGINT NOT NULL, status TEXT NOT NULL, diagnostic TEXT",
-    ),
-    (
-        "sdk_metadata_revisions",
-        "revision_id BIGSERIAL PRIMARY KEY, digest_sha256 TEXT NOT NULL,
-    bundle_json TEXT NOT NULL, status TEXT NOT NULL, error_detail TEXT,
-    applied_at_ms BIGINT NOT NULL",
-    ),
-    (
-        "sdk_studio_search_index",
-        "org_id TEXT NOT NULL, object_key TEXT NOT NULL, record_id TEXT NOT NULL,
-    code TEXT NOT NULL, title TEXT NOT NULL, search_text TEXT NOT NULL,
-    updated_at_ms BIGINT NOT NULL,
-    PRIMARY KEY (org_id, object_key, record_id)",
-    ),
-    (
-        "sdk_object_versions",
-        "org_id TEXT NOT NULL, object_key TEXT NOT NULL, record_id TEXT NOT NULL,
-    version BIGINT NOT NULL,
-    PRIMARY KEY (org_id, object_key, record_id)",
-    ),
-];
+mod catalog;
+mod online;
+use catalog::TABLES;
+pub use catalog::{SdkTable, Storage};
+pub use online::postgres_online_sql;
+
+/// Tenant storage in dependency order, excluding global schedules and metadata.
+pub fn tenant_tables() -> impl Iterator<Item = &'static SdkTable> {
+    TABLES
+        .iter()
+        .filter(|t| SDK_TENANT_TABLES.contains(&t.name))
+}
 
 const fn table_names<const N: usize>(tenant_only: bool) -> [&'static str; N] {
     let mut names = [""; N];
     let mut i = 0;
     let mut count = 0;
     while i < TABLES.len() {
-        let name = TABLES[i].0;
+        let name = TABLES[i].name;
         let global = matches!(
             name.as_bytes(),
             b"sdk_scheduled_jobs" | b"sdk_metadata_revisions"
@@ -300,13 +105,24 @@ CREATE POLICY sdk_outbox_relay_update ON sdk_outbox FOR UPDATE TO aifina_sdk_out
 
 /// Compile the idempotent installer without replacing any platform functions or grants.
 pub fn upgrade_sql(pg: bool) -> Result<String, SchemaGenError> {
+    compile_schema(pg, false)
+}
+
+/// SQLite target schema with separate physical rowids and portable SDK sequence keys.
+pub fn sqlite_online_sql() -> Result<String, SchemaGenError> {
+    compile_schema(false, true)
+}
+
+fn compile_schema(pg: bool, online: bool) -> Result<String, SchemaGenError> {
     let mut sql = String::new();
     if pg {
         sql.push_str(PG_HEADER);
     }
     let mut policies = String::new();
     let mut sequences = Vec::new();
-    for &(table, columns) in TABLES {
+    for spec in TABLES {
+        let table = spec.name;
+        let columns = spec.declaration();
         let global = !SDK_TENANT_TABLES.contains(&table);
         if global == columns.contains("org_id TEXT") {
             return Err(SchemaGenError::InvalidTableSpec {
@@ -316,16 +132,25 @@ pub fn upgrade_sql(pg: bool) -> Result<String, SchemaGenError> {
         }
         sql.push_str(&format!("CREATE TABLE IF NOT EXISTS {table} (\n    "));
         if !pg {
-            sql.push_str(
-                &columns
-                    .replace("BIGSERIAL PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT")
-                    .replace("BIGINT", "INTEGER")
-                    .replace("BOOLEAN", "INTEGER"),
-            );
+            let mut columns = columns
+                .replace("BIGSERIAL PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT")
+                .replace("BIGINT", "INTEGER")
+                .replace("BOOLEAN", "INTEGER");
+            if online && spec.has_sequence() && !global {
+                columns = columns.replace(
+                    "seq INTEGER PRIMARY KEY AUTOINCREMENT",
+                    "local_seq INTEGER PRIMARY KEY AUTOINCREMENT, imported_seq INTEGER,
+    seq INTEGER GENERATED ALWAYS AS (coalesce(imported_seq,local_seq)) VIRTUAL",
+                );
+            }
+            sql.push_str(&columns);
             sql.push_str("\n) STRICT;\n");
+            if online && spec.has_sequence() && !global {
+                sql.push_str(&format!("CREATE UNIQUE INDEX IF NOT EXISTS idx_{table}_org_seq ON {table}(org_id,seq);\n"));
+            }
             continue;
         }
-        sql.push_str(columns);
+        sql.push_str(&columns);
         sql.push_str("\n);\n");
         if let Some((column, _)) = columns.split_once(" BIGSERIAL PRIMARY KEY") {
             sequences.push(format!("{table}_{column}_seq"));
@@ -414,7 +239,9 @@ mod tests {
     fn both_dialects_cover_the_full_sdk_schema() -> Result<(), SchemaGenError> {
         assert_eq!(SDK_ALL_TABLES.len(), 31);
         assert_eq!(SDK_TENANT_TABLES.len(), 29);
-        for &(name, columns) in TABLES {
+        for spec in TABLES {
+            let name = spec.name;
+            let columns = spec.declaration();
             assert!(SDK_ALL_TABLES.contains(&name));
             assert_eq!(
                 SDK_TENANT_TABLES.contains(&name),

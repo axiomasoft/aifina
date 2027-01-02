@@ -60,10 +60,7 @@ pub async fn promote_metadata_bundle(
     })?;
 
     if enable_migrations {
-        sqlx::raw_sql(SDK_METADATA_PG_SCHEMA_SQL)
-            .execute(admin_pool)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
+        super::PgSdkAdapterBundle::apply_schema(admin_pool).await?;
     }
 
     let rev_table_exists: bool = sqlx::query_scalar(

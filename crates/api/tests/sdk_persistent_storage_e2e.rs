@@ -14,6 +14,8 @@ pub mod scheduled_jobs_worker;
 mod schema;
 #[path = "support/sdk_claim.rs"]
 mod sdk_claim;
+#[path = "sdk_persistent_storage_e2e/transfer.rs"]
+mod transfer;
 #[path = "sdk_persistent_storage_e2e/workers.rs"]
 mod workers;
 
@@ -42,6 +44,8 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+// Schema upgrade tests change the app roles shared by all databases on this server.
+static SDK_CLUSTER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const CREATE: &str = "/api/v1/sdk/objects/ext.goods_claim";
 
 struct Replica {
@@ -252,7 +256,12 @@ async fn pg_state(placements: &[(&BearerSession, &Pod)]) -> Result<ApiState> {
             pod_id: pod.name.into(),
             db_name: pod.name.into(),
             tier_kind: PodTierKind::SharedPod,
-            placement_epoch: 1,
+            placement_epoch: sqlx::query_scalar(
+                "SELECT placement_epoch FROM core_organization WHERE id=$1",
+            )
+            .bind(user.org_id.as_str())
+            .fetch_one(&pod.admin)
+            .await?,
             freeze_state: PlacementFreezeState::Active,
             rw_pool: pool.clone(),
             ro_pool: pool,
@@ -346,6 +355,7 @@ async fn unavailable(pod: &Pod, user: &BearerSession) -> Result {
 
 #[tokio::test]
 async fn postgres_replicas_routing_isolation_and_readiness() -> Result {
+    let _cluster = SDK_CLUSTER.lock().await;
     let a = session_for(OrgId::generate(), 1, 1);
     let b = session_for(OrgId::generate(), 2, 1);
     let first = Pod::new("claims", &[&a, &b]).await?;

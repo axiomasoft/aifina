@@ -36,6 +36,9 @@ fn export_snapshot<T>(
 ) -> Result<(SqliteSnapshotWithBoundary, T), String> {
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Deferred)
         .map_err(|e| format!("BEGIN DEFERRED snapshot failed: {e}"))?;
+    if tables.iter().any(|name| name.starts_with("sdk_")) {
+        super::verify_sdk_migration_scope(&tx)?;
+    }
     let covered = tx
         .prepare("SELECT cdc_seq FROM sys_migration_cdc_log WHERE org_id = ?1")
         .and_then(|mut stmt| stmt.query_map([org_id], |r| r.get(0))?.collect())
@@ -79,6 +82,14 @@ fn sqlite_table_select_and_bools(table_name: &str) -> Result<(String, HashSet<St
             HashSet::new(),
         )),
         other => {
+            use aifina_schema_gen::sdk_domain_tables::{Storage, tenant_tables};
+            if let Some(table) = tenant_tables().find(|t| t.name == other) {
+                let cols = table.columns().map(|(name, _, _)| name).collect::<Vec<_>>().join(", ");
+                let order = table.primary_key.join(", ");
+                let bools = table.columns().filter(|(_, ty, _)| *ty == Storage::Bool)
+                    .map(|(name, _, _)| name.to_owned()).collect();
+                return Ok((format!("SELECT {cols} FROM {} WHERE org_id = ?1 ORDER BY {order}", table.name), bools));
+            }
             let specs = baseline_table_specs();
             let spec = specs
                 .into_iter()

@@ -342,6 +342,7 @@ BEGIN
         JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
         WHERE n.nspname = 'public'
           AND c.relkind IN ('r', 'p')
+          AND NOT starts_with(c.relname, 'sdk_') -- SDK capture also scopes cross-org relay writes
           AND a.attname = 'org_id'
           AND NOT a.attisdropped
           AND pg_has_role(current_user, c.relowner, 'USAGE')
@@ -387,3 +388,75 @@ BEGIN
     END LOOP;
 END;
 $$;
+
+-- Filter claims before ORDER BY/LIMIT, including the old copy left after cutover.
+-- Relay logins cannot select the authority tables or change another role's scope.
+CREATE OR REPLACE FUNCTION axioma.sdk_relay_admitted(org TEXT)
+RETURNS BOOLEAN LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog SET axioma.org_id = ''
+AS $$
+BEGIN
+    PERFORM set_config('axioma.org_id',org,true);
+    RETURN EXISTS (
+        SELECT FROM public.core_organization o
+        JOIN public.sys_org_local_epoch e ON e.org_id=o.id
+        JOIN public.sys_runtime_lineage l ON l.org_id=o.id
+        WHERE o.id=org AND o.write_fence_state='ACTIVE'
+          AND e.active_epoch=o.placement_epoch AND NOT e.write_fenced AND e.effect_admission_open
+          AND NOT l.fenced_read_only AND l.reconciliation_status='CLEAN'
+    );
+END $$;
+ALTER FUNCTION axioma.sdk_relay_admitted(TEXT) OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.sdk_relay_admitted(TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION axioma.sdk_relay_admitted(TEXT) TO aifina_sdk_outbox_relay;
+
+
+-- SDK outbox delivery has no tenant session and may touch multiple orgs in one
+-- transaction. Scope the guard to the actual row only for the trigger invocation.
+-- FORCE RLS on the epoch and CDC log still applies to axioma_ledger_guard.
+CREATE OR REPLACE FUNCTION axioma.capture_sdk_change()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog SET axioma.org_id = ''
+AS $$
+DECLARE
+    org TEXT := CASE WHEN TG_OP='DELETE' THEN OLD.org_id ELSE NEW.org_id END;
+    epoch public.sys_org_local_epoch%ROWTYPE;
+    image JSONB;
+    before_image JSONB;
+    pk JSONB := '{}';
+    k TEXT;
+BEGIN
+    IF TG_TABLE_SCHEMA <> 'public' OR TG_NARGS = 0 OR axioma.is_sandbox()
+       OR (TG_OP='UPDATE' AND NEW.org_id IS DISTINCT FROM OLD.org_id) THEN
+        RAISE EXCEPTION 'Invalid SDK write context' USING ERRCODE='42501';
+    END IF;
+    PERFORM set_config('axioma.org_id',org,true);
+    IF TG_TABLE_NAME='sdk_outbox' AND TG_OP='UPDATE'
+       AND pg_has_role(session_user,'aifina_sdk_outbox_relay','USAGE')
+       AND NOT pg_has_role(session_user,'axioma_app','MEMBER') THEN
+        PERFORM pg_advisory_xact_lock_shared(hashtextextended('org:' || org,0));
+        IF NOT axioma.sdk_relay_admitted(org) THEN
+            RAISE EXCEPTION 'AXIOMA_PLACEMENT_FENCED: relay denied for %',org USING ERRCODE='55000';
+        END IF;
+    ELSE
+        PERFORM axioma.assert_write_admission(org);
+    END IF;
+    SELECT * INTO STRICT epoch FROM public.sys_org_local_epoch WHERE org_id=org;
+    IF NOT epoch.cdc_capture_on THEN RETURN NULL; END IF;
+    IF TG_OP <> 'DELETE' THEN image := to_jsonb(NEW); END IF;
+    IF TG_OP <> 'INSERT' THEN before_image := to_jsonb(OLD); END IF;
+    FOREACH k IN ARRAY TG_ARGV LOOP
+        IF TG_OP='UPDATE' AND image->k IS DISTINCT FROM before_image->k THEN
+            RAISE EXCEPTION 'Cannot change SDK key during migration' USING ERRCODE='55000';
+        END IF;
+        pk := pk || jsonb_build_object(k,coalesce(image,before_image)->>k);
+    END LOOP;
+    INSERT INTO public.sys_migration_cdc_log
+        (org_id,table_name,op_kind,pk_tuple_jcs,row_payload_jcs,old_row_payload_jcs,recorded_at)
+    VALUES (org,TG_TABLE_NAME,left(TG_OP,1),pk::text,image::text,before_image::text,
+            floor(extract(epoch from clock_timestamp())*1000)::bigint);
+    RETURN NULL;
+END $$;
+ALTER FUNCTION axioma.capture_sdk_change() OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.capture_sdk_change() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION axioma.capture_sdk_change() TO aifina_migrator;

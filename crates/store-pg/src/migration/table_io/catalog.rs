@@ -134,6 +134,49 @@ fn catalog_map() -> &'static HashMap<String, MigrationTableMeta> {
                 },
             );
         }
+        for table in aifina_schema_gen::sdk_domain_tables::tenant_tables() {
+            use aifina_schema_gen::sdk_domain_tables::Storage;
+            let columns = table
+                .columns()
+                .map(|(name, ty, nullable)| ColMeta {
+                    name: name.into(),
+                    ty: match ty {
+                        Storage::Text => ColBindType::Text,
+                        Storage::Integer | Storage::BigInt | Storage::Serial => ColBindType::BigInt,
+                        Storage::Bool => ColBindType::Bool,
+                    },
+                    nullable,
+                })
+                .collect();
+            let pk_cols: Vec<_> = table
+                .primary_key
+                .iter()
+                .map(|&name| name.to_owned())
+                .collect();
+            let bucket_col = table
+                .primary_key
+                .iter()
+                .copied()
+                .find(|&key| key != "org_id" && key != "seq")
+                .unwrap_or("org_id");
+            map.insert(
+                table.name.into(),
+                MigrationTableMeta {
+                    name: table.name.into(),
+                    org_col: "org_id".into(),
+                    conflict_cols: if table.has_sequence() {
+                        vec!["org_id".into(), "seq".into()]
+                    } else {
+                        pk_cols.clone()
+                    },
+                    pk_cols,
+                    bucket_col: bucket_col.into(),
+                    columns,
+                    append_only_do_nothing: false,
+                    upserts: Default::default(),
+                },
+            );
+        }
         for extra in extra_table_metas() {
             map.insert(extra.name.clone(), extra);
         }

@@ -78,12 +78,16 @@ pub(crate) fn data_plane_registers() -> impl Iterator<Item = aifina_schema_gen::
         .chain(std::iter::once(
             aifina_schema_gen::sibling_basis::basis_table_spec(),
         ))
-        .chain(aifina_schema_gen::reghub_tables::tables().into_iter().filter(|s| {
-            matches!(
-                s.name,
-                "plg_module_epoch" | "reghub_capability_tokens" | "reghub_delivery"
-            )
-        }))
+        .chain(
+            aifina_schema_gen::reghub_tables::tables()
+                .into_iter()
+                .filter(|s| {
+                    matches!(
+                        s.name,
+                        "plg_module_epoch" | "reghub_capability_tokens" | "reghub_delivery"
+                    )
+                }),
+        )
 }
 
 /// Applies all 3 P2.3 Data-Plane DDL migrations and P2.6 Data-Plane licensing migrations idempotently.
@@ -107,6 +111,9 @@ pub async fn apply_data_plane_p23_migrations(admin_pool: &PgPool) -> Result<(), 
                 PgStoreError::Backend(format!("data-plane {label} migration failed: {e}"))
             })?;
     }
+    crate::sdk_adapters::PgSdkAdapterBundle::apply_schema(admin_pool)
+        .await
+        .map_err(|e| PgStoreError::Backend(e.detail))?;
     crate::adapters::metadata::apply_metadata_migration(admin_pool).await?;
     crate::adapters::coa::apply_coa_dimensions_migration(admin_pool).await?;
     crate::apply_journal_migration(admin_pool).await?;
@@ -125,10 +132,12 @@ pub async fn apply_data_plane_p23_migrations(admin_pool: &PgPool) -> Result<(), 
         ADD COLUMN IF NOT EXISTS reserved_microcredits BIGINT NOT NULL DEFAULT 0 CHECK(reserved_microcredits>=0),
         ADD COLUMN IF NOT EXISTS captured_microcredits BIGINT NOT NULL DEFAULT 0 CHECK(captured_microcredits>=0)")
         .execute(&mut *tx).await.map_err(|e| PgStoreError::Backend(e.to_string()))?;
-    sqlx::raw_sql(AssertSqlSafe(aifina_schema_gen::onboarding_tables::ddl(true)))
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| PgStoreError::Backend(format!("onboarding migration failed: {e}")))?;
+    sqlx::raw_sql(AssertSqlSafe(aifina_schema_gen::onboarding_tables::ddl(
+        true,
+    )))
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| PgStoreError::Backend(format!("onboarding migration failed: {e}")))?;
     for table in data_plane_registers() {
         if table.name == "agt_events" {
             sqlx::raw_sql("DO $$ BEGIN IF to_regclass('public.agt_events') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('public.agt_events') AND attname='confirmation_id') THEN ALTER TABLE public.agt_events ADD COLUMN confirmation_id TEXT, ADD COLUMN hitl_decision TEXT CHECK(hitl_decision IN ('approve','reject','edit_and_commit')), ADD CHECK ((confirmation_id IS NULL)=(hitl_decision IS NULL)), ADD FOREIGN KEY(org_id,run_id,confirmation_id) REFERENCES public.agt_confirmation_tokens(org_id,run_id,id); END IF; END $$;").execute(&mut *tx).await.map_err(|e|PgStoreError::Backend(e.to_string()))?;
@@ -140,9 +149,9 @@ pub async fn apply_data_plane_p23_migrations(admin_pool: &PgPool) -> Result<(), 
             .await
             .map_err(|e| PgStoreError::Backend(e.to_string()))?;
     }
-    sqlx::raw_sql(AssertSqlSafe(aifina_schema_gen::reghub_tables::read_only_guards(
-        true,
-    )))
+    sqlx::raw_sql(AssertSqlSafe(
+        aifina_schema_gen::reghub_tables::read_only_guards(true),
+    ))
     .execute(&mut *tx)
     .await
     .map_err(|e| PgStoreError::Backend(e.to_string()))?;

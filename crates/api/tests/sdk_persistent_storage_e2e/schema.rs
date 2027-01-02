@@ -76,7 +76,7 @@ pub(super) async fn upgrade_as_migrator(
     // FORCE RLS must let the migration probe distinguish empty from invisible.
     let prologue = TenantPrologueCtx::from_verified_tenant_ctx(&tenant(user), 1, false)?;
     let mut tx = begin_read_tx(&migrator, &prologue).await?;
-    aifina_store_pg::migration::assert_zero_sdk_domain_rows_pg(tx.conn(), user.org_id.as_str())
+    aifina_store_pg::migration::verify_sdk_migration_scope_pg(tx.conn(), user.org_id.as_str())
         .await?;
     tx.commit().await?;
     sqlx::query("DROP POLICY sdk_documents_migrator_scope ON sdk_documents")
@@ -84,7 +84,7 @@ pub(super) async fn upgrade_as_migrator(
         .await?;
     let mut tx = begin_read_tx(&migrator, &prologue).await?;
     let hidden =
-        aifina_store_pg::migration::assert_zero_sdk_domain_rows_pg(tx.conn(), user.org_id.as_str())
+        aifina_store_pg::migration::verify_sdk_migration_scope_pg(tx.conn(), user.org_id.as_str())
             .await
             .err()
             .ok_or("owner silently accepted invisible SDK data")?;
@@ -133,7 +133,21 @@ pub(super) async fn reject_incomplete_snapshot(pod: &Pod, user: &BearerSession) 
     let source = MigrationEndpoint::Pg {
         migrator_pool: PgPool::connect(&pod.db.dsn("aifina_migrator", "aifina_mig_pw")).await?,
     };
-    let err = export_consistent_snapshot_with_boundary(
+    aifina_store_pg::apply_data_plane_p23_migrations(&pod.admin).await?;
+    let snapshot = export_consistent_snapshot_with_boundary(
+        &source,
+        user.tenant_id.as_str(),
+        user.org_id.as_str(),
+        1,
+    )
+    .await?;
+    assert_eq!(snapshot.tables["sdk_documents"].len(), 1);
+
+    // Discover even an ungranted table, which a migrator cannot enumerate via information_schema.
+    sqlx::query("CREATE TABLE sdk_unregistered(org_id TEXT NOT NULL)")
+        .execute(&pod.admin)
+        .await?;
+    let unknown = export_consistent_snapshot_with_boundary(
         &source,
         user.tenant_id.as_str(),
         user.org_id.as_str(),
@@ -141,9 +155,14 @@ pub(super) async fn reject_incomplete_snapshot(pod: &Pod, user: &BearerSession) 
     )
     .await
     .err()
-    .ok_or("snapshot omitted persisted SDK data")?;
-    assert!(matches!(err, aifina_store_pg::PgStoreError::Backend(detail)
-        if detail.contains("persistent SDK data in sdk_documents")));
+    .ok_or("unregistered SDK table omitted from snapshot")?;
+    assert!(
+        unknown.to_string().contains("sdk_unregistered"),
+        "{unknown}"
+    );
+    sqlx::query("DROP TABLE sdk_unregistered")
+        .execute(&pod.admin)
+        .await?;
 
     // Restrictive policy drift hiding populated rows must fail visibility verification,
     // never look like an empty organization.
