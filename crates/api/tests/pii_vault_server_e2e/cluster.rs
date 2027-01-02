@@ -26,6 +26,7 @@ pub(super) async fn start() -> Result<VaultFixture, String> {
         .map_err(|e| e.to_string())?;
     for ddl in [
         PG19_SDK_BASELINE_TABLES_RLS_SQL,
+        aifina_store_pg::sdk_adapters::SDK_PG19_SCHEMA_SQL,
         DATA_PLANE_IDEMPOTENCY_DDL_SQL,
         ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL,
         ORG_LOCAL_EPOCH_CDC_TRIGGERS_DDL_SQL,

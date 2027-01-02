@@ -120,7 +120,17 @@ async fn sqlite_strict_passes_compliance_restart_and_runtime_ports()
         DeviceProfile::Desktop,
         1,
     )?);
+    let missing = SqliteSdkAdapterBundle::attach_existing(Arc::clone(&host))
+        .await
+        .err()
+        .ok_or("empty SDK database accepted")?;
+    assert_eq!(
+        (missing.status, missing.code.as_str()),
+        (503, "aifina.storage.schema_missing")
+    );
     let bundle = SqliteSdkAdapterBundle::from_host(Arc::clone(&host))?;
+    assert!(bundle.is_persistent());
+    bundle.verify_schema_ready().await?;
     host.exec_init_batch_sync(SDK_METADATA_DDL_SCHEMA_SQL)?;
     let a = ctx(1);
     let b = ctx(2);
@@ -243,14 +253,15 @@ async fn sqlite_strict_passes_compliance_restart_and_runtime_ports()
     drop(bundle);
     drop(host);
 
-    let host2 = Arc::new(SqliteLifecycleHost::open(
+    let host2 = Arc::new(SqliteLifecycleHost::open_read_only(
         &db_path,
         &dek,
         SyncProfile::Normal,
         DeviceProfile::Desktop,
         1,
     )?);
-    let _bundle2 = SqliteSdkAdapterBundle::from_host(Arc::clone(&host2))?;
+    let bundle2 = SqliteSdkAdapterBundle::attach_existing(Arc::clone(&host2)).await?;
+    assert!(bundle2.is_persistent());
     let cats2 = SqliteCustomCatalogStore::new(Arc::clone(&host2));
     let sets2 = SqliteSettingsStore::new(Arc::clone(&host2));
     let docs2 = SqliteDocumentStore::new(Arc::clone(&host2));

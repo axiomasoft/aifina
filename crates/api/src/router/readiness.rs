@@ -24,19 +24,39 @@ impl ApiState {
         self.ready.store(ready, Ordering::Release);
     }
 
-    /// Returns current readiness status (requiring loaded `.axlic` verifying keys on production PG nodes).
-    #[must_use]
-    pub fn is_ready(&self) -> bool {
-        if !self.ready.load(Ordering::Acquire) {
-            return false;
-        }
-        if self.production_fail_closed.load(Ordering::Acquire) {
-            return self
+    pub(super) fn ready_flag(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+
+    pub(super) fn requires_persistent_sdk_storage(&self) -> bool {
+        self.production_fail_closed.load(Ordering::Acquire)
+            || self.placement_router.is_some()
+            || self.sdk_runtime.is_unconfigured()
+            || self.sdk_runtime.has_persistent_store()
+    }
+
+    pub(super) fn verifying_keys_ready(&self) -> bool {
+        !self.production_fail_closed.load(Ordering::Acquire)
+            || self
                 .entitlement_store
                 .as_ref()
-                .is_some_and(|s| s.verifying_key_count() > 0);
-        }
-        true
+                .is_some_and(|s| s.verifying_key_count() > 0)
+    }
+
+    /// Check the live SDK schema on every primary, or on the attached SQLite host.
+    pub async fn verify_sdk_storage_ready(&self) -> Result<(), aifina_core::ProblemDetails> {
+        self.sdk_runtime.verify_persistent_store_ready().await
+    }
+
+    /// Cached readiness including the last schema probe on routed or production nodes.
+    #[must_use]
+    pub fn is_ready(&self) -> bool {
+        self.ready_flag()
+            && self.verifying_keys_ready()
+            && self.sdk_runtime.is_relay_coverage_ready()
+            && (!self.requires_persistent_sdk_storage()
+                || (self.sdk_runtime.has_persistent_store()
+                    && self.sdk_runtime.is_schema_verified()))
     }
 
     /// Configures an in-transaction PostgreSQL `pg_sleep` hold for a specific organization

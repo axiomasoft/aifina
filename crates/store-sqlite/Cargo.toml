@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
+test-support = []
 ci-shadow-uppsala = ["aifina-xml-xsd/ci-shadow-uppsala"]
 default = ["storage-safety-gate"]
 storage-safety-gate = []

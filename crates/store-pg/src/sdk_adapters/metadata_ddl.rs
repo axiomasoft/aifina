@@ -13,60 +13,10 @@ use erp_sdk_schema_gen::{compile_evolution_plan, compile_metadata_to_tables, val
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 
-use super::ops::{begin_tenant_tx, db_err};
+use super::{PgSdkBackend, backend::sql_error, ops::db_err};
 
-/// Idempotent PostgreSQL 19 schema for metadata promotion revisions, studio search index
-/// (with `FORCE RLS`), and optimistic catalog versions.
-pub const SDK_METADATA_PG_SCHEMA_SQL: &str = r#"
-CREATE SCHEMA IF NOT EXISTS axioma;
-CREATE OR REPLACE FUNCTION axioma.current_tenant_id() RETURNS TEXT LANGUAGE sql STABLE AS $$
-    SELECT current_setting('app.tenant_id', true)
-$$;
-CREATE OR REPLACE FUNCTION axioma.current_org_id() RETURNS TEXT LANGUAGE sql STABLE AS $$
-    SELECT current_setting('app.org_id', true)
-$$;
-GRANT USAGE ON SCHEMA axioma TO PUBLIC;
-
-CREATE TABLE IF NOT EXISTS sdk_metadata_revisions (
-    revision_id BIGSERIAL PRIMARY KEY,
-    digest_sha256 TEXT NOT NULL,
-    bundle_json TEXT NOT NULL,
-    status TEXT NOT NULL,
-    error_detail TEXT,
-    applied_at_ms BIGINT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS sdk_studio_search_index (
-    org_id TEXT NOT NULL,
-    object_key TEXT NOT NULL,
-    record_id TEXT NOT NULL,
-    code TEXT NOT NULL,
-    title TEXT NOT NULL,
-    search_text TEXT NOT NULL,
-    updated_at_ms BIGINT NOT NULL,
-    PRIMARY KEY (org_id, object_key, record_id)
-);
-ALTER TABLE sdk_studio_search_index ENABLE ROW LEVEL SECURITY;
-ALTER TABLE sdk_studio_search_index FORCE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS sdk_studio_search_index_org_iso ON sdk_studio_search_index;
-CREATE POLICY sdk_studio_search_index_org_iso ON sdk_studio_search_index
-    USING (org_id = (SELECT current_setting('app.org_id', true)))
-    WITH CHECK (org_id = (SELECT current_setting('app.org_id', true)));
-
-CREATE TABLE IF NOT EXISTS sdk_object_versions (
-    org_id TEXT NOT NULL,
-    object_key TEXT NOT NULL,
-    record_id TEXT NOT NULL,
-    version BIGINT NOT NULL,
-    PRIMARY KEY (org_id, object_key, record_id)
-);
-ALTER TABLE sdk_object_versions ENABLE ROW LEVEL SECURITY;
-ALTER TABLE sdk_object_versions FORCE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS sdk_object_versions_org_iso ON sdk_object_versions;
-CREATE POLICY sdk_object_versions_org_iso ON sdk_object_versions
-    USING (org_id = (SELECT current_setting('app.org_id', true)))
-    WITH CHECK (org_id = (SELECT current_setting('app.org_id', true)));
-"#;
+/// The domain installer also creates the metadata revision, search and version tables.
+pub const SDK_METADATA_PG_SCHEMA_SQL: &str = super::schema::SDK_PG19_SCHEMA_SQL;
 
 fn now_ms() -> i64 {
     jiff::Timestamp::now().as_millisecond()
@@ -272,18 +222,33 @@ pub async fn promote_metadata_bundle(
                     .map_err(|e| e.to_string())?;
             }
         }
-        sqlx::raw_sql(
-            "DO $$ BEGIN
-               IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aifina_app') THEN
-                 GRANT USAGE ON SCHEMA public TO aifina_app;
-                 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO aifina_app;
-                 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO aifina_app;
-               END IF;
-             END $$;",
-        )
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
+        let table_list = target_tables
+            .iter()
+            .map(|tbl| tbl.physical_name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let grant_sql = if table_list.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "DO $$ BEGIN
+                   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aifina_app') THEN
+                     GRANT USAGE ON SCHEMA public TO aifina_app;
+                     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {table_list} TO aifina_app;
+                   END IF;
+                   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'axioma_app') THEN
+                     GRANT USAGE ON SCHEMA public TO axioma_app;
+                     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {table_list} TO axioma_app;
+                   END IF;
+                 END $$;"
+            )
+        };
+        if !grant_sql.is_empty() {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(grant_sql))
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
 
         sqlx::query(
             "UPDATE sdk_metadata_revisions SET status = 'applied', applied_at_ms = $1 WHERE revision_id = $2",
@@ -329,13 +294,31 @@ pub async fn promote_metadata_bundle(
 
 /// Inserts a new dynamic catalog or document record under PG19 `FORCE RLS`.
 pub async fn sdk_object_create(
-    pool: &PgPool,
+    backend: &PgSdkBackend,
     ctx: &TenantCtx,
     object_key: &str,
     is_document: bool,
     payload: &Value,
 ) -> Result<DynamicObjectRecord, ProblemDetails> {
-    let oid = ctx.org_id.as_str().to_owned();
+    let org_id = ctx.org_id.as_str().to_owned();
+    let object_key = object_key.to_owned();
+    let payload = payload.clone();
+    backend
+        .exec_write(ctx, move |tx| {
+            Box::pin(
+                async move { create_on(tx, &org_id, &object_key, is_document, &payload).await },
+            )
+        })
+        .await
+}
+
+async fn create_on(
+    tx: &mut sqlx::PgConnection,
+    org_id: &str,
+    object_key: &str,
+    is_document: bool,
+    payload: &Value,
+) -> Result<DynamicObjectRecord, ProblemDetails> {
     let id = payload
         .get("id")
         .and_then(Value::as_str)
@@ -409,7 +392,6 @@ pub async fn sdk_object_create(
     let lines_json = serde_json::to_string(&lines).map_err(|e| db_err(e.to_string()))?;
     let search_text = format!("{code} {title} {fields_json}").to_lowercase();
 
-    let mut tx = begin_tenant_tx(pool, ctx).await?;
     if is_document {
         sqlx::query(
             "INSERT INTO sdk_documents (
@@ -417,7 +399,7 @@ pub async fn sdk_object_create(
                 currency, total_minor, required_capability, version, header_json, lines_json
              ) VALUES ($1, $2, $3, 'draft', $4, $5, $6, $7, NULL, 1, $8, $9)",
         )
-        .bind(&oid)
+        .bind(org_id)
         .bind(&id)
         .bind(object_key)
         .bind(&economic_date)
@@ -428,7 +410,7 @@ pub async fn sdk_object_create(
         .bind(&lines_json)
         .execute(&mut *tx)
         .await
-        .map_err(|e| db_err(e.to_string()))?;
+        .map_err(sql_error)?;
     } else {
         sqlx::query(
             "INSERT INTO sdk_custom_catalogs (
@@ -436,7 +418,7 @@ pub async fn sdk_object_create(
                 is_folder, fields_json, active
              ) VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE, $8, TRUE)",
         )
-        .bind(&oid)
+        .bind(org_id)
         .bind(object_key)
         .bind(&id)
         .bind(&code)
@@ -446,19 +428,19 @@ pub async fn sdk_object_create(
         .bind(&fields_json)
         .execute(&mut *tx)
         .await
-        .map_err(|e| db_err(e.to_string()))?;
+        .map_err(sql_error)?;
     }
     sqlx::query(
         "INSERT INTO sdk_object_versions (org_id, object_key, record_id, version)
          VALUES ($1, $2, $3, 1)
          ON CONFLICT (org_id, object_key, record_id) DO UPDATE SET version = 1",
     )
-    .bind(&oid)
+    .bind(org_id)
     .bind(object_key)
     .bind(&id)
     .execute(&mut *tx)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     sqlx::query(
         "INSERT INTO sdk_studio_search_index (org_id, object_key, record_id, code, title, search_text, updated_at_ms)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -466,7 +448,7 @@ pub async fn sdk_object_create(
            code = EXCLUDED.code, title = EXCLUDED.title,
            search_text = EXCLUDED.search_text, updated_at_ms = EXCLUDED.updated_at_ms",
     )
-    .bind(&oid)
+    .bind(org_id)
     .bind(object_key)
     .bind(&id)
     .bind(&code)
@@ -475,8 +457,7 @@ pub async fn sdk_object_create(
     .bind(now_ms())
     .execute(&mut *tx)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
-    tx.commit().await.map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
 
     Ok(DynamicObjectRecord {
         id,
@@ -495,14 +476,28 @@ pub async fn sdk_object_create(
 
 /// Reads a single dynamic catalog or document record under PG19 `FORCE RLS`.
 pub async fn sdk_object_get(
-    pool: &PgPool,
+    backend: &PgSdkBackend,
     ctx: &TenantCtx,
     object_key: &str,
     record_id: &str,
     is_document: bool,
 ) -> Result<Option<DynamicObjectRecord>, ProblemDetails> {
-    let mut tx = begin_tenant_tx(pool, ctx).await?;
-    let res = if is_document {
+    let object_key = object_key.to_owned();
+    let record_id = record_id.to_owned();
+    backend
+        .exec_read(ctx, move |tx| {
+            Box::pin(async move { get_on(tx, &object_key, &record_id, is_document).await })
+        })
+        .await
+}
+
+async fn get_on(
+    tx: &mut sqlx::PgConnection,
+    object_key: &str,
+    record_id: &str,
+    is_document: bool,
+) -> Result<Option<DynamicObjectRecord>, ProblemDetails> {
+    if is_document {
         let row = sqlx::query(
             "SELECT document_id, status, economic_date, version, header_json, lines_json
              FROM sdk_documents WHERE doc_kind = $1 AND document_id = $2",
@@ -511,7 +506,7 @@ pub async fn sdk_object_get(
         .bind(record_id)
         .fetch_optional(&mut *tx)
         .await
-        .map_err(|e| db_err(e.to_string()))?;
+        .map_err(sql_error)?;
         row.map(|r| -> Result<DynamicObjectRecord, ProblemDetails> {
             let hdr: String = r.try_get(4).map_err(|e| db_err(e.to_string()))?;
             let lines_j: String = r.try_get(5).map_err(|e| db_err(e.to_string()))?;
@@ -537,7 +532,7 @@ pub async fn sdk_object_get(
                 lines,
             })
         })
-        .transpose()?
+        .transpose()
     } else {
         let row = sqlx::query(
             "SELECT c.entry_id, c.code, c.title, c.parent_id, c.owner_id, c.fields_json,
@@ -551,7 +546,7 @@ pub async fn sdk_object_get(
         .bind(record_id)
         .fetch_optional(&mut *tx)
         .await
-        .map_err(|e| db_err(e.to_string()))?;
+        .map_err(sql_error)?;
         row.map(|r| -> Result<DynamicObjectRecord, ProblemDetails> {
             let fields_j: String = r.try_get(5).map_err(|e| db_err(e.to_string()))?;
             let ver: i64 = r.try_get(6).map_err(|e| db_err(e.to_string()))?;
@@ -569,16 +564,32 @@ pub async fn sdk_object_get(
                 lines: Vec::new(),
             })
         })
-        .transpose()?
-    };
-    tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-    Ok(res)
+        .transpose()
+    }
 }
 
 /// Lists dynamic catalog or document records under PG19 `FORCE RLS`.
 pub async fn sdk_object_list(
-    pool: &PgPool,
+    backend: &PgSdkBackend,
     ctx: &TenantCtx,
+    object_key: &str,
+    is_document: bool,
+    needle: Option<&str>,
+    limit: usize,
+) -> Result<Vec<DynamicObjectRecord>, ProblemDetails> {
+    let object_key = object_key.to_owned();
+    let needle = needle.map(str::to_owned);
+    backend
+        .exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                list_on(tx, &object_key, is_document, needle.as_deref(), limit).await
+            })
+        })
+        .await
+}
+
+async fn list_on(
+    tx: &mut sqlx::PgConnection,
     object_key: &str,
     is_document: bool,
     needle: Option<&str>,
@@ -586,7 +597,6 @@ pub async fn sdk_object_list(
 ) -> Result<Vec<DynamicObjectRecord>, ProblemDetails> {
     let take = i64::try_from(limit.clamp(1, 200)).unwrap_or(50);
     let needle_l = needle.unwrap_or("").trim().to_lowercase();
-    let mut tx = begin_tenant_tx(pool, ctx).await?;
     let mut out = Vec::new();
     if is_document {
         let rows = sqlx::query(
@@ -598,7 +608,7 @@ pub async fn sdk_object_list(
         .bind(take)
         .fetch_all(&mut *tx)
         .await
-        .map_err(|e| db_err(e.to_string()))?;
+        .map_err(sql_error)?;
         for r in rows {
             let hdr: String = r.try_get(4).map_err(|e| db_err(e.to_string()))?;
             if !needle_l.is_empty() && !hdr.to_lowercase().contains(&needle_l) {
@@ -640,7 +650,7 @@ pub async fn sdk_object_list(
         .bind(take)
         .fetch_all(&mut *tx)
         .await
-        .map_err(|e| db_err(e.to_string()))?;
+        .map_err(sql_error)?;
         for r in rows {
             let code: String = r.try_get(1).map_err(|e| db_err(e.to_string()))?;
             let title: String = r.try_get(2).map_err(|e| db_err(e.to_string()))?;
@@ -667,7 +677,6 @@ pub async fn sdk_object_list(
             });
         }
     }
-    tx.commit().await.map_err(|e| db_err(e.to_string()))?;
     Ok(out)
 }
 
@@ -693,21 +702,42 @@ async fn ensure_absent(
         .bind(record_id)
         .fetch_optional(conn)
         .await
-        .map_err(|e| db_err(e.to_string()))?;
+        .map_err(sql_error)?;
     doc_cas::check_absent(is_document, current)
 }
 
 /// Updates a dynamic object record under PG19 `FORCE RLS` with optimistic `version` CAS.
 pub async fn sdk_object_patch(
-    pool: &PgPool,
+    backend: &PgSdkBackend,
     ctx: &TenantCtx,
     object_key: &str,
     record_id: &str,
     is_document: bool,
     payload: &Value,
 ) -> Result<DynamicObjectRecord, ProblemDetails> {
+    let org_id = ctx.org_id.as_str().to_owned();
+    let object_key = object_key.to_owned();
+    let record_id = record_id.to_owned();
+    let payload = payload.clone();
+    backend
+        .exec_write(ctx, move |tx| {
+            Box::pin(async move {
+                patch_on(tx, &org_id, &object_key, &record_id, is_document, &payload).await
+            })
+        })
+        .await
+}
+
+async fn patch_on(
+    tx: &mut sqlx::PgConnection,
+    org_id: &str,
+    object_key: &str,
+    record_id: &str,
+    is_document: bool,
+    payload: &Value,
+) -> Result<DynamicObjectRecord, ProblemDetails> {
     let expected = doc_cas::expected_version(payload)?;
-    let existing = sdk_object_get(pool, ctx, object_key, record_id, is_document)
+    let existing = get_on(tx, object_key, record_id, is_document)
         .await?
         .ok_or_else(doc_cas::not_found)?;
     let (exp_ver_i64, next_ver_i64) = doc_cas::patch_versions(is_document, &existing, expected)?;
@@ -736,7 +766,6 @@ pub async fn sdk_object_patch(
     let lines_json = serde_json::to_string(&lines).map_err(|e| db_err(e.to_string()))?;
     let search_text = format!("{code} {title} {fields_json}").to_lowercase();
 
-    let mut tx = begin_tenant_tx(pool, ctx).await?;
     let rows_affected = if is_document {
         sqlx::query(
             "UPDATE sdk_documents SET version = $1, header_json = $2, lines_json = $3
@@ -748,10 +777,10 @@ pub async fn sdk_object_patch(
         .bind(object_key)
         .bind(record_id)
         .bind(exp_ver_i64)
-        .bind(ctx.org_id.as_str())
+        .bind(org_id)
         .execute(&mut *tx)
         .await
-        .map_err(|e| db_err(e.to_string()))?
+        .map_err(sql_error)?
         .rows_affected()
     } else {
         let vc = sqlx::query(
@@ -764,7 +793,7 @@ pub async fn sdk_object_patch(
         .bind(exp_ver_i64)
         .execute(&mut *tx)
         .await
-        .map_err(|e| db_err(e.to_string()))?
+        .map_err(sql_error)?
         .rows_affected();
         if vc == 0 {
             0
@@ -780,19 +809,12 @@ pub async fn sdk_object_patch(
             .bind(record_id)
             .execute(&mut *tx)
             .await
-            .map_err(|e| db_err(e.to_string()))?
+            .map_err(sql_error)?
             .rows_affected()
         }
     };
     if rows_affected != 1 {
-        ensure_absent(
-            &mut tx,
-            ctx.org_id.as_str(),
-            object_key,
-            record_id,
-            is_document,
-        )
-        .await?;
+        ensure_absent(tx, org_id, object_key, record_id, is_document).await?;
         return Err(doc_cas::not_found());
     }
     if is_document {
@@ -801,13 +823,13 @@ pub async fn sdk_object_patch(
              VALUES ($1, $2, $3, $4)
              ON CONFLICT (org_id, object_key, record_id) DO UPDATE SET version = EXCLUDED.version",
         )
-        .bind(ctx.org_id.as_str())
+        .bind(org_id)
         .bind(object_key)
         .bind(record_id)
         .bind(next_ver_i64)
         .execute(&mut *tx)
         .await
-        .map_err(|e| db_err(e.to_string()))?;
+        .map_err(sql_error)?;
     }
     sqlx::query(
         "INSERT INTO sdk_studio_search_index
@@ -819,7 +841,7 @@ pub async fn sdk_object_patch(
             search_text = EXCLUDED.search_text,
             updated_at_ms = EXCLUDED.updated_at_ms",
     )
-    .bind(ctx.org_id.as_str())
+    .bind(org_id)
     .bind(object_key)
     .bind(record_id)
     .bind(&code)
@@ -828,8 +850,7 @@ pub async fn sdk_object_patch(
     .bind(now_ms())
     .execute(&mut *tx)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
-    tx.commit().await.map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
 
     Ok(DynamicObjectRecord {
         id: record_id.to_owned(),
@@ -848,34 +869,59 @@ pub async fn sdk_object_patch(
 
 /// Deletes a dynamic object record under PG19 `FORCE RLS` after referential-integrity checks.
 pub async fn sdk_object_delete(
-    pool: &PgPool,
+    backend: &PgSdkBackend,
     ctx: &TenantCtx,
     object_key: &str,
     record_id: &str,
     is_document: bool,
     expected_version: u32,
 ) -> Result<bool, ProblemDetails> {
+    let org_id = ctx.org_id.as_str().to_owned();
+    let object_key = object_key.to_owned();
+    let record_id = record_id.to_owned();
+    backend
+        .exec_write(ctx, move |tx| {
+            Box::pin(async move {
+                delete_on(
+                    tx,
+                    &org_id,
+                    &object_key,
+                    &record_id,
+                    is_document,
+                    expected_version,
+                )
+                .await
+            })
+        })
+        .await
+}
+
+async fn delete_on(
+    tx: &mut sqlx::PgConnection,
+    org_id: &str,
+    object_key: &str,
+    record_id: &str,
+    is_document: bool,
+    expected_version: u32,
+) -> Result<bool, ProblemDetails> {
     let expected = i64::from(doc_cas::require_version(Some(expected_version))?);
-    let oid = ctx.org_id.as_str();
-    let mut tx = begin_tenant_tx(pool, ctx).await?;
     let children: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sdk_custom_catalogs WHERE org_id = $2 AND (parent_id = $1 OR owner_id = $1) AND active = TRUE",
     )
     .bind(record_id)
-    .bind(oid)
+    .bind(org_id)
     .fetch_one(&mut *tx)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     let links: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sdk_document_links WHERE org_id = $2 AND (source_doc_id = $1 OR target_entity_id = $1)",
     )
     .bind(record_id)
-    .bind(oid)
+    .bind(org_id)
     .fetch_one(&mut *tx)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     if children > 0 || links > 0 {
-        let _ = tx.rollback().await;
         return Err(ProblemDetails::from_code(
             "aifina.validation.referential_integrity",
             format!("cannot delete `{object_key}/{record_id}`: still referenced"),
@@ -892,16 +938,16 @@ pub async fn sdk_object_delete(
                      WHERE org_id = $1 AND object_key = $2 AND record_id = $3 AND version = $4 FOR UPDATE)"
     };
     let deleted = sqlx::query(sql)
-        .bind(oid)
+        .bind(org_id)
         .bind(object_key)
         .bind(record_id)
         .bind(expected)
         .execute(&mut *tx)
         .await
-        .map_err(|e| db_err(e.to_string()))?
+        .map_err(sql_error)?
         .rows_affected();
     if deleted != 1 {
-        ensure_absent(&mut tx, oid, object_key, record_id, is_document).await?;
+        ensure_absent(tx, org_id, object_key, record_id, is_document).await?;
         return Ok(false);
     }
     sqlx::query(
@@ -909,32 +955,45 @@ pub async fn sdk_object_delete(
     )
     .bind(object_key)
     .bind(record_id)
-    .bind(oid)
+    .bind(org_id)
     .execute(&mut *tx)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     sqlx::query("DELETE FROM sdk_studio_search_index WHERE object_key = $1 AND record_id = $2 AND org_id = $3")
         .bind(object_key)
         .bind(record_id)
-        .bind(oid)
+        .bind(org_id)
         .execute(&mut *tx)
         .await
-        .map_err(|e| db_err(e.to_string()))?;
-    tx.commit().await.map_err(|e| db_err(e.to_string()))?;
+        .map_err(sql_error)?;
     Ok(true)
 }
 
 /// Lightweight `{id, code, title}` reference lookup under PG19 `FORCE RLS`.
 pub async fn sdk_object_lookup(
-    pool: &PgPool,
+    backend: &PgSdkBackend,
     ctx: &TenantCtx,
+    object_key: &str,
+    needle: Option<&str>,
+    limit: usize,
+) -> Result<Vec<Value>, ProblemDetails> {
+    let object_key = object_key.to_owned();
+    let needle = needle.map(str::to_owned);
+    backend
+        .exec_read(ctx, move |tx| {
+            Box::pin(async move { lookup_on(tx, &object_key, needle.as_deref(), limit).await })
+        })
+        .await
+}
+
+async fn lookup_on(
+    tx: &mut sqlx::PgConnection,
     object_key: &str,
     needle: Option<&str>,
     limit: usize,
 ) -> Result<Vec<Value>, ProblemDetails> {
     let pat = format!("%{}%", needle.unwrap_or("").trim().to_lowercase());
     let take = i64::try_from(limit.clamp(1, 50)).unwrap_or(20);
-    let mut tx = begin_tenant_tx(pool, ctx).await?;
     let rows = sqlx::query(
         "SELECT record_id, code, title FROM sdk_studio_search_index
          WHERE object_key = $1 AND search_text LIKE $2
@@ -945,8 +1004,7 @@ pub async fn sdk_object_lookup(
     .bind(take)
     .fetch_all(&mut *tx)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
-    tx.commit().await.map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     rows.into_iter()
         .map(|r| {
             Ok(json!({

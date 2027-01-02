@@ -251,6 +251,76 @@ pub(crate) async fn load_digest_state_pg(
     Ok(out)
 }
 
+/// Refuse to export an incomplete snapshot until SDK rows participate in CDC.
+/// Call on the source connection inside the organization's TenantTx.
+pub async fn assert_zero_sdk_domain_rows_pg(
+    conn: &mut PgConnection,
+    org_id: &str,
+) -> Result<(), PgStoreError> {
+    for &table in aifina_schema_gen::sdk_domain_tables::SDK_TENANT_TABLES {
+        let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(format!("public.{table}"))
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+        if !present {
+            continue;
+        }
+        // Identifiers come exclusively from schema-gen. Never interpret default-deny
+        // FORCE RLS (e.g. a missing migrator policy) as an empty tenant.
+        let query = format!(
+            "SELECT EXISTS (SELECT 1 FROM public.{table} WHERE org_id = $1),
+                    NOT row_security_active('public.{table}'::regclass) OR (
+                        current_setting('axioma.org_id', true) IS NOT DISTINCT FROM $1
+                        AND EXISTS (
+                            SELECT FROM pg_policy p JOIN pg_roles r ON r.oid = ANY(p.polroles)
+                            WHERE p.polrelid = 'public.{table}'::regclass
+                              AND p.polpermissive AND p.polcmd IN ('*', 'r')
+                              AND r.rolname IN ('axioma_app', 'aifina_app', 'aifina_migrator')
+                              AND pg_has_role(r.oid, 'USAGE')
+                              AND regexp_replace(coalesce(pg_get_expr(p.polqual, p.polrelid), ''), '::text', '', 'g')
+                                  = '(NULLIF(current_setting(''axioma.org_id'', true), '''') IS NOT NULL)')
+                        AND EXISTS (
+                            SELECT FROM pg_policy p
+                            WHERE p.polrelid = 'public.{table}'::regclass
+                              AND NOT p.polpermissive AND p.polcmd IN ('*', 'r')
+                              AND p.polname IN ('{table}_axioma_app_tenant', '{table}_aifina_app_tenant', '{table}_migrator_tenant')
+                              AND EXISTS (
+                                  SELECT FROM pg_roles r
+                                  WHERE r.oid = ANY(p.polroles) AND pg_has_role(r.oid, 'USAGE'))
+                              AND regexp_replace(coalesce(pg_get_expr(p.polqual, p.polrelid), ''), '::text', '', 'g')
+                                  = '(org_id = NULLIF(current_setting(''axioma.org_id'', true), ''''))')
+                        AND NOT EXISTS (
+                            SELECT FROM pg_policy p
+                            WHERE p.polrelid = 'public.{table}'::regclass
+                              AND NOT p.polpermissive AND p.polcmd IN ('*', 'r')
+                              AND (0 = ANY(p.polroles) OR EXISTS (
+                                  SELECT FROM pg_roles r
+                                  WHERE r.oid = ANY(p.polroles) AND pg_has_role(r.oid, 'USAGE')))
+                              AND NOT (
+                                  p.polname IN ('{table}_axioma_app_tenant', '{table}_aifina_app_tenant', '{table}_migrator_tenant')
+                                  AND regexp_replace(coalesce(pg_get_expr(p.polqual, p.polrelid), ''), '::text', '', 'g')
+                                      = '(org_id = NULLIF(current_setting(''axioma.org_id'', true), ''''))')))"
+        );
+        let (has_rows, visible): (bool, bool) = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(org_id)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+        if has_rows {
+            return Err(PgStoreError::Backend(format!(
+                "org {org_id} has persistent SDK data in {table}, which is not yet covered by migration/CDC"
+            )));
+        }
+        if !visible {
+            return Err(PgStoreError::Backend(format!(
+                "cannot verify SDK data visibility for org {org_id} in {table}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn export_snapshot_pg(
     migrator_pool: &PgPool,
     tenant_id: &str,
@@ -266,6 +336,7 @@ pub(crate) async fn export_snapshot_pg(
     )
     .await?;
 
+    assert_zero_sdk_domain_rows_pg(ttx.conn(), org_id).await?;
     let seq_rows: Vec<i64> = sqlx::query_scalar(
         "SELECT cdc_seq FROM public.sys_migration_cdc_log WHERE org_id = $1 ORDER BY cdc_seq ASC",
     )

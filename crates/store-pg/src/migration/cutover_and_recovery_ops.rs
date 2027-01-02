@@ -14,7 +14,7 @@ use crate::migration::digest_verifier::{
     verify_ledger_balance_and_seals_sqlite, verify_pg_referential_integrity,
 };
 use crate::migration::snapshot_and_cdc::{MigrationEndpoint, build_verifiers_from_endpoint};
-use crate::migration::snapshot_and_cdc_pg::migrator_ctx;
+use crate::migration::snapshot_and_cdc_pg::{assert_zero_sdk_domain_rows_pg, migrator_ctx};
 use crate::migration::snapshot_and_cdc_sqlite::{open_sqlite_migrator, open_sqlite_migrator_ro};
 use crate::migration::table_io::MIGRATION_TABLE_DAG;
 use crate::pool_factory::PgStoreError;
@@ -266,8 +266,8 @@ pub(crate) async fn verify_full_parity_and_integrity(
     }
     *target_verifiers = live_target;
 
-    let (src_dr, _) = check_ledger_and_fk(source, tenant_id, org_id, source_epoch).await?;
-    let (dst_dr, _) = check_ledger_and_fk(target, tenant_id, org_id, source_epoch).await?;
+    let (src_dr, _) = check_ledger_and_fk(source, tenant_id, org_id, source_epoch, true).await?;
+    let (dst_dr, _) = check_ledger_and_fk(target, tenant_id, org_id, source_epoch, false).await?;
     if src_dr != dst_dr {
         return Err(PgStoreError::CutoverAborted(format!(
             "source/target Dr total mismatch: {src_dr} <> {dst_dr}"
@@ -288,6 +288,7 @@ async fn check_ledger_and_fk(
     tenant_id: &str,
     org_id: &str,
     epoch: i64,
+    is_source: bool,
 ) -> Result<(i128, i128), PgStoreError> {
     match ep {
         MigrationEndpoint::Pg { migrator_pool } => {
@@ -296,6 +297,9 @@ async fn check_ledger_and_fk(
                 TenantTxPrologue::read(migrator_ctx(tenant_id, org_id, epoch)),
             )
             .await?;
+            if is_source {
+                assert_zero_sdk_domain_rows_pg(ttx.conn(), org_id).await?;
+            }
             let totals = verify_ledger_balance_and_seals_pg(ttx.conn(), org_id).await?;
             verify_pg_referential_integrity(ttx.conn(), org_id).await?;
             ttx.commit().await?;

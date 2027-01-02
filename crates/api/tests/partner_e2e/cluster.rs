@@ -6,17 +6,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use aifina_api::{ApiConfig, ApiState, PgServerConfig};
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as B64_STD;
 use aifina_ci::pg19_odyssey::IsolatedPg19WithOdyssey;
-use ed25519_dalek::SigningKey;
-use serde_json::json;
-use sqlx::{AssertSqlSafe, PgPool};
 use aifina_store_pg::{
     DATA_PLANE_IDEMPOTENCY_DDL_SQL, DataPlanePoolFactory, PG19_8GUC_AND_PAIRED_RLS_DDL_SQL,
     PG19_SDK_BASELINE_TABLES_RLS_SQL, PoolFactoryConfig, PoolProfile,
     apply_control_plane_migrations, apply_data_plane_p23_migrations,
 };
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64_STD;
+use ed25519_dalek::SigningKey;
+use serde_json::json;
+use sqlx::{AssertSqlSafe, PgPool};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
@@ -112,6 +112,10 @@ impl PgPartnerCluster {
                 ("00_init", CLUSTER_INIT_SQL),
                 ("0002_rls", PG19_8GUC_AND_PAIRED_RLS_DDL_SQL),
                 ("0003_sdk", PG19_SDK_BASELINE_TABLES_RLS_SQL),
+                (
+                    "SDK domain",
+                    aifina_store_pg::sdk_adapters::SDK_PG19_SCHEMA_SQL,
+                ),
                 ("0002_dp_idemp", DATA_PLANE_IDEMPOTENCY_DDL_SQL),
             ] {
                 sqlx::raw_sql(AssertSqlSafe(sql.to_owned()))

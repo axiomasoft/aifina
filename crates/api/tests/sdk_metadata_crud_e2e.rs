@@ -6,184 +6,22 @@ mod lifecycle;
 
 use std::sync::Arc;
 
-use aifina_api::{ApiConfig, ApiState, BearerSession, build_router, sign_session_jwt};
-use aifina_core::{AccessRequirement, ActorId, ActorKind, OrgId, SessionId, TenantId, TrustTier};
-use aifina_sdk::AifinaModuleBuilder;
-use aifina_sdk::aifina_sdk_forms::{
-    PrintOutputFormat, PrintTemplateBuilder, ReportAggregate, ReportDefinitionBuilder,
-};
-use aifina_sdk::aifina_sdk_metadata::{
-    AccumulationRegisterBuilder, CatalogBuilder, DocumentBuilder, FieldPermissionSpec,
-    MetadataExtensionPatch, ObjectPermissionSpec, TabularSectionBuilder, field_money, field_qty,
-    field_text,
-};
-use aifina_sdk::erp_sdk_ports::{AbilitySensitivity, AbilityWriteTier};
-use aifina_store_pg::EpochPair;
+#[path = "support/sdk_claim.rs"]
+mod sdk_claim;
+use aifina_api::{ApiConfig, ApiState, build_router};
+use aifina_core::OrgId;
+use aifina_sdk::aifina_sdk_metadata::{FieldPermissionSpec, ObjectPermissionSpec};
 use aifina_store_pg::sdk_adapters::PgSdkAdapterBundle;
 use aifina_store_sqlite::sdk_adapters::SqliteSdkAdapterBundle;
 use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
-use axum::body::{Body, to_bytes};
+use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use ed25519_dalek::SigningKey;
-use serde_json::{Value, json};
+use sdk_claim::{build_ext_module, make_jwt, send_json, session_for};
+use serde_json::json;
 use sqlx::PgPool;
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
-use tower::ServiceExt;
 use zeroize::Zeroizing;
-
-fn make_jwt(state: &ApiState, session: &BearerSession) -> String {
-    let sk = SigningKey::from_bytes(&[0x5A; 32]);
-    state
-        .oidc_jwks
-        .register_verifying_key("sdk-m5-k1", sk.verifying_key());
-    let _ = state.authz.with_lock(|a| {
-        a.staff_epochs
-            .entry(session.actor_id.to_string())
-            .or_insert(session.staff_epoch);
-        let _ = a.registry.grant_role_to_user(
-            aifina_authz::UserRoleAssignment {
-                id: format!("asgn_{}_{}", session.org_id, session.actor_id),
-                org_id: session.org_id.clone(),
-                user_id: session.actor_id.to_string(),
-                role_id: aifina_authz::PersonaId::Owner.builtin_role_key().into(),
-                valid_from_secs: 0,
-                valid_to_secs: Some(4_102_444_800),
-                granted_by: "system".into(),
-                grant_reason: "sdk_metadata_crud_e2e".into(),
-            },
-            |_| Ok(()),
-        );
-        Ok(())
-    });
-    sign_session_jwt(
-        "sdk-m5-k1",
-        &sk,
-        session,
-        EpochPair::new(1, session.policy_epoch),
-        EpochPair::new(1, session.staff_epoch),
-        4_102_444_800,
-    )
-    .unwrap_or_default()
-}
-
-fn session_for(org_id: OrgId, actor_suffix: u64, policy_epoch: u64) -> BearerSession {
-    BearerSession {
-        tenant_id: TenantId::from_parts(1_700_000_000_000, 0, 1),
-        org_id,
-        actor_id: ActorId::from_parts(1_700_000_000_000, 0, actor_suffix),
-        actor_kind: ActorKind::Human,
-        session_id: SessionId::from_parts(1_700_000_000_000, 0, actor_suffix),
-        active_role_id: "owner".to_owned(),
-        policy_epoch,
-        staff_epoch: 1,
-        visible_direction_ids: String::new(),
-        read_sensitive: false,
-    }
-}
-
-fn build_ext_module() -> Result<Arc<aifina_sdk::BuiltAifinaModule>, aifina_core::ProblemDetails> {
-    let vendor_group = CatalogBuilder::new("ext.vendor_group", "Vendor Groups")
-        .hierarchical()
-        .field(field_text("title", "Title", 120, true))
-        .field(field_text("tax_secret", "Tax Secret Note", 120, false))
-        .build()?;
-
-    let claim_reg = AccumulationRegisterBuilder::new("ext.claim_balance", "Claim Balance")
-        .balances()
-        .forbid_negative()
-        .dimension(field_text("vendor", "Vendor", 64, true))
-        .qty_resource("qty", "Quantity")
-        .money_resource("amount", "Amount")
-        .build()?;
-
-    let goods_claim = DocumentBuilder::new("ext.goods_claim", "Goods Claim")
-        .header_field(field_text("vendor", "Vendor", 64, true))
-        .header_field(field_money("total", "Total", false))
-        .tabular_section(
-            TabularSectionBuilder::new("lines", "Claim Lines")
-                .field(field_text("sku", "SKU", 64, true))
-                .field(field_qty("qty", "Qty", true))
-                .field(field_money("amount", "Amount", true))
-                .min_rows(1)
-                .build(),
-        )
-        .target_register("ext.claim_balance")
-        .print_template("ext.claim_pdf")
-        .build()?;
-
-    let report =
-        ReportDefinitionBuilder::new("ext.claim_summary", "Claim Summary", "ext.claim_balance")
-            .dimension("vendor")
-            .measure("amount", "Amount", ReportAggregate::Sum)
-            .formats(&["json"])
-            .access(AccessRequirement::authenticated())
-            .build()?;
-
-    let print_tpl = PrintTemplateBuilder::new("ext.claim_pdf", "Claim PDF", "typst:ext_claim_v1")
-        .for_doc_kind("ext.goods_claim")
-        .formats(&[PrintOutputFormat::PdfA2u])
-        .build()?;
-
-    let patch = MetadataExtensionPatch {
-        patch_id: "ext.sales_order_zone".to_owned(),
-        owner_module: "ext".to_owned(),
-        target_entity: "enterprise.sales_order".to_owned(),
-        priority: 10,
-        add_fields: vec![field_text("delivery_zone", "Delivery Zone", 40, false)],
-        add_tabular_sections: Vec::new(),
-        add_dimensions: Vec::new(),
-        add_commands: Vec::new(),
-        add_validation_rules: Vec::new(),
-    };
-
-    let built = AifinaModuleBuilder::new("vendor.ext_meta", "1.0.0")
-        .name("External Metadata Extension")
-        .trust_tier(TrustTier::Verified)
-        .ability(
-            "ext.vendor_group.read",
-            AbilityWriteTier::Read,
-            AbilitySensitivity::Internal,
-            false,
-            false,
-            "Read vendor groups",
-        )
-        .ability(
-            "ext.vendor_group.write",
-            AbilityWriteTier::CommitWrite,
-            AbilitySensitivity::Internal,
-            false,
-            false,
-            "Write vendor groups",
-        )
-        .ability(
-            "ext.vendor_group.delete",
-            AbilityWriteTier::CommitWrite,
-            AbilitySensitivity::Internal,
-            false,
-            false,
-            "Delete vendor groups",
-        )
-        .ability(
-            "ext.vendor_group.read_secret",
-            AbilityWriteTier::Read,
-            AbilitySensitivity::Restricted,
-            false,
-            false,
-            "Read sensitive tax note",
-        )
-        .catalog(vendor_group)
-        .accumulation_register(claim_reg)
-        .document(goods_claim)
-        .posting_hook(Arc::new(lifecycle::ClaimPosting([
-            "ext.goods_claim".to_owned()
-        ])))
-        .report(report)
-        .print_template(print_tpl)
-        .patch_metadata(patch)
-        .build()?;
-    Ok(Arc::new(built))
-}
 
 fn configure_permissions(state: &ApiState) {
     state
@@ -208,18 +46,6 @@ fn configure_permissions(state: &ApiState) {
                 unmask_ability: None,
             }],
         });
-}
-
-async fn send_json(
-    app: &axum::Router,
-    req: Request<Body>,
-) -> Result<(StatusCode, Value, axum::http::HeaderMap), Box<dyn std::error::Error>> {
-    let resp = app.clone().oneshot(req).await?;
-    let status = resp.status();
-    let headers = resp.headers().clone();
-    let bytes = to_bytes(resp.into_body(), 1024 * 1024).await?;
-    let val = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
-    Ok((status, val, headers))
 }
 
 async fn check_versioned_delete(
@@ -662,6 +488,30 @@ async fn sdk_metadata_crud_and_rls_pg19() -> Result<(), Box<dyn std::error::Erro
         .map_err(|_| "AIFINA_TEST_PG19_APP_URL must be set")?;
 
     let admin_pool = PgPool::connect(&admin_url).await?;
+    sqlx::raw_sql(
+        r#"
+        CREATE SCHEMA IF NOT EXISTS axioma;
+        CREATE OR REPLACE FUNCTION axioma.current_tenant_id()
+        RETURNS TEXT LANGUAGE sql STABLE PARALLEL SAFE AS $$
+            SELECT NULLIF(current_setting('axioma.tenant_id', true), '') COLLATE "C";
+        $$;
+        CREATE OR REPLACE FUNCTION axioma.current_org_id()
+        RETURNS TEXT LANGUAGE sql STABLE PARALLEL SAFE AS $$
+            SELECT NULLIF(current_setting('axioma.org_id', true), '') COLLATE "C";
+        $$;
+        DO $$
+        BEGIN
+            IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aifina_app') THEN
+                GRANT USAGE ON SCHEMA axioma TO aifina_app;
+            END IF;
+            IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'axioma_app') THEN
+                GRANT USAGE ON SCHEMA axioma TO axioma_app;
+            END IF;
+        END $$;
+        "#,
+    )
+    .execute(&admin_pool)
+    .await?;
     PgSdkAdapterBundle::apply_schema(&admin_pool).await?;
 
     let state = Arc::new(ApiState::new(

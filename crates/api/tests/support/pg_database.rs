@@ -2,12 +2,12 @@
 
 use std::sync::OnceLock;
 
-use sqlx::{AssertSqlSafe, PgPool, postgres::PgPoolOptions};
 use aifina_store_pg::{
     DATA_PLANE_IDEMPOTENCY_DDL_SQL, PG19_8GUC_AND_PAIRED_RLS_DDL_SQL,
     PG19_SDK_BASELINE_TABLES_RLS_SQL, apply_control_plane_migrations,
 };
 use aifina_testkit::TestPg19;
+use sqlx::{AssertSqlSafe, PgPool, postgres::PgPoolOptions};
 use tokio::sync::Mutex;
 
 const ADMIN_PASSWORD: &str = "api_fixture_admin";
@@ -86,6 +86,12 @@ impl TestDatabase {
         for ddl in [baseline, DATA_PLANE_IDEMPOTENCY_DDL_SQL] {
             sqlx::raw_sql(AssertSqlSafe(ddl))
                 .execute(&pool)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        // Combined control/data-plane fixtures boot the production API against this database.
+        if with_control_plane {
+            aifina_store_pg::sdk_adapters::PgSdkAdapterBundle::apply_schema(&pool)
                 .await
                 .map_err(|e| e.to_string())?;
         }

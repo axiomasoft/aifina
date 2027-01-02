@@ -31,9 +31,17 @@ pub(super) async fn build_replayed_response(
             let Ok(status) = StatusCode::from_u16(status_code) else {
                 return crate::wire::wire_error_response("invalid stored receipt status");
             };
+            let content_type = if status_code >= 400
+                && serde_json::from_str::<serde_json::Value>(&cached_response_jcs)
+                    .is_ok_and(|v| v["type"].is_string() && v["code"].is_string())
+            {
+                crate::wire::PROBLEM_JSON_CONTENT_TYPE
+            } else {
+                JSON_CONTENT_TYPE
+            };
             let mut builder = Response::builder()
                 .status(status)
-                .header(CONTENT_TYPE, JSON_CONTENT_TYPE)
+                .header(CONTENT_TYPE, content_type)
                 .header("X-Idempotency-Replayed", "true");
             if let Some(lsn) = commit_wal_lsn
                 && let Ok(hv) = HeaderValue::from_str(lsn)

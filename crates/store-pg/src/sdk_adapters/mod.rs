@@ -1,9 +1,12 @@
 //! Persistent PostgreSQL 19 `FORCE RLS` adapters for all 19 `aifina-sdk-domain` ports,
 //! atomic `DomainTxManagerPort`, and `erp-sdk-runtime` outbox/inbox/scheduler ports.
-//! Every org-scoped query executes inside a transaction with the 8-GUC `set_config` prologue.
+//! Tenant operations share the standalone prologue or a routed `TenantTx`.
 //! Zero in-memory business-state stubs.
 
+pub mod backend;
 pub use aifina_store_sqlite::sdk_adapters::kernel_events;
+pub use backend::PgSdkBackend;
+use backend::sql_error;
 pub mod metadata_ddl;
 mod ops;
 pub mod runtime_ports;
@@ -51,26 +54,55 @@ use sqlx::{PgPool, Row};
 
 use ops::{
     accum_query_balances, accum_query_balances_and_turnovers, accum_query_turnovers,
-    accum_record_deltas, accum_reverse_deltas, bad_req, begin_tenant_tx, calc_write, catalog_get,
-    catalog_upsert, checked_money_add, db_err, decode_catalog_row, deriv_record, doc_get, doc_link,
-    doc_query, doc_save_draft, doc_transition_status, info_load_all, info_write,
-    ledger_account_balance, ledger_post, ledger_reverse, ledger_trial_balance, outbox_enqueue,
-    paginate, parse_ccy, parse_date, parse_doc_id, parse_jrn_id, parse_party_id, settings_get,
-    settings_set,
+    accum_record_deltas, accum_reverse_deltas, bad_req, calc_write, catalog_get, catalog_upsert,
+    checked_money_add, db_err, decode_catalog_row, deriv_record, doc_get, doc_link, doc_query,
+    doc_save_draft, doc_transition_status, info_load_all, info_write, ledger_account_balance,
+    ledger_post, ledger_reverse, ledger_trial_balance, outbox_enqueue, paginate, parse_ccy,
+    parse_date, parse_doc_id, parse_jrn_id, parse_party_id, settings_get, settings_set,
 };
 
 /// Complete PostgreSQL 19 `FORCE RLS` adapter bundle implementing every SDK domain & runtime port.
 #[derive(Clone)]
 pub struct PgSdkAdapterBundle {
-    /// Underlying PostgreSQL 19 connection pool (connect as non-superuser role in prod/RLS tests).
-    pub pool: PgPool,
+    /// Transaction backend shared by the domain and runtime adapters.
+    pub backend: PgSdkBackend,
 }
 
 impl PgSdkAdapterBundle {
-    /// Wraps `pool`. Call [`apply_schema`] during migrations/initialization (with admin role).
+    /// Wraps `pool`. Call [`Self::apply_schema`] during migrations/initialization (with admin role).
     #[must_use]
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            backend: PgSdkBackend::SinglePool(pool),
+        }
+    }
+
+    /// Route each tenant operation through the shared placement and admission services.
+    #[must_use]
+    pub fn from_placement_router(
+        router: Arc<crate::PlacementRouter>,
+        admission: Arc<crate::PerOrgTokenBucket>,
+    ) -> Self {
+        Self {
+            backend: PgSdkBackend::Routed { router, admission },
+        }
+    }
+
+    /// Placement strategy used by this bundle and its workers.
+    #[must_use]
+    pub const fn backend(&self) -> &PgSdkBackend {
+        &self.backend
+    }
+
+    /// Return the explicit standalone pool, if configured.
+    #[must_use]
+    pub fn single_pool(&self) -> Option<&PgPool> {
+        self.backend.single_pool()
+    }
+
+    /// Check SDK schema availability on every primary.
+    pub async fn verify_schema_ready(&self) -> Result<(), ProblemDetails> {
+        self.backend.verify_schema_ready().await
     }
 
     /// Applies the idempotent PG19 `FORCE RLS` schema using `admin_pool`.
@@ -78,90 +110,87 @@ impl PgSdkAdapterBundle {
         sqlx::raw_sql(SDK_PG19_SCHEMA_SQL)
             .execute(admin_pool)
             .await
-            .map_err(|e| db_err(e.to_string()))?;
-        sqlx::raw_sql(metadata_ddl::SDK_METADATA_PG_SCHEMA_SQL)
-            .execute(admin_pool)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
+            .map_err(sql_error)?;
         Ok(())
     }
 
     /// Registers all PG19-backed domain ports + `DomainTxManagerPort` into `di`
     /// (preserves any real `PrintFormPort` already registered, e.g. Typst/XLSX renderer).
     pub fn register_into(&self, di: &ServiceContainer) -> Result<(), ProblemDetails> {
-        let p = &self.pool;
         di.register_default::<dyn OrgDirectoryPort>(
             "domain.orgs",
-            Arc::new(PgOrgDirectory::new(p.clone())),
+            Arc::new(PgOrgDirectory::from_backend(self.backend.clone())),
         )?;
         di.register_default::<dyn PartyDirectoryPort>(
             "domain.parties",
-            Arc::new(PgPartyDirectory::new(p.clone())),
+            Arc::new(PgPartyDirectory::from_backend(self.backend.clone())),
         )?;
         di.register_default::<dyn StockCatalogPort>(
             "domain.stock",
-            Arc::new(PgStockCatalog::new(p.clone())),
+            Arc::new(PgStockCatalog::from_backend(self.backend.clone())),
         )?;
         di.register_default::<dyn AccountPlanPort>(
             "domain.accounts",
-            Arc::new(PgAccountPlan::new(p.clone())),
+            Arc::new(PgAccountPlan::from_backend(self.backend.clone())),
         )?;
         di.register_default::<dyn CurrencyRatePort>(
             "domain.currency_rates",
-            Arc::new(PgCurrencyRates::new(p.clone())),
+            Arc::new(PgCurrencyRates::from_backend(self.backend.clone())),
         )?;
         di.register_default::<dyn CustomCatalogPort>(
             "domain.custom_catalogs",
-            Arc::new(PgCustomCatalogStore::new(p.clone())),
+            Arc::new(PgCustomCatalogStore::from_backend(self.backend.clone())),
         )?;
         di.register_default::<dyn DocumentStorePort>(
             "domain.documents",
-            Arc::new(PgDocumentStore::new(p.clone())),
+            Arc::new(PgDocumentStore::from_backend(self.backend.clone())),
         )?;
         di.register_default::<dyn DocumentDerivationPort>(
             "domain.derivations",
-            Arc::new(PgDocumentDerivationStore::new(p.clone())),
+            Arc::new(PgDocumentDerivationStore::from_backend(
+                self.backend.clone(),
+            )),
         )?;
         di.register_default::<dyn LedgerPostingPort>(
             "domain.ledger",
-            Arc::new(PgLedgerStore::new(p.clone())),
+            Arc::new(PgLedgerStore::from_backend(self.backend.clone())),
         )?;
         di.register_default::<dyn AccumulationRegisterPort>(
             "domain.accumulation_registers",
-            Arc::new(PgAccumulationRegister::new(p.clone())),
+            Arc::new(PgAccumulationRegister::from_backend(self.backend.clone())),
         )?;
         di.register_default::<dyn InfoRegisterPort>(
             "domain.info_registers",
-            Arc::new(PgInfoRegister::new(p.clone())),
+            Arc::new(PgInfoRegister::from_backend(self.backend.clone())),
         )?;
         di.register_default::<dyn CalculationRegisterPort>(
             "domain.calculation_registers",
-            Arc::new(PgCalculationRegister::new(p.clone())),
+            Arc::new(PgCalculationRegister::from_backend(self.backend.clone())),
         )?;
         di.register_default::<dyn SettingsStorePort>(
             "domain.settings",
-            Arc::new(PgSettingsStore::new(p.clone())),
+            Arc::new(PgSettingsStore::from_backend(self.backend.clone())),
         )?;
         di.register_default::<dyn OutboxPublisherPort>(
             "domain.outbox",
-            Arc::new(PgOutboxPublisher::new(p.clone())),
+            Arc::new(PgOutboxPublisher::from_backend(self.backend.clone())),
         )?;
         di.register_default::<dyn DomainTxManagerPort>(
             "domain.tx_manager",
-            Arc::new(PgDomainTxManager::new(p.clone())),
+            Arc::new(PgDomainTxManager::from_backend(self.backend.clone())),
         )?;
         di.register_default::<dyn TaxCalculationPort>("domain.tax", Arc::new(PgTaxCalculator))?;
         di.register_default::<dyn TreasuryPort>(
             "domain.treasury",
-            Arc::new(PgTreasuryStore::new(p.clone())),
+            Arc::new(PgTreasuryStore::from_backend(self.backend.clone())),
         )?;
         di.register_default::<dyn AssetDirectoryPort>(
             "domain.assets",
-            Arc::new(PgAssetDirectory::new(p.clone())),
+            Arc::new(PgAssetDirectory::from_backend(self.backend.clone())),
         )?;
         di.register_default::<dyn ReportQueryPort>(
             "domain.reports",
-            Arc::new(PgReportEngine::new(p.clone())),
+            Arc::new(PgReportEngine::from_backend(self.backend.clone())),
         )?;
         Ok(())
     }
@@ -169,19 +198,19 @@ impl PgSdkAdapterBundle {
     /// Returns the PG19 durable outbox port.
     #[must_use]
     pub fn outbox(&self) -> Arc<PgDurableOutbox> {
-        Arc::new(PgDurableOutbox::new(self.pool.clone()))
+        Arc::new(PgDurableOutbox::from_backend(self.backend.clone()))
     }
 
     /// Returns the PG19 inbox deduplication store.
     #[must_use]
     pub fn inbox(&self) -> Arc<PgInboxStore> {
-        Arc::new(PgInboxStore::new(self.pool.clone()))
+        Arc::new(PgInboxStore::from_backend(self.backend.clone()))
     }
 
     /// Returns the PG19 scheduler store.
     #[must_use]
     pub fn scheduler(&self) -> Arc<PgSchedulerStore> {
-        Arc::new(PgSchedulerStore::new(self.pool.clone()))
+        Arc::new(PgSchedulerStore::from_backend(self.backend.clone()))
     }
 
     /// Returns `true` if `period_key` (e.g. `"2026-06"`) is sealed/closed for `ctx.org_id` under `FORCE RLS`.
@@ -190,16 +219,19 @@ impl PgSdkAdapterBundle {
         ctx: &TenantCtx,
         period_key: &str,
     ) -> Result<bool, ProblemDetails> {
-        let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM sdk_closed_periods WHERE period_key = $1 AND status = 'closed')",
-        )
-        .bind(period_key)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| db_err(e.to_string()))?;
-        tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-        Ok(exists)
+        let period_key = period_key.to_owned();
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let exists: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM sdk_closed_periods WHERE period_key = $1 AND status = 'closed')",
+                )
+                .bind(period_key)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                Ok(exists)
+            })
+        }).await
     }
 
     /// Executes `PeriodCloseHook`s + optional balanced closing journal entry atomically inside a
@@ -213,63 +245,57 @@ impl PgSdkAdapterBundle {
         closing_entry: Option<&JournalPostRequest>,
         hooks: &[Arc<dyn aifina_sdk_workflow::PeriodCloseHook>],
     ) -> Result<Option<JournalEntryId>, ProblemDetails> {
-        let mut sorted: Vec<_> = hooks.iter().collect();
+        let mut sorted = hooks.to_vec();
         sorted.sort_by_key(|h| h.priority());
         for hook in &sorted {
             hook.pre_close_check(ctx, period_key).await?;
         }
         let oid = ctx.org_id.as_str().to_owned();
         let now = jiff::Timestamp::now().as_millisecond();
-        let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-        ops::lock_period_exclusive(&mut tx, &oid, period_key).await?;
-        let mut jid = None;
-        if let Some(req) = closing_entry {
-            let rec = match ledger_post(&mut tx, &oid, req, None).await {
-                Ok(r) => r,
-                Err(e) => {
-                    let _ = tx.rollback().await;
-                    return Err(e);
+        let period_key = period_key.to_owned();
+        let closing_entry = closing_entry.cloned();
+        let tenant = ctx.clone();
+        self.backend.exec_write(ctx, move |tx| {
+            Box::pin(async move {
+                let ctx = &tenant;
+                ops::lock_period_exclusive(tx, &oid, &period_key).await?;
+                let mut jid = None;
+                if let Some(req) = &closing_entry {
+                    let rec = ledger_post(tx, &oid, req, None).await?;
+                    let ev = kernel_events::build_kernel_event(
+                        ctx,
+                        kernel_events::EVT_LEDGER_JOURNAL_POSTED,
+                        format!("period-close-jrn-{period_key}-{}", req.idempotency_key),
+                        &serde_json::json!({ "journalEntryId": rec.journal_entry_id.to_string(), "period": period_key }),
+                    )?;
+                    outbox_enqueue(tx, &oid, &ev).await?;
+                    jid = Some(rec.journal_entry_id);
                 }
-            };
-            let ev = kernel_events::build_kernel_event(
-                ctx,
-                kernel_events::EVT_LEDGER_JOURNAL_POSTED,
-                format!("period-close-jrn-{period_key}-{}", req.idempotency_key),
-                &serde_json::json!({ "journalEntryId": rec.journal_entry_id.to_string(), "period": period_key }),
-            )?;
-            if let Err(e) = outbox_enqueue(&mut tx, &oid, &ev).await {
-                let _ = tx.rollback().await;
-                return Err(e);
-            }
-            jid = Some(rec.journal_entry_id);
-        }
-        for hook in &sorted {
-            if let Err(e) = hook.on_period_close(ctx, period_key, hard_seal).await {
-                let _ = tx.rollback().await;
-                return Err(e);
-            }
-        }
-        sqlx::query(
-            "INSERT INTO sdk_closed_periods (org_id, period_key, status, hard_seal, closed_at_ms)
-             VALUES ($1, $2, 'closed', $3, $4)
-             ON CONFLICT (org_id, period_key) DO UPDATE SET status = 'closed', hard_seal = EXCLUDED.hard_seal, closed_at_ms = EXCLUDED.closed_at_ms",
-        )
-        .bind(&oid)
-        .bind(period_key)
-        .bind(hard_seal)
-        .bind(now)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| db_err(e.to_string()))?;
-        let ev = kernel_events::build_kernel_event(
-            ctx,
-            kernel_events::EVT_LEDGER_PERIOD_CLOSED,
-            format!("period-close-{oid}-{period_key}"),
-            &serde_json::json!({ "period": period_key, "hardSeal": hard_seal }),
-        )?;
-        outbox_enqueue(&mut tx, &oid, &ev).await?;
-        tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-        Ok(jid)
+                for hook in &sorted {
+                    hook.on_period_close(ctx, &period_key, hard_seal).await?;
+                }
+                sqlx::query(
+                    "INSERT INTO sdk_closed_periods (org_id, period_key, status, hard_seal, closed_at_ms)
+                     VALUES ($1, $2, 'closed', $3, $4)
+                     ON CONFLICT (org_id, period_key) DO UPDATE SET status = 'closed', hard_seal = EXCLUDED.hard_seal, closed_at_ms = EXCLUDED.closed_at_ms",
+                )
+                .bind(&oid)
+                .bind(&period_key)
+                .bind(hard_seal)
+                .bind(now)
+                .execute(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                let ev = kernel_events::build_kernel_event(
+                    ctx,
+                    kernel_events::EVT_LEDGER_PERIOD_CLOSED,
+                    format!("period-close-{oid}-{period_key}"),
+                    &serde_json::json!({ "period": period_key, "hardSeal": hard_seal }),
+                )?;
+                outbox_enqueue(tx, &oid, &ev).await?;
+                Ok(jid)
+            })
+        }).await
     }
 }
 
@@ -278,13 +304,19 @@ macro_rules! pg_port {
         /// PostgreSQL 19 `FORCE RLS` port adapter.
         #[derive(Clone)]
         pub struct $name {
-            pool: PgPool,
+            backend: PgSdkBackend,
         }
         impl $name {
             /// Wraps `pool`.
             #[must_use]
             pub fn new(pool: PgPool) -> Self {
-                Self { pool }
+                Self::from_backend(PgSdkBackend::SinglePool(pool))
+            }
+
+            /// Share the bundle's placement and transaction strategy.
+            #[must_use]
+            pub fn from_backend(backend: PgSdkBackend) -> Self {
+                Self { backend }
             }
         }
     };
@@ -307,6 +339,8 @@ pg_port!(PgOutboxPublisher);
 pg_port!(PgDomainTxManager);
 pg_port!(PgTreasuryStore);
 pg_port!(PgAssetDirectory);
+/// Asset store backed by the SDK asset directory.
+pub use PgAssetDirectory as PgAssetStore;
 pg_port!(PgReportEngine);
 
 impl OrgDirectoryPort for PgOrgDirectory {
@@ -316,39 +350,39 @@ impl OrgDirectoryPort for PgOrgDirectory {
         org_id: &'a OrgId,
     ) -> BoxFuture<'a, Result<Option<OrgRecord>, ProblemDetails>> {
         let target = org_id.as_str().to_owned();
-        Box::pin(async move {
-            if ctx.org_id.as_str() != target {
-                return Ok(None);
-            }
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let row = sqlx::query(
-                "SELECT org_id, tenant_id, legal_name, tax_id, base_currency, fiscal_year_start_month
-                 FROM sdk_orgs WHERE org_id = $1",
-            )
-            .bind(&target)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            let Some(r) = row else {
-                return Ok(None);
-            };
-            let oid: String = r.try_get(0).map_err(|e| db_err(e.to_string()))?;
-            let tid: String = r.try_get(1).map_err(|e| db_err(e.to_string()))?;
-            let name: String = r.try_get(2).map_err(|e| db_err(e.to_string()))?;
-            let tax_id: Option<String> = r.try_get(3).map_err(|e| db_err(e.to_string()))?;
-            let ccy: String = r.try_get(4).map_err(|e| db_err(e.to_string()))?;
-            let fsm: i32 = r.try_get(5).map_err(|e| db_err(e.to_string()))?;
-            let _ = (tid, tax_id, fsm);
-            Ok(Some(OrgRecord {
-                org_id: oid
-                    .parse()
-                    .map_err(|e: erp_sdk_core::UlidError| db_err(e.to_string()))?,
-                name,
-                base_currency: parse_ccy(&ccy)?,
-                parent_org_id: None,
-                active: true,
-            }))
+        if ctx.org_id.as_str() != target {
+            return Box::pin(async { Ok(None) });
+        }
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let row = sqlx::query(
+                    "SELECT org_id, tenant_id, legal_name, tax_id, base_currency, fiscal_year_start_month
+                     FROM sdk_orgs WHERE org_id = $1",
+                )
+                .bind(&target)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                let Some(r) = row else {
+                    return Ok(None);
+                };
+                let oid: String = r.try_get(0).map_err(|e| db_err(e.to_string()))?;
+                let tid: String = r.try_get(1).map_err(|e| db_err(e.to_string()))?;
+                let name: String = r.try_get(2).map_err(|e| db_err(e.to_string()))?;
+                let tax_id: Option<String> = r.try_get(3).map_err(|e| db_err(e.to_string()))?;
+                let ccy: String = r.try_get(4).map_err(|e| db_err(e.to_string()))?;
+                let fsm: i32 = r.try_get(5).map_err(|e| db_err(e.to_string()))?;
+                let _ = (tid, tax_id, fsm);
+                Ok(Some(OrgRecord {
+                    org_id: oid
+                        .parse()
+                        .map_err(|e: erp_sdk_core::UlidError| db_err(e.to_string()))?,
+                    name,
+                    base_currency: parse_ccy(&ccy)?,
+                    parent_org_id: None,
+                    active: true,
+                }))
+            })
         })
     }
 
@@ -364,22 +398,23 @@ impl OrgDirectoryPort for PgOrgDirectory {
         &'a self,
         ctx: &'a TenantCtx,
     ) -> BoxFuture<'a, Result<Vec<DirectionRecord>, ProblemDetails>> {
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rows = sqlx::query("SELECT id, name, active FROM sdk_directions ORDER BY id ASC")
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            rows.into_iter()
-                .map(|r| {
-                    Ok(DirectionRecord {
-                        direction_id: r.try_get(0).map_err(|e| db_err(e.to_string()))?,
-                        title: r.try_get(1).map_err(|e| db_err(e.to_string()))?,
-                        active: r.try_get(2).map_err(|e| db_err(e.to_string()))?,
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let rows =
+                    sqlx::query("SELECT id, name, active FROM sdk_directions ORDER BY id ASC")
+                        .fetch_all(&mut *tx)
+                        .await
+                        .map_err(sql_error)?;
+                rows.into_iter()
+                    .map(|r| {
+                        Ok(DirectionRecord {
+                            direction_id: r.try_get(0).map_err(|e| db_err(e.to_string()))?,
+                            title: r.try_get(1).map_err(|e| db_err(e.to_string()))?,
+                            active: r.try_get(2).map_err(|e| db_err(e.to_string()))?,
+                        })
                     })
-                })
-                .collect()
+                    .collect()
+            })
         })
     }
 }
@@ -391,18 +426,18 @@ impl PartyDirectoryPort for PgPartyDirectory {
         party_id: &'a PartyId,
     ) -> BoxFuture<'a, Result<Option<PartyRecord>, ProblemDetails>> {
         let pid = party_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let row = sqlx::query(
-                "SELECT party_id, kind, display_name, tax_id, is_sensitive, active
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let row = sqlx::query(
+                    "SELECT party_id, kind, display_name, tax_id, is_sensitive, active
                  FROM sdk_parties WHERE party_id = $1",
-            )
-            .bind(&pid)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            row.map(decode_party_row).transpose()
+                )
+                .bind(&pid)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                row.map(decode_party_row).transpose()
+            })
         })
     }
 
@@ -413,24 +448,24 @@ impl PartyDirectoryPort for PgPartyDirectory {
         page: erp_sdk_core::PageRequest,
     ) -> BoxFuture<'a, Result<PageResponse<PartyRecord>, ProblemDetails>> {
         let needle = query.to_lowercase();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rows = sqlx::query(
-                "SELECT party_id, kind, display_name, tax_id, is_sensitive, active
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query(
+                    "SELECT party_id, kind, display_name, tax_id, is_sensitive, active
                  FROM sdk_parties ORDER BY display_name ASC",
-            )
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            let mut out = Vec::new();
-            for r in rows {
-                let p = decode_party_row(r)?;
-                if needle.is_empty() || p.name.to_lowercase().contains(&needle) {
-                    out.push(p);
+                )
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                let mut out = Vec::new();
+                for r in rows {
+                    let p = decode_party_row(r)?;
+                    if needle.is_empty() || p.name.to_lowercase().contains(&needle) {
+                        out.push(p);
+                    }
                 }
-            }
-            Ok(paginate(out, page.limit))
+                Ok(paginate(out, page.limit))
+            })
         })
     }
 
@@ -440,18 +475,18 @@ impl PartyDirectoryPort for PgPartyDirectory {
         contract_id: &'a ContractId,
     ) -> BoxFuture<'a, Result<Option<ContractRecord>, ProblemDetails>> {
         let cid = contract_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let row = sqlx::query(
-                "SELECT contract_id, party_id, number, currency, signed_on, active
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let row = sqlx::query(
+                    "SELECT contract_id, party_id, number, currency, signed_on, active
                  FROM sdk_contracts WHERE contract_id = $1",
-            )
-            .bind(&cid)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            row.map(decode_contract_row).transpose()
+                )
+                .bind(&cid)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                row.map(decode_contract_row).transpose()
+            })
         })
     }
 
@@ -461,18 +496,18 @@ impl PartyDirectoryPort for PgPartyDirectory {
         party_id: &'a PartyId,
     ) -> BoxFuture<'a, Result<Vec<ContractRecord>, ProblemDetails>> {
         let pid = party_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rows = sqlx::query(
-                "SELECT contract_id, party_id, number, currency, signed_on, active
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query(
+                    "SELECT contract_id, party_id, number, currency, signed_on, active
                  FROM sdk_contracts WHERE party_id = $1 ORDER BY signed_on DESC",
-            )
-            .bind(&pid)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            rows.into_iter().map(decode_contract_row).collect()
+                )
+                .bind(&pid)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                rows.into_iter().map(decode_contract_row).collect()
+            })
         })
     }
 }
@@ -524,18 +559,18 @@ impl StockCatalogPort for PgStockCatalog {
         item_id: &'a ItemSkuId,
     ) -> BoxFuture<'a, Result<Option<StockItemRecord>, ProblemDetails>> {
         let iid = item_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let row = sqlx::query(
-                "SELECT item_id, sku, name, unit, default_price_minor, default_price_currency, active
-                 FROM sdk_stock_items WHERE item_id = $1",
-            )
-            .bind(&iid)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            row.map(decode_item_row).transpose()
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let row = sqlx::query(
+                    "SELECT item_id, sku, name, unit, default_price_minor, default_price_currency, active
+                     FROM sdk_stock_items WHERE item_id = $1",
+                )
+                .bind(&iid)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                row.map(decode_item_row).transpose()
+            })
         })
     }
 
@@ -546,27 +581,27 @@ impl StockCatalogPort for PgStockCatalog {
         page: erp_sdk_core::PageRequest,
     ) -> BoxFuture<'a, Result<PageResponse<StockItemRecord>, ProblemDetails>> {
         let needle = query.to_lowercase();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rows = sqlx::query(
-                "SELECT item_id, sku, name, unit, default_price_minor, default_price_currency, active
-                 FROM sdk_stock_items ORDER BY sku ASC",
-            )
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            let mut out = Vec::new();
-            for r in rows {
-                let it = decode_item_row(r)?;
-                if needle.is_empty()
-                    || it.sku.to_lowercase().contains(&needle)
-                    || it.title.to_lowercase().contains(&needle)
-                {
-                    out.push(it);
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query(
+                    "SELECT item_id, sku, name, unit, default_price_minor, default_price_currency, active
+                     FROM sdk_stock_items ORDER BY sku ASC",
+                )
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                let mut out = Vec::new();
+                for r in rows {
+                    let it = decode_item_row(r)?;
+                    if needle.is_empty()
+                        || it.sku.to_lowercase().contains(&needle)
+                        || it.title.to_lowercase().contains(&needle)
+                    {
+                        out.push(it);
+                    }
                 }
-            }
-            Ok(paginate(out, page.limit))
+                Ok(paginate(out, page.limit))
+            })
         })
     }
 
@@ -576,17 +611,17 @@ impl StockCatalogPort for PgStockCatalog {
         warehouse_id: &'a WarehouseId,
     ) -> BoxFuture<'a, Result<Option<WarehouseRecord>, ProblemDetails>> {
         let wid = warehouse_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let row = sqlx::query(
-                "SELECT warehouse_id, code, name, active FROM sdk_warehouses WHERE warehouse_id = $1",
-            )
-            .bind(&wid)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            row.map(decode_wh_row).transpose()
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let row = sqlx::query(
+                    "SELECT warehouse_id, code, name, active FROM sdk_warehouses WHERE warehouse_id = $1",
+                )
+                .bind(&wid)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                row.map(decode_wh_row).transpose()
+            })
         })
     }
 
@@ -594,16 +629,16 @@ impl StockCatalogPort for PgStockCatalog {
         &'a self,
         ctx: &'a TenantCtx,
     ) -> BoxFuture<'a, Result<Vec<WarehouseRecord>, ProblemDetails>> {
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rows = sqlx::query(
-                "SELECT warehouse_id, code, name, active FROM sdk_warehouses ORDER BY code ASC",
-            )
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            rows.into_iter().map(decode_wh_row).collect()
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query(
+                    "SELECT warehouse_id, code, name, active FROM sdk_warehouses ORDER BY code ASC",
+                )
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                rows.into_iter().map(decode_wh_row).collect()
+            })
         })
     }
 
@@ -617,29 +652,29 @@ impl StockCatalogPort for PgStockCatalog {
         let oid = ctx.org_id.as_str().to_owned();
         let iid = item_id.clone();
         let wid = warehouse_id.clone();
-        Box::pin(async move {
-            let mut filter = BTreeMap::new();
-            filter.insert("item_id".to_owned(), iid.as_str().to_owned());
-            filter.insert("warehouse_id".to_owned(), wid.as_str().to_owned());
-            let q = AccumulationBalanceQuery {
-                register_key: "stock.balances".to_owned(),
-                as_of,
-                dimension_filter: filter,
-            };
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rows = accum_query_balances(&mut tx, &oid, &q).await?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(StockBalanceRow {
-                warehouse_id: wid,
-                item_id: iid,
-                qty: rows
-                    .first()
-                    .and_then(|r| r.qty_balances.get("qty").copied())
-                    .unwrap_or(QtyMicro(0)),
-                cost: rows
-                    .first()
-                    .and_then(|r| r.money_balances.get("amount").copied())
-                    .unwrap_or_else(|| Money::zero(CurrencyCode::RUB)),
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let mut filter = BTreeMap::new();
+                filter.insert("item_id".to_owned(), iid.as_str().to_owned());
+                filter.insert("warehouse_id".to_owned(), wid.as_str().to_owned());
+                let q = AccumulationBalanceQuery {
+                    register_key: "stock.balances".to_owned(),
+                    as_of,
+                    dimension_filter: filter,
+                };
+                let rows = accum_query_balances(tx, &oid, &q).await?;
+                Ok(StockBalanceRow {
+                    warehouse_id: wid,
+                    item_id: iid,
+                    qty: rows
+                        .first()
+                        .and_then(|r| r.qty_balances.get("qty").copied())
+                        .unwrap_or(QtyMicro(0)),
+                    cost: rows
+                        .first()
+                        .and_then(|r| r.money_balances.get("amount").copied())
+                        .unwrap_or_else(|| Money::zero(CurrencyCode::RUB)),
+                })
             })
         })
     }
@@ -682,18 +717,18 @@ impl AccountPlanPort for PgAccountPlan {
         account_id: &'a AccountId,
     ) -> BoxFuture<'a, Result<Option<AccountRecord>, ProblemDetails>> {
         let aid = account_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let row = sqlx::query(
-                "SELECT account_id, code, name, kind, currency, allow_manual_posting, active
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let row = sqlx::query(
+                    "SELECT account_id, code, name, kind, currency, allow_manual_posting, active
                  FROM sdk_accounts WHERE account_id = $1",
-            )
-            .bind(&aid)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            row.map(decode_account_row).transpose()
+                )
+                .bind(&aid)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                row.map(decode_account_row).transpose()
+            })
         })
     }
 
@@ -703,18 +738,18 @@ impl AccountPlanPort for PgAccountPlan {
         code: &'a str,
     ) -> BoxFuture<'a, Result<Option<AccountRecord>, ProblemDetails>> {
         let code_s = code.to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let row = sqlx::query(
-                "SELECT account_id, code, name, kind, currency, allow_manual_posting, active
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let row = sqlx::query(
+                    "SELECT account_id, code, name, kind, currency, allow_manual_posting, active
                  FROM sdk_accounts WHERE code = $1",
-            )
-            .bind(&code_s)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            row.map(decode_account_row).transpose()
+                )
+                .bind(&code_s)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                row.map(decode_account_row).transpose()
+            })
         })
     }
 
@@ -722,17 +757,17 @@ impl AccountPlanPort for PgAccountPlan {
         &'a self,
         ctx: &'a TenantCtx,
     ) -> BoxFuture<'a, Result<Vec<AccountRecord>, ProblemDetails>> {
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rows = sqlx::query(
-                "SELECT account_id, code, name, kind, currency, allow_manual_posting, active
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query(
+                    "SELECT account_id, code, name, kind, currency, allow_manual_posting, active
                  FROM sdk_accounts ORDER BY code ASC",
-            )
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            rows.into_iter().map(decode_account_row).collect()
+                )
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                rows.into_iter().map(decode_account_row).collect()
+            })
         })
     }
 }
@@ -771,42 +806,44 @@ impl CurrencyRatePort for PgCurrencyRates {
         quote: CurrencyCode,
         on_date: BusinessDate,
     ) -> BoxFuture<'a, Result<Option<CurrencyRateRecord>, ProblemDetails>> {
-        Box::pin(async move {
-            if base == quote {
-                return Ok(Some(CurrencyRateRecord {
+        if base == quote {
+            return Box::pin(async move {
+                Ok(Some(CurrencyRateRecord {
                     base_currency: base,
                     quote_currency: quote,
                     effective_date: on_date,
                     rate: RationalRate::new(1, 1).map_err(|e| db_err(e.to_string()))?,
-                }));
-            }
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let row = sqlx::query(
-                "SELECT effective_date, rate_num, rate_den, source FROM sdk_currency_rates
+                }))
+            });
+        }
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let row = sqlx::query(
+                    "SELECT effective_date, rate_num, rate_den, source FROM sdk_currency_rates
                  WHERE base_currency = $1 AND quote_currency = $2 AND effective_date <= $3
                  ORDER BY effective_date DESC LIMIT 1",
-            )
-            .bind(base.as_str())
-            .bind(quote.as_str())
-            .bind(on_date.to_string())
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            let Some(r) = row else {
-                return Ok(None);
-            };
-            let ed: String = r.try_get(0).map_err(|e| db_err(e.to_string()))?;
-            let num: i64 = r.try_get(1).map_err(|e| db_err(e.to_string()))?;
-            let den: i64 = r.try_get(2).map_err(|e| db_err(e.to_string()))?;
-            let source: String = r.try_get(3).map_err(|e| db_err(e.to_string()))?;
-            let _ = source;
-            Ok(Some(CurrencyRateRecord {
-                base_currency: base,
-                quote_currency: quote,
-                effective_date: parse_date(&ed)?,
-                rate: RationalRate::new(num, den).map_err(|e| db_err(e.to_string()))?,
-            }))
+                )
+                .bind(base.as_str())
+                .bind(quote.as_str())
+                .bind(on_date.to_string())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                let Some(r) = row else {
+                    return Ok(None);
+                };
+                let ed: String = r.try_get(0).map_err(|e| db_err(e.to_string()))?;
+                let num: i64 = r.try_get(1).map_err(|e| db_err(e.to_string()))?;
+                let den: i64 = r.try_get(2).map_err(|e| db_err(e.to_string()))?;
+                let source: String = r.try_get(3).map_err(|e| db_err(e.to_string()))?;
+                let _ = source;
+                Ok(Some(CurrencyRateRecord {
+                    base_currency: base,
+                    quote_currency: quote,
+                    effective_date: parse_date(&ed)?,
+                    rate: RationalRate::new(num, den).map_err(|e| db_err(e.to_string()))?,
+                }))
+            })
         })
     }
 }
@@ -821,11 +858,8 @@ impl CustomCatalogPort for PgCustomCatalogStore {
         let oid = ctx.org_id.as_str().to_owned();
         let ck = catalog_key.to_owned();
         let eid = id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let res = catalog_get(&mut tx, &oid, &ck, &eid).await?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(res)
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move { catalog_get(tx, &oid, &ck, &eid).await })
         })
     }
 
@@ -835,11 +869,8 @@ impl CustomCatalogPort for PgCustomCatalogStore {
         entry: CatalogEntry,
     ) -> BoxFuture<'a, Result<CatalogEntry, ProblemDetails>> {
         let oid = ctx.org_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let res = catalog_upsert(&mut tx, &oid, &entry).await?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(res)
+        self.backend.exec_write(ctx, move |tx| {
+            Box::pin(async move { catalog_upsert(tx, &oid, &entry).await })
         })
     }
 
@@ -848,39 +879,39 @@ impl CustomCatalogPort for PgCustomCatalogStore {
         ctx: &'a TenantCtx,
         query: CatalogQuery,
     ) -> BoxFuture<'a, Result<PageResponse<CatalogEntry>, ProblemDetails>> {
-        Box::pin(async move {
-            let needle = query.search.unwrap_or_default().to_lowercase();
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rows = sqlx::query(
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let needle = query.search.unwrap_or_default().to_lowercase();
+                let rows = sqlx::query(
                 "SELECT entry_id, code, title, parent_id, owner_id, is_folder, fields_json, active
                  FROM sdk_custom_catalogs WHERE catalog_key = $1 ORDER BY code ASC, entry_id ASC",
             )
             .bind(&query.catalog_key)
             .fetch_all(&mut *tx)
             .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            let mut out = Vec::new();
-            for r in rows {
-                let e = decode_catalog_row(&query.catalog_key, &r)?;
-                if !query.include_inactive && !e.active {
-                    continue;
+            .map_err(sql_error)?;
+                let mut out = Vec::new();
+                for r in rows {
+                    let e = decode_catalog_row(&query.catalog_key, &r)?;
+                    if !query.include_inactive && !e.active {
+                        continue;
+                    }
+                    if query.parent_id.is_some() && e.parent_id != query.parent_id {
+                        continue;
+                    }
+                    if query.owner_id.is_some() && e.owner_id != query.owner_id {
+                        continue;
+                    }
+                    if !needle.is_empty()
+                        && !e.title.to_lowercase().contains(&needle)
+                        && !e.code.to_lowercase().contains(&needle)
+                    {
+                        continue;
+                    }
+                    out.push(e);
                 }
-                if query.parent_id.is_some() && e.parent_id != query.parent_id {
-                    continue;
-                }
-                if query.owner_id.is_some() && e.owner_id != query.owner_id {
-                    continue;
-                }
-                if !needle.is_empty()
-                    && !e.title.to_lowercase().contains(&needle)
-                    && !e.code.to_lowercase().contains(&needle)
-                {
-                    continue;
-                }
-                out.push(e);
-            }
-            Ok(paginate(out, query.page.limit))
+                Ok(paginate(out, query.page.limit))
+            })
         })
     }
 
@@ -892,9 +923,9 @@ impl CustomCatalogPort for PgCustomCatalogStore {
     ) -> BoxFuture<'a, Result<Vec<CatalogEntry>, ProblemDetails>> {
         let ck = catalog_key.to_owned();
         let pid = parent_id.map(|p| p.as_str().to_owned());
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rows = sqlx::query(
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query(
                 "SELECT entry_id, code, title, parent_id, owner_id, is_folder, fields_json, active
                  FROM sdk_custom_catalogs
                  WHERE catalog_key = $1 AND parent_id IS NOT DISTINCT FROM $2
@@ -904,9 +935,9 @@ impl CustomCatalogPort for PgCustomCatalogStore {
             .bind(pid)
             .fetch_all(&mut *tx)
             .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            rows.iter().map(|r| decode_catalog_row(&ck, r)).collect()
+            .map_err(sql_error)?;
+                rows.iter().map(|r| decode_catalog_row(&ck, r)).collect()
+            })
         })
     }
 
@@ -919,27 +950,27 @@ impl CustomCatalogPort for PgCustomCatalogStore {
         let oid = ctx.org_id.as_str().to_owned();
         let ck = catalog_key.to_owned();
         let start = id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let mut chain = Vec::new();
-            let mut current = catalog_get(&mut tx, &oid, &ck, &start)
-                .await?
-                .and_then(|e| e.parent_id);
-            let mut depth = 0_usize;
-            while let Some(pid) = current {
-                if depth >= 64 {
-                    break;
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let mut chain = Vec::new();
+                let mut current = catalog_get(tx, &oid, &ck, &start)
+                    .await?
+                    .and_then(|e| e.parent_id);
+                let mut depth = 0_usize;
+                while let Some(pid) = current {
+                    if depth >= 64 {
+                        break;
+                    }
+                    depth += 1;
+                    if let Some(entry) = catalog_get(tx, &oid, &ck, pid.as_str()).await? {
+                        current = entry.parent_id.clone();
+                        chain.push(entry);
+                    } else {
+                        break;
+                    }
                 }
-                depth += 1;
-                if let Some(entry) = catalog_get(&mut tx, &oid, &ck, pid.as_str()).await? {
-                    current = entry.parent_id.clone();
-                    chain.push(entry);
-                } else {
-                    break;
-                }
-            }
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(chain)
+                Ok(chain)
+            })
         })
     }
 
@@ -951,9 +982,9 @@ impl CustomCatalogPort for PgCustomCatalogStore {
     ) -> BoxFuture<'a, Result<Vec<CatalogEntry>, ProblemDetails>> {
         let ck = catalog_key.to_owned();
         let owner = owner_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rows = sqlx::query(
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query(
                 "SELECT entry_id, code, title, parent_id, owner_id, is_folder, fields_json, active
                  FROM sdk_custom_catalogs WHERE catalog_key = $1 AND owner_id = $2
                  ORDER BY code ASC",
@@ -962,9 +993,9 @@ impl CustomCatalogPort for PgCustomCatalogStore {
             .bind(&owner)
             .fetch_all(&mut *tx)
             .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            rows.iter().map(|r| decode_catalog_row(&ck, r)).collect()
+            .map_err(sql_error)?;
+                rows.iter().map(|r| decode_catalog_row(&ck, r)).collect()
+            })
         })
     }
 }
@@ -977,11 +1008,8 @@ impl DocumentStorePort for PgDocumentStore {
     ) -> BoxFuture<'a, Result<Option<DocumentRecord>, ProblemDetails>> {
         let oid = ctx.org_id.as_str().to_owned();
         let did = doc_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let res = doc_get(&mut tx, &oid, &did).await?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(res)
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move { doc_get(tx, &oid, &did).await })
         })
     }
 
@@ -991,11 +1019,8 @@ impl DocumentStorePort for PgDocumentStore {
         draft: DocumentDraft,
     ) -> BoxFuture<'a, Result<DocumentRecord, ProblemDetails>> {
         let oid = ctx.org_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rec = doc_save_draft(&mut tx, &oid, &draft).await?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(rec)
+        self.backend.exec_write(ctx, move |tx| {
+            Box::pin(async move { doc_save_draft(tx, &oid, &draft).await })
         })
     }
 
@@ -1005,11 +1030,8 @@ impl DocumentStorePort for PgDocumentStore {
         transition: DocumentStatusTransition,
     ) -> BoxFuture<'a, Result<DocumentRecord, ProblemDetails>> {
         let oid = ctx.org_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rec = doc_transition_status(&mut tx, &oid, &transition).await?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(rec)
+        self.backend.exec_write(ctx, move |tx| {
+            Box::pin(async move { doc_transition_status(tx, &oid, &transition).await })
         })
     }
 
@@ -1019,11 +1041,8 @@ impl DocumentStorePort for PgDocumentStore {
         query: DocumentQuery,
     ) -> BoxFuture<'a, Result<PageResponse<DocumentRecord>, ProblemDetails>> {
         let oid = ctx.org_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let page = doc_query(&mut tx, &oid, &query).await?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(page)
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move { doc_query(tx, &oid, &query).await })
         })
     }
 
@@ -1033,11 +1052,8 @@ impl DocumentStorePort for PgDocumentStore {
         link: DocumentLinkRecord,
     ) -> BoxFuture<'a, Result<(), ProblemDetails>> {
         let oid = ctx.org_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            doc_link(&mut tx, &oid, &link).await?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(())
+        self.backend.exec_write(ctx, move |tx| {
+            Box::pin(async move { doc_link(tx, &oid, &link).await })
         })
     }
 
@@ -1047,31 +1063,31 @@ impl DocumentStorePort for PgDocumentStore {
         source_doc_id: &'a DocumentId,
     ) -> BoxFuture<'a, Result<Vec<DocumentLinkRecord>, ProblemDetails>> {
         let did = source_doc_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rows = sqlx::query(
-                "SELECT source_doc_id, target_module, target_entity_id, relation
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query(
+                    "SELECT source_doc_id, target_module, target_entity_id, relation
                  FROM sdk_document_links WHERE source_doc_id = $1 ORDER BY seq ASC",
-            )
-            .bind(&did)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            rows.into_iter()
-                .map(|r| {
-                    let s: String = r.try_get(0).map_err(|e| db_err(e.to_string()))?;
-                    let tid: String = r.try_get(2).map_err(|e| db_err(e.to_string()))?;
-                    Ok(DocumentLinkRecord {
-                        source_id: parse_doc_id(&s)?,
-                        link_name: r.try_get(3).map_err(|e| db_err(e.to_string()))?,
-                        target_entity: r.try_get(1).map_err(|e| db_err(e.to_string()))?,
-                        target_id: tid
-                            .parse()
-                            .map_err(|e: erp_sdk_core::UlidError| db_err(e.to_string()))?,
+                )
+                .bind(&did)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                rows.into_iter()
+                    .map(|r| {
+                        let s: String = r.try_get(0).map_err(|e| db_err(e.to_string()))?;
+                        let tid: String = r.try_get(2).map_err(|e| db_err(e.to_string()))?;
+                        Ok(DocumentLinkRecord {
+                            source_id: parse_doc_id(&s)?,
+                            link_name: r.try_get(3).map_err(|e| db_err(e.to_string()))?,
+                            target_entity: r.try_get(1).map_err(|e| db_err(e.to_string()))?,
+                            target_id: tid
+                                .parse()
+                                .map_err(|e: erp_sdk_core::UlidError| db_err(e.to_string()))?,
+                        })
                     })
-                })
-                .collect()
+                    .collect()
+            })
         })
     }
 }
@@ -1083,11 +1099,8 @@ impl DocumentDerivationPort for PgDocumentDerivationStore {
         link: DocumentDerivationLink,
     ) -> BoxFuture<'a, Result<(), ProblemDetails>> {
         let oid = ctx.org_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            deriv_record(&mut tx, &oid, &link).await?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(())
+        self.backend.exec_write(ctx, move |tx| {
+            Box::pin(async move { deriv_record(tx, &oid, &link).await })
         })
     }
 
@@ -1097,18 +1110,18 @@ impl DocumentDerivationPort for PgDocumentDerivationStore {
         parent_doc_id: &'a DocumentId,
     ) -> BoxFuture<'a, Result<Vec<DocumentDerivationLink>, ProblemDetails>> {
         let pid = parent_doc_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rows = sqlx::query(
-                "SELECT parent_doc_id, child_doc_id, relation, target_ref
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query(
+                    "SELECT parent_doc_id, child_doc_id, relation, target_ref
                  FROM sdk_document_derivations WHERE parent_doc_id = $1 ORDER BY seq ASC",
-            )
-            .bind(&pid)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            decode_derivations(rows)
+                )
+                .bind(&pid)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                decode_derivations(rows)
+            })
         })
     }
 
@@ -1118,18 +1131,18 @@ impl DocumentDerivationPort for PgDocumentDerivationStore {
         child_doc_id: &'a DocumentId,
     ) -> BoxFuture<'a, Result<Vec<DocumentDerivationLink>, ProblemDetails>> {
         let cid = child_doc_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rows = sqlx::query(
-                "SELECT parent_doc_id, child_doc_id, relation, target_ref
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query(
+                    "SELECT parent_doc_id, child_doc_id, relation, target_ref
                  FROM sdk_document_derivations WHERE child_doc_id = $1 ORDER BY seq ASC",
-            )
-            .bind(&cid)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            decode_derivations(rows)
+                )
+                .bind(&cid)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                decode_derivations(rows)
+            })
         })
     }
 
@@ -1139,18 +1152,18 @@ impl DocumentDerivationPort for PgDocumentDerivationStore {
         doc_id: &'a DocumentId,
     ) -> BoxFuture<'a, Result<Option<JournalEntryId>, ProblemDetails>> {
         let did = doc_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let jid: Option<String> = sqlx::query_scalar(
-                "SELECT journal_entry_id FROM sdk_journal_entries
-                 WHERE source_document_id = $1 AND reverses_journal_id IS NULL ORDER BY journal_entry_id DESC LIMIT 1",
-            )
-            .bind(&did)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            jid.as_deref().map(parse_jrn_id).transpose()
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let jid: Option<String> = sqlx::query_scalar(
+                    "SELECT journal_entry_id FROM sdk_journal_entries
+                     WHERE source_document_id = $1 AND reverses_journal_id IS NULL ORDER BY journal_entry_id DESC LIMIT 1",
+                )
+                .bind(&did)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                jid.as_deref().map(parse_jrn_id).transpose()
+            })
         })
     }
 }
@@ -1179,13 +1192,12 @@ impl LedgerPostingPort for PgLedgerStore {
         request: JournalPostRequest,
     ) -> BoxFuture<'a, Result<JournalPostReceipt, ProblemDetails>> {
         let oid = ctx.org_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            ops::check_period_open(&mut tx, &oid, &doc_cas::period_key(request.economic_date))
-                .await?;
-            let receipt = ledger_post(&mut tx, &oid, &request, None).await?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(receipt)
+        self.backend.exec_write(ctx, move |tx| {
+            Box::pin(async move {
+                ops::check_period_open(tx, &oid, &doc_cas::period_key(request.economic_date))
+                    .await?;
+                ledger_post(tx, &oid, &request, None).await
+            })
         })
     }
 
@@ -1199,12 +1211,11 @@ impl LedgerPostingPort for PgLedgerStore {
         let oid = ctx.org_id.as_str().to_owned();
         let eid = entry_id.clone();
         let ik = idempotency_key.to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            ops::check_period_open(&mut tx, &oid, &doc_cas::period_key(reversal_date)).await?;
-            let receipt = ledger_reverse(&mut tx, &oid, &eid, reversal_date, &ik).await?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(receipt)
+        self.backend.exec_write(ctx, move |tx| {
+            Box::pin(async move {
+                ops::check_period_open(tx, &oid, &doc_cas::period_key(reversal_date)).await?;
+                ledger_reverse(tx, &oid, &eid, reversal_date, &ik).await
+            })
         })
     }
 
@@ -1215,11 +1226,8 @@ impl LedgerPostingPort for PgLedgerStore {
         to_date: BusinessDate,
     ) -> BoxFuture<'a, Result<Vec<TrialBalanceRow>, ProblemDetails>> {
         let oid = ctx.org_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rows = ledger_trial_balance(&mut tx, &oid, from_date, to_date).await?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(rows)
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move { ledger_trial_balance(tx, &oid, from_date, to_date).await })
         })
     }
 
@@ -1232,11 +1240,8 @@ impl LedgerPostingPort for PgLedgerStore {
     ) -> BoxFuture<'a, Result<Money, ProblemDetails>> {
         let oid = ctx.org_id.as_str().to_owned();
         let acct = account_code.to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let bal = ledger_account_balance(&mut tx, &oid, &acct, currency, as_of).await?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(bal)
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move { ledger_account_balance(tx, &oid, &acct, currency, as_of).await })
         })
     }
 }
@@ -1251,12 +1256,11 @@ impl AccumulationRegisterPort for PgAccumulationRegister {
     ) -> BoxFuture<'a, Result<(), ProblemDetails>> {
         let oid = ctx.org_id.as_str().to_owned();
         let doc_id = source_document_id.clone();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            ops::check_period_open(&mut tx, &oid, &doc_cas::period_key(economic_date)).await?;
-            accum_record_deltas(&mut tx, &oid, &doc_id, economic_date, &deltas).await?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(())
+        self.backend.exec_write(ctx, move |tx| {
+            Box::pin(async move {
+                ops::check_period_open(tx, &oid, &doc_cas::period_key(economic_date)).await?;
+                accum_record_deltas(tx, &oid, &doc_id, economic_date, &deltas).await
+            })
         })
     }
 
@@ -1268,12 +1272,11 @@ impl AccumulationRegisterPort for PgAccumulationRegister {
     ) -> BoxFuture<'a, Result<(), ProblemDetails>> {
         let oid = ctx.org_id.as_str().to_owned();
         let doc_id = source_document_id.clone();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            ops::check_period_open(&mut tx, &oid, &doc_cas::period_key(reversal_date)).await?;
-            accum_reverse_deltas(&mut tx, &oid, &doc_id, reversal_date).await?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(())
+        self.backend.exec_write(ctx, move |tx| {
+            Box::pin(async move {
+                ops::check_period_open(tx, &oid, &doc_cas::period_key(reversal_date)).await?;
+                accum_reverse_deltas(tx, &oid, &doc_id, reversal_date).await
+            })
         })
     }
 
@@ -1283,11 +1286,8 @@ impl AccumulationRegisterPort for PgAccumulationRegister {
         query: AccumulationBalanceQuery,
     ) -> BoxFuture<'a, Result<Vec<AccumulationBalanceRow>, ProblemDetails>> {
         let oid = ctx.org_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rows = accum_query_balances(&mut tx, &oid, &query).await?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(rows)
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move { accum_query_balances(tx, &oid, &query).await })
         })
     }
 
@@ -1297,11 +1297,8 @@ impl AccumulationRegisterPort for PgAccumulationRegister {
         query: AccumulationTurnoverQuery,
     ) -> BoxFuture<'a, Result<Vec<AccumulationTurnoverRow>, ProblemDetails>> {
         let oid = ctx.org_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rows = accum_query_turnovers(&mut tx, &oid, &query).await?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(rows)
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move { accum_query_turnovers(tx, &oid, &query).await })
         })
     }
 
@@ -1311,11 +1308,8 @@ impl AccumulationRegisterPort for PgAccumulationRegister {
         query: AccumulationTurnoverQuery,
     ) -> BoxFuture<'a, Result<Vec<AccumulationBalanceTurnoverRow>, ProblemDetails>> {
         let oid = ctx.org_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rows = accum_query_balances_and_turnovers(&mut tx, &oid, &query).await?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(rows)
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move { accum_query_balances_and_turnovers(tx, &oid, &query).await })
         })
     }
 }
@@ -1327,11 +1321,8 @@ impl InfoRegisterPort for PgInfoRegister {
         write: aifina_sdk_workflow::InfoRegisterWrite,
     ) -> BoxFuture<'a, Result<InfoRegisterEntry, ProblemDetails>> {
         let oid = ctx.org_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rec = info_write(&mut tx, &oid, &write).await?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(rec)
+        self.backend.exec_write(ctx, move |tx| {
+            Box::pin(async move { info_write(tx, &oid, &write).await })
         })
     }
 
@@ -1341,15 +1332,15 @@ impl InfoRegisterPort for PgInfoRegister {
         query: InfoRegisterQuery,
     ) -> BoxFuture<'a, Result<Vec<InfoRegisterEntry>, ProblemDetails>> {
         let oid = ctx.org_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let all = info_load_all(&mut tx, &oid, &query, Some(query.as_of)).await?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            let mut latest: BTreeMap<String, InfoRegisterEntry> = BTreeMap::new();
-            for e in all {
-                latest.insert(ops::dim_key(&e.dimensions), e);
-            }
-            Ok(latest.into_values().collect())
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let all = info_load_all(tx, &oid, &query, Some(query.as_of)).await?;
+                let mut latest: BTreeMap<String, InfoRegisterEntry> = BTreeMap::new();
+                for e in all {
+                    latest.insert(ops::dim_key(&e.dimensions), e);
+                }
+                Ok(latest.into_values().collect())
+            })
         })
     }
 
@@ -1359,18 +1350,18 @@ impl InfoRegisterPort for PgInfoRegister {
         query: InfoRegisterQuery,
     ) -> BoxFuture<'a, Result<Vec<InfoRegisterEntry>, ProblemDetails>> {
         let oid = ctx.org_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let all = info_load_all(&mut tx, &oid, &query, None).await?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            let mut earliest: BTreeMap<String, InfoRegisterEntry> = BTreeMap::new();
-            for e in all {
-                if e.valid_from < query.as_of {
-                    continue;
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let all = info_load_all(tx, &oid, &query, None).await?;
+                let mut earliest: BTreeMap<String, InfoRegisterEntry> = BTreeMap::new();
+                for e in all {
+                    if e.valid_from < query.as_of {
+                        continue;
+                    }
+                    earliest.entry(ops::dim_key(&e.dimensions)).or_insert(e);
                 }
-                earliest.entry(ops::dim_key(&e.dimensions)).or_insert(e);
-            }
-            Ok(earliest.into_values().collect())
+                Ok(earliest.into_values().collect())
+            })
         })
     }
 
@@ -1382,16 +1373,15 @@ impl InfoRegisterPort for PgInfoRegister {
     ) -> BoxFuture<'a, Result<Vec<InfoRegisterEntry>, ProblemDetails>> {
         let oid = ctx.org_id.as_str().to_owned();
         let rk = register_key.to_owned();
-        Box::pin(async move {
-            let q = InfoRegisterQuery {
-                register_key: rk,
-                as_of: BusinessDate::new(2999, 12, 31).map_err(|e| db_err(e.to_string()))?,
-                dimension_filter,
-            };
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let all = info_load_all(&mut tx, &oid, &q, None).await?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(all)
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let q = InfoRegisterQuery {
+                    register_key: rk,
+                    as_of: BusinessDate::new(2999, 12, 31).map_err(|e| db_err(e.to_string()))?,
+                    dimension_filter,
+                };
+                info_load_all(tx, &oid, &q, None).await
+            })
         })
     }
 }
@@ -1403,11 +1393,8 @@ impl CalculationRegisterPort for PgCalculationRegister {
         record: CalculationRegisterRecord,
     ) -> BoxFuture<'a, Result<CalculationRegisterRecord, ProblemDetails>> {
         let oid = ctx.org_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rec = calc_write(&mut tx, &oid, &record).await?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(rec)
+        self.backend.exec_write(ctx, move |tx| {
+            Box::pin(async move { calc_write(tx, &oid, &record).await })
         })
     }
 
@@ -1421,50 +1408,52 @@ impl CalculationRegisterPort for PgCalculationRegister {
     ) -> BoxFuture<'a, Result<Vec<CalculationRegisterRecord>, ProblemDetails>> {
         let _ = dimension_filter;
         let rk = register_key.to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rows = sqlx::query(
-                "SELECT record_id, source_document_id, calc_kind, action_period_start,
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query(
+                    "SELECT record_id, source_document_id, calc_kind, action_period_start,
                         action_period_end, base_period_start, base_period_end,
                         is_reversal, dimensions_json, amount_minor, currency
                  FROM sdk_calc_register
                  WHERE register_key = $1 AND action_period_start <= $2 AND action_period_end >= $3
                  ORDER BY seq ASC",
-            )
-            .bind(&rk)
-            .bind(to_date.to_string())
-            .bind(from_date.to_string())
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            rows.into_iter()
-                .map(|r| {
-                    let sdoc: String = r.try_get(1).map_err(|e| db_err(e.to_string()))?;
-                    let aps: String = r.try_get(3).map_err(|e| db_err(e.to_string()))?;
-                    let ape: String = r.try_get(4).map_err(|e| db_err(e.to_string()))?;
-                    let bps: Option<String> = r.try_get(5).map_err(|e| db_err(e.to_string()))?;
-                    let bpe: Option<String> = r.try_get(6).map_err(|e| db_err(e.to_string()))?;
-                    let dims_j: String = r.try_get(8).map_err(|e| db_err(e.to_string()))?;
-                    let amt: i64 = r.try_get(9).map_err(|e| db_err(e.to_string()))?;
-                    let ccy: String = r.try_get(10).map_err(|e| db_err(e.to_string()))?;
-                    Ok(CalculationRegisterRecord {
-                        record_id: r.try_get(0).map_err(|e| db_err(e.to_string()))?,
-                        register_key: rk.clone(),
-                        source_document_id: parse_doc_id(&sdoc)?,
-                        calc_kind: r.try_get(2).map_err(|e| db_err(e.to_string()))?,
-                        action_period_start: parse_date(&aps)?,
-                        action_period_end: parse_date(&ape)?,
-                        base_period_start: bps.as_deref().map(parse_date).transpose()?,
-                        base_period_end: bpe.as_deref().map(parse_date).transpose()?,
-                        is_reversal: r.try_get(7).map_err(|e| db_err(e.to_string()))?,
-                        dimensions: serde_json::from_str(&dims_j)
-                            .map_err(|e| db_err(e.to_string()))?,
-                        amount: Money::new(amt, parse_ccy(&ccy)?)
-                            .map_err(|e| db_err(e.to_string()))?,
+                )
+                .bind(&rk)
+                .bind(to_date.to_string())
+                .bind(from_date.to_string())
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                rows.into_iter()
+                    .map(|r| {
+                        let sdoc: String = r.try_get(1).map_err(|e| db_err(e.to_string()))?;
+                        let aps: String = r.try_get(3).map_err(|e| db_err(e.to_string()))?;
+                        let ape: String = r.try_get(4).map_err(|e| db_err(e.to_string()))?;
+                        let bps: Option<String> =
+                            r.try_get(5).map_err(|e| db_err(e.to_string()))?;
+                        let bpe: Option<String> =
+                            r.try_get(6).map_err(|e| db_err(e.to_string()))?;
+                        let dims_j: String = r.try_get(8).map_err(|e| db_err(e.to_string()))?;
+                        let amt: i64 = r.try_get(9).map_err(|e| db_err(e.to_string()))?;
+                        let ccy: String = r.try_get(10).map_err(|e| db_err(e.to_string()))?;
+                        Ok(CalculationRegisterRecord {
+                            record_id: r.try_get(0).map_err(|e| db_err(e.to_string()))?,
+                            register_key: rk.clone(),
+                            source_document_id: parse_doc_id(&sdoc)?,
+                            calc_kind: r.try_get(2).map_err(|e| db_err(e.to_string()))?,
+                            action_period_start: parse_date(&aps)?,
+                            action_period_end: parse_date(&ape)?,
+                            base_period_start: bps.as_deref().map(parse_date).transpose()?,
+                            base_period_end: bpe.as_deref().map(parse_date).transpose()?,
+                            is_reversal: r.try_get(7).map_err(|e| db_err(e.to_string()))?,
+                            dimensions: serde_json::from_str(&dims_j)
+                                .map_err(|e| db_err(e.to_string()))?,
+                            amount: Money::new(amt, parse_ccy(&ccy)?)
+                                .map_err(|e| db_err(e.to_string()))?,
+                        })
                     })
-                })
-                .collect()
+                    .collect()
+            })
         })
     }
 
@@ -1477,50 +1466,52 @@ impl CalculationRegisterPort for PgCalculationRegister {
         let oid = ctx.org_id.as_str().to_owned();
         let rk = register_key.to_owned();
         let sdoc = source_document_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rows = sqlx::query(
-                "SELECT record_id, calc_kind, action_period_start, action_period_end,
+        self.backend.exec_write(ctx, move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query(
+                    "SELECT record_id, calc_kind, action_period_start, action_period_end,
                         base_period_start, base_period_end, dimensions_json, amount_minor, currency
                  FROM sdk_calc_register
                  WHERE register_key = $1 AND source_document_id = $2 AND is_reversal = false
                  ORDER BY seq ASC",
-            )
-            .bind(&rk)
-            .bind(&sdoc)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
-            let mut created = Vec::with_capacity(rows.len());
-            for r in rows {
-                let rid: String = r.try_get(0).map_err(|e| db_err(e.to_string()))?;
-                let aps: String = r.try_get(2).map_err(|e| db_err(e.to_string()))?;
-                let ape: String = r.try_get(3).map_err(|e| db_err(e.to_string()))?;
-                let bps: Option<String> = r.try_get(4).map_err(|e| db_err(e.to_string()))?;
-                let bpe: Option<String> = r.try_get(5).map_err(|e| db_err(e.to_string()))?;
-                let dims_j: String = r.try_get(6).map_err(|e| db_err(e.to_string()))?;
-                let amt: i64 = r.try_get(7).map_err(|e| db_err(e.to_string()))?;
-                let ccy: String = r.try_get(8).map_err(|e| db_err(e.to_string()))?;
-                let neg = amt
-                    .checked_neg()
-                    .ok_or_else(|| bad_req("calculation reversal overflow"))?;
-                let rec = CalculationRegisterRecord {
-                    record_id: format!("{rid}:rev"),
-                    register_key: rk.clone(),
-                    source_document_id: parse_doc_id(&sdoc)?,
-                    calc_kind: r.try_get(1).map_err(|e| db_err(e.to_string()))?,
-                    action_period_start: parse_date(&aps)?,
-                    action_period_end: parse_date(&ape)?,
-                    base_period_start: bps.as_deref().map(parse_date).transpose()?,
-                    base_period_end: bpe.as_deref().map(parse_date).transpose()?,
-                    is_reversal: true,
-                    dimensions: serde_json::from_str(&dims_j).map_err(|e| db_err(e.to_string()))?,
-                    amount: Money::new(neg, parse_ccy(&ccy)?).map_err(|e| db_err(e.to_string()))?,
-                };
-                created.push(calc_write(&mut tx, &oid, &rec).await?);
-            }
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(created)
+                )
+                .bind(&rk)
+                .bind(&sdoc)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                let mut created = Vec::with_capacity(rows.len());
+                for r in rows {
+                    let rid: String = r.try_get(0).map_err(|e| db_err(e.to_string()))?;
+                    let aps: String = r.try_get(2).map_err(|e| db_err(e.to_string()))?;
+                    let ape: String = r.try_get(3).map_err(|e| db_err(e.to_string()))?;
+                    let bps: Option<String> = r.try_get(4).map_err(|e| db_err(e.to_string()))?;
+                    let bpe: Option<String> = r.try_get(5).map_err(|e| db_err(e.to_string()))?;
+                    let dims_j: String = r.try_get(6).map_err(|e| db_err(e.to_string()))?;
+                    let amt: i64 = r.try_get(7).map_err(|e| db_err(e.to_string()))?;
+                    let ccy: String = r.try_get(8).map_err(|e| db_err(e.to_string()))?;
+                    let neg = amt
+                        .checked_neg()
+                        .ok_or_else(|| bad_req("calculation reversal overflow"))?;
+                    let rec = CalculationRegisterRecord {
+                        record_id: format!("{rid}:rev"),
+                        register_key: rk.clone(),
+                        source_document_id: parse_doc_id(&sdoc)?,
+                        calc_kind: r.try_get(1).map_err(|e| db_err(e.to_string()))?,
+                        action_period_start: parse_date(&aps)?,
+                        action_period_end: parse_date(&ape)?,
+                        base_period_start: bps.as_deref().map(parse_date).transpose()?,
+                        base_period_end: bpe.as_deref().map(parse_date).transpose()?,
+                        is_reversal: true,
+                        dimensions: serde_json::from_str(&dims_j)
+                            .map_err(|e| db_err(e.to_string()))?,
+                        amount: Money::new(neg, parse_ccy(&ccy)?)
+                            .map_err(|e| db_err(e.to_string()))?,
+                    };
+                    created.push(calc_write(tx, &oid, &rec).await?);
+                }
+                Ok(created)
+            })
         })
     }
 }
@@ -1533,11 +1524,8 @@ impl SettingsStorePort for PgSettingsStore {
     ) -> BoxFuture<'a, Result<Option<SettingRecord>, ProblemDetails>> {
         let oid = ctx.org_id.as_str().to_owned();
         let k = key.to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let res = settings_get(&mut tx, &oid, &k).await?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(res)
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move { settings_get(tx, &oid, &k).await })
         })
     }
 
@@ -1551,11 +1539,10 @@ impl SettingsStorePort for PgSettingsStore {
     ) -> BoxFuture<'a, Result<SettingRecord, ProblemDetails>> {
         let oid = ctx.org_id.as_str().to_owned();
         let k = key.to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rec = settings_set(&mut tx, &oid, &k, &value, expected_version, now_ms).await?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(rec)
+        self.backend.exec_write(ctx, move |tx| {
+            Box::pin(
+                async move { settings_set(tx, &oid, &k, &value, expected_version, now_ms).await },
+            )
         })
     }
 
@@ -1565,33 +1552,33 @@ impl SettingsStorePort for PgSettingsStore {
         prefix: &'a str,
     ) -> BoxFuture<'a, Result<Vec<SettingRecord>, ProblemDetails>> {
         let pref = prefix.to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rows = sqlx::query(
-                "SELECT setting_key, value_json, version, updated_at_ms
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query(
+                    "SELECT setting_key, value_json, version, updated_at_ms
                  FROM sdk_settings ORDER BY setting_key ASC",
-            )
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            let mut out = Vec::new();
-            for r in rows {
-                let k: String = r.try_get(0).map_err(|e| db_err(e.to_string()))?;
-                if k.starts_with(&pref) {
-                    let vj: String = r.try_get(1).map_err(|e| db_err(e.to_string()))?;
-                    let ver: i64 = r.try_get(2).map_err(|e| db_err(e.to_string()))?;
-                    let ts: i64 = r.try_get(3).map_err(|e| db_err(e.to_string()))?;
-                    out.push(SettingRecord {
-                        key: k,
-                        value: serde_json::from_str(&vj).map_err(|e| db_err(e.to_string()))?,
-                        version: u64::try_from(ver).unwrap_or(0),
-                        write_ability: None,
-                        updated_at_ms: ts,
-                    });
+                )
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                let mut out = Vec::new();
+                for r in rows {
+                    let k: String = r.try_get(0).map_err(|e| db_err(e.to_string()))?;
+                    if k.starts_with(&pref) {
+                        let vj: String = r.try_get(1).map_err(|e| db_err(e.to_string()))?;
+                        let ver: i64 = r.try_get(2).map_err(|e| db_err(e.to_string()))?;
+                        let ts: i64 = r.try_get(3).map_err(|e| db_err(e.to_string()))?;
+                        out.push(SettingRecord {
+                            key: k,
+                            value: serde_json::from_str(&vj).map_err(|e| db_err(e.to_string()))?,
+                            version: u64::try_from(ver).unwrap_or(0),
+                            write_ability: None,
+                            updated_at_ms: ts,
+                        });
+                    }
                 }
-            }
-            Ok(out)
+                Ok(out)
+            })
         })
     }
 }
@@ -1603,11 +1590,8 @@ impl OutboxPublisherPort for PgOutboxPublisher {
         event: EventEnvelope,
     ) -> BoxFuture<'a, Result<String, ProblemDetails>> {
         let oid = ctx.org_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let id = outbox_enqueue(&mut tx, &oid, &event).await?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(id)
+        self.backend.exec_write(ctx, move |tx| {
+            Box::pin(async move { outbox_enqueue(tx, &oid, &event).await })
         })
     }
 }
@@ -1620,100 +1604,104 @@ impl PgDomainTxManager {
     ) -> Result<DomainTxReceipt, ProblemDetails> {
         let oid = ctx.org_id.as_str().to_owned();
         tx_plan.validate_document_ops()?;
-        // Single PG19 transaction with 8-GUC prologue: any Err drops `tx` -> automatic ROLLBACK!
-        let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-        for period in doc_cas::posting_periods(&tx_plan) {
-            ops::check_period_open(&mut tx, &oid, &period).await?;
-        }
-        let mut receipt = DomainTxReceipt::default();
-        if let Some(draft) = &tx_plan.upsert_document {
-            let doc = doc_save_draft(&mut tx, &oid, draft).await?;
-            if draft.expected_version.is_none() {
-                let ev = kernel_events::build_kernel_event(
-                    ctx,
-                    kernel_events::EVT_DOC_CREATED,
-                    format!("doc-created-{}", doc.id),
-                    &serde_json::json!({ "documentId": doc.id.to_string(), "docKind": doc.doc_kind }),
-                )?;
-                outbox_enqueue(&mut tx, &oid, &ev).await?;
-                receipt.outbox_enqueued += 1;
-            }
-            receipt.document = Some(doc);
-        }
-        if let Some(transition) = &tx_plan.transition_status {
-            let doc = doc_transition_status(&mut tx, &oid, transition).await?;
-            if let Some(ev) = doc_cas::fallback_transition_event(ctx, &doc, &tx_plan.outbox_events)?
-            {
-                outbox_enqueue(&mut tx, &oid, &ev).await?;
-                receipt.outbox_enqueued += 1;
-            }
-            receipt.document = Some(doc);
-        }
-        if let Some((ref idem, ref doc_id, edate, ref legs)) = tx_plan.journal_posting {
-            let req = JournalPostRequest {
-                idempotency_key: idem.clone(),
-                source_document_id: doc_id.clone(),
-                economic_date: edate,
-                legs: legs.clone(),
-            };
-            let jrn = ledger_post(&mut tx, &oid, &req, None).await?;
-            let ev = kernel_events::build_kernel_event(
-                ctx,
-                kernel_events::EVT_LEDGER_JOURNAL_POSTED,
-                doc_cas::journal_event_key(format!("jrn-posted-{idem}"), &jrn.journal_entry_id),
-                &serde_json::json!({ "journalEntryId": jrn.journal_entry_id.to_string(), "sourceDocumentId": doc_id.to_string() }),
-            )?;
-            outbox_enqueue(&mut tx, &oid, &ev).await?;
-            receipt.outbox_enqueued += 1;
-            receipt.journal_entry_id = Some(jrn.journal_entry_id);
-        }
-        if let Some((ref jrn_id, rev_date, ref idem)) = tx_plan.journal_reversal {
-            let rev = ledger_reverse(&mut tx, &oid, jrn_id, rev_date, idem).await?;
-            let ev = kernel_events::build_kernel_event(
-                ctx,
-                kernel_events::EVT_LEDGER_JOURNAL_REVERSED,
-                doc_cas::journal_event_key(format!("jrn-reversed-{idem}"), &rev.journal_entry_id),
-                &serde_json::json!({ "journalEntryId": rev.journal_entry_id.to_string(), "reversesJournalId": jrn_id.to_string() }),
-            )?;
-            outbox_enqueue(&mut tx, &oid, &ev).await?;
-            receipt.outbox_enqueued += 1;
-            receipt.journal_entry_id = Some(rev.journal_entry_id);
-        }
-        for (doc_id, rev_date) in &tx_plan.accumulation_reversals {
-            accum_reverse_deltas(&mut tx, &oid, doc_id, *rev_date).await?;
-        }
-        for (doc_id, edate, deltas) in &tx_plan.accumulation_deltas {
-            accum_record_deltas(&mut tx, &oid, doc_id, *edate, deltas).await?;
-            let ev = kernel_events::build_kernel_event(
-                ctx,
-                kernel_events::EVT_REGISTER_MOVEMENT_RECORDED,
-                format!("reg-mov-{doc_id}-{}", receipt.accumulation_batches),
-                &serde_json::json!({ "sourceDocumentId": doc_id.to_string(), "count": deltas.len() }),
-            )?;
-            outbox_enqueue(&mut tx, &oid, &ev).await?;
-            receipt.outbox_enqueued += 1;
-            receipt.accumulation_batches += 1;
-        }
-        for iw in &tx_plan.info_writes {
-            info_write(&mut tx, &oid, iw).await?;
-            receipt.info_written += 1;
-        }
-        for cw in &tx_plan.calculation_writes {
-            calc_write(&mut tx, &oid, cw).await?;
-            receipt.calculations_written += 1;
-        }
-        for link in &tx_plan.document_links {
-            doc_link(&mut tx, &oid, link).await?;
-        }
-        for dlink in &tx_plan.derivation_links {
-            deriv_record(&mut tx, &oid, dlink).await?;
-        }
-        for ev in &tx_plan.outbox_events {
-            outbox_enqueue(&mut tx, &oid, ev).await?;
-            receipt.outbox_enqueued += 1;
-        }
-        tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-        Ok(receipt)
+        let tenant = ctx.clone();
+        let tx_plan = Arc::new(tx_plan);
+        self.backend.exec_write(ctx, move |tx| {
+            Box::pin(async move {
+                let ctx = &tenant;
+                for period in doc_cas::posting_periods(&tx_plan) {
+                    ops::check_period_open(tx, &oid, &period).await?;
+                }
+                let mut receipt = DomainTxReceipt::default();
+                if let Some(draft) = &tx_plan.upsert_document {
+                    let doc = doc_save_draft(tx, &oid, draft).await?;
+                    if draft.expected_version.is_none() {
+                        let ev = kernel_events::build_kernel_event(
+                            ctx,
+                            kernel_events::EVT_DOC_CREATED,
+                            format!("doc-created-{}", doc.id),
+                            &serde_json::json!({ "documentId": doc.id.to_string(), "docKind": doc.doc_kind }),
+                        )?;
+                        outbox_enqueue(tx, &oid, &ev).await?;
+                        receipt.outbox_enqueued += 1;
+                    }
+                    receipt.document = Some(doc);
+                }
+                if let Some(transition) = &tx_plan.transition_status {
+                    let doc = doc_transition_status(tx, &oid, transition).await?;
+                    if let Some(ev) = doc_cas::fallback_transition_event(ctx, &doc, &tx_plan.outbox_events)?
+                    {
+                        outbox_enqueue(tx, &oid, &ev).await?;
+                        receipt.outbox_enqueued += 1;
+                    }
+                    receipt.document = Some(doc);
+                }
+                if let Some((ref idem, ref doc_id, edate, ref legs)) = tx_plan.journal_posting {
+                    let req = JournalPostRequest {
+                        idempotency_key: idem.clone(),
+                        source_document_id: doc_id.clone(),
+                        economic_date: edate,
+                        legs: legs.clone(),
+                    };
+                    let jrn = ledger_post(tx, &oid, &req, None).await?;
+                    let ev = kernel_events::build_kernel_event(
+                        ctx,
+                        kernel_events::EVT_LEDGER_JOURNAL_POSTED,
+                        doc_cas::journal_event_key(format!("jrn-posted-{idem}"), &jrn.journal_entry_id),
+                        &serde_json::json!({ "journalEntryId": jrn.journal_entry_id.to_string(), "sourceDocumentId": doc_id.to_string() }),
+                    )?;
+                    outbox_enqueue(tx, &oid, &ev).await?;
+                    receipt.outbox_enqueued += 1;
+                    receipt.journal_entry_id = Some(jrn.journal_entry_id);
+                }
+                if let Some((ref jrn_id, rev_date, ref idem)) = tx_plan.journal_reversal {
+                    let rev = ledger_reverse(tx, &oid, jrn_id, rev_date, idem).await?;
+                    let ev = kernel_events::build_kernel_event(
+                        ctx,
+                        kernel_events::EVT_LEDGER_JOURNAL_REVERSED,
+                        doc_cas::journal_event_key(format!("jrn-reversed-{idem}"), &rev.journal_entry_id),
+                        &serde_json::json!({ "journalEntryId": rev.journal_entry_id.to_string(), "reversesJournalId": jrn_id.to_string() }),
+                    )?;
+                    outbox_enqueue(tx, &oid, &ev).await?;
+                    receipt.outbox_enqueued += 1;
+                    receipt.journal_entry_id = Some(rev.journal_entry_id);
+                }
+                for (doc_id, rev_date) in &tx_plan.accumulation_reversals {
+                    accum_reverse_deltas(tx, &oid, doc_id, *rev_date).await?;
+                }
+                for (doc_id, edate, deltas) in &tx_plan.accumulation_deltas {
+                    accum_record_deltas(tx, &oid, doc_id, *edate, deltas).await?;
+                    let ev = kernel_events::build_kernel_event(
+                        ctx,
+                        kernel_events::EVT_REGISTER_MOVEMENT_RECORDED,
+                        format!("reg-mov-{doc_id}-{}", receipt.accumulation_batches),
+                        &serde_json::json!({ "sourceDocumentId": doc_id.to_string(), "count": deltas.len() }),
+                    )?;
+                    outbox_enqueue(tx, &oid, &ev).await?;
+                    receipt.outbox_enqueued += 1;
+                    receipt.accumulation_batches += 1;
+                }
+                for iw in &tx_plan.info_writes {
+                    info_write(tx, &oid, iw).await?;
+                    receipt.info_written += 1;
+                }
+                for cw in &tx_plan.calculation_writes {
+                    calc_write(tx, &oid, cw).await?;
+                    receipt.calculations_written += 1;
+                }
+                for link in &tx_plan.document_links {
+                    doc_link(tx, &oid, link).await?;
+                }
+                for dlink in &tx_plan.derivation_links {
+                    deriv_record(tx, &oid, dlink).await?;
+                }
+                for ev in &tx_plan.outbox_events {
+                    outbox_enqueue(tx, &oid, ev).await?;
+                    receipt.outbox_enqueued += 1;
+                }
+                Ok(receipt)
+            })
+        }).await
     }
 }
 
@@ -1802,36 +1790,36 @@ impl TreasuryPort for PgTreasuryStore {
         draft: PaymentRequestDraft,
     ) -> BoxFuture<'a, Result<PaymentRequestRecord, ProblemDetails>> {
         let oid = ctx.org_id.as_str().to_owned();
-        Box::pin(async move {
-            let pid = PaymentRequestId::generate();
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            sqlx::query(
-                "INSERT INTO sdk_treasury_payments
+        let pid = PaymentRequestId::generate();
+        self.backend.exec_write(ctx, move |tx| {
+            Box::pin(async move {
+                sqlx::query(
+                    "INSERT INTO sdk_treasury_payments
                     (org_id, payment_id, party_id, amount_minor, currency, due_date,
                      budget_line_key, purpose, status)
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'draft')",
-            )
-            .bind(&oid)
-            .bind(pid.as_str())
-            .bind(draft.party_id.as_str())
-            .bind(draft.amount.minor)
-            .bind(draft.amount.currency.as_str())
-            .bind(draft.due_date.to_string())
-            .bind(&draft.budget_code)
-            .bind(&draft.purpose)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(PaymentRequestRecord {
-                id: pid,
-                source_document_id: draft.source_document_id,
-                party_id: draft.party_id,
-                amount: draft.amount,
-                due_date: draft.due_date,
-                budget_code: draft.budget_code,
-                status: "draft".to_owned(),
-                purpose: draft.purpose,
+                )
+                .bind(&oid)
+                .bind(pid.as_str())
+                .bind(draft.party_id.as_str())
+                .bind(draft.amount.minor)
+                .bind(draft.amount.currency.as_str())
+                .bind(draft.due_date.to_string())
+                .bind(&draft.budget_code)
+                .bind(&draft.purpose)
+                .execute(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                Ok(PaymentRequestRecord {
+                    id: pid,
+                    source_document_id: draft.source_document_id,
+                    party_id: draft.party_id,
+                    amount: draft.amount,
+                    due_date: draft.due_date,
+                    budget_code: draft.budget_code,
+                    status: "draft".to_owned(),
+                    purpose: draft.purpose,
+                })
             })
         })
     }
@@ -1844,37 +1832,37 @@ impl TreasuryPort for PgTreasuryStore {
     ) -> BoxFuture<'a, Result<Option<BudgetLimitSnapshot>, ProblemDetails>> {
         let blk = budget_line_key.to_owned();
         let pk = period_key.to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let row = sqlx::query(
-                "SELECT limit_minor, committed_minor, currency FROM sdk_treasury_budgets
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let row = sqlx::query(
+                    "SELECT limit_minor, committed_minor, currency FROM sdk_treasury_budgets
                  WHERE budget_line_key = $1 AND period_key = $2",
-            )
-            .bind(&blk)
-            .bind(&pk)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            let Some(r) = row else {
-                return Ok(None);
-            };
-            let lim: i64 = r.try_get(0).map_err(|e| db_err(e.to_string()))?;
-            let com: i64 = r.try_get(1).map_err(|e| db_err(e.to_string()))?;
-            let ccy = parse_ccy(
-                &r.try_get::<String, _>(2)
-                    .map_err(|e| db_err(e.to_string()))?,
-            )?;
-            let avail = lim
-                .checked_sub(com)
-                .ok_or_else(|| bad_req("budget overflow"))?;
-            Ok(Some(BudgetLimitSnapshot {
-                budget_code: blk,
-                period: pk,
-                limit_amount: Money::new(lim, ccy).map_err(|e| db_err(e.to_string()))?,
-                consumed_amount: Money::new(com, ccy).map_err(|e| db_err(e.to_string()))?,
-                remaining_amount: Money::new(avail, ccy).map_err(|e| db_err(e.to_string()))?,
-            }))
+                )
+                .bind(&blk)
+                .bind(&pk)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                let Some(r) = row else {
+                    return Ok(None);
+                };
+                let lim: i64 = r.try_get(0).map_err(|e| db_err(e.to_string()))?;
+                let com: i64 = r.try_get(1).map_err(|e| db_err(e.to_string()))?;
+                let ccy = parse_ccy(
+                    &r.try_get::<String, _>(2)
+                        .map_err(|e| db_err(e.to_string()))?,
+                )?;
+                let avail = lim
+                    .checked_sub(com)
+                    .ok_or_else(|| bad_req("budget overflow"))?;
+                Ok(Some(BudgetLimitSnapshot {
+                    budget_code: blk,
+                    period: pk,
+                    limit_amount: Money::new(lim, ccy).map_err(|e| db_err(e.to_string()))?,
+                    consumed_amount: Money::new(com, ccy).map_err(|e| db_err(e.to_string()))?,
+                    remaining_amount: Money::new(avail, ccy).map_err(|e| db_err(e.to_string()))?,
+                }))
+            })
         })
     }
 
@@ -1882,42 +1870,42 @@ impl TreasuryPort for PgTreasuryStore {
         &'a self,
         ctx: &'a TenantCtx,
     ) -> BoxFuture<'a, Result<Vec<PaymentRequestRecord>, ProblemDetails>> {
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rows = sqlx::query(
-                "SELECT payment_id, party_id, amount_minor, currency, due_date,
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query(
+                    "SELECT payment_id, party_id, amount_minor, currency, due_date,
                         budget_line_key, purpose, status
                  FROM sdk_treasury_payments ORDER BY due_date DESC",
-            )
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            let out = rows
-                .into_iter()
-                .map(|r| {
-                    let pid: String = r.try_get(0).map_err(|e| db_err(e.to_string()))?;
-                    let party: String = r.try_get(1).map_err(|e| db_err(e.to_string()))?;
-                    let amt: i64 = r.try_get(2).map_err(|e| db_err(e.to_string()))?;
-                    let ccy: String = r.try_get(3).map_err(|e| db_err(e.to_string()))?;
-                    let dd: String = r.try_get(4).map_err(|e| db_err(e.to_string()))?;
-                    let st: String = r.try_get(7).map_err(|e| db_err(e.to_string()))?;
-                    Ok(PaymentRequestRecord {
-                        id: pid
-                            .parse()
-                            .map_err(|e: erp_sdk_core::UlidError| db_err(e.to_string()))?,
-                        source_document_id: None,
-                        party_id: parse_party_id(&party)?,
-                        amount: Money::new(amt, parse_ccy(&ccy)?)
-                            .map_err(|e| db_err(e.to_string()))?,
-                        due_date: parse_date(&dd)?,
-                        budget_code: r.try_get(5).map_err(|e| db_err(e.to_string()))?,
-                        purpose: r.try_get(6).map_err(|e| db_err(e.to_string()))?,
-                        status: st,
+                )
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                let out = rows
+                    .into_iter()
+                    .map(|r| {
+                        let pid: String = r.try_get(0).map_err(|e| db_err(e.to_string()))?;
+                        let party: String = r.try_get(1).map_err(|e| db_err(e.to_string()))?;
+                        let amt: i64 = r.try_get(2).map_err(|e| db_err(e.to_string()))?;
+                        let ccy: String = r.try_get(3).map_err(|e| db_err(e.to_string()))?;
+                        let dd: String = r.try_get(4).map_err(|e| db_err(e.to_string()))?;
+                        let st: String = r.try_get(7).map_err(|e| db_err(e.to_string()))?;
+                        Ok(PaymentRequestRecord {
+                            id: pid
+                                .parse()
+                                .map_err(|e: erp_sdk_core::UlidError| db_err(e.to_string()))?,
+                            source_document_id: None,
+                            party_id: parse_party_id(&party)?,
+                            amount: Money::new(amt, parse_ccy(&ccy)?)
+                                .map_err(|e| db_err(e.to_string()))?,
+                            due_date: parse_date(&dd)?,
+                            budget_code: r.try_get(5).map_err(|e| db_err(e.to_string()))?,
+                            purpose: r.try_get(6).map_err(|e| db_err(e.to_string()))?,
+                            status: st,
+                        })
                     })
-                })
-                .collect::<Result<Vec<_>, ProblemDetails>>()?;
-            Ok(out)
+                    .collect::<Result<Vec<_>, ProblemDetails>>()?;
+                Ok(out)
+            })
         })
     }
 }
@@ -1929,19 +1917,19 @@ impl AssetDirectoryPort for PgAssetDirectory {
         asset_id: &'a AssetId,
     ) -> BoxFuture<'a, Result<Option<AssetRecord>, ProblemDetails>> {
         let aid = asset_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let row = sqlx::query(
-                "SELECT asset_id, inventory_number, name, initial_cost_minor,
-                        accumulated_depr_minor, currency, commissioned_on, useful_life_months, active
-                 FROM sdk_assets WHERE asset_id = $1",
-            )
-            .bind(&aid)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            row.map(decode_asset_row).transpose()
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let row = sqlx::query(
+                    "SELECT asset_id, inventory_number, name, initial_cost_minor,
+                            accumulated_depr_minor, currency, commissioned_on, useful_life_months, active
+                     FROM sdk_assets WHERE asset_id = $1",
+                )
+                .bind(&aid)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                row.map(decode_asset_row).transpose()
+            })
         })
     }
 
@@ -1949,18 +1937,18 @@ impl AssetDirectoryPort for PgAssetDirectory {
         &'a self,
         ctx: &'a TenantCtx,
     ) -> BoxFuture<'a, Result<Vec<AssetRecord>, ProblemDetails>> {
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rows = sqlx::query(
-                "SELECT asset_id, inventory_number, name, initial_cost_minor,
-                        accumulated_depr_minor, currency, commissioned_on, useful_life_months, active
-                 FROM sdk_assets ORDER BY inventory_number ASC",
-            )
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            rows.into_iter().map(decode_asset_row).collect()
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query(
+                    "SELECT asset_id, inventory_number, name, initial_cost_minor,
+                            accumulated_depr_minor, currency, commissioned_on, useful_life_months, active
+                     FROM sdk_assets ORDER BY inventory_number ASC",
+                )
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                rows.into_iter().map(decode_asset_row).collect()
+            })
         })
     }
 }
@@ -2000,35 +1988,35 @@ impl ReportQueryPort for PgReportEngine {
         request: ReportQueryRequest,
     ) -> BoxFuture<'a, Result<ReportResultSet, ProblemDetails>> {
         let oid = ctx.org_id.as_str().to_owned();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rows =
-                ledger_trial_balance(&mut tx, &oid, request.from_date, request.to_date).await?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            let result_rows = rows
-                .into_iter()
-                .map(|r| {
-                    let mut cells = BTreeMap::new();
-                    cells.insert("account".to_owned(), ReportCellValue::Text(r.account_code));
-                    cells.insert("debit".to_owned(), ReportCellValue::Money(r.debit_turnover));
-                    cells.insert(
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let rows =
+                    ledger_trial_balance(tx, &oid, request.from_date, request.to_date).await?;
+                let result_rows = rows
+                    .into_iter()
+                    .map(|r| {
+                        let mut cells = BTreeMap::new();
+                        cells.insert("account".to_owned(), ReportCellValue::Text(r.account_code));
+                        cells.insert("debit".to_owned(), ReportCellValue::Money(r.debit_turnover));
+                        cells.insert(
+                            "credit".to_owned(),
+                            ReportCellValue::Money(r.credit_turnover),
+                        );
+                        cells.insert("balance".to_owned(), ReportCellValue::Money(r.net_balance));
+                        ReportResultRow { cells }
+                    })
+                    .collect();
+                Ok(ReportResultSet {
+                    report_key: request.report_key,
+                    columns: vec![
+                        "account".to_owned(),
+                        "debit".to_owned(),
                         "credit".to_owned(),
-                        ReportCellValue::Money(r.credit_turnover),
-                    );
-                    cells.insert("balance".to_owned(), ReportCellValue::Money(r.net_balance));
-                    ReportResultRow { cells }
+                        "balance".to_owned(),
+                    ],
+                    rows: result_rows,
+                    totals: BTreeMap::new(),
                 })
-                .collect();
-            Ok(ReportResultSet {
-                report_key: request.report_key,
-                columns: vec![
-                    "account".to_owned(),
-                    "debit".to_owned(),
-                    "credit".to_owned(),
-                    "balance".to_owned(),
-                ],
-                rows: result_rows,
-                totals: BTreeMap::new(),
             })
         })
     }
@@ -2041,24 +2029,24 @@ impl ReportQueryPort for PgReportEngine {
     ) -> BoxFuture<'a, Result<ReportResultSet, ProblemDetails>> {
         let key = spec.primary.entity_key.clone();
         let report_key = spec.query_key.clone();
-        Box::pin(async move {
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let count: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM sdk_accum_movements WHERE register_key = $1",
-            )
-            .bind(&key)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?;
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            let mut cells = BTreeMap::new();
-            cells.insert("source".to_owned(), ReportCellValue::Text(key));
-            cells.insert("row_count".to_owned(), ReportCellValue::Int(count));
-            Ok(ReportResultSet {
-                report_key,
-                columns: vec!["source".to_owned(), "row_count".to_owned()],
-                rows: vec![ReportResultRow { cells }],
-                totals: BTreeMap::new(),
+        self.backend.exec_read(ctx, move |tx| {
+            Box::pin(async move {
+                let count: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM sdk_accum_movements WHERE register_key = $1",
+                )
+                .bind(&key)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+                let mut cells = BTreeMap::new();
+                cells.insert("source".to_owned(), ReportCellValue::Text(key));
+                cells.insert("row_count".to_owned(), ReportCellValue::Int(count));
+                Ok(ReportResultSet {
+                    report_key,
+                    columns: vec!["source".to_owned(), "row_count".to_owned()],
+                    rows: vec![ReportResultRow { cells }],
+                    totals: BTreeMap::new(),
+                })
             })
         })
     }

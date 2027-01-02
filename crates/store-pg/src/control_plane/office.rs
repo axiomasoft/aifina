@@ -38,6 +38,9 @@ async fn migrate(port: u16, password: &str) -> Result<PgPool> {
     }
     apply_control_plane_migrations(&pool).await?;
     apply_data_plane_p23_migrations(&pool).await?;
+    crate::sdk_adapters::PgSdkAdapterBundle::apply_schema(&pool)
+        .await
+        .map_err(|e| format!("sdk domain storage migration failed: {}", e.detail))?;
     Ok(pool)
 }
 

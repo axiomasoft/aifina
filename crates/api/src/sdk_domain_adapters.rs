@@ -31,6 +31,7 @@ pub fn register_pg_domain_ports(
 ///
 /// The caller MUST retain the returned bundle for the lifetime of the host so the underlying
 /// database directory and lifecycle handle stay alive.
+#[cfg(any(test, feature = "test-support"))]
 pub fn register_default_domain_ports(
     di: &ServiceContainer,
 ) -> Result<SqliteSdkAdapterBundle, ProblemDetails> {

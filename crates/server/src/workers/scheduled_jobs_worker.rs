@@ -86,6 +86,41 @@ impl ScheduledJobsWorker {
     }
 }
 
+/// Register all host handlers and propagate the first durable registration error.
+pub async fn register_host_jobs(
+    worker: &ScheduledJobsWorker,
+    host: &aifina_sdk::AifinaHost,
+) -> Result<usize, ProblemDetails> {
+    let mut count = 0;
+    for handler in host.scheduled_jobs() {
+        let spec = handler.spec();
+        let interval_secs = match spec.schedule {
+            JobSchedule::IntervalSecs(s) => s,
+            JobSchedule::Cron(_) | JobSchedule::ManualOnly => 300,
+        };
+        let module_id = spec
+            .job_key
+            .split('.')
+            .next()
+            .unwrap_or("aifina.sdk")
+            .to_owned();
+        worker
+            .register(
+                ScheduledJobSpec {
+                    job_key: spec.job_key.clone(),
+                    module_id,
+                    interval_secs,
+                    misfire_policy: erp_sdk_runtime::MisfirePolicy::Skip,
+                    lease_ms: 30_000,
+                },
+                Arc::new(SdkJobCallbackAdapter::new(handler)),
+            )
+            .await?;
+        count += 1;
+    }
+    Ok(count)
+}
+
 /// Spawns the background scheduled-jobs loop for `state`.
 pub fn spawn(
     state: Arc<ApiState>,
@@ -101,30 +136,9 @@ pub fn spawn(
             return;
         };
         let worker = ScheduledJobsWorker::new(port);
-        for handler in state.sdk_runtime.host.scheduled_jobs() {
-            let spec = handler.spec();
-            let interval_secs = match spec.schedule {
-                JobSchedule::IntervalSecs(s) => s,
-                JobSchedule::Cron(_) | JobSchedule::ManualOnly => 300,
-            };
-            let module_id = spec
-                .job_key
-                .split('.')
-                .next()
-                .unwrap_or("aifina.sdk")
-                .to_owned();
-            let _ = worker
-                .register(
-                    ScheduledJobSpec {
-                        job_key: spec.job_key.clone(),
-                        module_id,
-                        interval_secs,
-                        misfire_policy: erp_sdk_runtime::MisfirePolicy::Skip,
-                        lease_ms: 30_000,
-                    },
-                    Arc::new(SdkJobCallbackAdapter::new(handler)),
-                )
-                .await;
+        if let Err(err) = register_host_jobs(&worker, &state.sdk_runtime.host).await {
+            tracing::error!(code = %err.code, error = %err.detail, "SDK job registration failed");
+            return;
         }
         loop {
             tokio::select! {

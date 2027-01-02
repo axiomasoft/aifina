@@ -16,37 +16,8 @@ use sha2::{Digest, Sha256};
 
 use crate::standalone_db_opener::{SqliteLifecycleHost, SqliteOpenError};
 
-/// Idempotent SQLite 3.54 `STRICT` tables for metadata promotion revisions, studio search index,
-/// and optimistic catalog versions.
-pub const SDK_METADATA_DDL_SCHEMA_SQL: &str = r#"
-CREATE TABLE IF NOT EXISTS sdk_metadata_revisions (
-    revision_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    digest_sha256 TEXT NOT NULL,
-    bundle_json TEXT NOT NULL,
-    status TEXT NOT NULL,
-    error_detail TEXT,
-    applied_at_ms INTEGER NOT NULL
-) STRICT;
-
-CREATE TABLE IF NOT EXISTS sdk_studio_search_index (
-    org_id TEXT NOT NULL,
-    object_key TEXT NOT NULL,
-    record_id TEXT NOT NULL,
-    code TEXT NOT NULL,
-    title TEXT NOT NULL,
-    search_text TEXT NOT NULL,
-    updated_at_ms INTEGER NOT NULL,
-    PRIMARY KEY (org_id, object_key, record_id)
-) STRICT;
-
-CREATE TABLE IF NOT EXISTS sdk_object_versions (
-    org_id TEXT NOT NULL,
-    object_key TEXT NOT NULL,
-    record_id TEXT NOT NULL,
-    version INTEGER NOT NULL,
-    PRIMARY KEY (org_id, object_key, record_id)
-) STRICT;
-"#;
+/// The domain installer also creates the metadata revision, search and version tables.
+pub const SDK_METADATA_DDL_SCHEMA_SQL: &str = super::schema::SDK_SQLITE_STRICT_SCHEMA_SQL;
 
 /// Outcome receipt returned by metadata promotion (`MetadataBundle` → Dual-DB DDL).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

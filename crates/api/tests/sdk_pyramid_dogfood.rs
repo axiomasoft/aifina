@@ -205,6 +205,10 @@ async fn api_dogfoods_sdk_pyramid_end_to_end() -> Result<(), Box<dyn std::error:
         ApiConfig::default(),
         CancellationToken::new(),
     ));
+    #[cfg(not(feature = "test-support"))]
+    state.sdk_runtime.attach_sqlite_domain_bundle(
+        aifina_store_sqlite::sdk_adapters::SqliteSdkAdapterBundle::open_temp()?,
+    )?;
     let org_id = state.default_org_id.clone();
     let owner = session_for(org_id.clone(), 1, 1);
     let viewer = session_for(org_id.clone(), 2, 1);
@@ -407,8 +411,24 @@ async fn api_dogfoods_sdk_pyramid_end_to_end() -> Result<(), Box<dyn std::error:
     assert_eq!(st, StatusCode::OK);
     assert_eq!(qres["data"], json!("n1:4200"));
 
-    // 4. Outbox mirrored the integration event!
-    assert_eq!(state.sdk_runtime.outbox.events().len(), 1);
+    // 4. Inspect the persisted event through a separate SQLite reader.
+    let bundle = state
+        .sdk_runtime
+        .sqlite_domain_bundle()
+        .ok_or("missing SQLite binding")?;
+    let org = org_id.to_string();
+    let (count, event_json): (i64, String) = bundle.host.with_reader(move |conn| {
+        conn.query_row(
+            "SELECT count(*), min(event_json) FROM sdk_outbox WHERE org_id = ?1 AND status = 'pending'",
+            [org],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|e| aifina_store_sqlite::standalone_db_opener::SqliteOpenError::Backend(e.to_string()))
+    }).await?;
+    assert_eq!(count, 1);
+    let event: aifina_core::EventEnvelope = serde_json::from_str(&event_json)?;
+    assert_eq!(event.meta.event_type, "ext_note.updated");
+    assert_eq!(event.payload["key"], "n1");
 
     // 5. Navigation & UI slots enforce fail-closed authz + sticky kill-switch.
     let (st, slot_owner, _) = send_json(

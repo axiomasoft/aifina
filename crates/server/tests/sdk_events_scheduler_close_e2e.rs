@@ -27,7 +27,9 @@ use aifina_sdk::aifina_sdk_workflow::{
 };
 use aifina_server::workers::outbox_relay_worker::{OutboxRelayBackend, OutboxRelayWorker};
 use aifina_server::workers::scheduled_jobs_worker::ScheduledJobsWorker;
-use aifina_store_pg::sdk_adapters::PgSdkAdapterBundle;
+#[path = "../../store-pg/tests/support/sdk_relay.rs"]
+mod sdk_relay;
+use aifina_store_pg::sdk_adapters::{PgDurableOutbox, PgSdkAdapterBundle};
 use aifina_store_sqlite::sdk_adapters::SqliteSdkAdapterBundle;
 use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
 use erp_sdk_runtime::{
@@ -494,13 +496,7 @@ async fn section6_events_relay_scheduler_close_pg19() -> Result<(), Box<dyn std:
 
     let admin_pool = PgPool::connect(&admin_url).await?;
     PgSdkAdapterBundle::apply_schema(&admin_pool).await?;
-    sqlx::raw_sql(
-        "GRANT USAGE ON SCHEMA public TO aifina_app;
-         GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO aifina_app;
-         GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO aifina_app;",
-    )
-    .execute(&admin_pool)
-    .await?;
+    let outbox = Arc::new(PgDurableOutbox::new(sdk_relay::pool(&admin_url).await?));
     admin_pool.close().await;
 
     let app_pool = PgPool::connect(&app_url).await?;
@@ -509,7 +505,6 @@ async fn section6_events_relay_scheduler_close_pg19() -> Result<(), Box<dyn std:
     bundle.register_into(&di)?;
     let tx_mgr = di.resolve::<dyn DomainTxManagerPort>().ok_or("no tx_mgr")?;
     let ledger = di.resolve::<dyn LedgerPostingPort>().ok_or("no ledger")?;
-    let outbox = bundle.outbox();
     let inbox = bundle.inbox();
     let sched_port = bundle.scheduler();
     let c = ctx(10);
@@ -582,7 +577,7 @@ async fn section6_events_relay_scheduler_close_pg19() -> Result<(), Box<dyn std:
         "pg-fail-idem-key-0001",
         &serde_json::json!({"fail": true}),
     )?;
-    let _ = outbox.enqueue(&c, fail_ev).await?;
+    let _ = bundle.outbox().enqueue(&c, fail_ev).await?;
     assert_eq!(worker.run_once(&disp, 20_000).await?.retried, 1);
     assert_eq!(worker.run_once(&disp, 25_000).await?.dead_lettered, 1);
     assert_eq!(

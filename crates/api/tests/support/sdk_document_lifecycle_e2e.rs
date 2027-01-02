@@ -1,136 +1,16 @@
 //! Same HTTP lifecycle scenario on disk SQLite and the non-superuser PG19 pool.
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
-
+use super::sdk_claim::{check_balances, send_json, tenant};
 use aifina_api::{ApiState, BearerSession};
-use aifina_core::{
-    BusinessDate, CurrencyCode, EventEnvelope, Money, OrgId, PrefixedUlid, ProblemDetails,
-    QtyMicro, TenantCtx,
-};
-use aifina_ports::BoxFuture;
-use aifina_sdk::aifina_sdk_domain::AccumulationBalanceQuery;
+use aifina_core::{BusinessDate, EventEnvelope, OrgId};
 use aifina_sdk::aifina_sdk_metadata::ObjectPermissionSpec;
-use aifina_sdk::aifina_sdk_workflow::{
-    AccumulationDelta, DocumentPostingHook, LedgerLeg, PostingCommitPlan, PostingContext,
-    PostingSide, RegisterSign,
-};
 use aifina_store_sqlite::standalone_db_opener::{SqliteLifecycleHost, SqliteOpenError};
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use serde_json::{Value, json};
 
-use super::send_json;
-
 type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
-
-pub(super) struct ClaimPosting(pub(super) [String; 1]);
-
-impl DocumentPostingHook for ClaimPosting {
-    fn hook_id(&self) -> &str {
-        "ext.claim_posting"
-    }
-
-    fn doc_kinds(&self) -> &[String] {
-        &self.0
-    }
-
-    fn before_validate<'a>(
-        &'a self,
-        ctx: &'a PostingContext,
-    ) -> BoxFuture<'a, Result<(), ProblemDetails>> {
-        Box::pin(async move {
-            if ctx.payload["header"]["vendor"].as_str().is_none() {
-                return Err(ProblemDetails::from_code(
-                    "ext.claim.vendor_required",
-                    "vendor required",
-                )
-                .with_status(422));
-            }
-            Ok(())
-        })
-    }
-
-    fn build_posting_plan<'a>(
-        &'a self,
-        ctx: &'a PostingContext,
-    ) -> BoxFuture<'a, Result<PostingCommitPlan, ProblemDetails>> {
-        Box::pin(async move {
-            let line = &ctx.payload["lines"][0];
-            let invalid = |e: serde_json::Error| {
-                ProblemDetails::from_code("ext.claim.invalid_line", e.to_string()).with_status(422)
-            };
-            let amount: Money = serde_json::from_value(line["amount"].clone()).map_err(invalid)?;
-            let qty: QtyMicro = serde_json::from_value(line["qty"].clone()).map_err(invalid)?;
-            let vendor: String =
-                serde_json::from_value(ctx.payload["header"]["vendor"].clone()).map_err(invalid)?;
-            let delta = AccumulationDelta {
-                register_key: "ext.claim_balance".to_owned(),
-                sign: RegisterSign::Receipt,
-                dimensions: BTreeMap::from([("vendor".to_owned(), vendor)]),
-                money_deltas: BTreeMap::from([("amount".to_owned(), amount)]),
-                qty_deltas: BTreeMap::from([("qty".to_owned(), qty)]),
-            };
-            let mut ledger_legs = Vec::new();
-            for (account, side) in [
-                ("claims", PostingSide::Debit),
-                ("vendors", PostingSide::Credit),
-            ] {
-                ledger_legs.push(LedgerLeg {
-                    line_id: PrefixedUlid::generate("jln").map_err(|e| {
-                        ProblemDetails::from_code("ext.claim.line_id", e.to_string())
-                    })?,
-                    account_code: account.to_owned(),
-                    side,
-                    amount,
-                    memo: ctx.doc_kind.clone(),
-                    dimensions: BTreeMap::new(),
-                });
-            }
-            Ok(PostingCommitPlan {
-                document_id: ctx.document_id.clone(),
-                doc_kind: ctx.doc_kind.clone(),
-                economic_date: ctx.economic_date,
-                ledger_legs,
-                accumulation_deltas: vec![delta],
-                info_writes: vec![],
-                document_links: vec![],
-            })
-        })
-    }
-}
-
-async fn check_balances(
-    state: &ApiState,
-    ctx: &TenantCtx,
-    as_of: BusinessDate,
-    minor: i64,
-    qty: i64,
-) -> TestResult<()> {
-    let host = &state.sdk_runtime.host;
-    let ledger = host.ledger().ok_or("missing ledger")?;
-    let balance = ledger
-        .get_account_balance(ctx, "claims", CurrencyCode::RUB, as_of)
-        .await?;
-    let expected = Money::new(minor, CurrencyCode::RUB)?;
-    assert_eq!(balance, expected);
-    let balances = host
-        .accumulation_registers()
-        .ok_or("missing registers")?
-        .query_balances(
-            ctx,
-            AccumulationBalanceQuery {
-                register_key: "ext.claim_balance".to_owned(),
-                as_of,
-                dimension_filter: BTreeMap::from([("vendor".to_owned(), "ACME".to_owned())]),
-            },
-        )
-        .await?;
-    let row = balances.first().ok_or("claim balance missing")?;
-    assert_eq!(row.money_balances.get("amount"), Some(&expected));
-    assert_eq!(row.qty_balances.get("qty"), Some(&QtyMicro(qty)));
-    Ok(())
-}
 
 pub(super) async fn exercise(
     app: &axum::Router,
@@ -307,21 +187,7 @@ pub(super) async fn exercise(
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["x-idempotency-replayed"], "true");
     assert_eq!(replay["data"], posted["data"]);
-    let ctx = TenantCtx {
-        tenant_id: owner.tenant_id.clone(),
-        org_id: owner.org_id.clone(),
-        actor_id: owner.actor_id.clone(),
-        actor_kind: owner.actor_kind,
-        session_id: owner.session_id.clone(),
-        active_role_id: owner.active_role_id.clone(),
-        policy_epoch: owner.policy_epoch,
-        staff_epoch: owner.staff_epoch,
-        correlation_id: aifina_core::CommandReceiptId::generate(),
-        visible_direction_ids: String::new(),
-        read_sensitive: false,
-        operational_unit_id: None,
-        scope_attrs: BTreeMap::new(),
-    };
+    let ctx = tenant(owner);
     check_balances(
         state,
         &ctx,

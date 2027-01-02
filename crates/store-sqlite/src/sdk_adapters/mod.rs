@@ -53,9 +53,12 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
+#[cfg(any(test, feature = "test-support"))]
 use zeroize::Zeroizing;
 
-use crate::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
+use crate::standalone_db_opener::SqliteLifecycleHost;
+#[cfg(any(test, feature = "test-support"))]
+use crate::standalone_db_opener::{DeviceProfile, SyncProfile};
 use ops::{
     accum_query_balances, accum_query_balances_and_turnovers, accum_query_turnovers,
     accum_record_deltas, accum_reverse_deltas, bad_req, calc_write, catalog_get, catalog_upsert,
@@ -82,16 +85,62 @@ impl SqliteSdkAdapterBundle {
     pub fn from_host(host: Arc<SqliteLifecycleHost>) -> Result<Self, ProblemDetails> {
         host.exec_init_batch_sync(SDK_SQLITE_STRICT_SCHEMA_SQL)
             .map_err(open_err)?;
-        host.exec_init_batch_sync(metadata_ddl::SDK_METADATA_DDL_SCHEMA_SQL)
-            .map_err(open_err)?;
         Ok(Self {
             host,
             _owned_temp_dir: None,
         })
     }
 
+    /// Attach to a migrated database, including a read-only host, without running DDL.
+    pub async fn attach_existing(host: Arc<SqliteLifecycleHost>) -> Result<Self, ProblemDetails> {
+        let bundle = Self {
+            host,
+            _owned_temp_dir: None,
+        };
+        bundle.verify_schema_ready().await?;
+        Ok(bundle)
+    }
+
+    /// Whether the bundle uses externally managed storage.
+    #[must_use]
+    pub fn is_persistent(&self) -> bool {
+        self._owned_temp_dir.is_none()
+    }
+
+    /// Check the SDK tables on the main database without acquiring a write transaction.
+    pub async fn verify_schema_ready(&self) -> Result<(), ProblemDetails> {
+        let ready = self
+            .host
+            .with_reader(|conn| {
+                use aifina_schema_gen::sdk_domain_tables::SDK_ALL_TABLES;
+                let backend = |e: rusqlite::Error| {
+                    crate::standalone_db_opener::SqliteOpenError::Backend(e.to_string())
+                };
+                let mut stmt = conn
+                    .prepare("SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=?1)")
+                    .map_err(backend)?;
+                for &table in SDK_ALL_TABLES {
+                    if !stmt.query_row([table], |row| row.get::<_, bool>(0)).map_err(backend)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            })
+            .await
+            .map_err(open_err)?;
+        if !ready {
+            return Err(ProblemDetails::from_code(
+                "aifina.storage.schema_missing",
+                "SQLite SDK domain storage requires migration 0018",
+            )
+            .with_status(503));
+        }
+        Ok(())
+    }
+
     /// Creates a real encrypted disk-backed SQLite 3.54 `STRICT` database in a temporary directory
     /// owned for the lifetime of the bundle (zero in-memory business-state stubs).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn open_temp() -> Result<Self, ProblemDetails> {
         let dir = TempDir::new().map_err(open_err)?;
         let path = dir.path().join("sdk_host.db");
@@ -103,14 +152,9 @@ impl SqliteSdkAdapterBundle {
         let host =
             SqliteLifecycleHost::open(path, &key, SyncProfile::Normal, DeviceProfile::Desktop, 1)
                 .map_err(open_err)?;
-        host.exec_init_batch_sync(SDK_SQLITE_STRICT_SCHEMA_SQL)
-            .map_err(open_err)?;
-        host.exec_init_batch_sync(metadata_ddl::SDK_METADATA_DDL_SCHEMA_SQL)
-            .map_err(open_err)?;
-        Ok(Self {
-            host: Arc::new(host),
-            _owned_temp_dir: Some(Arc::new(dir)),
-        })
+        let mut bundle = Self::from_host(Arc::new(host))?;
+        bundle._owned_temp_dir = Some(Arc::new(dir));
+        Ok(bundle)
     }
 
     /// Registers all 19 `aifina-sdk-domain` ports + `DomainTxManagerPort` into `di`.

@@ -920,6 +920,30 @@ async fn mini_erp_e2e_pg19_rls_isolation() -> Result<(), Box<dyn std::error::Err
         .map_err(|_| "AIFINA_TEST_PG19_APP_URL must be set")?;
 
     let admin_pool = PgPool::connect(&admin_url).await?;
+    sqlx::raw_sql(
+        r#"
+        CREATE SCHEMA IF NOT EXISTS axioma;
+        CREATE OR REPLACE FUNCTION axioma.current_tenant_id()
+        RETURNS TEXT LANGUAGE sql STABLE PARALLEL SAFE AS $$
+            SELECT NULLIF(current_setting('axioma.tenant_id', true), '') COLLATE "C";
+        $$;
+        CREATE OR REPLACE FUNCTION axioma.current_org_id()
+        RETURNS TEXT LANGUAGE sql STABLE PARALLEL SAFE AS $$
+            SELECT NULLIF(current_setting('axioma.org_id', true), '') COLLATE "C";
+        $$;
+        DO $$
+        BEGIN
+            IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aifina_app') THEN
+                GRANT USAGE ON SCHEMA axioma TO aifina_app;
+            END IF;
+            IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'axioma_app') THEN
+                GRANT USAGE ON SCHEMA axioma TO axioma_app;
+            END IF;
+        END $$;
+        "#,
+    )
+    .execute(&admin_pool)
+    .await?;
     PgSdkAdapterBundle::apply_schema(&admin_pool).await?;
 
     let state = Arc::new(ApiState::new(

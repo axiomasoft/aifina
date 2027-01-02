@@ -3,8 +3,8 @@
 -- Isolated Schemas (`ext`, `axioma`), and `WAIT FOR LSN` 8 KiB Workaround
 -- Normative Sources: DDL 00 §3, ADR-009, ADR-010, P2.1 §3, Material #23 §2.1
 -- =============================================================================
--- All 9 cluster roles are strictly NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS.
--- `aifina_owner`, `aifina_cp_owner`, `axioma_app`, `axioma_ledger_guard` are NOLOGIN.
+-- All 10 cluster roles are strictly NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS.
+-- `aifina_owner`, `aifina_cp_owner`, `axioma_app`, `axioma_ledger_guard`, `aifina_sdk_outbox_relay` are NOLOGIN.
 -- =============================================================================
 
 DO $$
@@ -20,6 +20,10 @@ BEGIN
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'axioma_ledger_guard') THEN
         CREATE ROLE axioma_ledger_guard NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    END IF;
+
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aifina_sdk_outbox_relay') THEN
+        CREATE ROLE aifina_sdk_outbox_relay NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
     END IF;
 
     -- Login roles are created WITHOUT passwords (rolpassword IS NULL -> SCRAM-SHA-256 login

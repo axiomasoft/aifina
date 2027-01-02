@@ -27,6 +27,7 @@ pub(crate) mod catering;
 mod config;
 pub(crate) mod sibling;
 pub mod sibling_write_guard;
+pub use aifina_store_sqlite::engines::edo_sync_worker::AttachmentUpload;
 use config::load_verifying_key_ring;
 pub use config::{OidcServerConfig, PgServerConfig};
 pub use sibling::{DelegatedReadGrant, GrantVersionMeta};
@@ -34,7 +35,6 @@ pub use sibling_write_guard::{
     BackgroundAuthorProfile, LeaderMode, LiveSeatLease, SiblingWriteGuardState,
     WriteAdmissionRequest,
 };
-pub use aifina_store_sqlite::engines::edo_sync_worker::AttachmentUpload;
 
 impl ApiState {
     /// Production fail-closed server constructor wiring PostgreSQL Control Plane,
@@ -304,6 +304,7 @@ impl ApiState {
             true,
             shutdown_token.clone(),
         );
+        state.verify_sdk_storage_ready().await?;
         if let Some(path) = std::env::var_os("AIFINA_UKEP_CONFIG") {
             crate::routes::ukep::open(std::path::Path::new(&path), &mut state)?;
         }
