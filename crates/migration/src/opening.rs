@@ -6,19 +6,19 @@ mod documents;
 mod enterprise_export;
 mod registers;
 use crate::ingest::staging::authorize;
-pub use certificate::Certificate;
-use ed25519_dalek::{Signer, SigningKey};
 use aifina_core::{
     ActorKind, BusinessDate, CurrencyCode, JournalEntryId, Money, PrefixedUlid, ProblemDetails,
     TenantCtx, canonicalize_jcs_string,
 };
 use aifina_ports::{ExternalRetentionKeyringPort, QueryPage};
-use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use aifina_tax::{
     adapters::{dispatch::verify_org, storage::failure},
     ports::{Param, TaxStorePort},
 };
+pub use certificate::Certificate;
+use ed25519_dalek::{Signer, SigningKey};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Managed form shared by both migration wizard slots.
 pub const WIZARD: &str = include_str!("opening/wizard.json");
@@ -108,8 +108,8 @@ impl HistoricFx {
         if q.currency_to != currency
             || q.currency_from == currency
             || q.rate_date > date
-            || q.e_fx != q.currency_from.scale().decimals()
-            || q.e_func != currency.scale().decimals()
+            || q.e_fx != q.currency_from.try_scale().map_err(invalid)?.decimals()
+            || q.e_func != currency.try_scale().map_err(invalid)?.decimals()
             || q.source.trim().is_empty()
             || q.rate_ref.trim().is_empty()
         {
