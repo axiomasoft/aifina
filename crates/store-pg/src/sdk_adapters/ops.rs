@@ -1,6 +1,7 @@
 //! `sqlx::PgConnection` helpers for PG19 `FORCE RLS` `sdk_*` tables, shared between standalone
 //! port calls and atomic `DomainTxManagerPort::commit_atomic` transactions.
 
+use super::backend::sql_error;
 use std::collections::BTreeMap;
 
 use aifina_sdk_domain::ids::{CatalogEntryId, JournalEntryId};
@@ -40,7 +41,7 @@ pub(crate) async fn begin_tenant_tx<'a>(
     pool: &'a PgPool,
     ctx: &TenantCtx,
 ) -> Result<Transaction<'a, Postgres>, ProblemDetails> {
-    let mut tx = pool.begin().await.map_err(|e| db_err(e.to_string()))?;
+    let mut tx = pool.begin().await.map_err(sql_error)?;
     let actor_kind = match ctx.actor_kind {
         ActorKind::Human => "human",
         ActorKind::Ai => "ai",
@@ -48,14 +49,14 @@ pub(crate) async fn begin_tenant_tx<'a>(
     };
     sqlx::query(
         "SELECT
-            set_config('app.tenant_id', $1, true),
-            set_config('app.org_id', $2, true),
-            set_config('app.actor_id', $3, true),
-            set_config('app.actor_kind', $4, true),
-            set_config('app.active_role_id', $5, true),
-            set_config('app.policy_epoch', $6, true),
-            set_config('app.staff_epoch', $7, true),
-            set_config('app.read_sensitive', $8, true)",
+            set_config('axioma.tenant_id', $1, true),
+            set_config('axioma.org_id', $2, true),
+            set_config('axioma.actor_id', $3, true),
+            set_config('axioma.actor_kind', $4, true),
+            set_config('axioma.active_role_id', $5, true),
+            set_config('axioma.policy_epoch', $6, true),
+            set_config('axioma.staff_epoch', $7, true),
+            set_config('axioma.read_sensitive', $8, true)",
     )
     .bind(ctx.tenant_id.as_str())
     .bind(ctx.org_id.as_str())
@@ -67,7 +68,7 @@ pub(crate) async fn begin_tenant_tx<'a>(
     .bind(if ctx.read_sensitive { "true" } else { "false" })
     .execute(&mut *tx)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     Ok(tx)
 }
 
@@ -199,7 +200,7 @@ pub(crate) async fn catalog_get(
     .bind(entry_id)
     .fetch_optional(conn)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     row.map(|r| decode_catalog_row(catalog_key, &r)).transpose()
 }
 
@@ -261,7 +262,7 @@ pub(crate) async fn catalog_upsert(
     .bind(entry.active)
     .execute(conn)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     Ok(entry.clone())
 }
 
@@ -279,7 +280,7 @@ pub(crate) async fn doc_get(
     .bind(doc_id)
     .fetch_optional(conn)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     let Some(r) = row else {
         return Ok(None);
     };
@@ -361,7 +362,7 @@ pub(crate) async fn doc_save_draft(
     let changed = query
         .execute(&mut *conn)
         .await
-        .map_err(|e| db_err(e.to_string()))?
+        .map_err(sql_error)?
         .rows_affected();
     if changed != 1 {
         let Some(expected) = draft.expected_version else {
@@ -401,7 +402,7 @@ pub(crate) async fn doc_transition_status(
         .bind(i64::from(transition.expected_version))
         .execute(&mut *conn)
         .await
-        .map_err(|e| db_err(e.to_string()))?
+        .map_err(sql_error)?
         .rows_affected()
     } else {
         sqlx::query(
@@ -416,7 +417,7 @@ pub(crate) async fn doc_transition_status(
         .bind(i64::from(transition.expected_version))
         .execute(&mut *conn)
         .await
-        .map_err(|e| db_err(e.to_string()))?
+        .map_err(sql_error)?
         .rows_affected()
     };
     let doc = doc_cas::transition_result_for_kind(
@@ -443,7 +444,7 @@ pub(crate) async fn doc_query(
     .bind(org_id)
     .fetch_all(&mut *conn)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     let mut out = Vec::new();
     for r in rows {
         let id: String = r.try_get(0).map_err(|e| db_err(e.to_string()))?;
@@ -495,7 +496,7 @@ pub(crate) async fn doc_link(
     .bind(&link.link_name)
     .execute(conn)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     Ok(())
 }
 
@@ -515,7 +516,7 @@ pub(crate) async fn deriv_record(
     .bind(&link.target_ref)
     .execute(conn)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     Ok(())
 }
 
@@ -573,7 +574,7 @@ pub(crate) async fn ledger_post(
     .bind(&req.idempotency_key)
     .fetch_optional(&mut *conn)
     .await
-    .map_err(|e| db_err(e.to_string()))?
+    .map_err(sql_error)?
     {
         let eid: String = r.try_get(0).map_err(|e| db_err(e.to_string()))?;
         let edate: String = r.try_get(1).map_err(|e| db_err(e.to_string()))?;
@@ -584,7 +585,7 @@ pub(crate) async fn ledger_post(
         .bind(&eid)
         .fetch_one(&mut *conn)
         .await
-        .map_err(|e| db_err(e.to_string()))?;
+        .map_err(sql_error)?;
         return Ok(JournalPostReceipt {
             journal_entry_id: parse_jrn_id(&eid)?,
             economic_date: parse_date(&edate)?,
@@ -608,7 +609,7 @@ pub(crate) async fn ledger_post(
     .bind(reverses_journal_id)
     .execute(&mut *conn)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
 
     for leg in &req.legs {
         let side_s = match leg.side {
@@ -633,7 +634,7 @@ pub(crate) async fn ledger_post(
         .bind(dim_key(&leg.dimensions))
         .execute(&mut *conn)
         .await
-        .map_err(|e| db_err(e.to_string()))?;
+        .map_err(sql_error)?;
     }
     let mut debit_totals: BTreeMap<CurrencyCode, Money> = BTreeMap::new();
     for leg in &req.legs {
@@ -665,7 +666,7 @@ pub(crate) async fn lock_period_exclusive(
     .bind(period)
     .execute(conn)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     Ok(())
 }
 
@@ -681,7 +682,7 @@ pub(crate) async fn check_period_open(
     .bind(period)
     .execute(&mut *conn)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     let closed: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM sdk_closed_periods
          WHERE org_id = $1 AND period_key = $2 AND status = 'closed')",
@@ -690,7 +691,7 @@ pub(crate) async fn check_period_open(
     .bind(period)
     .fetch_one(conn)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     if closed {
         return Err(conflict(
             "aifina.ledger.period_closed",
@@ -715,7 +716,7 @@ pub(crate) async fn ledger_reverse(
     .bind(entry_id.as_str())
     .fetch_optional(&mut *conn)
     .await
-    .map_err(|e| db_err(e.to_string()))?
+    .map_err(sql_error)?
     .ok_or_else(|| {
         ProblemDetails::from_code(
             "aifina.resource.not_found",
@@ -737,7 +738,7 @@ pub(crate) async fn ledger_reverse(
     .bind(entry_id.as_str())
     .fetch_one(&mut *conn)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     if reversed {
         return Err(conflict(
             "aifina.ledger.already_reversed",
@@ -752,7 +753,7 @@ pub(crate) async fn ledger_reverse(
     .bind(entry_id.as_str())
     .fetch_all(&mut *conn)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     let mut legs = Vec::with_capacity(rows.len());
     for r in rows {
         let acct: String = r.try_get(0).map_err(|e| db_err(e.to_string()))?;
@@ -809,7 +810,7 @@ pub(crate) async fn ledger_account_balance(
     .bind(as_of.to_string())
     .fetch_all(conn)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     let mut bal: i64 = 0;
     for r in rows {
         let side: String = r.try_get(0).map_err(|e| db_err(e.to_string()))?;
@@ -844,7 +845,7 @@ pub(crate) async fn ledger_trial_balance(
     .bind(to_date.to_string())
     .fetch_all(conn)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     let mut grouped: BTreeMap<(String, String), (i64, i64)> = BTreeMap::new();
     for r in rows {
         let acct: String = r.try_get(0).map_err(|e| db_err(e.to_string()))?;
@@ -883,7 +884,11 @@ pub(crate) async fn ledger_trial_balance(
     Ok(out)
 }
 
-async fn accum_guard_mode(conn: &mut PgConnection, org_id: &str, reg: &str) -> BalanceGuardMode {
+async fn accum_guard_mode(
+    conn: &mut PgConnection,
+    org_id: &str,
+    reg: &str,
+) -> Result<BalanceGuardMode, ProblemDetails> {
     let raw: Option<String> = sqlx::query_scalar(
         "SELECT guard_mode FROM sdk_accum_guard_modes WHERE org_id = $1 AND register_key = $2",
     )
@@ -891,12 +896,11 @@ async fn accum_guard_mode(conn: &mut PgConnection, org_id: &str, reg: &str) -> B
     .bind(reg)
     .fetch_optional(conn)
     .await
-    .ok()
-    .flatten();
-    match raw.as_deref() {
+    .map_err(sql_error)?;
+    Ok(match raw.as_deref() {
         Some("allow_negative") => BalanceGuardMode::AllowNegative,
         _ => BalanceGuardMode::ForbidNegative,
-    }
+    })
 }
 
 pub(crate) async fn accum_fold_balances(
@@ -915,7 +919,7 @@ pub(crate) async fn accum_fold_balances(
     .bind(register_key)
     .fetch_all(conn)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     let mut out: BTreeMap<String, AccumulationBalanceRow> = BTreeMap::new();
     for r in rows {
         let edate_s: String = r.try_get(0).map_err(|e| db_err(e.to_string()))?;
@@ -984,7 +988,7 @@ pub(crate) async fn accum_record_deltas(
     sqlx::query("SAVEPOINT sp_sdk_accum")
         .execute(&mut *conn)
         .await
-        .map_err(|e| db_err(e.to_string()))?;
+        .map_err(sql_error)?;
     let mut regs = Vec::new();
     for d in deltas {
         regs.push(d.register_key.clone());
@@ -1017,13 +1021,13 @@ pub(crate) async fn accum_record_deltas(
             let _ = sqlx::query("RELEASE SAVEPOINT sp_sdk_accum")
                 .execute(&mut *conn)
                 .await;
-            return Err(db_err(e.to_string()));
+            return Err(sql_error(e));
         }
     }
     regs.sort();
     regs.dedup();
     for reg in regs {
-        if accum_guard_mode(&mut *conn, org_id, &reg).await == BalanceGuardMode::ForbidNegative {
+        if accum_guard_mode(&mut *conn, org_id, &reg).await? == BalanceGuardMode::ForbidNegative {
             let balances = accum_fold_balances(&mut *conn, org_id, &reg, None, None).await?;
             for row in balances.values() {
                 if row.money_balances.values().any(|m| m.minor < 0)
@@ -1046,7 +1050,7 @@ pub(crate) async fn accum_record_deltas(
     sqlx::query("RELEASE SAVEPOINT sp_sdk_accum")
         .execute(&mut *conn)
         .await
-        .map_err(|e| db_err(e.to_string()))?;
+        .map_err(sql_error)?;
     Ok(())
 }
 
@@ -1064,7 +1068,7 @@ pub(crate) async fn accum_reverse_deltas(
     .bind(source_doc_id.as_str())
     .fetch_all(&mut *conn)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     if rows.is_empty() {
         return Ok(());
     }
@@ -1121,7 +1125,7 @@ pub(crate) async fn accum_query_turnovers(
     .bind(query.to_date.to_string())
     .fetch_all(conn)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     let mut grouped: BTreeMap<String, AccumulationTurnoverRow> = BTreeMap::new();
     for r in rows {
         let sign_s: String = r.try_get(0).map_err(|e| db_err(e.to_string()))?;
@@ -1274,7 +1278,7 @@ pub(crate) async fn info_write(
     .bind(vals_j)
     .fetch_one(conn)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     Ok(InfoRegisterEntry {
         register_key: write.register_key.clone(),
         valid_from: write.valid_from,
@@ -1299,7 +1303,7 @@ pub(crate) async fn info_load_all(
     .bind(&query.register_key)
     .fetch_all(conn)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     let mut out = Vec::new();
     for r in rows {
         let seq: i64 = r.try_get(0).map_err(|e| db_err(e.to_string()))?;
@@ -1357,7 +1361,7 @@ pub(crate) async fn calc_write(
     .bind(rec.amount.currency.as_str())
     .execute(conn)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     Ok(rec.clone())
 }
 
@@ -1374,7 +1378,7 @@ pub(crate) async fn settings_get(
     .bind(key)
     .fetch_optional(conn)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     let Some(r) = row else {
         return Ok(None);
     };
@@ -1430,7 +1434,7 @@ pub(crate) async fn settings_set(
     .bind(now_ms)
     .execute(conn)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     Ok(SettingRecord {
         key: key.to_owned(),
         value: value.clone(),
@@ -1459,6 +1463,6 @@ pub(crate) async fn outbox_enqueue(
     .bind(event_json)
     .execute(conn)
     .await
-    .map_err(|e| db_err(e.to_string()))?;
+    .map_err(sql_error)?;
     Ok(outbox_id)
 }

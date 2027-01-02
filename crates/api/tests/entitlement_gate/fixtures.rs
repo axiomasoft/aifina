@@ -12,21 +12,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use aifina_api::{ApiConfig, ApiState, BearerSession, PgServerConfig};
 use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as B64_STANDARD;
 use aifina_ci::pg19_odyssey::IsolatedPg19WithOdyssey;
-use ed25519_dalek::{Signer as _, SigningKey};
-use http_body_util::{BodyExt, Full};
-use hyper::body::Bytes;
-use hyper::{HeaderMap, Method, Request, StatusCode};
-use hyper_util::rt::TokioIo;
 use aifina_core::{
     ActorId, ActorKind, OrgId, SessionId, TenantId, canonicalize_jcs_bytes, canonicalize_jcs_string,
 };
 use aifina_ports::HumanActorProof;
-use serde_json::{Value, json};
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use sqlx::{AssertSqlSafe, PgPool};
 use aifina_store_pg::control_plane::PodStatus;
 use aifina_store_pg::{
     DATA_PLANE_IDEMPOTENCY_DDL_SQL, ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL,
@@ -35,6 +25,16 @@ use aifina_store_pg::{
     PodTierKind, TenantAccountRecord, TenantPodRepo, apply_control_plane_migrations,
     apply_data_plane_p26_licensing_migrations,
 };
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64_STANDARD;
+use ed25519_dalek::{Signer as _, SigningKey};
+use http_body_util::{BodyExt, Full};
+use hyper::body::Bytes;
+use hyper::{HeaderMap, Method, Request, StatusCode};
+use hyper_util::rt::TokioIo;
+use serde_json::{Value, json};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{AssertSqlSafe, PgPool};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
 
@@ -127,6 +127,7 @@ impl EntitlementPgHarness {
             .map_err(|e| e.to_string())?;
         for ddl in [
             PG19_SDK_BASELINE_TABLES_RLS_SQL,
+            aifina_store_pg::sdk_adapters::SDK_PG19_SCHEMA_SQL,
             DATA_PLANE_IDEMPOTENCY_DDL_SQL,
             ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL,
             ORG_LOCAL_EPOCH_CDC_TRIGGERS_DDL_SQL,

@@ -4,7 +4,11 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, RwLock, atomic::AtomicBool};
+
+mod storage;
+use storage::DomainBundles;
+pub use storage::{ActiveInboxPort, ActiveOutboxPort};
 
 use aifina_authz::ABILITY_CATALOG;
 use aifina_bridges::sdk_adapters::{FinBridgeBillingAdapter, SiblingFederationAdapter};
@@ -23,9 +27,7 @@ use aifina_sdk::{
     BuiltAifinaModule,
 };
 use erp_sdk_authz::{CapabilitySet, PolicySnapshotProvider, ScopePolicySnapshot};
-use erp_sdk_runtime::{
-    InMemoryIdempotencyStore, InMemoryInboxPort, InMemoryOutboxPort, block_on_sync,
-};
+use erp_sdk_runtime::{InMemoryIdempotencyStore, block_on_sync};
 
 use crate::authz_runtime::AuthzRuntime;
 use crate::ws::WsIntentHub;
@@ -316,6 +318,38 @@ impl SdkCompositionOptions {
     }
 }
 
+/// Explicit persistent storage binding for the embedded [`AifinaHost`].
+#[derive(Clone)]
+pub enum SdkDomainStoreMode {
+    /// PostgreSQL 19 with per-organization routing and shared-pod admission.
+    PgRouted {
+        /// Resolves each tenant's current pod.
+        router: Arc<aifina_store_pg::PlacementRouter>,
+        /// Shares the HTTP request's admission budget.
+        admission: Arc<aifina_store_pg::PerOrgTokenBucket>,
+    },
+    /// Persistent encrypted SQLite 3.54 STRICT database for a local installation.
+    SqlitePersistent(aifina_store_sqlite::sdk_adapters::SqliteSdkAdapterBundle),
+    /// No domain storage. SDK mutations fail closed.
+    Unconfigured,
+    /// Temporary encrypted SQLite database for tests only.
+    #[cfg(any(test, feature = "test-support"))]
+    TempSqlite,
+}
+
+impl SdkDomainStoreMode {
+    pub(crate) fn standalone() -> Self {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            Self::TempSqlite
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
+        {
+            Self::Unconfigured
+        }
+    }
+}
+
 /// Runtime container bundling the embedded [`AifinaHost`], policy resolver, outbox mirror,
 /// inbox deduplicator, and per-webhook HMAC secrets.
 pub struct ApiSdkRuntime {
@@ -324,13 +358,13 @@ pub struct ApiSdkRuntime {
     /// Live fail-closed policy snapshot resolver.
     pub policy_resolver: Arc<AifinaPolicySnapshotResolver>,
     /// Transactional outbox mirror recording all `Integration` events published via `EventBus`.
-    pub outbox: Arc<InMemoryOutboxPort>,
+    pub outbox: Arc<ActiveOutboxPort>,
     /// Inbox deduplicator used for inbound webhook idempotency.
-    pub inbox: Arc<InMemoryInboxPort>,
-    /// Retained SQLite 3.54 `STRICT` adapter bundle backing default domain ports until PG19 is attached.
-    domain_sqlite: RwLock<Option<aifina_store_sqlite::sdk_adapters::SqliteSdkAdapterBundle>>,
-    /// Retained PostgreSQL 19 `FORCE RLS` adapter bundle when PG mode is active.
-    domain_pg: RwLock<Option<aifina_store_pg::sdk_adapters::PgSdkAdapterBundle>>,
+    pub inbox: Arc<ActiveInboxPort>,
+    domain: Arc<RwLock<Arc<DomainBundles>>>,
+    sdk_schema_verified: AtomicBool,
+    relay_coverage_required: AtomicBool,
+    relay_coverage_ready: AtomicBool,
     /// Per-`(module_id, hook_key)` HMAC-SHA256 webhook signing secrets.
     webhook_secrets: RwLock<BTreeMap<(String, String), Vec<u8>>>,
     /// Host-registered object/field-level permission specs supplementing `bundle.permissions`.
@@ -368,10 +402,15 @@ impl ApiSdkRuntime {
             pii_vault,
             config,
             &SdkCompositionOptions::default(),
+            SdkDomainStoreMode::standalone(),
         )
     }
 
     /// Builds the embedded [`AifinaHost`] honoring [`SdkCompositionOptions`] (disabled base modules).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "explicit SDK storage at the composition root"
+    )]
     pub fn build_with_options(
         authz: AuthzRuntime,
         clock_fn: Arc<dyn Fn() -> i64 + Send + Sync>,
@@ -380,14 +419,16 @@ impl ApiSdkRuntime {
         pii_vault: Arc<crate::pii_vault_runtime::PiiVaultRuntime>,
         config: AifinaRuntimeConfig,
         options: &SdkCompositionOptions,
+        store_mode: SdkDomainStoreMode,
     ) -> Result<Self, ProblemDetails> {
         let clock_ms = {
             let clock = Arc::clone(&clock_fn);
             Arc::new(move || clock().saturating_mul(1_000))
         };
         let policy_resolver = Arc::new(AifinaPolicySnapshotResolver::new(authz, clock_fn));
-        let outbox = Arc::new(InMemoryOutboxPort::default());
-        let inbox = Arc::new(InMemoryInboxPort::default());
+        let domain = Arc::new(RwLock::new(Arc::new(DomainBundles::default())));
+        let outbox = Arc::new(ActiveOutboxPort(Arc::clone(&domain)));
+        let inbox = Arc::new(ActiveInboxPort(Arc::clone(&domain)));
         let core_mod = Arc::new(core_shell_module()?);
         let mut initial_deps = BTreeMap::new();
 
@@ -420,7 +461,12 @@ impl ApiSdkRuntime {
         register_enterprise_pg_metadata_hook();
 
         let di = host.services();
-        let default_sqlite_bundle = crate::sdk_domain_adapters::register_default_domain_ports(&di)?;
+        let bundles = DomainBundles::register(&di, store_mode)?;
+        let verified = bundles.persistent_sqlite();
+        *domain
+            .write()
+            .map_err(|_| storage::uninitialized("SDK storage lock unavailable"))? =
+            Arc::new(bundles);
         crate::sdk_ecosystem_adapters::register_default_ecosystem_ports(
             &di,
             pii_vault,
@@ -508,8 +554,10 @@ impl ApiSdkRuntime {
             policy_resolver,
             outbox,
             inbox,
-            domain_sqlite: RwLock::new(Some(default_sqlite_bundle)),
-            domain_pg: RwLock::new(None),
+            sdk_schema_verified: AtomicBool::new(verified),
+            relay_coverage_required: AtomicBool::new(false),
+            relay_coverage_ready: AtomicBool::new(false),
+            domain,
             webhook_secrets: RwLock::new(BTreeMap::new()),
             object_permissions: RwLock::new(BTreeMap::new()),
             ui_signing_key,
@@ -519,46 +567,6 @@ impl ApiSdkRuntime {
             wasm_runtime: RwLock::new(None),
             wasm_plugins: RwLock::new(BTreeMap::new()),
         })
-    }
-
-    /// Switches registered domain ports to a persistent PostgreSQL 19 `FORCE RLS` adapter bundle.
-    pub fn attach_pg_domain_bundle(
-        &self,
-        bundle: aifina_store_pg::sdk_adapters::PgSdkAdapterBundle,
-    ) -> Result<(), ProblemDetails> {
-        let di = self.host.services();
-        crate::sdk_domain_adapters::register_pg_domain_ports(&di, &bundle)?;
-        if let Ok(mut guard) = self.domain_pg.write() {
-            *guard = Some(bundle);
-        }
-        Ok(())
-    }
-
-    /// Switches registered domain ports to an explicit SQLite 3.54 `STRICT` adapter bundle.
-    pub fn attach_sqlite_domain_bundle(
-        &self,
-        bundle: aifina_store_sqlite::sdk_adapters::SqliteSdkAdapterBundle,
-    ) -> Result<(), ProblemDetails> {
-        let di = self.host.services();
-        crate::sdk_domain_adapters::register_sqlite_domain_ports(&di, &bundle)?;
-        if let Ok(mut guard) = self.domain_sqlite.write() {
-            *guard = Some(bundle);
-        }
-        Ok(())
-    }
-
-    /// Returns the active SQLite adapter bundle, if attached.
-    #[must_use]
-    pub fn sqlite_domain_bundle(
-        &self,
-    ) -> Option<aifina_store_sqlite::sdk_adapters::SqliteSdkAdapterBundle> {
-        self.domain_sqlite.read().ok().and_then(|g| g.clone())
-    }
-
-    /// Returns the active PG19 adapter bundle, if attached.
-    #[must_use]
-    pub fn pg_domain_bundle(&self) -> Option<aifina_store_pg::sdk_adapters::PgSdkAdapterBundle> {
-        self.domain_pg.read().ok().and_then(|g| g.clone())
     }
 
     /// Registers or replaces an [`ObjectPermissionSpec`](aifina_sdk::aifina_sdk_metadata::ObjectPermissionSpec)
@@ -601,7 +609,7 @@ impl ApiSdkRuntime {
         let bundle = self.host.metadata_snapshot().bundle;
         if let Some(pg) = self.pg_domain_bundle() {
             return aifina_store_pg::sdk_adapters::metadata_ddl::promote_metadata_bundle(
-                &pg.pool,
+                pg.backend.require_single_pool()?,
                 &bundle,
                 enable_migrations,
             )

@@ -246,6 +246,10 @@ async fn ecosystem_bridges_cover_all_five_dod_channels() -> Result<(), Box<dyn s
         ApiConfig::default(),
         CancellationToken::new(),
     ));
+    #[cfg(not(feature = "test-support"))]
+    state.sdk_runtime.attach_sqlite_domain_bundle(
+        aifina_store_sqlite::sdk_adapters::SqliteSdkAdapterBundle::open_temp()?,
+    )?;
     let org_a = state.default_org_id.clone();
     let org_b = OrgId::from_parts(1_700_000_000_000, 0, 2);
 

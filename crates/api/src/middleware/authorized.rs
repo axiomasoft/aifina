@@ -105,6 +105,19 @@ pub(super) async fn dispatch(
         if let Some(subject) = &sibling {
             route_params.insert("externalSystem".into(), subject.external_system.clone());
         }
+        if path.starts_with("/api/v1/sdk/") {
+            route_params.extend([
+                ("actor".into(), tenant_ctx.actor_id.to_string()),
+                ("role".into(), tenant_ctx.active_role_id.clone()),
+                ("policy".into(), tenant_ctx.policy_epoch.to_string()),
+                ("staff".into(), tenant_ctx.staff_epoch.to_string()),
+                (
+                    "directions".into(),
+                    tenant_ctx.visible_direction_ids.clone(),
+                ),
+                ("sensitive".into(), tenant_ctx.read_sensitive.to_string()),
+            ]);
+        }
         if path == crate::workers::finbridge::PATH {
             route_params.extend([
                 ("actor".into(), tenant_ctx.actor_id.to_string()),

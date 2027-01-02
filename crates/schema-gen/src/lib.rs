@@ -64,6 +64,7 @@ pub mod finbridge_tables;
 pub mod holding_tables;
 pub mod lease_tables;
 pub mod legal_tables;
+pub mod sdk_domain_tables;
 pub mod seller_report_tables;
 
 pub use coa_dimensions_tables::is_coa_dimensions_table;

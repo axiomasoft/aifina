@@ -468,11 +468,35 @@ async fn serve_admitted_with_finbridge(
         default_pod_id.clone(),
         shutdown.http_shutdown_token(),
     );
-    let _outbox_relay_handle = aifina_server::workers::outbox_relay_worker::spawn(
-        Arc::clone(&state),
-        shutdown.http_shutdown_token(),
-        std::time::Duration::from_secs(2),
-    );
+    let relay_pools = if let Some(router) = state.placement_router.as_ref() {
+        state.sdk_runtime.set_relay_coverage_required(true);
+        let raw_urls = std::env::var("AIFINA_SDK_OUTBOX_RELAY_URLS").ok();
+        match aifina_server::workers::outbox_relay_worker::parse_and_verify_pg_relay_pools(
+            raw_urls.as_deref(),
+            router,
+        )
+        .await
+        {
+            Ok(pools) => {
+                state.sdk_runtime.set_relay_coverage_ready(true);
+                pools
+            }
+            Err(err) => {
+                state.sdk_runtime.set_relay_coverage_ready(false);
+                tracing::error!(error = %err.detail, "invalid SDK outbox relay configuration");
+                return Err(err.detail.into());
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    let _outbox_relay_handle =
+        aifina_server::workers::outbox_relay_worker::spawn_with_pg_relay_pools(
+            Arc::clone(&state),
+            relay_pools,
+            shutdown.http_shutdown_token(),
+            std::time::Duration::from_secs(2),
+        );
     let _scheduled_jobs_handle = aifina_server::workers::scheduled_jobs_worker::spawn(
         Arc::clone(&state),
         shutdown.http_shutdown_token(),

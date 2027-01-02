@@ -40,7 +40,7 @@ fn bank(pg: bool) -> Result<String, SchemaGenError> {
 type Compile = fn(bool) -> Result<String, SchemaGenError>;
 
 // Number of original length-only SQLite declarations, independently per release.
-const UPGRADES: [(&str, Compile, usize); 5] = [
+const UPGRADES: [(&str, Compile, usize); 6] = [
     ("bank.sql", bank, 63),
     (
         crate::ru_usn_tables::MIGRATION,
@@ -61,6 +61,11 @@ const UPGRADES: [(&str, Compile, usize); 5] = [
         crate::ru_tks_tables::MIGRATION,
         crate::ru_tks_tables::upgrade_sql,
         13,
+    ),
+    (
+        crate::sdk_domain_tables::MIGRATION,
+        crate::sdk_domain_tables::upgrade_sql,
+        0,
     ),
 ];
 

@@ -8,6 +8,9 @@ authors.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+test-support = ["aifina-store-sqlite/test-support"]
+
 [dependencies]
 aifina-app-mcp.workspace = true
 erp-sdk-api.workspace = true
@@ -90,7 +93,7 @@ aifina-testkit = { workspace = true, features = ["ru-harness", "migration-archiv
 aifina-store-pg = { workspace = true, features = ["test-support"] }
 aifina-ci = { workspace = true }
 aifina-schema-gen = { workspace = true }
-aifina-store-sqlite = { workspace = true, features = ["posting-test-fixtures", "sibling-test-fixtures", "finbridge-test-fixtures"] }
+aifina-store-sqlite = { workspace = true, features = ["test-support", "posting-test-fixtures", "sibling-test-fixtures", "finbridge-test-fixtures"] }
 rusqlite = { workspace = true }
 tokio-tungstenite = { workspace = true }
 hyper = { workspace = true }

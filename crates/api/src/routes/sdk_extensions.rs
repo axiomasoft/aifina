@@ -31,7 +31,10 @@ use sha2::{Digest, Sha256};
 
 use crate::middleware::PipelineRequestContext;
 use crate::router::{ActiveTxCommitGuard, ApiState};
-use crate::wire::{ResponseMeta, SuccessEnvelope, jcs_json_response, jcs_problem_response};
+use crate::wire::{jcs_json_response, jcs_problem_response};
+
+#[path = "sdk_cas_idempotency.rs"]
+mod cas;
 
 pub(crate) const WASM_PLUGIN_PATH: &str = "/api/v1/sdk/plugins/wasm";
 
@@ -345,11 +348,19 @@ where
             .with_status(400),
         );
     };
+    let runtime = &s.sdk_runtime;
+    let dispatch = || async move {
+        runtime.require_domain_store()?;
+        f().await
+    };
     let mut tx_guard = ActiveTxCommitGuard::enter(
         Arc::clone(&s),
         ctx.tenant_ctx.org_id.as_str().to_owned(),
         &claim,
     );
+    if let Some(router) = &s.placement_router {
+        return cas::run_pg_cas_mutation(&s, router, ctx, &claim, tx_guard, dispatch).await;
+    }
     if let Err(prob) = s.idempotency.begin_commit_cas(
         ctx.tenant_ctx.org_id.as_str(),
         &claim.command_key,
@@ -360,26 +371,11 @@ where
     }
     tx_guard.arm_ambiguous();
 
-    match f().await {
+    match dispatch().await {
         Ok((status, data)) => {
-            let body = SuccessEnvelope {
-                data,
-                meta: ResponseMeta {
-                    request_id: ctx.tenant_ctx.correlation_id.to_string(),
-                    cmd_receipt_id: Some(claim.cmd_receipt_id.to_string()),
-                    idempotency_replayed: false,
-                    policy_epoch: ctx.tenant_ctx.policy_epoch,
-                    next_cursor: None,
-                },
-            };
-            let frozen_jcs = match aifina_core::canonicalize_jcs_string(&body) {
+            let frozen_jcs = match cas::freeze_success(ctx, &claim, data) {
                 Ok(raw) => raw,
-                Err(e) => {
-                    return jcs_problem_response(&ProblemDetails::from_code(
-                        "aifina.sdk.invalid_receipt",
-                        e.to_string(),
-                    ));
-                }
+                Err(problem) => return jcs_problem_response(&problem),
             };
             if let Err(prob) = s.idempotency.commit_cas(
                 ctx.tenant_ctx.org_id.as_str(),
@@ -394,15 +390,7 @@ where
                 return jcs_problem_response(&prob);
             }
             tx_guard.disarm();
-            Response::builder()
-                .status(status)
-                .header(
-                    axum::http::header::CONTENT_TYPE,
-                    crate::wire::JSON_CONTENT_TYPE,
-                )
-                .header("X-Idempotency-Replayed", "false")
-                .body(Body::from(frozen_jcs.into_bytes()))
-                .unwrap_or_else(|_| jcs_json_response(status, &body, &[]))
+            cas::success_response(status, frozen_jcs)
         }
         Err(problem) => {
             if problem.status < 500
@@ -437,7 +425,7 @@ async fn db_list(
 ) -> Result<Vec<DynamicObjectRecord>, ProblemDetails> {
     if let Some(pg) = s.sdk_runtime.pg_domain_bundle() {
         return aifina_store_pg::sdk_adapters::metadata_ddl::sdk_object_list(
-            &pg.pool,
+            &pg.backend,
             &ctx.tenant_ctx,
             object_key,
             is_document,
@@ -470,7 +458,7 @@ async fn db_get(
 ) -> Result<Option<DynamicObjectRecord>, ProblemDetails> {
     if let Some(pg) = s.sdk_runtime.pg_domain_bundle() {
         return aifina_store_pg::sdk_adapters::metadata_ddl::sdk_object_get(
-            &pg.pool,
+            &pg.backend,
             &ctx.tenant_ctx,
             object_key,
             id,
@@ -501,7 +489,7 @@ async fn db_create(
 ) -> Result<DynamicObjectRecord, ProblemDetails> {
     if let Some(pg) = s.sdk_runtime.pg_domain_bundle() {
         return aifina_store_pg::sdk_adapters::metadata_ddl::sdk_object_create(
-            &pg.pool,
+            &pg.backend,
             &ctx.tenant_ctx,
             object_key,
             is_document,
@@ -533,7 +521,7 @@ async fn db_patch(
 ) -> Result<DynamicObjectRecord, ProblemDetails> {
     if let Some(pg) = s.sdk_runtime.pg_domain_bundle() {
         return aifina_store_pg::sdk_adapters::metadata_ddl::sdk_object_patch(
-            &pg.pool,
+            &pg.backend,
             &ctx.tenant_ctx,
             object_key,
             id,
@@ -567,7 +555,7 @@ async fn db_delete(
 ) -> Result<bool, ProblemDetails> {
     if let Some(pg) = s.sdk_runtime.pg_domain_bundle() {
         return aifina_store_pg::sdk_adapters::metadata_ddl::sdk_object_delete(
-            &pg.pool,
+            &pg.backend,
             &ctx.tenant_ctx,
             object_key,
             id,
@@ -600,7 +588,7 @@ async fn db_lookup(
 ) -> Result<Vec<Value>, ProblemDetails> {
     if let Some(pg) = s.sdk_runtime.pg_domain_bundle() {
         return aifina_store_pg::sdk_adapters::metadata_ddl::sdk_object_lookup(
-            &pg.pool,
+            &pg.backend,
             &ctx.tenant_ctx,
             object_key,
             q,
@@ -852,13 +840,23 @@ async fn handle_inbound_webhook(
         Err(err) => return jcs_problem_response(&err),
     };
     match verdict {
-        InboxClaimVerdict::DuplicateCompleted | InboxClaimVerdict::DuplicateInProgress => {
+        InboxClaimVerdict::DuplicateCompleted => {
             let receipt = aifina_sdk::aifina_sdk_domain::InboundWebhookReceipt {
                 delivery_id: delivery_id.to_owned(),
                 deduplicated: true,
                 response: Value::Null,
             };
             return jcs_json_response(StatusCode::OK, &receipt, &[]);
+        }
+        InboxClaimVerdict::DuplicateInProgress => {
+            return jcs_problem_response(
+                &ProblemDetails::from_code(
+                    "aifina.idempotency.command_in_progress",
+                    "webhook delivery is currently being processed",
+                )
+                .with_status(409)
+                .with_retryable(true),
+            );
         }
         InboxClaimVerdict::PayloadConflict => {
             return jcs_problem_response(
@@ -881,11 +879,14 @@ async fn handle_inbound_webhook(
     };
     match handler.handle(&ctx.tenant_ctx, &req).await {
         Ok(response) => {
-            let _ = s
+            if let Err(err) = s
                 .sdk_runtime
                 .inbox
                 .mark_processed(&ctx.tenant_ctx, &subscriber_key, delivery_id)
-                .await;
+                .await
+            {
+                return jcs_problem_response(&err);
+            }
             let receipt = aifina_sdk::aifina_sdk_domain::InboundWebhookReceipt {
                 delivery_id: delivery_id.to_owned(),
                 deduplicated: false,
@@ -893,7 +894,22 @@ async fn handle_inbound_webhook(
             };
             jcs_json_response(StatusCode::OK, &receipt, &[])
         }
-        Err(err) => jcs_problem_response(&err),
+        Err(err) => {
+            if let Err(cleanup_err) = s
+                .sdk_runtime
+                .inbox
+                .mark_failed(&ctx.tenant_ctx, &subscriber_key, delivery_id, &err.detail)
+                .await
+            {
+                tracing::warn!(
+                    subscriber_key,
+                    delivery_id,
+                    error = %cleanup_err.detail,
+                    "failed to release durable webhook inbox claim"
+                );
+            }
+            jcs_problem_response(&err)
+        }
     }
 }
 

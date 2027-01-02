@@ -72,7 +72,7 @@ sea-query = { workspace = true }
 sea-query-sqlx = { workspace = true }
 aifina-client-bridge.workspace = true
 tempfile.workspace = true
-aifina-store-sqlite = { workspace = true, features = ["finbridge-test-fixtures"] }
+aifina-store-sqlite = { workspace = true, features = ["test-support", "finbridge-test-fixtures"] }
 zip = { workspace = true }
 aifina-testkit = { workspace = true, features = ["finbridge", "ru-harness"] }
 aifina-api = { workspace = true }

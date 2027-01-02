@@ -734,12 +734,7 @@ pub fn register_default_ecosystem_ports(
         "ecosystem.hitl",
         Arc::new(HostHitlApprovalAdapter::new(custody)),
     )?;
-    if let Some(ledger) = di.resolve::<dyn LedgerPostingPort>() {
-        di.register_default::<dyn OpeningBalanceLoaderPort>(
-            "ecosystem.opening_balances",
-            Arc::new(HostOpeningBalanceLoaderAdapter::new(ledger)),
-        )?;
-    }
+    register_opening_balance_loader(di)?;
     di.register_default::<dyn OutboundWebhookPort>(
         "ecosystem.outbound_webhooks",
         Arc::new(HostOutboundWebhookAdapter::new(event_bus)),
@@ -752,5 +747,16 @@ pub fn register_default_ecosystem_ports(
         "ecosystem.partner_context",
         Arc::new(HostPartnerContextAdapter),
     )?;
+    Ok(())
+}
+
+// This adapter captures the ledger, so every domain reattachment must refresh it.
+pub(crate) fn register_opening_balance_loader(di: &ServiceContainer) -> Result<(), ProblemDetails> {
+    if let Some(ledger) = di.resolve::<dyn LedgerPostingPort>() {
+        di.register_default::<dyn OpeningBalanceLoaderPort>(
+            "ecosystem.opening_balances",
+            Arc::new(HostOpeningBalanceLoaderAdapter::new(ledger)),
+        )?;
+    }
     Ok(())
 }

@@ -9,10 +9,11 @@ use crate::authz_runtime::AuthzRuntime;
 use crate::idempotency::IdempotencyCoordinator;
 use crate::middleware::KillSwitchSnapshot;
 use crate::pii_vault_runtime::PiiVaultRuntime;
+use crate::sdk_host::SdkDomainStoreMode;
 use crate::tenancy::SessionHygieneTracker;
 use crate::wire::JtiReplayStore;
 use crate::ws::WsIntentHub;
-use aifina_core::{OrgId, TenantId};
+use aifina_core::{OrgId, ProblemDetails, TenantId};
 use aifina_org::pii_vault::PiiLedgerSanitizerMiddleware;
 use aifina_ports::{FileCustodyPort, SemanticQuery};
 use aifina_store_pg::{
@@ -43,6 +44,39 @@ impl ApiState {
     /// and WORM `FileCustodyPort` implementations.
     #[must_use]
     pub fn new(config: ApiConfig, shutdown_token: CancellationToken) -> Self {
+        Self::standalone(config, shutdown_token, SdkDomainStoreMode::standalone()).unwrap_or_else(
+            |e| {
+                tracing::error!(code = %e.code, detail = %e.detail, "sdk_runtime init failed");
+                std::process::abort()
+            },
+        )
+    }
+
+    /// Bind an encrypted local host. Read-only attachment checks the schema without DDL.
+    pub async fn with_sqlite_host(
+        config: ApiConfig,
+        host: Arc<aifina_store_sqlite::standalone_db_opener::SqliteLifecycleHost>,
+        read_only: bool,
+        shutdown_token: CancellationToken,
+    ) -> Result<Self, ProblemDetails> {
+        use aifina_store_sqlite::sdk_adapters::SqliteSdkAdapterBundle;
+        let bundle = if read_only {
+            SqliteSdkAdapterBundle::attach_existing(host).await?
+        } else {
+            SqliteSdkAdapterBundle::from_host(host)?
+        };
+        Self::standalone(
+            config,
+            shutdown_token,
+            SdkDomainStoreMode::SqlitePersistent(bundle),
+        )
+    }
+
+    fn standalone(
+        config: ApiConfig,
+        shutdown_token: CancellationToken,
+        store_mode: SdkDomainStoreMode,
+    ) -> Result<Self, ProblemDetails> {
         aifina_core::ensure_product_catalog_registered();
         let ws_hub = Arc::new(WsIntentHub::new(
             config.ws_ring_capacity,
@@ -55,21 +89,16 @@ impl ApiState {
         let raw_query: Arc<dyn SemanticQuery> = Arc::new(DefaultInMemorySemanticQuery);
         let custody: Arc<dyn FileCustodyPort> = Arc::new(InMemoryFileCustody::default());
         let pii_vault = Arc::new(PiiVaultRuntime::new_standalone_sqlite());
-        let sdk_runtime = Arc::new(
-            crate::sdk_host::ApiSdkRuntime::build_with_options(
-                authz.clone(),
-                Arc::clone(&clock_fn),
-                Arc::clone(&ws_hub),
-                Arc::clone(&custody),
-                Arc::clone(&pii_vault),
-                aifina_sdk::AifinaRuntimeConfig::default(),
-                &config.sdk_composition,
-            )
-            .unwrap_or_else(|e| {
-                tracing::error!(code = %e.code, detail = %e.detail, "sdk_runtime init failed");
-                std::process::abort()
-            }),
-        );
+        let sdk_runtime = Arc::new(crate::sdk_host::ApiSdkRuntime::build_with_options(
+            authz.clone(),
+            Arc::clone(&clock_fn),
+            Arc::clone(&ws_hub),
+            Arc::clone(&custody),
+            Arc::clone(&pii_vault),
+            aifina_sdk::AifinaRuntimeConfig::default(),
+            &config.sdk_composition,
+            store_mode,
+        )?);
         let authz_bus: Arc<dyn CommandBus> = Arc::new(AuthzCommandBus::new(
             raw_bus,
             authz.clone(),
@@ -84,7 +113,7 @@ impl ApiState {
             None,
             clock_fn,
         ));
-        Self {
+        Ok(Self {
             edo: None,
             signing_devices: None,
             ukep: None,
@@ -190,7 +219,7 @@ impl ApiState {
             authority_anchor: Mutex::new(None),
             authority_dr_deps: Mutex::new(None),
             authority_trusted_keys: Mutex::new(BTreeMap::new()),
-        }
+        })
     }
 
     /// Directly constructs a PostgreSQL-backed [`ApiState`] without EVER calling `Self::new` or
@@ -243,6 +272,10 @@ impl ApiState {
                 Arc::clone(&pii_vault),
                 aifina_sdk::AifinaRuntimeConfig::default(),
                 &config.sdk_composition,
+                SdkDomainStoreMode::PgRouted {
+                    router: Arc::clone(&placement_router),
+                    admission: Arc::clone(&admission_control),
+                },
             )
             .unwrap_or_else(|e| {
                 tracing::error!(code = %e.code, detail = %e.detail, "sdk_runtime init failed");

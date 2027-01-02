@@ -70,6 +70,10 @@ pub(super) async fn prepare(tenants: &Tenants) -> Result<Database, String> {
     for (name, ddl) in [
         ("tenant prologue", PG19_8GUC_AND_PAIRED_RLS_DDL_SQL),
         ("SDK baseline", PG19_SDK_BASELINE_TABLES_RLS_SQL),
+        (
+            "SDK domain",
+            aifina_store_pg::sdk_adapters::SDK_PG19_SCHEMA_SQL,
+        ),
         ("idempotency", DATA_PLANE_IDEMPOTENCY_DDL_SQL),
     ] {
         sqlx::raw_sql(AssertSqlSafe(ddl.to_owned()))

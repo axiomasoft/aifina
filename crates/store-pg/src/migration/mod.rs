@@ -31,4 +31,5 @@ pub use snapshot_and_cdc::{
     export_consistent_snapshot_with_boundary, import_snapshot_scoped, poll_and_apply_cdc_batch,
     sync_target_verifiers_from_durable_state,
 };
+pub use snapshot_and_cdc_pg::assert_zero_sdk_domain_rows_pg;
 pub use table_io::MIGRATION_TABLE_DAG;

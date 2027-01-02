@@ -8,6 +8,8 @@
 
 #[path = "../../store-sqlite/tests/support/sdk_posting.rs"]
 mod sdk_posting;
+#[path = "support/sdk_relay.rs"]
+mod sdk_relay;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -28,8 +30,8 @@ use aifina_store_pg::sdk_adapters::metadata_ddl::{
 };
 use aifina_store_pg::sdk_adapters::{
     PgAccumulationRegister, PgCalculationRegister, PgCustomCatalogStore, PgDocumentDerivationStore,
-    PgDocumentStore, PgDomainTxManager, PgInfoRegister, PgLedgerStore, PgOutboxPublisher,
-    PgSdkAdapterBundle, PgSettingsStore,
+    PgDocumentStore, PgDomainTxManager, PgDurableOutbox, PgInfoRegister, PgLedgerStore,
+    PgOutboxPublisher, PgSdkAdapterBundle, PgSdkBackend, PgSettingsStore,
 };
 use erp_sdk_runtime::{
     DurableOutboxPort, InboxDeduplicationPort, JobRunRecord, JobRunStatus, MisfirePolicy,
@@ -71,17 +73,26 @@ async fn pg19_force_rls_passes_compliance_and_reconnect() -> Result<(), Box<dyn 
     sqlx::raw_sql(SDK_METADATA_PG_SCHEMA_SQL)
         .execute(&admin_pool)
         .await?;
-    sqlx::raw_sql(
-        "GRANT USAGE ON SCHEMA public TO aifina_app;
-         GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO aifina_app;
-         GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO aifina_app;",
+    let relay_pool = sdk_relay::pool(&admin_url).await?;
+    let least_privilege: bool = sqlx::query_scalar(
+        "SELECT current_user = 'aifina_sdk_outbox_relay'
+            AND NOT rolcanlogin AND NOT rolbypassrls AND NOT rolsuper
+            AND has_table_privilege('sdk_outbox', 'SELECT')
+            AND has_table_privilege('sdk_outbox', 'UPDATE')
+            AND NOT has_table_privilege('sdk_outbox', 'INSERT, DELETE, TRUNCATE')
+            AND NOT has_table_privilege('sdk_documents', 'SELECT, INSERT, UPDATE, DELETE')
+         FROM pg_roles WHERE rolname = current_user",
     )
-    .execute(&admin_pool)
+    .fetch_one(&relay_pool)
     .await?;
+    assert!(least_privilege);
+    let relay = PgDurableOutbox::new(relay_pool);
     admin_pool.close().await;
 
     let app_pool = PgPool::connect(&app_url).await?;
     let bundle = PgSdkAdapterBundle::new(app_pool.clone());
+    bundle.verify_schema_ready().await?;
+    verify_sdk_migration_guard(&app_pool).await?;
     let a = ctx(1);
     let b = ctx(2);
 
@@ -104,7 +115,7 @@ async fn pg19_force_rls_passes_compliance_and_reconnect() -> Result<(), Box<dyn 
                     aifina_core::ProblemDetails::from_code("aifina.db.error", e.to_string())
                         .with_status(500)
                 })?;
-                sqlx::query("SELECT set_config('app.org_id', $1, true)")
+                sqlx::query("SELECT set_config('axioma.org_id', $1, true)")
                     .bind(&oid)
                     .execute(&mut *tx)
                     .await
@@ -164,12 +175,27 @@ async fn pg19_force_rls_passes_compliance_and_reconnect() -> Result<(), Box<dyn 
         &json!({"pg19": true}),
     )?;
     let obx_id = outbox.enqueue(&a, ev).await?;
-    let batch = outbox.claim_batch("pgw1", 2_000, 10_000, 10).await?;
+    assert!(outbox.list_rows(a.org_id.as_str(), None).await?.is_empty());
+    let other = outbox
+        .claim_batch_for_org(&b, "pgw2", 2_000, 10_000, 100)
+        .await?;
+    assert!(other.iter().all(|row| row.org_id == b.org_id.as_str()));
+    let batch = outbox
+        .claim_batch_for_org(&a, "pgw1", 2_000, 10_000, 100)
+        .await?;
+    assert!(batch.iter().all(|row| row.org_id == a.org_id.as_str()));
     let claimed = batch
         .iter()
         .find(|r| r.outbox_id == obx_id)
         .ok_or("claimed outbox missing")?;
-    outbox
+    assert!(
+        relay
+            .list_rows(a.org_id.as_str(), Some("claimed"))
+            .await?
+            .iter()
+            .any(|row| row.0 == obx_id)
+    );
+    relay
         .mark_dispatched(&obx_id, claimed.fencing_token, 2_500)
         .await?;
     assert!(
@@ -274,11 +300,51 @@ async fn pg19_force_rls_passes_compliance_and_reconnect() -> Result<(), Box<dyn 
     Ok(())
 }
 
+async fn verify_sdk_migration_guard(pool: &PgPool) -> Result<(), Box<dyn std::error::Error>> {
+    use aifina_store_pg::migration::assert_zero_sdk_domain_rows_pg;
+    use aifina_store_pg::{PgStoreError, TenantPrologueCtx, begin_read_tx};
+
+    let mut source = ctx(1);
+    source.org_id = OrgId::generate();
+    PgDocumentStore::new(pool.clone())
+        .save_draft(
+            &source,
+            DocumentDraft {
+                id: Some(DocumentId::generate()),
+                expected_version: None,
+                doc_kind: "migration.order".into(),
+                economic_date: aifina_core::BusinessDate::new(2026, 4, 1)?,
+                party_id: None,
+                currency: aifina_core::CurrencyCode::RUB,
+                total: aifina_core::Money::new(100, aifina_core::CurrencyCode::RUB)?,
+                required_capability: None,
+                header: json!({}),
+                lines: vec![],
+            },
+        )
+        .await?;
+    let prologue = TenantPrologueCtx::from_verified_tenant_ctx(&source, 1, false)?;
+    let mut tx = begin_read_tx(pool, &prologue).await?;
+    let result = assert_zero_sdk_domain_rows_pg(tx.conn(), source.org_id.as_str()).await;
+    assert!(matches!(result, Err(PgStoreError::Backend(detail))
+        if detail.contains("sdk_documents") && detail.contains(source.org_id.as_str())));
+    tx.commit().await?;
+
+    let mut empty = ctx(2);
+    empty.org_id = OrgId::generate();
+    let prologue = TenantPrologueCtx::from_verified_tenant_ctx(&empty, 1, false)?;
+    let mut tx = begin_read_tx(pool, &prologue).await?;
+    assert_zero_sdk_domain_rows_pg(tx.conn(), empty.org_id.as_str()).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 async fn assert_pg_document_cas_and_race(
     pool: &PgPool,
     a: &TenantCtx,
     b: &TenantCtx,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let backend = PgSdkBackend::SinglePool(pool.clone());
     let docs_1 = PgDocumentStore::new(pool.clone());
     let docs_2 = PgDocumentStore::new(pool.clone());
     let doc_id = DocumentId::generate();
@@ -334,7 +400,7 @@ async fn assert_pg_document_cas_and_race(
 
     // Posted document rejects metadata PATCH and DELETE with 409 immutable.
     let patch_posted = sdk_object_patch(
-        pool,
+        &backend,
         a,
         "cas.order",
         doc_id.as_str(),
@@ -347,7 +413,7 @@ async fn assert_pg_document_cas_and_race(
     assert_eq!(patch_posted.status, 409);
     assert_eq!(patch_posted.code.as_str(), "aifina.documents.immutable");
 
-    let del_posted = sdk_object_delete(pool, a, "cas.order", doc_id.as_str(), true, 3)
+    let del_posted = sdk_object_delete(&backend, a, "cas.order", doc_id.as_str(), true, 3)
         .await
         .err()
         .ok_or("DELETE on Posted must fail")?;
@@ -356,7 +422,7 @@ async fn assert_pg_document_cas_and_race(
 
     // Draft metadata CAS: missing version -> 400, stale -> 409, cross-org -> 404/false, valid PATCH/DELETE.
     let draft_rec = sdk_object_create(
-        pool,
+        &backend,
         a,
         "cas.order",
         true,
@@ -366,7 +432,7 @@ async fn assert_pg_document_cas_and_race(
     assert_eq!(draft_rec.version, 1);
     assert_eq!(
         sdk_object_patch(
-            pool,
+            &backend,
             a,
             "cas.order",
             &draft_rec.id,
@@ -381,7 +447,7 @@ async fn assert_pg_document_cas_and_race(
     );
     assert_eq!(
         sdk_object_patch(
-            pool,
+            &backend,
             b,
             "cas.order",
             &draft_rec.id,
@@ -395,11 +461,11 @@ async fn assert_pg_document_cas_and_race(
         404
     );
     assert!(
-        !sdk_object_delete(pool, b, "cas.order", &draft_rec.id, true, 1).await?,
+        !sdk_object_delete(&backend, b, "cas.order", &draft_rec.id, true, 1).await?,
         "cross-org DELETE must not affect Org A draft"
     );
     let patched = sdk_object_patch(
-        pool,
+        &backend,
         a,
         "cas.order",
         &draft_rec.id,
@@ -409,15 +475,15 @@ async fn assert_pg_document_cas_and_race(
     .await?;
     assert_eq!(patched.version, 2);
     assert_eq!(
-        sdk_object_delete(pool, a, "cas.order", &draft_rec.id, true, 1)
+        sdk_object_delete(&backend, a, "cas.order", &draft_rec.id, true, 1)
             .await
             .err()
             .ok_or("stale DELETE")?
             .status,
         409
     );
-    assert!(sdk_object_delete(pool, a, "cas.order", &draft_rec.id, true, 2).await?);
-    assert!(!sdk_object_delete(pool, a, "cas.order", &draft_rec.id, true, 2).await?);
+    assert!(sdk_object_delete(&backend, a, "cas.order", &draft_rec.id, true, 2).await?);
+    assert!(!sdk_object_delete(&backend, a, "cas.order", &draft_rec.id, true, 2).await?);
 
     // Regression: save_draft (no aux rows) -> sdk_object_patch upserts search & version rows.
     let raw_id = DocumentId::generate();
@@ -439,7 +505,7 @@ async fn assert_pg_document_cas_and_race(
         )
         .await?;
     let raw_patched = sdk_object_patch(
-        pool,
+        &backend,
         a,
         "cas.order",
         raw_id.as_str(),
@@ -449,7 +515,7 @@ async fn assert_pg_document_cas_and_race(
     .await?;
     assert_eq!(raw_patched.version, 2);
     let lookup = aifina_store_pg::sdk_adapters::metadata_ddl::sdk_object_lookup(
-        pool,
+        &backend,
         a,
         "cas.order",
         Some("searchabledraft"),
@@ -491,5 +557,53 @@ async fn assert_pg_document_cas_and_race(
         .ok_or("draft must remain")?;
     assert_eq!(still_draft.status, DocumentStatus::Draft);
     assert_eq!(still_draft.version, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn routed_sdk_requires_a_ready_pod_and_a_separate_relay_pool()
+-> Result<(), Box<dyn std::error::Error>> {
+    let router = Arc::new(aifina_store_pg::PlacementRouter::new_empty());
+    let bundle = PgSdkAdapterBundle::from_placement_router(
+        Arc::clone(&router),
+        Arc::new(aifina_store_pg::PerOrgTokenBucket::new()),
+    );
+    assert!(bundle.single_pool().is_none());
+    let err = bundle
+        .verify_schema_ready()
+        .await
+        .err()
+        .ok_or("empty router accepted")?;
+    assert_eq!(
+        (err.status, err.code.as_str()),
+        (503, "aifina.storage.schema_missing")
+    );
+    let closed = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy_with(sqlx::postgres::PgConnectOptions::new());
+    closed.close().await;
+    router.register_pod_pools("unavailable", closed.clone(), closed);
+    let err = bundle
+        .verify_schema_ready()
+        .await
+        .err()
+        .ok_or("closed pool accepted")?;
+    assert_eq!(
+        (err.status, err.code.as_str()),
+        (503, "aifina.infra.upstream_unavailable")
+    );
+    let outbox = bundle.outbox();
+    for error in [
+        outbox.claim_batch("worker", 0, 100, 1).await.err(),
+        outbox.mark_dispatched("event", 1, 0).await.err(),
+        outbox.schedule_retry("event", 1, 0, "retry").await.err(),
+        outbox.move_to_dlq("event", 1, 0, "failed").await.err(),
+        outbox.list_rows("org", None).await.err(),
+    ] {
+        let err = error.ok_or("routed backend allowed cross-org outbox access")?;
+        assert_eq!(
+            (err.status, err.code.as_str()),
+            (503, "aifina.storage.relay_pool_required")
+        );
+    }
     Ok(())
 }

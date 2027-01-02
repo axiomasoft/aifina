@@ -6,11 +6,11 @@ use crate::openapi::{
 };
 use crate::wire::{ResponseMeta, SuccessEnvelope, jcs_json_response, jcs_problem_response};
 use crate::ws::{WS_INTENTS_SUBPROTOCOL, handle_ws_intents_upgrade};
+use aifina_core::ProblemDetails;
+use aifina_ports::QueryRequest;
 use axum::body::Body;
 use axum::extract::{Extension, Path as AxumPath, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, Response, StatusCode, Uri};
-use aifina_core::ProblemDetails;
-use aifina_ports::QueryRequest;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -26,6 +26,29 @@ pub(super) async fn handle_healthz() -> Response<Body> {
 }
 
 pub(super) async fn handle_readyz(State(state): State<Arc<ApiState>>) -> Response<Body> {
+    if state.ready_flag() && state.requires_persistent_sdk_storage() {
+        if !state.verifying_keys_ready() {
+            return jcs_problem_response(
+                &ProblemDetails::from_code(
+                    "aifina.infra.upstream_unavailable",
+                    "verifying keys not loaded",
+                )
+                .with_status(503),
+            );
+        }
+        if !state.sdk_runtime.is_relay_coverage_ready() {
+            return jcs_problem_response(
+                &ProblemDetails::from_code(
+                    "aifina.storage.outbox_relay_unconfigured",
+                    "dedicated SDK outbox relay pools missing or incomplete",
+                )
+                .with_status(503),
+            );
+        }
+        if let Err(problem) = state.verify_sdk_storage_ready().await {
+            return jcs_problem_response(&problem);
+        }
+    }
     if state.is_ready() {
         jcs_json_response(
             StatusCode::OK,
@@ -91,8 +114,12 @@ pub(crate) async fn handle_mcp_v1(
         legacy,
         headers.get("idempotency-key").and_then(|v| v.to_str().ok()),
     );
-    aifina_store_pg::with_pg_custody_context(pctx.tenant_ctx.clone(), pctx.held_shared_pod_permit, call)
-        .await
+    aifina_store_pg::with_pg_custody_context(
+        pctx.tenant_ctx.clone(),
+        pctx.held_shared_pod_permit,
+        call,
+    )
+    .await
 }
 
 pub(super) async fn handle_issue_ws_ticket(
