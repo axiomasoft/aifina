@@ -1,5 +1,6 @@
 mod human_proof;
 use super::*;
+use crate::routes::sdk_extensions::WASM_PLUGIN_PATH;
 use aifina_bridges::sibling::saga::Subject;
 use aifina_store_sqlite::adapters::sibling::with_system;
 
@@ -92,6 +93,18 @@ pub(super) async fn execute_barriers_2_to_9(
             );
         }
     };
+
+    if method == Method::POST
+        && (route_template.trim_end_matches('/') == WASM_PLUGIN_PATH
+            || path.trim_end_matches('/') == WASM_PLUGIN_PATH)
+        && !state.sdk_runtime.dev_wasm_policy().enabled
+    {
+        return jcs_problem_response(
+            &crate::wasm_policy::dev_profile_required_error()
+                .with_instance(path)
+                .with_correlation_id(correlation_id.to_string()),
+        );
+    }
 
     // --- BARRIER 5: PdpAndRlsPrologueLayer ---
     // 5a. Lexical JSON scan (exempt binary CAS chunk PATCH uploads).
@@ -189,7 +202,8 @@ pub(super) async fn execute_barriers_2_to_9(
                 );
             }
         };
-        if let Err(error) = aifina_store_sqlite::adapters::finbridge::service::authorize(&tenant_ctx, &key)
+        if let Err(error) =
+            aifina_store_sqlite::adapters::finbridge::service::authorize(&tenant_ctx, &key)
         {
             return jcs_problem_response(&error);
         }
@@ -295,7 +309,8 @@ pub(super) async fn execute_barriers_2_to_9(
         {
             Ok(res) => res,
             Err((prob, retry_after)) => {
-                let is_fenced = aifina_core::is_problem_code(&prob.code, "aifina.sys.placement_fenced");
+                let is_fenced =
+                    aifina_core::is_problem_code(&prob.code, "aifina.sys.placement_fenced");
                 let mut resp = jcs_problem_response_with_headers(
                     &prob
                         .with_instance(path)

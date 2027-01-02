@@ -440,7 +440,7 @@ pub fn build_wasm_sdk_module(
     let mut builder = AifinaModuleBuilder::new(&manifest.module_id, &manifest.version)
         .name(&manifest.name)
         .description(&manifest.description)
-        .trust_tier(TrustTier::Verified)
+        .trust_tier(TrustTier::Community)
         .capability("wasm.plugin");
 
     let mut registers = Vec::new();

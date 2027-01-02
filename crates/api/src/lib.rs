@@ -29,6 +29,7 @@ pub mod sdk_ecosystem_adapters;
 pub mod sdk_host;
 pub mod tenancy;
 pub mod wasm_bridge;
+pub mod wasm_policy;
 pub mod wire;
 pub mod workers;
 pub mod ws;
@@ -88,6 +89,7 @@ pub use tenancy::{
     SessionHygieneTracker, SignableTarget, SodGovernanceMode, TaxHygieneAdvisorySignal,
     TaxHygieneArt86Guard, TreasurerSessionObservation,
 };
+pub use wasm_policy::{DevWasmPluginPolicy, DevWasmWhitelistRequest, LoadWasmPluginRequest};
 pub use wire::{
     JtiReplayStore, ResponseMeta, SiblingJwsClaims, SiblingJwsHeader, SuccessEnvelope,
     VerifiedSiblingIdentity, WIRE_SIGNATURE_MAX_SKEW_SECS, WireSignatureInput,

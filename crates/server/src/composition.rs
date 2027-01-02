@@ -33,6 +33,9 @@ pub struct CompositionConfig {
     pub service_overrides: BTreeMap<String, String>,
     /// Deterministic load/patch priority per module ID (`lower` loads first; default `0`).
     pub module_priority: BTreeMap<String, i32>,
+    /// Explicit development-only dynamic WASM plugin policy (env-only; never enabled from JSON).
+    #[serde(skip)]
+    pub dev_wasm_plugins: aifina_api::DevWasmPluginPolicy,
 }
 
 impl Default for CompositionConfig {
@@ -45,6 +48,7 @@ impl Default for CompositionConfig {
             disabled_base_modules: BTreeSet::new(),
             service_overrides: BTreeMap::new(),
             module_priority: BTreeMap::new(),
+            dev_wasm_plugins: aifina_api::DevWasmPluginPolicy::default(),
         }
     }
 }
@@ -95,6 +99,8 @@ impl CompositionConfig {
                 }
             }
         }
+        cfg.dev_wasm_plugins =
+            crate::dev_wasm_env::parse_dev_wasm_policy(|k| std::env::var(k).ok());
         cfg
     }
 
@@ -127,6 +133,7 @@ impl CompositionConfig {
             disabled_base_modules: self.disabled_base_modules.clone(),
             service_overrides: merged_overrides,
             module_priority: self.module_priority.clone(),
+            dev_wasm_plugins: self.dev_wasm_plugins.clone(),
         }
     }
 }
@@ -168,6 +175,7 @@ pub struct ComposedPlatform {
 impl ComposedPlatform {
     /// Composes platform registries according to compile-time features and runtime `config`.
     pub fn compose(config: &CompositionConfig) -> Result<Self, ProblemDetails> {
+        crate::dev_wasm_env::validate_dev_wasm_policy(&config.dev_wasm_plugins)?;
         #[cfg(feature = "pack-ru")]
         let (edo, bank, submission, active_packs) = {
             let mut edo = EdoOperatorRegistry::with_builtins();
