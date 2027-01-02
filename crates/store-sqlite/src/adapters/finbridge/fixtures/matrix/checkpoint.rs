@@ -25,9 +25,15 @@ impl<D: Database, F: AccountingSetup> Matrix<'_, D, F> {
         let signed = signed_payload(&self.key, 0, &body);
         let mut wire = json!(self.svc.source.request_envelope());
         wire["method"] = json!("GET");
-        wire["target"] = json!(SignedCheckpoint::target(self.after, currency));
+        wire["target"] = json!(SignedCheckpoint::target_for_profile(
+            Default::default(),
+            &self.svc.source.source.seller_ref,
+            self.after,
+            currency
+        )?);
         let req = signed_payload(&SigningKey::from_bytes(&[1; 32]), 0, &wire);
         Ok(SignedCheckpoint {
+            request_proof: None,
             origin: "https://subledger.test".into(),
             pin: "ab".repeat(32),
             request_signature: req["signature"].as_str().ok_or("missing signature")?.into(),

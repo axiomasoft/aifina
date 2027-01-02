@@ -45,6 +45,15 @@ impl SubscriptionSource {
 
     /// Authenticate the exact receipt corresponding to a single outbound ACK.
     pub fn verify_ack(&self, cursor: i64, raw: &[u8], signature: &str) -> Result<(), FactError> {
+        if self.profile.owned_ack() {
+            return match crate::finbridge::verify_ack_receipt(self, cursor, raw, signature)? {
+                crate::finbridge::AckReceiptOutcome::Confirmed { .. } => Ok(()),
+                crate::finbridge::AckReceiptOutcome::ReconciliationRequired { .. } => Err(
+                    FactError::Contract("producer cursor ahead of local prefix".into()),
+                ),
+                crate::finbridge::AckReceiptOutcome::NotRecorded => Err(FactError::Untrusted),
+            };
+        }
         adapters::signed_json(&self.source, raw, signature)?;
         let mut expected = self.ack_receipt_envelope();
         let position = cursor.to_string();
@@ -233,7 +242,9 @@ impl FactValidator {
                     .ok_or_else(|| FactError::Contract("missing archive LF".into()))?;
                 aifina_core::scan_json_strict(line.as_bytes())?;
                 let fact: Value = serde_json::from_str(line)?;
-                if facts.len() >= 100 || aifina_core::canonicalize_jcs_bytes(&fact)? != line.as_bytes() {
+                if facts.len() >= 100
+                    || aifina_core::canonicalize_jcs_bytes(&fact)? != line.as_bytes()
+                {
                     return Err(FactError::Contract("invalid archive member".into()));
                 }
                 facts.push(fact);

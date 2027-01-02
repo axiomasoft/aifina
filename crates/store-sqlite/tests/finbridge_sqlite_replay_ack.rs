@@ -6,7 +6,6 @@ use aifina_bridges::finbridge::fixtures::{
     AccountingSetup, Case, Database, Result as FixtureResult,
     facts::{signed_fact, signed_payload, source},
 };
-use ed25519_dalek::SigningKey;
 use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, DocumentId, OrgId,
     PrefixedUlid, ProblemDetails, SessionId, TenantCtx, TenantId, canonicalize_jcs_string,
@@ -14,13 +13,6 @@ use aifina_core::{
 };
 use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery,
-};
-use rusqlite::params;
-use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    sync::Arc,
 };
 use aifina_store_sqlite::{
     adapters::{
@@ -42,6 +34,14 @@ use aifina_testkit::{
     finbridge::SettlementSetup,
     license,
     vat_scenario::fixtures::{BUYER_CONTRACT, BUYER_PARTY},
+};
+use ed25519_dalek::SigningKey;
+use rusqlite::params;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
 };
 use zeroize::Zeroizing;
 
@@ -458,9 +458,15 @@ fn signed_checkpoint(
     let signed = signed_payload(key, 0, &body);
     let mut wire = json!(svc.source.request_envelope());
     wire["method"] = json!("GET");
-    wire["target"] = json!(SignedCheckpoint::target(cursor, CurrencyCode::RUB));
+    wire["target"] = json!(SignedCheckpoint::target_for_profile(
+        Default::default(),
+        &svc.source.source.seller_ref,
+        cursor,
+        CurrencyCode::RUB
+    )?);
     let req = signed_payload(&SigningKey::from_bytes(&[1; 32]), 0, &wire);
     Ok(SignedCheckpoint {
+        request_proof: None,
         origin: "https://subledger.test".into(),
         pin: "ab".repeat(32),
         request_signature: req["signature"]
