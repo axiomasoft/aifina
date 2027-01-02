@@ -83,7 +83,7 @@ fn process(root: &Path, emit: bool) -> Result<RlsCompiledArtifact, String> {
     for (file, compile, checks) in UPGRADES {
         for (dialect, pg) in [("pg", true), ("sqlite", false)] {
             let dir = if file == "bank.sql" {
-                root.join(format!("crates/aifina-store-{dialect}/sql/treasury"))
+                root.join(format!("crates/store-{dialect}/sql/treasury"))
             } else {
                 root.join("migrations").join(dialect)
             };

@@ -8,10 +8,10 @@ use aifina_core::{ProblemDetails, TenantCtx};
 use aifina_ports::{
     BoxFuture, CommandEnvelope, EgressHttpMethod, EgressPort, EgressRequest, EgressResponse,
 };
-use std::collections::VecDeque;
-use std::sync::Mutex;
 use aifina_store_sqlite::adapters::finbridge::fixtures::Database;
 use aifina_store_sqlite::adapters::finbridge::service::{CONFIRM, SignedCollection, WAKEUP};
+use std::collections::VecDeque;
+use std::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 #[path = "finbridge_wakeup_tests.rs"]
@@ -68,7 +68,9 @@ impl Gateway {
         signer: &SigningKey,
     ) {
         let (method, target, wire, reply) = if let Some(facts) = facts {
-            let target = format!("/api/v1/aifina/facts?afterCursor={after}&limit=3");
+            let target = aifina_api::workers::finbridge::SellerRoute::default()
+                .facts_target(&svc.source.source.seller_ref, after, 3)
+                .unwrap();
             let mut wire = json!(svc.source.request_envelope());
             wire["method"] = json!("GET");
             wire["target"] = json!(target);
@@ -80,7 +82,9 @@ impl Gateway {
             ack["ackedCursorSeq"] = json!(after.to_string());
             (
                 EgressHttpMethod::Post,
-                "/api/v1/aifina/cursors/ack".into(),
+                aifina_api::workers::finbridge::SellerRoute::default()
+                    .ack_target(&svc.source.source.seller_ref)
+                    .unwrap(),
                 ack,
                 reply,
             )
@@ -347,8 +351,8 @@ mod offline;
 #[path = "finbridge_retained_tests.rs"]
 mod retained;
 
-use scenario::{member, range};
 use aifina_store_sqlite::adapters::finbridge::fixtures::retained as scenario;
+use scenario::{member, range};
 #[path = "finbridge_legacy_tests.rs"]
 pub(super) mod legacy;
 
@@ -393,7 +397,12 @@ async fn admitted_daily_checkpoint_and_native_pending_survive_worker_shutdown() 
             .map_err(|e| format!("{e:?}"))?,
         "2"
     );
-    let target = SignedCheckpoint::target(2, CurrencyCode::RUB);
+    let target = SignedCheckpoint::target_for_profile(
+        Default::default(),
+        &svc.source.source.seller_ref,
+        2,
+        CurrencyCode::RUB,
+    )?;
     let mut request = json!(svc.source.request_envelope());
     request["method"] = json!("GET");
     request["target"] = json!(target);
@@ -409,21 +418,35 @@ async fn admitted_daily_checkpoint_and_native_pending_survive_worker_shutdown() 
         .into(),
         body_bytes: signed["body"].as_str().unwrap().as_bytes().to_vec(),
     };
+    // Both intervals fire on startup. Poll retries the pending ACK before reconciliation.
+    gateway.expect(&svc, 2, None, None, &signer);
     gateway
         .0
         .lock()
         .unwrap()
         .push_back((EgressHttpMethod::Get, target, request, Some(response)));
-    gateway.expect(&svc, 2, None, None, &signer);
     let state = Arc::new(state);
     let stop = CancellationToken::new();
     let runner = aifina_api::workers::finbridge::start_finbridge(state.clone(), stop.clone()).await;
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while !gateway.0.lock().unwrap().is_empty() {
-            tokio::task::yield_now().await;
+        // The gateway dequeues GET before the worker commits its checkpoint.
+        loop {
+            if gateway.0.lock().unwrap().is_empty() {
+                let result = svc
+                    .inspect(
+                        state.semantic_query.as_ref(),
+                        &ctx,
+                        json!({"currency":"RUB"}),
+                    )
+                    .await?;
+                if result.data["syncStatus"] == "VERIFIED" {
+                    return Ok::<(), ProblemDetails>(());
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     })
-    .await?;
+    .await??;
     stop.cancel();
     runner.await?;
     assert_eq!(worker.tick(&state).await.unwrap_err().status, 403);

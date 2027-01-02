@@ -2,14 +2,14 @@ use super::*;
 use crate::{FinBridgeBootStatus, boot_finbridge};
 use aifina_api::ApiConfig;
 use aifina_api::workers::finbridge::FinBridgePollStatus;
-use ed25519_dalek::SigningKey;
 use aifina_core::{CommandReceiptId, TenantCtx, canonicalize_jcs_bytes};
 use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery,
 };
+use aifina_store_sqlite::adapters::finbridge::fixtures::{facts::signed_payload, service};
+use ed25519_dalek::SigningKey;
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use aifina_store_sqlite::adapters::finbridge::fixtures::{facts::signed_payload, service};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
@@ -133,7 +133,7 @@ async fn spawn_tls_producer(
                     return;
                 }
                 let page = json!({
-                    "schema": "finbridge.accounting.page.v1",
+                    "schema": aifina_api::workers::finbridge::seller_profile().page_schema,
                     "tenantRef": "tenant",
                     "subscriberRef": "accounting",
                     "installationRef": "inst_cloud_ru1",
@@ -206,6 +206,7 @@ fn write_config_bundle(
         "installationRef": svc.source.source.installation_ref,
         "environment": svc.source.source.environment,
         "sellerRef": svc.source.source.seller_ref,
+        "ackOwner":{"ownerRef":"primary","generation":"1"},
         "donorKeys": { "billing": donor_pub_b64 },
         "origin": origin,
         "tlsPinSha256": pin,
@@ -297,15 +298,15 @@ async fn config_loader_wires_disabled_empty_invalid_denied_and_live_tls_polling(
     );
     assert!(install_finbridge_from_config(base_state(true), true, Some(&wrong_pin_cfg)).is_err());
 
-    let seller_rp_cfg = write_config_bundle(
+    let removed_rp_cfg = write_config_bundle(
         dir.path(),
         &origin,
         &pin,
         &ca_pem,
         &donor_key,
-        Some("seller_accounting_v1"),
+        Some("legacy_aifina_v1"),
     );
-    assert!(install_finbridge_from_config(base_state(true), true, Some(&seller_rp_cfg)).is_err());
+    assert!(install_finbridge_from_config(base_state(true), true, Some(&removed_rp_cfg)).is_err());
 
     // Valid config bundle used for denied, key-conflict, and admitted checks.
     let valid_cfg = write_config_bundle(
@@ -314,9 +315,25 @@ async fn config_loader_wires_disabled_empty_invalid_denied_and_live_tls_polling(
         &pin,
         &ca_pem,
         &donor_key,
-        Some("legacy_aifina_v1"),
+        Some("seller_accounting_v1"),
     );
 
+    let bad_owner_cfg = dir.path().join("bad-owner.json");
+    for invalid_owner in [
+        json!(null),
+        json!({"ownerRef":"primary","generation":"0"}),
+        json!({"ownerRef":"primary","generation":"01"}),
+        json!({"ownerRef":"primary","generation":1}),
+        json!({"ownerRef":"","generation":"1"}),
+    ] {
+        let mut cfg: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&valid_cfg).unwrap()).unwrap();
+        cfg["subscriptions"][0]["ackOwner"] = invalid_owner;
+        std::fs::write(&bad_owner_cfg, cfg.to_string()).unwrap();
+        assert!(
+            install_finbridge_from_config(base_state(true), true, Some(&bad_owner_cfg)).is_err()
+        );
+    }
     // 3b. Conflicting donor kid in ApiState::wire_verifying_keys is refused.
     let mut conflict_state = base_state(true);
     conflict_state.wire_verifying_keys.insert(
@@ -329,7 +346,7 @@ async fn config_loader_wires_disabled_empty_invalid_denied_and_live_tls_polling(
     let (denied_state, loaded_denied) =
         install_finbridge_from_config(base_state(false), true, Some(&valid_cfg)).unwrap();
     assert_eq!(loaded_denied.configured, 1);
-    assert_eq!(loaded_denied.route_profiles, vec!["legacy_aifina_v1"]);
+    assert_eq!(loaded_denied.route_profiles, vec!["seller_accounting_v1"]);
     let denied_stop = CancellationToken::new();
     let (denied_status, denied_handle) =
         boot_finbridge(Arc::new(denied_state), true, denied_stop.clone()).await;
@@ -348,7 +365,7 @@ async fn config_loader_wires_disabled_empty_invalid_denied_and_live_tls_polling(
         install_finbridge_from_config(base_state(true), true, Some(&valid_cfg)).unwrap();
     assert_eq!(loaded_admitted.configured, 1);
     let sub = admitted_state.finbridge[0].clone();
-    assert_eq!(sub.route_profile(), "legacy_aifina_v1");
+    assert_eq!(sub.route_profile(), "seller_accounting_v1");
     let admitted_stop = CancellationToken::new();
     let (admitted_status, admitted_handle) =
         boot_finbridge(Arc::new(admitted_state), true, admitted_stop.clone()).await;
@@ -400,10 +417,6 @@ async fn pinned_egress_rejects_duplicate_wire_signature_header() {
     let pin = spki_sha256_hex(cert.der()).unwrap();
     let ca_pem = cert.pem();
     let private = PrivatePkcs8KeyDer::from(key_pair.serialize_der());
-    #[expect(
-        deprecated,
-        reason = "rcgen 0.13 exposes DER key bytes accepted directly by rustls ServerConfig"
-    )]
     let tls_cfg = rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(vec![cert.der().clone()], private.into())
@@ -427,19 +440,19 @@ async fn pinned_egress_rejects_duplicate_wire_signature_header() {
     let dir = tempfile::tempdir().unwrap();
     let ca_path = dir.path().join("ca.pem");
     std::fs::write(&ca_path, ca_pem.as_bytes()).unwrap();
-    let egress = PinnedFinBridgeEgress::open(
-        origin.clone(),
-        pin.clone(),
-        &ca_path,
-        5000,
-        1024 * 1024,
-    )
-    .unwrap();
+    let egress =
+        PinnedFinBridgeEgress::open(origin.clone(), pin.clone(), &ca_path, 5000, 1024 * 1024)
+            .unwrap();
     let err = egress
         .send(&EgressRequest {
             org_id: OrgId::parse("org_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
             connector_key: "finbridge".to_owned(),
-            target_uri: format!("{origin}/api/v1/aifina/facts?afterCursor=0&limit=1"),
+            target_uri: format!(
+                "{origin}{}",
+                aifina_api::workers::finbridge::SellerRoute::default()
+                    .facts_target("seller_example_ooo", 0, 1)
+                    .unwrap()
+            ),
             method: EgressHttpMethod::Get,
             headers: BTreeMap::new(),
             body_bytes: None,

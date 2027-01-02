@@ -1,8 +1,8 @@
 //! Original response bytes and the authenticated request for one account-62 balance.
 use super::{adapters, hash};
 use crate::finbridge::{AccountingScope, BalanceCheckpoint, FactError, SubscriptionSource};
-use ed25519_dalek::VerifyingKey;
 use aifina_core::{CurrencyCode, WireMoney, canonicalize_jcs_bytes};
+use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
 
 /// Independently provisioned outbound credential and endpoint for one local owner.
@@ -33,6 +33,9 @@ pub struct SignedCheckpoint {
     pub pin: String,
     /// Signature of the scoped GET with its exact path and query.
     pub request_signature: String,
+    /// Nonce and expiration covered by the signed GET of an owner-bound feed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_proof: Option<crate::finbridge::RequestProof>,
     /// Unmodified response body.
     pub body: String,
     /// Donor signature header.
@@ -48,11 +51,6 @@ pub struct SignedCheckpoint {
 }
 
 impl SignedCheckpoint {
-    /// Canonical legacy target shared by historical receipts and verification.
-    pub fn target(cursor: i64, currency: CurrencyCode) -> String {
-        format!("/api/v1/aifina/reconciliation/account-62?atCursorSeq={cursor}&currency={currency}")
-    }
-
     /// Canonical balance target for a specific versioned Billium route profile.
     pub fn target_for_profile(
         profile: crate::finbridge::billium::BilliumRouteProfile,
@@ -64,17 +62,13 @@ impl SignedCheckpoint {
     }
 
     /// Verify request credentials and the original seven-field donor checkpoint
-    /// against the legacy `/api/v1/aifina` route profile.
+    /// against the configured seller route.
     pub fn verify(
         &self,
         source: &SubscriptionSource,
         route: &CheckpointRoute,
     ) -> Result<(BalanceCheckpoint, WireMoney), FactError> {
-        self.verify_for_profile(
-            source,
-            route,
-            crate::finbridge::billium::BilliumRouteProfile::LegacyAifinaV1,
-        )
+        self.verify_for_profile(source, route, crate::finbridge::SellerRoute::default())
     }
 
     /// Verify request credentials and the donor checkpoint against one explicit route profile.
@@ -105,11 +99,12 @@ impl SignedCheckpoint {
         request.insert("target", &target);
         let mut credential = source.source.clone();
         credential.keys = [(route.kid.clone(), route.key)].into();
-        adapters::signed_json(
-            &credential,
-            &canonicalize_jcs_bytes(&request)?,
-            &self.request_signature,
-        )?;
+        let frame = match (source.profile.owned_ack(), &self.request_proof) {
+            (true, Some(proof)) => proof.frame(source, "GET", &target, &request)?,
+            (false, None) => canonicalize_jcs_bytes(&request)?,
+            _ => return Err(FactError::Untrusted),
+        };
+        adapters::signed_json(&credential, &frame, &self.request_signature)?;
         let mut wire =
             adapters::signed_json(&source.source, self.body.as_bytes(), &self.signature)?;
         if canonicalize_jcs_bytes(&wire)? != self.body.as_bytes()
@@ -179,9 +174,9 @@ impl SignedCheckpoint {
 mod tests {
     use super::*;
     use crate::finbridge::{TrustedSource, billium::BilliumRouteProfile};
+    use aifina_core::{OrgId, TenantId};
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use ed25519_dalek::{Signer, SigningKey};
-    use aifina_core::{OrgId, TenantId};
     use serde_json::json;
 
     fn sign(key: &SigningKey, kid: &str, value: &serde_json::Value) -> (String, String) {
@@ -239,7 +234,11 @@ mod tests {
         let mut req = source.request_envelope();
         req.insert("method", "GET");
         req.insert("target", &target);
-        let (_, request_signature) = sign(&sub_key, "sub", &json!(req));
+        let request_proof =
+            crate::finbridge::RequestProof::new("ae".repeat(16), "2027-01-02T00:00:00Z".into());
+        let frame = request_proof.frame(&source, "GET", &target, &req).unwrap();
+        let (_, request_signature) =
+            sign(&sub_key, "sub", &serde_json::from_slice(&frame).unwrap());
 
         let mut resp = json!({
             "schema": source.profile.recon_schema,
@@ -255,6 +254,7 @@ mod tests {
             origin: route.origin.clone(),
             pin: route.pin.clone(),
             request_signature,
+            request_proof: Some(request_proof),
             body,
             signature,
             cursor: 2,
@@ -265,32 +265,21 @@ mod tests {
     }
 
     #[test]
-    fn historical_receipt_verifies_by_its_own_profile_without_cross_fallback() {
-        let (src, route, old_cp, old_target) = fixture(BilliumRouteProfile::LegacyAifinaV1, None);
-        let (recovered, bal, exp) = old_cp.verify_historical(&src, &route, &old_target).unwrap();
-        assert_eq!(recovered, BilliumRouteProfile::LegacyAifinaV1);
-        assert_eq!(bal.unapplied_cash.minor, 35050);
-        assert_eq!(exp.minor, 0);
-        // Legacy verify() continues to succeed on historical receipt.
-        assert!(old_cp.verify(&src, &route).is_ok());
-        // Cannot verify a legacy receipt under the new seller-scoped profile.
-        assert!(matches!(
-            old_cp.verify_for_profile(&src, &route, BilliumRouteProfile::SellerAccountingV1),
-            Err(FactError::Signature)
-        ));
-
-        let (src2, route2, new_cp, new_target) =
-            fixture(BilliumRouteProfile::SellerAccountingV1, None);
-        let (recovered2, bal2, _) = new_cp
-            .verify_historical(&src2, &route2, &new_target)
+    fn checkpoint_replays_exact_request_proof_and_rejects_replaced_headers() {
+        let (source, route, mut checkpoint, target) = fixture(BilliumRouteProfile::default(), None);
+        let (profile, balance, exposure) = checkpoint
+            .verify_historical(&source, &route, &target)
             .unwrap();
-        assert_eq!(recovered2, BilliumRouteProfile::SellerAccountingV1);
-        assert_eq!(bal2.unapplied_cash.minor, 35050);
-        // Cannot verify a seller-scoped receipt under the legacy profile.
-        assert!(matches!(
-            new_cp.verify_for_profile(&src2, &route2, BilliumRouteProfile::LegacyAifinaV1),
-            Err(FactError::Signature)
+        assert_eq!(profile, BilliumRouteProfile::SellerAccountingV1);
+        assert_eq!(balance.unapplied_cash.minor, 35050);
+        assert_eq!(exposure.minor, 0);
+        checkpoint.request_proof = Some(crate::finbridge::RequestProof::new(
+            "ff".repeat(16),
+            "2027-01-02T00:00:00Z".into(),
         ));
+        assert!(checkpoint.verify(&source, &route).is_err());
+        checkpoint.request_proof = None;
+        assert!(checkpoint.verify(&source, &route).is_err());
     }
 
     #[test]

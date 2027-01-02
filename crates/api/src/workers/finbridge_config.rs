@@ -1,16 +1,18 @@
 //! Host-agnostic specification and builder for registered FinBridge subscriptions.
 use super::{FinBridgeTransport, Subscription, denied, invalid};
 use aifina_bridges::finbridge::{
-    CheckpointRoute, FinBridgeProducerProfile, TrustedSource, billium::BilliumRouteProfile,
+    CheckpointRoute, FinBridgeProducerProfile, SellerRoute, TrustedSource,
 };
-use ed25519_dalek::{SigningKey, VerifyingKey};
-use aifina_core::{ActorId, BusinessDate, CurrencyCode, OrgId, ProblemDetails, TenantCtx, TenantId};
+use aifina_core::{
+    ActorId, BusinessDate, CurrencyCode, OrgId, ProblemDetails, TenantCtx, TenantId,
+};
 use aifina_ports::EgressPort;
+use aifina_store_sqlite::adapters::finbridge::service::{Admission, Service, SubscriptionSource};
+use ed25519_dalek::{SigningKey, VerifyingKey};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use aifina_store_sqlite::adapters::finbridge::service::{Admission, Service, SubscriptionSource};
 
-/// Explicit producer wire contract schema fields (defaults to the standard generic contract).
+/// Explicit producer wire contract schema fields (only needed for an alternate producer).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProducerContractSpec {
@@ -60,6 +62,7 @@ impl ProducerContractSpec {
             connector_key: self.connector_key,
             external_system: self.external_system,
             request_schema: self.request_schema,
+            ack_owner: None,
             ack_schema: self.ack_schema,
             ack_receipt_schema: self.ack_receipt_schema,
             wakeup_schema: self.wakeup_schema,
@@ -92,9 +95,11 @@ pub struct SubscriptionSpec {
     pub environment: String,
     /// Producer seller reference.
     pub seller_ref: String,
-    /// Optional explicit producer contract; defaults to [`FinBridgeProducerProfile::generic`].
+    /// Optional explicit producer contract. Defaults to the seller profile.
     pub producer_contract: Option<ProducerContractSpec>,
-    /// Route profile identifier; live polling accepts `legacy_aifina_v1` until cutover.
+    /// Remote permission issued by the producer for this subscriber.
+    pub ack_owner: Option<super::AckOwner>,
+    /// Optional seller route profile identifier.
     pub route_profile: Option<String>,
     /// Trusted donor Ed25519 verifying keys indexed by `kid`.
     pub donor_keys: BTreeMap<String, VerifyingKey>,
@@ -148,18 +153,16 @@ pub fn build_subscription(
         return Err(invalid("subscription requires dated VAT rule mappings"));
     }
     let route_profile = match spec.route_profile.as_deref() {
-        None => BilliumRouteProfile::LegacyAifinaV1,
-        Some(raw) => BilliumRouteProfile::parse(raw.trim()).map_err(invalid)?,
+        None => SellerRoute::default(),
+        Some(raw) => SellerRoute::parse(raw).map_err(invalid)?,
     };
-    if route_profile != BilliumRouteProfile::LegacyAifinaV1 {
-        return Err(invalid(
-            "active polling supports only legacy_aifina_v1 until cutover",
-        ));
-    }
-    let profile = match spec.producer_contract {
+    let mut profile = match spec.producer_contract {
         Some(contract) => contract.into_profile()?,
-        None => FinBridgeProducerProfile::generic(),
+        None => super::seller_profile(),
     };
+    if let Some(owner) = spec.ack_owner {
+        profile = profile.with_ack_owner(owner).map_err(invalid)?;
+    }
     let subscriber_verifying = spec.subscriber_key.verifying_key();
     let pin = spec.tls_pin_sha256.to_ascii_lowercase();
     let transport = FinBridgeTransport::new(

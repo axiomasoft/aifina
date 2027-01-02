@@ -62,6 +62,25 @@ fn payment_wire(cursor: i64, agg: &str, amount: &str, edit: impl FnOnce(&mut Val
     rehash_identity(w)
 }
 
+#[test]
+fn seller_fact_scope_compares_the_authenticated_environment_verbatim() {
+    let wire = payment_wire(1, "pay_1", "100.00", |wire| {
+        wire["environment"] = json!("live")
+    });
+    let bytes = canonicalize_jcs_bytes(&wire).unwrap();
+    let mut source = donor();
+    let validator = billium_validator();
+    assert!(
+        validator
+            .validate(&source, &bytes, &signature(&bytes))
+            .is_err()
+    );
+    source.environment = "live".into();
+    validator
+        .validate(&source, &bytes, &signature(&bytes))
+        .unwrap();
+}
+
 fn refund_wire(cursor: i64, agg: &str, amount: &str, original_ref: &str) -> Value {
     payment_wire(cursor, agg, amount, |w| {
         w["factType"] = json!("refund.succeeded");

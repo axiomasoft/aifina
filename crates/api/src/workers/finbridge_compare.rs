@@ -1,6 +1,6 @@
 //! Strictly read-only, fixed-watermark comparison pass (B3) with zero ACK and zero writes.
 use super::*;
-use aifina_bridges::finbridge::{FactValidator, billium::BilliumRouteProfile};
+use aifina_bridges::finbridge::FactValidator;
 
 /// One verified, unmodified signed page collected during a read-only comparison.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,7 +27,7 @@ pub struct ComparisonSnapshot {
     /// Inclusive fixed upper bound `H`.
     pub upper_bound: i64,
     /// Route profile used for every GET request in this comparison pass.
-    pub route_profile: BilliumRouteProfile,
+    pub route_profile: SellerRoute,
     /// Ordered cursors collected strictly inside `(start_exclusive, upper_bound]`.
     pub cursors: Vec<i64>,
     /// Verified signed pages strictly within `(start_exclusive, upper_bound]`.
@@ -137,7 +137,7 @@ impl Subscription {
     pub async fn compare_to_watermark(
         &self,
         state: &ApiState,
-        route_profile: BilliumRouteProfile,
+        route_profile: SellerRoute,
         start_exclusive: i64,
         upper_bound: i64,
         initial_limit: u8,
@@ -167,7 +167,9 @@ impl Subscription {
             let mut wire = self.service.source.request_envelope();
             wire.insert("method", "GET");
             wire.insert("target", &target);
-            let (body, signature, _) = self
+            let Exchange {
+                body, signature, ..
+            } = self
                 .exchange(state, EgressHttpMethod::Get, &target, wire)
                 .await?;
             self.authorize(state)?;
@@ -274,12 +276,12 @@ fn detect_out_of_order(body: &str, after: i64) -> Option<(i64, i64)> {
 mod tests {
     use super::*;
     use aifina_bridges::finbridge::TrustedSource;
-    use ed25519_dalek::SigningKey;
     use aifina_core::{OrgId, TenantId};
     use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, EgressResponse};
+    use aifina_store_sqlite::adapters::finbridge::fixtures::{facts::signed_payload, service};
+    use ed25519_dalek::SigningKey;
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use aifina_store_sqlite::adapters::finbridge::fixtures::{facts::signed_payload, service};
 
     struct PanicWriteBus(AtomicUsize);
     impl CommandBus for PanicWriteBus {
@@ -452,7 +454,7 @@ mod tests {
         });
         let (old_state, old_sub, old_bus) = setup_sub(old_egress.clone());
         let old_snap = old_sub
-            .compare_to_watermark(&old_state, BilliumRouteProfile::LegacyAifinaV1, 40, 43, 1)
+            .compare_to_watermark(&old_state, SellerRoute::SellerAccountingV1, 40, 43, 1)
             .await
             .unwrap();
         assert_eq!(old_snap.cursors, vec![41, 42, 43]);
@@ -472,13 +474,7 @@ mod tests {
         });
         let (new_state, new_sub, new_bus) = setup_sub(new_egress.clone());
         let new_snap = new_sub
-            .compare_to_watermark(
-                &new_state,
-                BilliumRouteProfile::SellerAccountingV1,
-                40,
-                43,
-                2,
-            )
+            .compare_to_watermark(&new_state, SellerRoute::SellerAccountingV1, 40, 43, 2)
             .await
             .unwrap();
         assert_eq!(new_snap.cursors, vec![41, 42, 43]);
@@ -493,11 +489,12 @@ mod tests {
         assert_eq!(new_egress.post_count.load(Ordering::Acquire), 0);
         assert_eq!(
             *new_egress.targets.lock().await,
-            vec![
-                "https://subledger.test/billium/v1/sellers/seller_example_ooo/accounting/facts?afterCursor=40&limit=2",
-                "https://subledger.test/billium/v1/sellers/seller_example_ooo/accounting/facts?afterCursor=42&limit=2",
-                "https://subledger.test/billium/v1/sellers/seller_example_ooo/accounting/facts?afterCursor=42&limit=1",
-            ]
+            [(40, 2), (42, 2), (42, 1)].map(|(after, limit)| format!(
+                "https://subledger.test{}",
+                SellerRoute::default()
+                    .facts_target("seller_example_ooo", after, limit)
+                    .unwrap()
+            ))
         );
         verify_sequence_parity(&old_snap.cursors, &new_snap.cursors).unwrap();
     }
@@ -518,7 +515,7 @@ mod tests {
         });
         let (st, sub, _) = setup_sub(missing_egress);
         let snap = sub
-            .compare_to_watermark(&st, BilliumRouteProfile::SellerAccountingV1, 40, 43, 2)
+            .compare_to_watermark(&st, SellerRoute::SellerAccountingV1, 40, 43, 2)
             .await
             .unwrap();
         assert_eq!(
@@ -541,7 +538,7 @@ mod tests {
         });
         let (st, sub, _) = setup_sub(swapped_egress);
         assert_eq!(
-            sub.compare_to_watermark(&st, BilliumRouteProfile::SellerAccountingV1, 40, 43, 3)
+            sub.compare_to_watermark(&st, SellerRoute::SellerAccountingV1, 40, 43, 3)
                 .await,
             Err(ComparisonError::OutOfOrder {
                 previous: 43,
@@ -561,7 +558,7 @@ mod tests {
         });
         let (st, sub, _) = setup_sub(empty_egress);
         assert_eq!(
-            sub.compare_to_watermark(&st, BilliumRouteProfile::SellerAccountingV1, 40, 43, 2)
+            sub.compare_to_watermark(&st, SellerRoute::SellerAccountingV1, 40, 43, 2)
                 .await,
             Err(ComparisonError::EmptyBeforeWatermark {
                 after: 40,
@@ -581,7 +578,7 @@ mod tests {
         });
         let (st, sub, _) = setup_sub(import_egress);
         let imported = sub
-            .compare_to_watermark(&st, BilliumRouteProfile::SellerAccountingV1, 40, 43, 2)
+            .compare_to_watermark(&st, SellerRoute::SellerAccountingV1, 40, 43, 2)
             .await
             .unwrap();
         assert_eq!(imported.cursors, vec![41, 42, 43]);
@@ -598,7 +595,7 @@ mod tests {
         });
         let (st, sub, _) = setup_sub(over_egress);
         assert_eq!(
-            sub.compare_to_watermark(&st, BilliumRouteProfile::SellerAccountingV1, 42, 43, 1)
+            sub.compare_to_watermark(&st, SellerRoute::SellerAccountingV1, 42, 43, 1)
                 .await,
             Err(ComparisonError::CannotIsolateUpperBound {
                 after: 42,

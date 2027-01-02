@@ -2,10 +2,10 @@ pub(super) mod close;
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
+use aifina_core::{OrgId, canonicalize_jcs_bytes, scan_json_strict};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, VerifyingKey};
 use jsonschema::{Draft, Validator};
-use aifina_core::{OrgId, canonicalize_jcs_bytes, scan_json_strict};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -49,6 +49,12 @@ pub(super) fn schema(prefix: &str) -> Result<Arc<Validator>, FactError> {
 fn compile_schema(prefix: &str) -> Result<Validator, FactError> {
     let mut definition: Value = serde_json::from_str(SCHEMA)?;
     definition["properties"]["schema"]["const"] = format!("{prefix}1").into();
+    if prefix == super::billium::FACT_SCHEMA_PREFIX {
+        // The current seller listener uses test/live. Archived feeds also use prod/stage.
+        // check_source still binds each signed fact to the exact provisioned environment.
+        definition["properties"]["environment"]["enum"] =
+            serde_json::json!(["test", "live", "prod", "stage"]);
+    }
     definition["properties"]["externalLegalDocId"] =
         definition["properties"]["billiumLegalDocId"].clone();
     Validator::options()

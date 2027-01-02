@@ -1,18 +1,22 @@
 //! Per-subscription pull, durable prefix acknowledgement and wakeup admission.
 use crate::ApiState;
-use axum::http::{HeaderMap, Method, request::Parts};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use ed25519_dalek::{Signer, SigningKey};
+pub use aifina_bridges::finbridge::{AckOwner, MANIFEST_HEADER, SellerRoute, seller_profile};
+#[path = "finbridge_http.rs"]
+mod http;
 use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
 use aifina_ports::{EgressHttpMethod, EgressPort, EgressRequest};
-use reqwest::Url;
-use serde_json::Value;
-use sha2::{Digest, Sha256};
-use std::{sync::Arc, time::Duration};
 use aifina_store_sqlite::adapters::finbridge::{
     DeliveryPrefix, LateAckRecord, OwnerLease, OwnerState,
     service::{Service, SignedCollection},
 };
+use axum::http::{HeaderMap, Method, request::Parts};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use ed25519_dalek::{Signer, SigningKey};
+use http::Exchange;
+use reqwest::Url;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{sync::Arc, time::Duration};
 use tokio::sync::{Mutex, Notify};
 use tokio_util::sync::CancellationToken;
 
@@ -153,7 +157,7 @@ pub struct Subscription {
     ctx: TenantCtx,
     transport: FinBridgeTransport,
     limit: u8,
-    route_profile: aifina_bridges::finbridge::billium::BilliumRouteProfile,
+    route_profile: SellerRoute,
     last_poll: std::sync::Mutex<Option<FinBridgePollStatus>>,
     pub(crate) wake: Notify,
     serial: Mutex<()>,
@@ -179,12 +183,20 @@ impl Subscription {
         if !(1..=100).contains(&limit) {
             return Err(invalid("invalid pull limit"));
         }
+        service
+            .source
+            .profile
+            .validate_delivery()
+            .map_err(invalid)?;
+        SellerRoute::default()
+            .base_path(&service.source.source.seller_ref)
+            .map_err(invalid)?;
         Ok(Self {
             service,
             ctx,
             transport,
             limit,
-            route_profile: aifina_bridges::finbridge::billium::BilliumRouteProfile::LegacyAifinaV1,
+            route_profile: SellerRoute::default(),
             last_poll: std::sync::Mutex::new(None),
             wake: Notify::new(),
             serial: Mutex::new(()),
@@ -349,63 +361,6 @@ impl Subscription {
         }
     }
 
-    async fn exchange(
-        &self,
-        state: &ApiState,
-        method: EgressHttpMethod,
-        target: &str,
-        wire: std::collections::BTreeMap<&str, &str>,
-    ) -> Result<(String, String, String), ProblemDetails> {
-        self.authorize(state)?;
-        let bytes = canonicalize_jcs_bytes(&wire).map_err(invalid)?;
-        let t = &self.transport;
-        let sig = URL_SAFE_NO_PAD.encode(t.key.sign(&bytes).to_bytes());
-        let request_signature = format!("ed25519;kid={};sig={sig}", t.kid);
-        let reply = t
-            .egress
-            .send_signed_or_pinned_request(&EgressRequest {
-                org_id: self.ctx.org_id.clone(),
-                connector_key: self.service.source.connector_key().into(),
-                method,
-                target_uri: format!("{}{target}", t.origin),
-                tls_pin_sha256: Some(t.pin.clone()),
-                headers: [
-                    (SIGNATURE.into(), request_signature.clone()),
-                    ("content-type".into(), "application/json".into()),
-                ]
-                .into(),
-                body_bytes: (method == EgressHttpMethod::Post).then_some(bytes),
-                enforce_draft_only_payload_guard: false,
-            })
-            .await?;
-        if reply.status_code != 200 {
-            return Err(match reply.status_code {
-                403 => denied(),
-                502..=504 => ProblemDetails::from_code(
-                    "aifina.infra.upstream_unavailable",
-                    "FinBridge producer unavailable",
-                )
-                .with_status(503),
-                _ => invalid("FinBridge producer rejected delivery request"),
-            });
-        }
-        let mut signatures = reply
-            .headers
-            .into_iter()
-            .filter(|(k, _)| k.eq_ignore_ascii_case(SIGNATURE));
-        let (_, signature) = signatures
-            .next()
-            .ok_or_else(|| invalid("missing response signature"))?;
-        if signatures.next().is_some() {
-            return Err(invalid("ambiguous response signature"));
-        }
-        Ok((
-            String::from_utf8(reply.body_bytes).map_err(invalid)?,
-            signature,
-            request_signature,
-        ))
-    }
-
     async fn acknowledge(
         &self,
         state: &ApiState,
@@ -417,17 +372,9 @@ impl Subscription {
         }
         self.authorize(state)?;
         self.verify_owner_lease(state, expected_owner).await?;
-        let mut wire = self.service.source.ack_envelope();
-        let cursor = prefix.pending.to_string();
-        wire.insert("ackedCursorSeq", &cursor);
-        let (body, signature, _) = self
-            .exchange(
-                state,
-                EgressHttpMethod::Post,
-                "/api/v1/aifina/cursors/ack",
-                wire,
-            )
-            .await?;
+        let Exchange {
+            body, signature, ..
+        } = self.send_ack(state, prefix.pending, expected_owner).await?;
         let post_check = match self.authorize(state) {
             Ok(()) => self.verify_owner_lease(state, expected_owner).await,
             Err(err) => Err(err),
@@ -438,6 +385,12 @@ impl Subscription {
                     .await;
             }
             return Err(err);
+        }
+        if self.service.source.profile.owned_ack() {
+            self.service
+                .source
+                .verify_ack(prefix.pending, body.as_bytes(), &signature)
+                .map_err(invalid)?;
         }
         if let Err(err) = self
             .service
@@ -504,14 +457,20 @@ impl Subscription {
                 through_cursor: opt.map_or(committed.processed, |(_, through)| through),
             });
         }
-        let target = format!(
-            "/api/v1/aifina/facts?afterCursor={}&limit={}",
-            prefix.processed, self.limit
-        );
+        let target = self
+            .route_profile
+            .facts_target(
+                &self.service.source.source.seller_ref,
+                prefix.processed,
+                self.limit,
+            )
+            .map_err(invalid)?;
         let mut wire = self.service.source.request_envelope();
         wire.insert("method", "GET");
         wire.insert("target", &target);
-        let (body, signature, _) = self
+        let Exchange {
+            body, signature, ..
+        } = self
             .exchange(state, EgressHttpMethod::Get, &target, wire)
             .await?;
         self.authorize(state)?;
@@ -639,13 +598,13 @@ mod tests {
         BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, EgressResponse, QueryPage,
         QueryRequest, SemanticQuery,
     };
+    use aifina_store_sqlite::adapters::finbridge::fixtures::{
+        facts::signed_payload, service as fixture_service,
+    };
     use serde_json::json;
     use std::sync::{
         Mutex as StdMutex,
         atomic::{AtomicI64, AtomicUsize, Ordering},
-    };
-    use aifina_store_sqlite::adapters::finbridge::fixtures::{
-        facts::signed_payload, service as fixture_service,
     };
 
     fn active_lease(owner: &str, generation: u64) -> OwnerLease {

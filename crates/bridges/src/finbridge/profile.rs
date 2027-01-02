@@ -9,6 +9,8 @@ pub struct FinBridgeProducerProfile {
     pub external_system: String,
     /// Signed request schema.
     pub request_schema: String,
+    /// Remote authority for cursor confirmation, independent of the local writer.
+    pub ack_owner: Option<super::AckOwner>,
     /// Signed ack schema.
     pub ack_schema: String,
     /// Signed ack receipt schema.
@@ -33,6 +35,7 @@ impl FinBridgeProducerProfile {
             connector_key: "subledger".into(),
             external_system: "SUBLEDGER".into(),
             request_schema: "finbridge.accounting.request.v1".into(),
+            ack_owner: None,
             ack_schema: "finbridge.accounting.ack.v1".into(),
             ack_receipt_schema: "finbridge.accounting.ack_receipt.v1".into(),
             wakeup_schema: "finbridge.accounting.wakeup.v1".into(),
