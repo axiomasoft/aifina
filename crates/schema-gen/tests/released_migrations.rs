@@ -25,9 +25,7 @@ fn reproduce_and_verify_every_published_migration() -> Result<(), Box<dyn std::e
         "migrations/sqlite/0003_sdk_baseline_tables_strict.sql".to_owned(),
     ];
     for dialect in ["pg", "sqlite"] {
-        paths.push(format!(
-            "crates/aifina-store-{dialect}/sql/treasury/bank.sql"
-        ));
+        paths.push(format!("crates/store-{dialect}/sql/treasury/bank.sql"));
         for file in [
             aifina_schema_gen::ru_usn_tables::MIGRATION,
             aifina_schema_gen::ru_regimes_tables::MIGRATION,

@@ -1,8 +1,9 @@
 //! Control Plane (`aifina_cp`) 11-table + 2-view + CAS function migration runner.
 
+use aifina_schema_gen::dual_db_ddl_generator::{AifinaDdlHooks, DdlCompilerHooks};
 use sqlx::{AssertSqlSafe, PgPool};
 
-use crate::pool_factory::PgStoreError;
+use crate::pool_factory::{PgStoreError, aifina_pg_roles};
 use crate::{
     CONTROL_PLANE_DDL_SQL, CONTROL_PLANE_P23_DDL_SQL, CONTROL_PLANE_P26_CREDITS_DDL_SQL,
     CONTROL_PLANE_P26_LICENSING_DDL_SQL, CONTROL_PLANE_P27_PARTNERS_DDL_SQL,
@@ -86,6 +87,13 @@ pub(crate) fn data_plane_registers() -> impl Iterator<Item = aifina_schema_gen::
         }))
 }
 
+fn seat_lease_ddl() -> String {
+    aifina_schema_gen::seat_lease_tables::postgres_with_roles(
+        &AifinaDdlHooks.pg_role_names(),
+        &aifina_pg_roles().migrator_role,
+    )
+}
+
 /// Applies all 3 P2.3 Data-Plane DDL migrations and P2.6 Data-Plane licensing migrations idempotently.
 pub async fn apply_data_plane_p23_migrations(admin_pool: &PgPool) -> Result<(), PgStoreError> {
     for (label, sql) in [
@@ -93,10 +101,7 @@ pub async fn apply_data_plane_p23_migrations(admin_pool: &PgPool) -> Result<(), 
         ("p23_triggers", ORG_LOCAL_EPOCH_CDC_TRIGGERS_DDL_SQL),
         ("p23_helpers", ORG_LOCAL_EPOCH_COORDINATOR_HELPERS_DDL_SQL),
         ("p26_licensing", DATA_PLANE_P26_LICENSING_DDL_SQL),
-        (
-            "seat_leases",
-            aifina_schema_gen::seat_lease_tables::postgres().as_str(),
-        ),
+        ("seat_leases", seat_lease_ddl().as_str()),
         ("p26_credits", DATA_PLANE_P26_CREDITS_DDL_SQL),
         ("p27_partner_tx2", DATA_PLANE_P27_PARTNER_TX2_DDL_SQL),
     ] {
@@ -202,10 +207,7 @@ pub async fn apply_data_plane_p26_licensing_migrations(
 ) -> Result<(), PgStoreError> {
     for (label, sql) in [
         ("p26_licensing", DATA_PLANE_P26_LICENSING_DDL_SQL),
-        (
-            "seat_leases",
-            aifina_schema_gen::seat_lease_tables::postgres().as_str(),
-        ),
+        ("seat_leases", seat_lease_ddl().as_str()),
         ("p26_credits", DATA_PLANE_P26_CREDITS_DDL_SQL),
         ("p27_partner_tx2", DATA_PLANE_P27_PARTNER_TX2_DDL_SQL),
     ] {
