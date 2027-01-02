@@ -6,14 +6,13 @@ use std::sync::Arc;
 
 use aifina_core::{BusinessDate, DocumentId, ProblemDetails};
 use aifina_sdk::aifina_sdk_domain::{
-    DocumentDerivationLink, DocumentDerivationPort, DocumentStatusTransition, DomainTxReceipt,
-    PostingTransaction, PrintFormPort, PrintRenderRequest, ReportQueryPort, ReportQueryRequest,
+    DocumentDerivationLink, DocumentDerivationPort, PrintFormPort, PrintRenderRequest,
+    ReportQueryPort, ReportQueryRequest,
 };
 use aifina_sdk::aifina_sdk_metadata::{
     CatalogSpec, DocumentSpec, MetadataBundle, ObjectOperation, ObjectPermissionSpec,
     PrintOutputFormat,
 };
-use aifina_sdk::aifina_sdk_workflow::DocumentStatus;
 use aifina_sdk::erp_sdk_ports::{InboxClaimVerdict, InboxPort};
 use aifina_store_sqlite::sdk_adapters::{DynamicObjectRecord, doc_cas};
 use axum::body::{Body, Bytes};
@@ -60,14 +59,7 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
             "/api/v1/sdk/objects/{object_key}/{id}",
             get(get_object).patch(patch_object).delete(delete_object),
         )
-        .route(
-            "/api/v1/sdk/documents/{doc_key}/{id}/post",
-            post(post_document),
-        )
-        .route(
-            "/api/v1/sdk/documents/{doc_key}/{id}/unpost",
-            post(unpost_document),
-        )
+        .merge(super::sdk_document_lifecycle::router())
         .route(
             "/api/v1/sdk/documents/{doc_key}/{id}/derive",
             post(derive_document),
@@ -91,7 +83,7 @@ struct DeleteQuery {
     expected_version: u32,
 }
 
-enum ResolvedEntity<'a> {
+pub(super) enum ResolvedEntity<'a> {
     Catalog(&'a CatalogSpec),
     Document(&'a DocumentSpec),
 }
@@ -102,7 +94,7 @@ impl ResolvedEntity<'_> {
     }
 }
 
-fn find_entity<'a>(bundle: &'a MetadataBundle, key: &str) -> Option<ResolvedEntity<'a>> {
+pub(super) fn find_entity<'a>(bundle: &'a MetadataBundle, key: &str) -> Option<ResolvedEntity<'a>> {
     if let Some(cat) = bundle.catalogs.iter().find(|c| c.key == key) {
         return Some(ResolvedEntity::Catalog(cat));
     }
@@ -125,11 +117,11 @@ fn required_ability_for(perm: &ObjectPermissionSpec, op: ObjectOperation) -> Opt
     }
 }
 
-fn permission_for(s: &ApiState, object_key: &str) -> Option<ObjectPermissionSpec> {
+pub(super) fn permission_for(s: &ApiState, object_key: &str) -> Option<ObjectPermissionSpec> {
     s.sdk_runtime.object_permission(object_key)
 }
 
-fn check_object_op(
+pub(super) fn check_object_op(
     s: &ApiState,
     entity: &ResolvedEntity<'_>,
     object_key: &str,
@@ -187,6 +179,38 @@ fn can_edit_field(
     fp.edit_ability
         .as_deref()
         .is_some_and(|ab| snapshot.granted_abilities.has(ab))
+}
+
+pub(super) fn apply_fls_to_map(
+    fields: &mut serde_json::Map<String, Value>,
+    perm: Option<&ObjectPermissionSpec>,
+    snapshot: &ScopePolicySnapshot,
+) {
+    let Some(p) = perm else { return };
+    fields.retain(|k, v| {
+        let Some(fp) = p.fields.iter().find(|f| f.field_key == *k) else {
+            return true;
+        };
+        if !fp.visible {
+            let allowed = fp
+                .view_ability
+                .as_deref()
+                .is_some_and(|ab| snapshot.granted_abilities.has(ab));
+            if !allowed {
+                return false;
+            }
+        }
+        if fp.masked {
+            let unmask = fp
+                .unmask_ability
+                .as_deref()
+                .is_some_and(|ab| snapshot.granted_abilities.has(ab));
+            if !unmask {
+                *v = json!("***");
+            }
+        }
+        true
+    });
 }
 
 fn apply_fls_to_record(
@@ -271,7 +295,7 @@ fn check_access_requirement(
     Ok(())
 }
 
-async fn resolve_snapshot(
+pub(super) async fn resolve_snapshot(
     s: &ApiState,
     ctx: &PipelineRequestContext,
 ) -> Result<ScopePolicySnapshot, ProblemDetails> {
@@ -293,7 +317,7 @@ async fn resolve_snapshot(
     Ok(snap)
 }
 
-fn not_found_entity(object_key: &str) -> Response<Body> {
+pub(super) fn not_found_entity(object_key: &str) -> Response<Body> {
     jcs_problem_response(
         &ProblemDetails::from_code(
             "aifina.metadata.object_not_found",
@@ -303,7 +327,7 @@ fn not_found_entity(object_key: &str) -> Response<Body> {
     )
 }
 
-async fn run_cas_mutation<F, Fut>(
+pub(super) async fn run_cas_mutation<F, Fut>(
     s: Arc<ApiState>,
     ctx: &PipelineRequestContext,
     f: F,
@@ -1096,174 +1120,6 @@ async fn delete_object(
             .with_status(404));
         }
         Ok((StatusCode::OK, json!({ "deleted": true, "id": id })))
-    })
-    .await
-}
-
-async fn commit_posting_for_kind(
-    s: &ApiState,
-    ctx: &PipelineRequestContext,
-    doc_key: &str,
-    ptx: PostingTransaction,
-) -> Result<DomainTxReceipt, ProblemDetails> {
-    if let Some(pg) = s.sdk_runtime.pg_domain_bundle() {
-        return aifina_store_pg::sdk_adapters::PgDomainTxManager::new(pg.pool.clone())
-            .commit_atomic_for_kind(&ctx.tenant_ctx, ptx, doc_key)
-            .await;
-    }
-    let sq = s.sdk_runtime.sqlite_domain_bundle().ok_or_else(|| {
-        ProblemDetails::from_code("aifina.storage.uninitialized", "no active SDK store")
-            .with_status(503)
-    })?;
-    aifina_store_sqlite::sdk_adapters::SqliteDomainTxManager::new(Arc::clone(&sq.host))
-        .commit_atomic_for_kind(&ctx.tenant_ctx, ptx, doc_key)
-        .await
-}
-
-fn document_transition(
-    ctx: &PipelineRequestContext,
-    id: &str,
-    default_status: DocumentStatus,
-    next_status: DocumentStatus,
-) -> Result<DocumentStatusTransition, ProblemDetails> {
-    let expected_version = doc_cas::expected_version(&ctx.parsed_body)?;
-    let expected_status = ctx
-        .parsed_body
-        .get("expectedStatus")
-        .map(|value| serde_json::from_value::<DocumentStatus>(value.clone()))
-        .transpose()
-        .map_err(|e| {
-            ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
-                .with_status(400)
-        })?
-        .unwrap_or(default_status);
-    let document_id: DocumentId = id.parse().map_err(|e: aifina_core::UlidError| {
-        ProblemDetails::from_code("aifina.validation.invalid_id", e.to_string()).with_status(400)
-    })?;
-    Ok(DocumentStatusTransition {
-        document_id,
-        expected_status,
-        expected_version,
-        next_status,
-    })
-}
-
-async fn post_document(
-    State(s): State<Arc<ApiState>>,
-    Extension(ctx): Extension<PipelineRequestContext>,
-    Path((doc_key, id)): Path<(String, String)>,
-) -> Response<Body> {
-    let bundle = s.sdk_runtime.host.metadata_snapshot().bundle;
-    if !matches!(
-        find_entity(&bundle, &doc_key),
-        Some(ResolvedEntity::Document(_))
-    ) {
-        return not_found_entity(&doc_key);
-    }
-    let ctx_ref = ctx.clone();
-    let s_exec = Arc::clone(&s);
-    run_cas_mutation(s, &ctx_ref, || async move {
-        let snapshot = resolve_snapshot(&s_exec, &ctx).await?;
-        let Some(entity_ref) = find_entity(&bundle, &doc_key) else {
-            return Err(
-                ProblemDetails::from_code("aifina.metadata.object_not_found", "not found")
-                    .with_status(404),
-            );
-        };
-        check_object_op(
-            &s_exec,
-            &entity_ref,
-            &doc_key,
-            ObjectOperation::Post,
-            &snapshot,
-        )?;
-        let transition =
-            document_transition(&ctx, &id, DocumentStatus::Validated, DocumentStatus::Posted)?;
-        let doc_id = transition.document_id.clone();
-        let mut ptx = PostingTransaction {
-            transition_status: Some(transition),
-            ..PostingTransaction::default()
-        };
-        if let Some(deltas) = ctx.parsed_body.get("accumulationDeltas")
-            && !deltas.is_null()
-        {
-            let parsed = serde_json::from_value(deltas.clone()).map_err(|e| {
-                ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
-                    .with_status(400)
-            })?;
-            let econ = ctx
-                .parsed_body
-                .get("economicDate")
-                .and_then(Value::as_str)
-                .unwrap_or("2026-01-01");
-            let econ_date = BusinessDate::parse(econ).map_err(|e| {
-                ProblemDetails::from_code("aifina.validation.invalid_date", e.to_string())
-                    .with_status(400)
-            })?;
-            ptx.accumulation_deltas.push((doc_id, econ_date, parsed));
-        }
-        let receipt = commit_posting_for_kind(&s_exec, &ctx, &doc_key, ptx).await?;
-        Ok((
-            StatusCode::OK,
-            serde_json::to_value(receipt)
-                .map_err(|e| ProblemDetails::from_code("aifina.sdk.encode", e.to_string()))?,
-        ))
-    })
-    .await
-}
-
-async fn unpost_document(
-    State(s): State<Arc<ApiState>>,
-    Extension(ctx): Extension<PipelineRequestContext>,
-    Path((doc_key, id)): Path<(String, String)>,
-) -> Response<Body> {
-    let bundle = s.sdk_runtime.host.metadata_snapshot().bundle;
-    if !matches!(
-        find_entity(&bundle, &doc_key),
-        Some(ResolvedEntity::Document(_))
-    ) {
-        return not_found_entity(&doc_key);
-    }
-    let ctx_ref = ctx.clone();
-    let s_exec = Arc::clone(&s);
-    run_cas_mutation(s, &ctx_ref, || async move {
-        let snapshot = resolve_snapshot(&s_exec, &ctx).await?;
-        let Some(entity_ref) = find_entity(&bundle, &doc_key) else {
-            return Err(
-                ProblemDetails::from_code("aifina.metadata.object_not_found", "not found")
-                    .with_status(404),
-            );
-        };
-        check_object_op(
-            &s_exec,
-            &entity_ref,
-            &doc_key,
-            ObjectOperation::Unpost,
-            &snapshot,
-        )?;
-        let transition =
-            document_transition(&ctx, &id, DocumentStatus::Posted, DocumentStatus::Reversed)?;
-        let doc_id = transition.document_id.clone();
-        let econ = ctx
-            .parsed_body
-            .get("reversalDate")
-            .and_then(Value::as_str)
-            .unwrap_or("2026-01-01");
-        let reversal_date = BusinessDate::parse(econ).map_err(|e| {
-            ProblemDetails::from_code("aifina.validation.invalid_date", e.to_string())
-                .with_status(400)
-        })?;
-        let ptx = PostingTransaction {
-            transition_status: Some(transition),
-            accumulation_reversals: vec![(doc_id, reversal_date)],
-            ..PostingTransaction::default()
-        };
-        let receipt = commit_posting_for_kind(&s_exec, &ctx, &doc_key, ptx).await?;
-        Ok((
-            StatusCode::OK,
-            serde_json::to_value(receipt)
-                .map_err(|e| ProblemDetails::from_code("aifina.sdk.encode", e.to_string()))?,
-        ))
     })
     .await
 }

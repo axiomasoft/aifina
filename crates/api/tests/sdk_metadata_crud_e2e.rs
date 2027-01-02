@@ -1,16 +1,14 @@
 //! End-to-end tests for Раздел 5 (`MetadataRegistry → Studio → SchemaGen` live DDL + universal
 //! HTTP CRUD/Post/Unpost/Derive/Lookup/Form/List/Report/Print API + FLS + TX1/TX2 CAS + RLS).
 
-use std::collections::BTreeMap;
+#[path = "support/sdk_document_lifecycle_e2e.rs"]
+mod lifecycle;
+
 use std::sync::Arc;
 
 use aifina_api::{ApiConfig, ApiState, BearerSession, build_router, sign_session_jwt};
-use aifina_core::{
-    AccessRequirement, ActorId, ActorKind, CurrencyCode, Money, OrgId, SessionId, TenantCtx,
-    TenantId, TrustTier,
-};
+use aifina_core::{AccessRequirement, ActorId, ActorKind, OrgId, SessionId, TenantId, TrustTier};
 use aifina_sdk::AifinaModuleBuilder;
-use aifina_sdk::aifina_sdk_domain::{AccumulationBalanceQuery, DocumentStatusTransition};
 use aifina_sdk::aifina_sdk_forms::{
     PrintOutputFormat, PrintTemplateBuilder, ReportAggregate, ReportDefinitionBuilder,
 };
@@ -19,7 +17,6 @@ use aifina_sdk::aifina_sdk_metadata::{
     MetadataExtensionPatch, ObjectPermissionSpec, TabularSectionBuilder, field_money, field_qty,
     field_text,
 };
-use aifina_sdk::aifina_sdk_workflow::DocumentStatus;
 use aifina_sdk::erp_sdk_ports::{AbilitySensitivity, AbilityWriteTier};
 use aifina_store_pg::EpochPair;
 use aifina_store_pg::sdk_adapters::PgSdkAdapterBundle;
@@ -178,6 +175,9 @@ fn build_ext_module() -> Result<Arc<aifina_sdk::BuiltAifinaModule>, aifina_core:
         .catalog(vendor_group)
         .accumulation_register(claim_reg)
         .document(goods_claim)
+        .posting_hook(Arc::new(lifecycle::ClaimPosting([
+            "ext.goods_claim".to_owned()
+        ])))
         .report(report)
         .print_template(print_tpl)
         .patch_metadata(patch)
@@ -505,7 +505,7 @@ async fn sdk_metadata_crud_and_extension_patch_sqlite_restart()
             .header(header::CONTENT_TYPE, "application/json")
             .header("Idempotency-Key", "meta-e2e-create-so-0001")
             .body(Body::from(
-                json!({"code": "SO-1", "title": "Order 1", "fields": {"delivery_zone": "NORTH"}})
+                json!({"economicDate": "2026-06-01", "code": "SO-1", "title": "Order 1", "fields": {"delivery_zone": "NORTH"}})
                     .to_string(),
             ))?,
     )
@@ -568,156 +568,10 @@ async fn sdk_metadata_crud_and_extension_patch_sqlite_restart()
 
     check_versioned_delete(&app, &owner_jwt, "ext.vendor_group", &vg_id).await?;
 
-    // Document create -> validate -> post (with accumulationDeltas) -> unpost
-    let (st_d, doc_c, _) = send_json(
-        &app,
-        Request::builder()
-            .method("POST")
-            .uri("/api/v1/sdk/objects/ext.goods_claim")
-            .header(header::AUTHORIZATION, format!("Bearer {owner_jwt}"))
-            .header(header::CONTENT_TYPE, "application/json")
-            .header("Idempotency-Key", "meta-e2e-claim-create")
-            .body(Body::from(
-                json!({
-                    "economicDate": "2026-06-01",
-                    "fields": { "vendor": "ACME", "title": "Claim 1" },
-                    "lines": [{ "sku": "SKU-1", "qty": 1000000, "amount": 50000 }]
-                })
-                .to_string(),
-            ))?,
-    )
-    .await?;
-    assert_eq!(st_d, StatusCode::CREATED);
-    let doc_id = doc_c["data"]["id"]
-        .as_str()
-        .ok_or("missing doc id")?
-        .to_owned();
-
-    let ctx = TenantCtx {
-        tenant_id: owner.tenant_id.clone(),
-        org_id: owner.org_id.clone(),
-        actor_id: owner.actor_id.clone(),
-        actor_kind: owner.actor_kind,
-        session_id: owner.session_id.clone(),
-        active_role_id: owner.active_role_id.clone(),
-        policy_epoch: 1,
-        staff_epoch: 1,
-        correlation_id: aifina_core::CommandReceiptId::generate(),
-        visible_direction_ids: String::new(),
-        read_sensitive: false,
-        operational_unit_id: None,
-        scope_attrs: BTreeMap::new(),
-    };
-    let object_url = format!("/api/v1/sdk/objects/ext.goods_claim/{doc_id}");
-    let post_url = format!("/api/v1/sdk/documents/ext.goods_claim/{doc_id}/post");
-    let wrong_kind = format!("/api/v1/sdk/documents/enterprise.sales_order/{doc_id}/post");
-    let request = |method: &str, uri: &str, key: &str, body: Value| {
-        Request::builder()
-            .method(method)
-            .uri(uri)
-            .header(header::AUTHORIZATION, format!("Bearer {owner_jwt}"))
-            .header(header::CONTENT_TYPE, "application/json")
-            .header("Idempotency-Key", format!("meta-e2e-claim-{key}"))
-            .body(Body::from(body.to_string()))
-    };
-    let invalid = StatusCode::BAD_REQUEST;
-    let conflict = StatusCode::CONFLICT;
-    let version = json!({"expectedVersion": 1});
-    let illegal = json!({"expectedVersion": 1, "expectedStatus": "draft"});
-    for (method, uri, key, body, expected) in [
-        ("PATCH", &object_url, "missing", json!({}), invalid),
-        ("DELETE", &object_url, "unversioned", json!({}), invalid),
-        (
-            "POST",
-            &post_url,
-            "zero",
-            json!({"expectedVersion": 0}),
-            invalid,
-        ),
-        ("POST", &post_url, "draft", version.clone(), conflict),
-        ("POST", &post_url, "illegal", illegal, conflict),
-        (
-            "POST",
-            &wrong_kind,
-            "wrong-kind",
-            version,
-            StatusCode::NOT_FOUND,
-        ),
-    ] {
-        let (status, problem, _) = send_json(&app, request(method, uri, key, body)?).await?;
-        assert_eq!(status, expected, "{key}: {problem}");
-    }
-    let validated = state
-        .sdk_runtime
-        .host
-        .documents()
-        .ok_or("missing DocumentStorePort")?
-        .transition_status(
-            &ctx,
-            DocumentStatusTransition {
-                document_id: doc_id.parse()?,
-                expected_status: DocumentStatus::Draft,
-                expected_version: 1,
-                next_status: DocumentStatus::Validated,
-            },
-        )
-        .await?;
-    assert_eq!(validated.version, 2);
-
-    let delta = aifina_sdk::aifina_sdk_workflow::AccumulationDelta {
-        register_key: "ext.claim_balance".to_owned(),
-        sign: aifina_sdk::aifina_sdk_workflow::RegisterSign::Receipt,
-        dimensions: BTreeMap::from([("vendor".to_owned(), "ACME".to_owned())]),
-        money_deltas: BTreeMap::from([(
-            "amount".to_owned(),
-            Money::new(50_000, CurrencyCode::RUB)?,
-        )]),
-        qty_deltas: BTreeMap::from([("qty".to_owned(), aifina_core::QtyMicro(1_000_000))]),
-    };
-    let post_body = json!({
-        "expectedVersion": 2,
-        "economicDate": "2026-06-01",
-        "accumulationDeltas": [delta]
-    });
-    let (st_post, post_val, _) =
-        send_json(&app, request("POST", &post_url, "post", post_body)?).await?;
-    assert_eq!(st_post, StatusCode::OK, "post failed: {post_val}");
-
-    let accum = state
-        .sdk_runtime
-        .host
-        .services()
-        .resolve::<dyn aifina_sdk::aifina_sdk_domain::AccumulationRegisterPort>()
-        .ok_or("missing AccumulationRegisterPort")?;
-    let bal = accum
-        .query_balances(
-            &ctx,
-            AccumulationBalanceQuery {
-                register_key: "ext.claim_balance".to_owned(),
-                as_of: aifina_core::BusinessDate::parse("2026-06-30")?,
-                dimension_filter: BTreeMap::from([("vendor".to_owned(), "ACME".to_owned())]),
-            },
-        )
-        .await?;
-    assert_eq!(
-        bal[0].money_balances.get("amount"),
-        Some(&Money::new(50_000, CurrencyCode::RUB)?)
-    );
-
-    assert_eq!(post_val["data"]["document"]["version"], 3);
-    let delete_url = format!("{object_url}?expectedVersion=3");
-    for (method, uri) in [("PATCH", &object_url), ("DELETE", &delete_url)] {
-        let req = request(method, uri, method, json!({"expectedVersion": 3}))?;
-        let (status, problem, _) = send_json(&app, req).await?;
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert_eq!(problem["code"], "aifina.documents.immutable");
-    }
-    let unpost_url = format!("/api/v1/sdk/documents/ext.goods_claim/{doc_id}/unpost");
-    let body = json!({"expectedVersion": 3, "reversalDate": "2026-06-02"});
-    let (st_unpost, unposted, _) =
-        send_json(&app, request("POST", &unpost_url, "unpost", body)?).await?;
-    assert_eq!(st_unpost, StatusCode::OK);
-    assert_eq!(unposted["data"]["document"]["version"], 4);
+    state.set_clock_override_epoch_secs(Some(1_800_000_000));
+    let doc_id = lifecycle::exercise(&app, &state, &owner, &owner_jwt).await?;
+    lifecycle::check_events(&host, &org_id, &doc_id).await?;
+    state.set_clock_override_epoch_secs(None);
 
     // Report + Print
     let (st_rpt, _, _) = send_json(
@@ -749,7 +603,6 @@ async fn sdk_metadata_crud_and_extension_patch_sqlite_restart()
     assert_eq!(st_prt, StatusCode::OK, "print failed: {prt}");
 
     // 4. REAL DISK RESTART: drop state & host, reopen exact same DB file.
-    drop(accum);
     drop(app);
     drop(state);
     drop(host);
@@ -868,13 +721,35 @@ async fn sdk_metadata_crud_and_rls_pg19() -> Result<(), Box<dyn std::error::Erro
         .sdk_runtime
         .attach_pg_domain_bundle(PgSdkAdapterBundle::new(app_pool))?;
 
-    let org_a = state.default_org_id.clone();
+    // Isolate balances and period closure across repeated runs against the same PG database.
+    let org_a = OrgId::generate();
     let org_b = OrgId::from_parts(1_700_000_000_000, 0, 222);
     let user_a = session_for(org_a.clone(), 1, 1);
     let user_b = session_for(org_b.clone(), 2, 1);
     let jwt_a = make_jwt(&state, &user_a);
     let jwt_b = make_jwt(&state, &user_b);
     let app = build_router(Arc::clone(&state));
+
+    let claim_id = lifecycle::exercise(&app, &state, &user_a, &jwt_a).await?;
+    state.sdk_runtime.policy_resolver.grant_module_ability(
+        user_b.org_id.as_str(),
+        user_b.actor_id.as_str(),
+        "ext.claim.update",
+    );
+    let (status, _, _) = send_json(
+        &app,
+        Request::builder()
+            .method("POST")
+            .uri(format!(
+                "/api/v1/sdk/documents/ext.goods_claim/{claim_id}/validate"
+            ))
+            .header(header::AUTHORIZATION, format!("Bearer {jwt_b}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("Idempotency-Key", "pg19-claim-cross-org")
+            .body(Body::from(json!({"expectedVersion":4}).to_string()))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 
     let (st_a, created, _) = send_json(
         &app,
@@ -884,7 +759,7 @@ async fn sdk_metadata_crud_and_rls_pg19() -> Result<(), Box<dyn std::error::Erro
             .header(header::AUTHORIZATION, format!("Bearer {jwt_a}"))
             .header(header::CONTENT_TYPE, "application/json")
             .header("Idempotency-Key", "pg19-meta-so-0001")
-            .body(Body::from(json!({"code": "SO-PG-1", "title": "PG Order", "fields": {"delivery_zone": "NORTH"}}).to_string()))?,
+            .body(Body::from(json!({"economic_date": "2026-06-01", "code": "SO-PG-1", "title": "PG Order", "fields": {"delivery_zone": "NORTH"}}).to_string()))?,
     )
     .await?;
     assert_eq!(st_a, StatusCode::CREATED);
