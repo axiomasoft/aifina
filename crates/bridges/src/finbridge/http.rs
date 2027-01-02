@@ -278,7 +278,7 @@ fn verify_evidence(
     if receipt["attemptRef"] != attempt
         || receipt["ownerRef"] != owner.owner_ref
         || receipt["generation"] != owner.generation
-        || receipt["requestedSeq"] != requested_cursor.to_string()
+        || positive_cursor(&receipt["requestedSeq"])? != requested_cursor
     {
         return Err(FactError::Untrusted);
     }

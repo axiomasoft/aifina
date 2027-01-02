@@ -20,12 +20,17 @@ AiFina подписывает запросы для одного продавц�
 
    ```json
    {
+     "tenantRef": "ten_01J00000000000000000000000",
+     "environment": "test",
      "sellerRef": "seller:school:1",
      "routeProfile": "seller_accounting_v1",
      "ackOwner": { "ownerRef": "primary", "generation": "1" }
    }
    ```
 
+   Выделенный сервер принимает `test` или `live`. Поле `environment` должно точно
+   совпадать в настройках, подписанном запросе и факте. Старые `prod` и `stage`
+   не становятся синонимами `live`. Для `tenantRef` нужен идентификатор Billium.
    Указывайте исходный `sellerRef`. Допустимы латинские буквы, цифры и символы
    `._~-:`. Клиент сам кодирует двоеточие в пути как `%3A`.
    Для Billium поле `producerContract` можно удалить, стандартный профиль применяется

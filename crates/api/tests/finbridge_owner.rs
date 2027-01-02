@@ -1,4 +1,5 @@
 //! End-to-end signed seller worker with synthetic producer, durable prefix and bus.
+#![cfg(test)]
 #![forbid(unsafe_code)]
 use aifina_api::{
     ApiConfig, ApiState,
@@ -99,7 +100,7 @@ impl Producer {
         assert!((1..=60).contains(&ttl));
         let frame = json!({
             "schema":REQUEST_SCHEMA,"nonce":nonce,"expiresAt":expiry,"method":method,
-            "tenantRef":"tenant","installationRef":"inst_cloud_ru1","environment":"prod",
+            "tenantRef":"ten_01J00000000000000000000000","installationRef":"inst_cloud_ru1","environment":"test",
             "sellerRef":"seller:school:1","target":target,"idempotencyKey":req.headers.get("idempotency-key"),
             "requestSha256":format!("sha256:{}",jcs_sha256_hex(input).unwrap()),
         });
@@ -257,8 +258,11 @@ async fn recover_pending_seller_ack_only_with_verified_active_owner() {
         };
         let signer = SigningKey::from_bytes(&[19; 32]);
         let mut svc = service(&ctx, &signer);
-        Arc::get_mut(&mut svc).unwrap().source.source.seller_ref = "seller:school:1".into();
-        Arc::get_mut(&mut svc).unwrap().source.profile = seller_profile()
+        let source = &mut Arc::get_mut(&mut svc).unwrap().source;
+        source.tenant_ref = "ten_01J00000000000000000000000".into();
+        source.source.seller_ref = "seller:school:1".into();
+        source.source.environment = "test".into();
+        source.profile = seller_profile()
             .with_ack_owner(AckOwner::new("primary", "1").unwrap())
             .unwrap();
         let producer = Arc::new(Producer {
