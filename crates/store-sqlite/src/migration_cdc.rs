@@ -7,7 +7,9 @@ pub use admission::promote_sqlite_local_epoch;
 pub use admission::seed_sqlite_org_authority_and_epoch;
 pub use admission::set_sqlite_effect_admission;
 pub use admission::set_sqlite_write_fence;
+mod sdk;
 mod snapshot;
+pub use sdk::verify_sdk_migration_scope;
 pub use snapshot::SqliteSnapshotWithBoundary;
 pub use snapshot::canonical_json_columns;
 pub use snapshot::export_sqlite_snapshot_with_boundary;
@@ -29,8 +31,8 @@ use std::collections::{BTreeSet, HashSet};
 
 use aifina_core::ProblemDetails;
 pub use aifina_ports::OfflineSyncOperation;
-use rusqlite::{Connection, OptionalExtension, params};
 use aifina_schema_gen::{LogicalType, baseline_table_specs};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 
 /// Maximum CDC / export batch size (`T07 <= 500` rows).

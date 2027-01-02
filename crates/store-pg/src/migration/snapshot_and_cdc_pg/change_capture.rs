@@ -136,6 +136,12 @@ pub(crate) async fn apply_cdc_pg(
         .await?;
         applied_events.push((ev.clone(), prev));
     }
+    super::sdk::advance_sequences(ttx.conn(), org_id, |table| {
+        applied_events
+            .iter()
+            .any(|(event, _)| event.table_name == table && event.op_kind == "I")
+    })
+    .await?;
     ttx.commit().await?;
     Ok(applied_events)
 }

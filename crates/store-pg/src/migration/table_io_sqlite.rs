@@ -138,7 +138,7 @@ pub(super) fn write_sqlite_row(
     let written = conn
         .execute(sql, rusqlite::params_from_iter(params_vec))
         .map_err(|e| PgStoreError::Backend(format!("SQLite write `{table_name}` failed: {e}")))?;
-    if previous.is_some() && written != 1 {
+    if !meta.append_only_do_nothing && written != 1 {
         return Err(PgStoreError::CutoverAborted(format!(
             "missing SQLite row during {table_name} replay"
         )));

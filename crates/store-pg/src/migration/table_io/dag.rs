@@ -1,9 +1,19 @@
+use aifina_schema_gen::sdk_domain_tables::SDK_TENANT_TABLES;
+
 /// Canonical topological order for migrating 100% of org-scoped Dual-DB tenant tables
 /// (`fin_journal_entry` + `fin_journal_line` precede `fin_entry_seal` so SQLite's `BEFORE INSERT`
 /// balance/seal trigger succeeds alongside PG's `DEFERRABLE INITIALLY DEFERRED` FK).
 /// Global catalogs and L1 tenant-account tables belong to the destination and are never copied
 /// with a single organization.
-pub const MIGRATION_TABLE_DAG: &[&str] = &[
+pub const MIGRATION_TABLE_DAG: &[&str] = &{
+    let mut names = [""; DOMAIN.len() + SDK_TENANT_TABLES.len()];
+    let (domain, sdk) = names.split_at_mut(DOMAIN.len());
+    domain.copy_from_slice(DOMAIN);
+    sdk.copy_from_slice(SDK_TENANT_TABLES);
+    names
+};
+
+const DOMAIN: &[&str] = &[
     // Core & AuthZ (`core_organization` FIRST so portable org settings & period_locked_until migrate and verify)
     "core_organization",
     "core_membership",

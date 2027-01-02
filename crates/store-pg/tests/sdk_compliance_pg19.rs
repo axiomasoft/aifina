@@ -301,8 +301,8 @@ async fn pg19_force_rls_passes_compliance_and_reconnect() -> Result<(), Box<dyn 
 }
 
 async fn verify_sdk_migration_guard(pool: &PgPool) -> Result<(), Box<dyn std::error::Error>> {
-    use aifina_store_pg::migration::assert_zero_sdk_domain_rows_pg;
-    use aifina_store_pg::{PgStoreError, TenantPrologueCtx, begin_read_tx};
+    use aifina_store_pg::migration::verify_sdk_migration_scope_pg;
+    use aifina_store_pg::{TenantPrologueCtx, begin_read_tx};
 
     let mut source = ctx(1);
     source.org_id = OrgId::generate();
@@ -325,16 +325,19 @@ async fn verify_sdk_migration_guard(pool: &PgPool) -> Result<(), Box<dyn std::er
         .await?;
     let prologue = TenantPrologueCtx::from_verified_tenant_ctx(&source, 1, false)?;
     let mut tx = begin_read_tx(pool, &prologue).await?;
-    let result = assert_zero_sdk_domain_rows_pg(tx.conn(), source.org_id.as_str()).await;
-    assert!(matches!(result, Err(PgStoreError::Backend(detail))
-        if detail.contains("sdk_documents") && detail.contains(source.org_id.as_str())));
+    verify_sdk_migration_scope_pg(tx.conn(), source.org_id.as_str()).await?;
+    assert!(
+        verify_sdk_migration_scope_pg(tx.conn(), OrgId::generate().as_str())
+            .await
+            .is_err()
+    );
     tx.commit().await?;
 
     let mut empty = ctx(2);
     empty.org_id = OrgId::generate();
     let prologue = TenantPrologueCtx::from_verified_tenant_ctx(&empty, 1, false)?;
     let mut tx = begin_read_tx(pool, &prologue).await?;
-    assert_zero_sdk_domain_rows_pg(tx.conn(), empty.org_id.as_str()).await?;
+    verify_sdk_migration_scope_pg(tx.conn(), empty.org_id.as_str()).await?;
     tx.commit().await?;
     Ok(())
 }

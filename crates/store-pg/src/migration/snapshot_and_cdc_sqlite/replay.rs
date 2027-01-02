@@ -11,6 +11,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use zeroize::Zeroizing;
 
+fn verify_sdk_org(table: &str, org: &str, row: &Value) -> Result<(), PgStoreError> {
+    if table.starts_with("sdk_") && row["org_id"] != org {
+        return Err(PgStoreError::CutoverAborted(format!(
+            "foreign organization in {table}"
+        )));
+    }
+    Ok(())
+}
+
 fn replayed_sqlite_row_matches(
     table: &str,
     previous: Option<&Value>,
@@ -78,6 +87,7 @@ fn restore_snapshot_rows(
         };
         for batch in rows.chunks(MAX_MIGRATION_BATCH_ROWS) {
             for row in batch {
+                verify_sdk_org(table, org_id, row)?;
                 let previous = fetch_sqlite_row_by_pk(conn, org_id, table, row)?;
                 let stage_slot = table == "hr_employment"
                     && !row["staffing_slot_id"].is_null()
@@ -265,6 +275,9 @@ pub(crate) async fn apply_cdc_sqlite(
                     continue;
                 }
 
+                for row in ev.new_row.iter().chain(&ev.old_row) {
+                    verify_sdk_org(&ev.table_name, &org, row)?;
+                }
                 let prev = fetch_sqlite_row_by_pk(conn, &org, &ev.table_name, &ev.pk_tuple)?;
                 match ev.op_kind.as_str() {
                     "I" | "U" => {
@@ -314,10 +327,10 @@ pub(crate) async fn apply_cdc_sqlite(
 mod tests {
     use super::{replay_transaction, restore_snapshot_rows};
     use crate::migration::row_bucket_key;
+    use aifina_store_sqlite::migration_cdc::read_sqlite_table_canonical_rows;
     use rusqlite::Connection;
     use serde_json::Value;
     use std::collections::BTreeMap;
-    use aifina_store_sqlite::migration_cdc::read_sqlite_table_canonical_rows;
 
     pub(super) fn baseline() -> rusqlite::Result<Connection> {
         let db = Connection::open_in_memory()?;

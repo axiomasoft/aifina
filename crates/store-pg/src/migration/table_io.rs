@@ -193,7 +193,8 @@ pub async fn fetch_pg_row_by_pk(
         if pk_col == &meta.org_col {
             continue;
         }
-        clauses.push(format!("t.{pk_col} = ${idx}"));
+        let cast = meta.key_cast(pk_col);
+        clauses.push(format!("t.{pk_col} = ${idx}{cast}"));
         bind_vals.push(s_req(pk, pk_col)?);
         idx += 1;
     }
@@ -268,9 +269,15 @@ pub async fn upsert_pg_row(
         }
     }
 
-    q.execute(conn)
+    let result = q
+        .execute(conn)
         .await
         .map_err(|e| crate::tenant_tx::map_sqlx_error(e, &row_org_hint(row)))?;
+    if !meta.append_only_do_nothing && result.rows_affected() != 1 {
+        return Err(PgStoreError::CutoverAborted(format!(
+            "conflicting replay key in {table_name}"
+        )));
+    }
     Ok(())
 }
 
@@ -297,7 +304,8 @@ pub async fn delete_pg_row(
         if pk_col == &meta.org_col {
             continue;
         }
-        clauses.push(format!("{pk_col} = ${idx}"));
+        let cast = meta.key_cast(pk_col);
+        clauses.push(format!("{pk_col} = ${idx}{cast}"));
         bind_vals.push(s_req(pk, pk_col)?);
         idx += 1;
     }
@@ -383,6 +391,14 @@ mod tests {
                 );
             }
         }
+        let sdk = aifina_schema_gen::sdk_domain_tables::SDK_TENANT_TABLES;
+        assert_eq!(sdk.len(), 29);
+        for &name in sdk {
+            assert!(dag_set.remove(name), "missing {name}");
+            let meta = table_meta(name).expect("SDK metadata");
+            assert!(meta.columns.iter().any(|c| c.name == meta.bucket_col));
+            assert!(!meta.pk_cols.is_empty());
+        }
         for op_tbl in ["sys_outbox", "sys_external_effect_intent", "custody_blob"] {
             assert!(dag_set.remove(op_tbl), "missing `{op_tbl}`");
             assert!(table_meta(op_tbl).is_ok());
@@ -398,6 +414,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let db = rusqlite::Connection::open_in_memory()?;
         db.execute_batch(&compile_all_sqlite_migration(&baseline_table_specs())?)?;
+        db.execute_batch(aifina_store_sqlite::sdk_adapters::SDK_SQLITE_STRICT_SCHEMA_SQL)?;
         let rank: BTreeMap<_, _> = MIGRATION_TABLE_DAG.iter().copied().zip(0..).collect();
         let mut stmt = db.prepare(
             r#"SELECT DISTINCT t.name, fk."table" FROM sqlite_schema t, pragma_foreign_key_list(t.name) fk
@@ -422,6 +439,10 @@ mod tests {
         }
         // SQLite checks journal contents on seal and rejects payroll postings to closed periods.
         for (before, after) in [
+            ("sdk_documents", "sdk_journal_entries"),
+            ("sdk_journal_entries", "sdk_journal_legs"),
+            ("sdk_documents", "sdk_accum_movements"),
+            ("sdk_outbox", "sdk_event_inbox"),
             ("fin_journal_line", "fin_entry_seal"),
             ("fin_journal_corr_pair", "fin_entry_seal"),
             ("pay_calc_register", "fin_period_lock"),

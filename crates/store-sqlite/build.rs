@@ -32,6 +32,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "\n-- === Auto-generated Write-Admission & CDC Triggers (all tenant tables) ===\n",
     );
 
+    full.push_str(include_str!(
+        "../../migrations/sqlite/0018_sdk_domain_storage.sql"
+    ));
     // Keep each table's trigger batch addressable by incremental installers.
     let mut ranges = String::from("&[\n");
     for spec in baseline_table_specs() {
@@ -44,6 +47,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let start = full.len();
         cdc::emit_table(&mut full, &spec);
         writeln!(ranges, "({:?}, {start}..{}),", spec.name, full.len())?;
+    }
+
+    for table in aifina_schema_gen::sdk_domain_tables::tenant_tables() {
+        use aifina_schema_gen::sdk_domain_tables::Storage;
+        use cdc::ColKind;
+        let start = full.len();
+        let columns: Vec<_> = table
+            .columns()
+            .map(|(name, ty, nullable)| {
+                let kind = match ty {
+                    Storage::Text => ColKind::Text,
+                    Storage::Integer | Storage::BigInt | Storage::Serial => ColKind::Int,
+                    Storage::Bool => ColKind::Bool,
+                };
+                (name, kind, nullable)
+            })
+            .collect();
+        emit_admission_triggers(&mut full, table.name, false);
+        emit_cdc_triggers(
+            &mut full,
+            table.name,
+            "org_id",
+            table.primary_key,
+            &columns,
+            false,
+            false,
+        );
+        writeln!(ranges, "({:?}, {start}..{}),", table.name, full.len())?;
     }
 
     for extra in EXTRA_TABLES {

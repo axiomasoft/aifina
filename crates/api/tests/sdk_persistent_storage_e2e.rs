@@ -14,6 +14,8 @@ pub mod scheduled_jobs_worker;
 mod schema;
 #[path = "support/sdk_claim.rs"]
 mod sdk_claim;
+#[path = "sdk_persistent_storage_e2e/transfer.rs"]
+mod transfer;
 #[path = "sdk_persistent_storage_e2e/workers.rs"]
 mod workers;
 
@@ -252,7 +254,12 @@ async fn pg_state(placements: &[(&BearerSession, &Pod)]) -> Result<ApiState> {
             pod_id: pod.name.into(),
             db_name: pod.name.into(),
             tier_kind: PodTierKind::SharedPod,
-            placement_epoch: 1,
+            placement_epoch: sqlx::query_scalar(
+                "SELECT placement_epoch FROM core_organization WHERE id=$1",
+            )
+            .bind(user.org_id.as_str())
+            .fetch_one(&pod.admin)
+            .await?,
             freeze_state: PlacementFreezeState::Active,
             rw_pool: pool.clone(),
             ro_pool: pool,

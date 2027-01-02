@@ -8,6 +8,18 @@ pub(crate) struct Statements {
 }
 
 impl MigrationTableMeta {
+    pub(crate) fn key_cast(&self, key: &str) -> &'static str {
+        if self
+            .columns
+            .iter()
+            .any(|c| c.name == key && c.ty == ColBindType::BigInt)
+        {
+            "::text::bigint"
+        } else {
+            ""
+        }
+    }
+
     pub(crate) fn pg_upsert(&self) -> &str {
         self.upserts.pg.get_or_init(|| self.upsert_sql(true))
     }
@@ -58,15 +70,33 @@ impl MigrationTableMeta {
         let action = if updates.is_empty() {
             "NOTHING".into()
         } else {
-            format!("UPDATE SET {}", updates.join(", "))
+            let mut action = format!("UPDATE SET {}", updates.join(", "));
+            if !self.conflict_cols.contains(&self.org_col) {
+                action.push_str(&format!(
+                    " WHERE {}.{} = EXCLUDED.{}",
+                    self.name, self.org_col, self.org_col
+                ));
+            }
+            action
         };
+        if !postgres && self.conflict_cols == ["org_id", "seq"] && self.pk_cols == ["seq"] {
+            // Reserve a rowid at least as large as the incoming value. Local SDK
+            // inserts can still rely on last_insert_rowid() for known_at.
+            columns[0] = "imported_seq";
+            columns.push("local_seq");
+            values.push(format!(
+                "CASE WHEN ?1 > (SELECT coalesce(max(local_seq),0) FROM {}) THEN ?1 END",
+                self.name
+            ));
+        }
+        let conflict = self.conflict_cols.join(", ");
         let schema = if postgres { "public." } else { "" };
         format!(
             "INSERT INTO {schema}{} ({}) VALUES ({}) ON CONFLICT ({}) DO {action}",
             self.name,
             columns.join(", "),
             values.join(", "),
-            self.conflict_cols.join(", ")
+            conflict
         )
     }
 }
