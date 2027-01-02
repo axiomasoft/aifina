@@ -7,7 +7,10 @@ use std::time::Duration;
 
 use aifina_api::ApiState;
 use aifina_api::ws::WsIntentHub;
-use aifina_core::{ActorId, ActorKind, EventEnvelope, ProblemDetails, SessionId, TenantCtx};
+use aifina_core::{
+    ActorId, ActorKind, EventEnvelope, EventKind, ProblemDetails, SessionId, TenantCtx,
+};
+use aifina_ports::events::EventPublisher;
 use aifina_store_pg::sdk_adapters::{PgDurableOutbox, PgInboxStore};
 use aifina_store_sqlite::sdk_adapters::{SqliteDurableOutbox, SqliteInboxStore};
 use erp_sdk_runtime::{
@@ -317,7 +320,7 @@ pub async fn parse_and_verify_pg_relay_pools(
     Ok(relay_pools)
 }
 
-/// Builds production relay workers and the live WebSocket subscriber dispatcher.
+/// Builds production relay workers and the host event-bus dispatcher.
 pub fn build_production_relay_workers(
     state: &Arc<ApiState>,
     relay_pools: Vec<sqlx::PgPool>,
@@ -354,8 +357,8 @@ pub fn build_production_relay_workers(
     } else {
         Vec::new()
     };
-    let dispatcher: Arc<dyn RelayDispatcher> = Arc::new(HostWsRelayDispatcher {
-        ws_hub: Arc::clone(&state.ws_hub),
+    let dispatcher: Arc<dyn RelayDispatcher> = Arc::new(HostEventBusRelayDispatcher {
+        host: Arc::clone(&state.sdk_runtime.host),
     });
     Ok((workers, dispatcher))
 }
@@ -399,13 +402,13 @@ pub fn spawn_with_pg_relay_pools(
     })
 }
 
-struct HostWsRelayDispatcher {
-    ws_hub: Arc<WsIntentHub>,
+struct HostEventBusRelayDispatcher {
+    host: Arc<aifina_sdk::AifinaHost>,
 }
 
-impl RelayDispatcher for HostWsRelayDispatcher {
+impl RelayDispatcher for HostEventBusRelayDispatcher {
     fn matching_subscribers(&self, _event: &EventEnvelope) -> Vec<String> {
-        vec!["aifina.core.ws_intent_bridge".to_owned()]
+        vec!["aifina.core.event_bus_relay".to_owned()]
     }
 
     fn deliver<'a>(
@@ -413,15 +416,27 @@ impl RelayDispatcher for HostWsRelayDispatcher {
         _subscriber_id: &'a str,
         event: &'a EventEnvelope,
     ) -> aifina_ports::BoxFuture<'a, Result<(), ProblemDetails>> {
-        let ws_hub = Arc::clone(&self.ws_hub);
-        Box::pin(async move {
-            let _ = ws_hub.publish_event(
-                &event.meta.org_id,
-                format!("org.{}.events", event.meta.org_id),
-                event.meta.event_type.clone(),
-                event.payload.clone(),
-            );
-            Ok(())
-        })
+        let host = Arc::clone(&self.host);
+        let mut local_event = event.clone();
+        // Publish locally as Domain so ModularEventBus never re-enqueues into sdk_outbox,
+        // and key per-subscriber durable inbox dedup strictly on the original event_id.
+        local_event.meta.kind = EventKind::Domain;
+        local_event.meta.idempotency_key = None;
+        let ctx = TenantCtx {
+            tenant_id: local_event.meta.tenant_id.clone(),
+            org_id: local_event.meta.org_id.clone(),
+            actor_id: ActorId::generate(),
+            actor_kind: ActorKind::Service,
+            session_id: SessionId::generate(),
+            active_role_id: "sdk_outbox_relay".to_owned(),
+            policy_epoch: local_event.meta.policy_epoch,
+            staff_epoch: 1,
+            correlation_id: local_event.meta.correlation_id.clone(),
+            visible_direction_ids: String::new(),
+            read_sensitive: false,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
+        };
+        Box::pin(async move { host.event_bus().publish(&ctx, local_event).await })
     }
 }

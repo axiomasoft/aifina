@@ -22,12 +22,6 @@ use parties::handle_upsert_party;
 
 use std::sync::Arc;
 
-use axum::Router;
-use axum::body::Body;
-use axum::extract::{Extension, Path as AxumPath, Query, State};
-use axum::http::StatusCode;
-use axum::response::Response;
-use axum::routing::{get, post};
 use aifina_core::{ActorKind, ProblemDetails, canonicalize_jcs_string, ulid::generate_id};
 use aifina_org::pii_vault::retention::utc_date_from_epoch_secs;
 use aifina_org::pii_vault::{
@@ -36,12 +30,18 @@ use aifina_org::pii_vault::{
     StatutoryArchivePurpose, SubjectCategory, partition_person_pii_payload_bytes,
 };
 use aifina_ports::CommandEnvelope;
-use serde::Deserialize;
-use serde_json::{Value, json};
 use aifina_store_pg::{
     HttpTx2Bridge, PgTx2Hook, insert_person_party_and_subject_bundle_in_tx, with_http_tx2_bridge,
     with_pg_custody_context, with_pg_tx_hook,
 };
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Extension, Path as AxumPath, Query, State};
+use axum::http::StatusCode;
+use axum::response::Response;
+use axum::routing::{get, post};
+use serde::Deserialize;
+use serde_json::{Value, json};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::authz_cqrs::with_human_proof_ctx;
@@ -150,7 +150,7 @@ async fn resolve_id(
     }
 }
 
-pub(super) async fn release_claim_best_effort(state: &ApiState, pctx: &PipelineRequestContext) {
+pub(crate) async fn release_claim_best_effort(state: &ApiState, pctx: &PipelineRequestContext) {
     let Some(claim) = pctx.idempotency_claim.as_ref() else {
         return;
     };

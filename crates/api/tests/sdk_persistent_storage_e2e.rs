@@ -401,6 +401,7 @@ async fn postgres_replicas_routing_isolation_and_readiness() -> Result {
     assert_eq!(receipt["data"]["journalEntryId"], journal);
     workers::verify_relay(&first, &a, &b, &id, &restarted).await?;
     receipts::cancel_after_begin_commit(&restarted, &first, &a).await?;
+    let fls_id = receipts::line_fls_redaction(&restarted, &a).await?;
     unavailable(&first, &a).await?;
 
     let second = Pod::new("other_claims", &[&b]).await?;
@@ -424,7 +425,11 @@ async fn postgres_replicas_routing_isolation_and_readiness() -> Result {
     let other = split.create("sdk-persist-on-split-00000001").await?;
     split.jwt = make_jwt(&split.state, &a);
     let local = split.create("sdk-persist-on-split-00000001").await?;
-    let mut expected = vec![(a.org_id.to_string(), id), (a.org_id.to_string(), local)];
+    let mut expected = vec![
+        (a.org_id.to_string(), id),
+        (a.org_id.to_string(), fls_id),
+        (a.org_id.to_string(), local),
+    ];
     expected.sort();
     assert_eq!(first.documents().await?, expected);
     assert_eq!(
