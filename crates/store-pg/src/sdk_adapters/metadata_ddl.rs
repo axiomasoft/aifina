@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use aifina_core::{ProblemDetails, TenantCtx};
 use aifina_sdk_metadata::{MetadataBundle, SchemaChange, plan_evolution};
+use aifina_store_sqlite::sdk_adapters::doc_cas;
 pub use aifina_store_sqlite::sdk_adapters::metadata_ddl::{
     DynamicObjectRecord, PromoteMetadataReceipt, bundle_digest_sha256, entity_physical_table,
 };
@@ -668,6 +669,32 @@ pub async fn sdk_object_list(
     Ok(out)
 }
 
+// Diagnose a failed guarded write on the same connection. Only absence is a non-error for DELETE.
+async fn ensure_absent(
+    conn: &mut sqlx::PgConnection,
+    org_id: &str,
+    object_key: &str,
+    record_id: &str,
+    is_document: bool,
+) -> Result<(), ProblemDetails> {
+    let sql = if is_document {
+        "SELECT status, version FROM sdk_documents
+         WHERE org_id = $1 AND doc_kind = $2 AND document_id = $3"
+    } else {
+        "SELECT NULL, v.version FROM sdk_custom_catalogs c
+         LEFT JOIN sdk_object_versions v ON v.org_id = c.org_id AND v.object_key = c.catalog_key AND v.record_id = c.entry_id
+         WHERE c.org_id = $1 AND c.catalog_key = $2 AND c.entry_id = $3"
+    };
+    let current: Option<(Option<String>, Option<i64>)> = sqlx::query_as(sql)
+        .bind(org_id)
+        .bind(object_key)
+        .bind(record_id)
+        .fetch_optional(conn)
+        .await
+        .map_err(|e| db_err(e.to_string()))?;
+    doc_cas::check_absent(is_document, current)
+}
+
 /// Updates a dynamic object record under PG19 `FORCE RLS` with optimistic `version` CAS.
 pub async fn sdk_object_patch(
     pool: &PgPool,
@@ -677,24 +704,12 @@ pub async fn sdk_object_patch(
     is_document: bool,
     payload: &Value,
 ) -> Result<DynamicObjectRecord, ProblemDetails> {
+    let expected = doc_cas::expected_version(payload)?;
     let existing = sdk_object_get(pool, ctx, object_key, record_id, is_document)
         .await?
-        .ok_or_else(|| {
-            ProblemDetails::from_code(
-                "aifina.resource.not_found",
-                format!("object `{object_key}/{record_id}` not found"),
-            )
-            .with_status(404)
-        })?;
-    if let Some(expected) = payload.get("expectedVersion").and_then(Value::as_u64)
-        && expected != existing.version
-    {
-        return Err(ProblemDetails::from_code(
-            "aifina.concurrency.version_conflict",
-            format!("expected version {expected}, actual {}", existing.version),
-        )
-        .with_status(409));
-    }
+        .ok_or_else(doc_cas::not_found)?;
+    let (exp_ver_i64, next_ver_i64) = doc_cas::patch_versions(is_document, &existing, expected)?;
+    let next_ver = u64::try_from(next_ver_i64).map_err(|_| db_err("invalid version"))?;
 
     let mut fields = existing.fields;
     if let Some(patch) = payload.get("fields").and_then(Value::as_object) {
@@ -715,12 +730,6 @@ pub async fn sdk_object_patch(
         .get("code")
         .and_then(Value::as_str)
         .map_or(existing.code, str::to_owned);
-    let next_ver = existing
-        .version
-        .checked_add(1)
-        .ok_or_else(|| db_err("version overflow"))?;
-    let next_ver_i64 = i64::try_from(next_ver).map_err(|_| db_err("version overflow"))?;
-    let exp_ver_i64 = i64::try_from(existing.version).map_err(|_| db_err("version overflow"))?;
     let fields_json = serde_json::to_string(&fields).map_err(|e| db_err(e.to_string()))?;
     let lines_json = serde_json::to_string(&lines).map_err(|e| db_err(e.to_string()))?;
     let search_text = format!("{code} {title} {fields_json}").to_lowercase();
@@ -729,7 +738,7 @@ pub async fn sdk_object_patch(
     let rows_affected = if is_document {
         sqlx::query(
             "UPDATE sdk_documents SET version = $1, header_json = $2, lines_json = $3
-             WHERE doc_kind = $4 AND document_id = $5 AND version = $6",
+             WHERE doc_kind = $4 AND document_id = $5 AND status = 'draft' AND version = $6 AND org_id = $7",
         )
         .bind(next_ver_i64)
         .bind(&fields_json)
@@ -737,6 +746,7 @@ pub async fn sdk_object_patch(
         .bind(object_key)
         .bind(record_id)
         .bind(exp_ver_i64)
+        .bind(ctx.org_id.as_str())
         .execute(&mut *tx)
         .await
         .map_err(|e| db_err(e.to_string()))?
@@ -772,35 +782,48 @@ pub async fn sdk_object_patch(
             .rows_affected()
         }
     };
-    if rows_affected == 0 {
-        let _ = tx.rollback().await;
-        return Err(ProblemDetails::from_code(
-            "aifina.concurrency.version_conflict",
-            "concurrent modification detected",
+    if rows_affected != 1 {
+        ensure_absent(
+            &mut tx,
+            ctx.org_id.as_str(),
+            object_key,
+            record_id,
+            is_document,
         )
-        .with_status(409));
+        .await?;
+        return Err(doc_cas::not_found());
     }
     if is_document {
         sqlx::query(
-            "UPDATE sdk_object_versions SET version = $1 WHERE object_key = $2 AND record_id = $3",
+            "INSERT INTO sdk_object_versions (org_id, object_key, record_id, version)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (org_id, object_key, record_id) DO UPDATE SET version = EXCLUDED.version",
         )
-        .bind(next_ver_i64)
+        .bind(ctx.org_id.as_str())
         .bind(object_key)
         .bind(record_id)
+        .bind(next_ver_i64)
         .execute(&mut *tx)
         .await
         .map_err(|e| db_err(e.to_string()))?;
     }
     sqlx::query(
-        "UPDATE sdk_studio_search_index SET code = $1, title = $2, search_text = $3, updated_at_ms = $4
-         WHERE object_key = $5 AND record_id = $6",
+        "INSERT INTO sdk_studio_search_index
+            (org_id, object_key, record_id, code, title, search_text, updated_at_ms)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (org_id, object_key, record_id) DO UPDATE SET
+            code = EXCLUDED.code,
+            title = EXCLUDED.title,
+            search_text = EXCLUDED.search_text,
+            updated_at_ms = EXCLUDED.updated_at_ms",
     )
+    .bind(ctx.org_id.as_str())
+    .bind(object_key)
+    .bind(record_id)
     .bind(&code)
     .bind(&title)
     .bind(&search_text)
     .bind(now_ms())
-    .bind(object_key)
-    .bind(record_id)
     .execute(&mut *tx)
     .await
     .map_err(|e| db_err(e.to_string()))?;
@@ -828,19 +851,24 @@ pub async fn sdk_object_delete(
     object_key: &str,
     record_id: &str,
     is_document: bool,
+    expected_version: u32,
 ) -> Result<bool, ProblemDetails> {
+    let expected = i64::from(doc_cas::require_version(Some(expected_version))?);
+    let oid = ctx.org_id.as_str();
     let mut tx = begin_tenant_tx(pool, ctx).await?;
     let children: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sdk_custom_catalogs WHERE (parent_id = $1 OR owner_id = $1) AND active = TRUE",
+        "SELECT COUNT(*) FROM sdk_custom_catalogs WHERE org_id = $2 AND (parent_id = $1 OR owner_id = $1) AND active = TRUE",
     )
     .bind(record_id)
+    .bind(oid)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err(e.to_string()))?;
     let links: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sdk_document_links WHERE source_id = $1 OR target_id = $1",
+        "SELECT COUNT(*) FROM sdk_document_links WHERE org_id = $2 AND (source_doc_id = $1 OR target_entity_id = $1)",
     )
     .bind(record_id)
+    .bind(oid)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err(e.to_string()))?;
@@ -852,37 +880,46 @@ pub async fn sdk_object_delete(
         )
         .with_status(409));
     }
-    let deleted = if is_document {
-        sqlx::query("DELETE FROM sdk_documents WHERE doc_kind = $1 AND document_id = $2")
-            .bind(object_key)
-            .bind(record_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?
-            .rows_affected()
+    let sql = if is_document {
+        "DELETE FROM sdk_documents WHERE org_id = $1 AND doc_kind = $2 AND document_id = $3
+         AND status = 'draft' AND version = $4"
     } else {
-        sqlx::query("DELETE FROM sdk_custom_catalogs WHERE catalog_key = $1 AND entry_id = $2")
-            .bind(object_key)
-            .bind(record_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| db_err(e.to_string()))?
-            .rows_affected()
+        // Lock the version first, in the same order as catalog PATCH.
+        "DELETE FROM sdk_custom_catalogs WHERE org_id = $1 AND catalog_key = $2 AND entry_id = $3
+         AND EXISTS (SELECT 1 FROM sdk_object_versions
+                     WHERE org_id = $1 AND object_key = $2 AND record_id = $3 AND version = $4 FOR UPDATE)"
     };
-    sqlx::query("DELETE FROM sdk_object_versions WHERE object_key = $1 AND record_id = $2")
+    let deleted = sqlx::query(sql)
+        .bind(oid)
         .bind(object_key)
         .bind(record_id)
+        .bind(expected)
         .execute(&mut *tx)
         .await
-        .map_err(|e| db_err(e.to_string()))?;
-    sqlx::query("DELETE FROM sdk_studio_search_index WHERE object_key = $1 AND record_id = $2")
+        .map_err(|e| db_err(e.to_string()))?
+        .rows_affected();
+    if deleted != 1 {
+        ensure_absent(&mut tx, oid, object_key, record_id, is_document).await?;
+        return Ok(false);
+    }
+    sqlx::query(
+        "DELETE FROM sdk_object_versions WHERE object_key = $1 AND record_id = $2 AND org_id = $3",
+    )
+    .bind(object_key)
+    .bind(record_id)
+    .bind(oid)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| db_err(e.to_string()))?;
+    sqlx::query("DELETE FROM sdk_studio_search_index WHERE object_key = $1 AND record_id = $2 AND org_id = $3")
         .bind(object_key)
         .bind(record_id)
+        .bind(oid)
         .execute(&mut *tx)
         .await
         .map_err(|e| db_err(e.to_string()))?;
     tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-    Ok(deleted > 0)
+    Ok(true)
 }
 
 /// Lightweight `{id, code, title}` reference lookup under PG19 `FORCE RLS`.

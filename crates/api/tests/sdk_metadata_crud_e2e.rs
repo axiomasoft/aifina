@@ -10,7 +10,7 @@ use aifina_core::{
     TenantId, TrustTier,
 };
 use aifina_sdk::AifinaModuleBuilder;
-use aifina_sdk::aifina_sdk_domain::AccumulationBalanceQuery;
+use aifina_sdk::aifina_sdk_domain::{AccumulationBalanceQuery, DocumentStatusTransition};
 use aifina_sdk::aifina_sdk_forms::{
     PrintOutputFormat, PrintTemplateBuilder, ReportAggregate, ReportDefinitionBuilder,
 };
@@ -19,6 +19,7 @@ use aifina_sdk::aifina_sdk_metadata::{
     MetadataExtensionPatch, ObjectPermissionSpec, TabularSectionBuilder, field_money, field_qty,
     field_text,
 };
+use aifina_sdk::aifina_sdk_workflow::DocumentStatus;
 use aifina_sdk::erp_sdk_ports::{AbilitySensitivity, AbilityWriteTier};
 use aifina_store_pg::EpochPair;
 use aifina_store_pg::sdk_adapters::PgSdkAdapterBundle;
@@ -219,6 +220,36 @@ async fn send_json(
     let bytes = to_bytes(resp.into_body(), 1024 * 1024).await?;
     let val = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
     Ok((status, val, headers))
+}
+
+async fn check_versioned_delete(
+    app: &axum::Router,
+    jwt: &str,
+    key: &str,
+    id: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for (version, expected) in [
+        ("malformed", StatusCode::BAD_REQUEST),
+        ("2", StatusCode::CONFLICT),
+        ("1", StatusCode::OK),
+        ("1", StatusCode::NOT_FOUND),
+    ] {
+        let req = Request::builder()
+            .method("DELETE")
+            .uri(format!(
+                "/api/v1/sdk/objects/{key}/{id}?expectedVersion={version}"
+            ))
+            .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(
+                "Idempotency-Key",
+                format!("meta-delete-{id}-{}", expected.as_u16()),
+            )
+            .body(Body::from("{}"))?;
+        let (status, response, _) = send_json(app, req).await?;
+        assert_eq!(status, expected, "{response}");
+    }
+    Ok(())
 }
 
 fn open_disk_host(
@@ -535,7 +566,9 @@ async fn sdk_metadata_crud_and_extension_patch_sqlite_restart()
         "expected 401/409 for stale policy_epoch, got {st_ep}"
     );
 
-    // Document create -> post (with accumulationDeltas) -> unpost
+    check_versioned_delete(&app, &owner_jwt, "ext.vendor_group", &vg_id).await?;
+
+    // Document create -> validate -> post (with accumulationDeltas) -> unpost
     let (st_d, doc_c, _) = send_json(
         &app,
         Request::builder()
@@ -560,41 +593,6 @@ async fn sdk_metadata_crud_and_extension_patch_sqlite_restart()
         .ok_or("missing doc id")?
         .to_owned();
 
-    let delta = aifina_sdk::aifina_sdk_workflow::AccumulationDelta {
-        register_key: "ext.claim_balance".to_owned(),
-        sign: aifina_sdk::aifina_sdk_workflow::RegisterSign::Receipt,
-        dimensions: BTreeMap::from([("vendor".to_owned(), "ACME".to_owned())]),
-        money_deltas: BTreeMap::from([(
-            "amount".to_owned(),
-            Money::new(50_000, CurrencyCode::RUB)?,
-        )]),
-        qty_deltas: BTreeMap::from([("qty".to_owned(), aifina_core::QtyMicro(1_000_000))]),
-    };
-    let post_body = json!({
-        "economicDate": "2026-06-01",
-        "accumulationDeltas": [delta]
-    });
-    let (st_post, post_val, _) = send_json(
-        &app,
-        Request::builder()
-            .method("POST")
-            .uri(format!(
-                "/api/v1/sdk/documents/ext.goods_claim/{doc_id}/post"
-            ))
-            .header(header::AUTHORIZATION, format!("Bearer {owner_jwt}"))
-            .header(header::CONTENT_TYPE, "application/json")
-            .header("Idempotency-Key", "meta-e2e-claim-post")
-            .body(Body::from(post_body.to_string()))?,
-    )
-    .await?;
-    assert_eq!(st_post, StatusCode::OK, "post failed: {post_val}");
-
-    let accum = state
-        .sdk_runtime
-        .host
-        .services()
-        .resolve::<dyn aifina_sdk::aifina_sdk_domain::AccumulationRegisterPort>()
-        .ok_or("missing AccumulationRegisterPort")?;
     let ctx = TenantCtx {
         tenant_id: owner.tenant_id.clone(),
         org_id: owner.org_id.clone(),
@@ -610,6 +608,87 @@ async fn sdk_metadata_crud_and_extension_patch_sqlite_restart()
         operational_unit_id: None,
         scope_attrs: BTreeMap::new(),
     };
+    let object_url = format!("/api/v1/sdk/objects/ext.goods_claim/{doc_id}");
+    let post_url = format!("/api/v1/sdk/documents/ext.goods_claim/{doc_id}/post");
+    let wrong_kind = format!("/api/v1/sdk/documents/enterprise.sales_order/{doc_id}/post");
+    let request = |method: &str, uri: &str, key: &str, body: Value| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {owner_jwt}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("Idempotency-Key", format!("meta-e2e-claim-{key}"))
+            .body(Body::from(body.to_string()))
+    };
+    let invalid = StatusCode::BAD_REQUEST;
+    let conflict = StatusCode::CONFLICT;
+    let version = json!({"expectedVersion": 1});
+    let illegal = json!({"expectedVersion": 1, "expectedStatus": "draft"});
+    for (method, uri, key, body, expected) in [
+        ("PATCH", &object_url, "missing", json!({}), invalid),
+        ("DELETE", &object_url, "unversioned", json!({}), invalid),
+        (
+            "POST",
+            &post_url,
+            "zero",
+            json!({"expectedVersion": 0}),
+            invalid,
+        ),
+        ("POST", &post_url, "draft", version.clone(), conflict),
+        ("POST", &post_url, "illegal", illegal, conflict),
+        (
+            "POST",
+            &wrong_kind,
+            "wrong-kind",
+            version,
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let (status, problem, _) = send_json(&app, request(method, uri, key, body)?).await?;
+        assert_eq!(status, expected, "{key}: {problem}");
+    }
+    let validated = state
+        .sdk_runtime
+        .host
+        .documents()
+        .ok_or("missing DocumentStorePort")?
+        .transition_status(
+            &ctx,
+            DocumentStatusTransition {
+                document_id: doc_id.parse()?,
+                expected_status: DocumentStatus::Draft,
+                expected_version: 1,
+                next_status: DocumentStatus::Validated,
+            },
+        )
+        .await?;
+    assert_eq!(validated.version, 2);
+
+    let delta = aifina_sdk::aifina_sdk_workflow::AccumulationDelta {
+        register_key: "ext.claim_balance".to_owned(),
+        sign: aifina_sdk::aifina_sdk_workflow::RegisterSign::Receipt,
+        dimensions: BTreeMap::from([("vendor".to_owned(), "ACME".to_owned())]),
+        money_deltas: BTreeMap::from([(
+            "amount".to_owned(),
+            Money::new(50_000, CurrencyCode::RUB)?,
+        )]),
+        qty_deltas: BTreeMap::from([("qty".to_owned(), aifina_core::QtyMicro(1_000_000))]),
+    };
+    let post_body = json!({
+        "expectedVersion": 2,
+        "economicDate": "2026-06-01",
+        "accumulationDeltas": [delta]
+    });
+    let (st_post, post_val, _) =
+        send_json(&app, request("POST", &post_url, "post", post_body)?).await?;
+    assert_eq!(st_post, StatusCode::OK, "post failed: {post_val}");
+
+    let accum = state
+        .sdk_runtime
+        .host
+        .services()
+        .resolve::<dyn aifina_sdk::aifina_sdk_domain::AccumulationRegisterPort>()
+        .ok_or("missing AccumulationRegisterPort")?;
     let bal = accum
         .query_balances(
             &ctx,
@@ -625,22 +704,20 @@ async fn sdk_metadata_crud_and_extension_patch_sqlite_restart()
         Some(&Money::new(50_000, CurrencyCode::RUB)?)
     );
 
-    let (st_unpost, _, _) = send_json(
-        &app,
-        Request::builder()
-            .method("POST")
-            .uri(format!(
-                "/api/v1/sdk/documents/ext.goods_claim/{doc_id}/unpost"
-            ))
-            .header(header::AUTHORIZATION, format!("Bearer {owner_jwt}"))
-            .header(header::CONTENT_TYPE, "application/json")
-            .header("Idempotency-Key", "meta-e2e-claim-unpost")
-            .body(Body::from(
-                json!({"reversalDate": "2026-06-02"}).to_string(),
-            ))?,
-    )
-    .await?;
+    assert_eq!(post_val["data"]["document"]["version"], 3);
+    let delete_url = format!("{object_url}?expectedVersion=3");
+    for (method, uri) in [("PATCH", &object_url), ("DELETE", &delete_url)] {
+        let req = request(method, uri, method, json!({"expectedVersion": 3}))?;
+        let (status, problem, _) = send_json(&app, req).await?;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(problem["code"], "aifina.documents.immutable");
+    }
+    let unpost_url = format!("/api/v1/sdk/documents/ext.goods_claim/{doc_id}/unpost");
+    let body = json!({"expectedVersion": 3, "reversalDate": "2026-06-02"});
+    let (st_unpost, unposted, _) =
+        send_json(&app, request("POST", &unpost_url, "unpost", body)?).await?;
     assert_eq!(st_unpost, StatusCode::OK);
+    assert_eq!(unposted["data"]["document"]["version"], 4);
 
     // Report + Print
     let (st_rpt, _, _) = send_json(
@@ -832,5 +909,6 @@ async fn sdk_metadata_crud_and_rls_pg19() -> Result<(), Box<dyn std::error::Erro
         StatusCode::NOT_FOUND,
         "FORCE RLS must hide org A row from org B"
     );
+    check_versioned_delete(&app, &jwt_a, "enterprise.sales_order", &so_id).await?;
     Ok(())
 }

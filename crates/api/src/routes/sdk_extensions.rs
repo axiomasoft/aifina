@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use aifina_core::{BusinessDate, DocumentId, ProblemDetails};
 use aifina_sdk::aifina_sdk_domain::{
-    DocumentDerivationLink, DocumentDerivationPort, DomainTxManagerPort, PostingTransaction,
-    PrintFormPort, PrintRenderRequest, ReportQueryPort, ReportQueryRequest,
+    DocumentDerivationLink, DocumentDerivationPort, DocumentStatusTransition, DomainTxReceipt,
+    PostingTransaction, PrintFormPort, PrintRenderRequest, ReportQueryPort, ReportQueryRequest,
 };
 use aifina_sdk::aifina_sdk_metadata::{
     CatalogSpec, DocumentSpec, MetadataBundle, ObjectOperation, ObjectPermissionSpec,
@@ -15,7 +15,7 @@ use aifina_sdk::aifina_sdk_metadata::{
 };
 use aifina_sdk::aifina_sdk_workflow::DocumentStatus;
 use aifina_sdk::erp_sdk_ports::{InboxClaimVerdict, InboxPort};
-use aifina_store_sqlite::sdk_adapters::DynamicObjectRecord;
+use aifina_store_sqlite::sdk_adapters::{DynamicObjectRecord, doc_cas};
 use axum::body::{Body, Bytes};
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -83,6 +83,12 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
 struct ListQuery {
     q: Option<String>,
     limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeleteQuery {
+    expected_version: u32,
 }
 
 enum ResolvedEntity<'a> {
@@ -533,6 +539,7 @@ async fn db_delete(
     object_key: &str,
     id: &str,
     is_document: bool,
+    expected_version: u32,
 ) -> Result<bool, ProblemDetails> {
     if let Some(pg) = s.sdk_runtime.pg_domain_bundle() {
         return aifina_store_pg::sdk_adapters::metadata_ddl::sdk_object_delete(
@@ -541,6 +548,7 @@ async fn db_delete(
             object_key,
             id,
             is_document,
+            expected_version,
         )
         .await;
     }
@@ -554,6 +562,7 @@ async fn db_delete(
         object_key,
         id,
         is_document,
+        expected_version,
     )
     .await
 }
@@ -1038,6 +1047,7 @@ async fn patch_object(
         )?;
         let perm = permission_for(&s_exec, &object_key);
         validate_write_fields(&ctx.parsed_body, perm.as_ref(), &snapshot)?;
+        doc_cas::expected_version::<u64>(&ctx.parsed_body)?;
         let rec = db_patch(&s_exec, &ctx, &object_key, &id, is_doc, &ctx.parsed_body).await?;
         Ok((
             StatusCode::OK,
@@ -1052,6 +1062,7 @@ async fn delete_object(
     State(s): State<Arc<ApiState>>,
     Extension(ctx): Extension<PipelineRequestContext>,
     Path((object_key, id)): Path<(String, String)>,
+    query: Result<Query<DeleteQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response<Body> {
     let bundle = s.sdk_runtime.host.metadata_snapshot().bundle;
     let Some(entity) = find_entity(&bundle, &object_key) else {
@@ -1075,7 +1086,8 @@ async fn delete_object(
             ObjectOperation::Delete,
             &snapshot,
         )?;
-        let deleted = db_delete(&s_exec, &ctx, &object_key, &id, is_doc).await?;
+        let expected = doc_cas::require_version(query.ok().map(|Query(q)| q.expected_version))?;
+        let deleted = db_delete(&s_exec, &ctx, &object_key, &id, is_doc, expected).await?;
         if !deleted {
             return Err(ProblemDetails::from_code(
                 "aifina.resource.not_found",
@@ -1086,6 +1098,54 @@ async fn delete_object(
         Ok((StatusCode::OK, json!({ "deleted": true, "id": id })))
     })
     .await
+}
+
+async fn commit_posting_for_kind(
+    s: &ApiState,
+    ctx: &PipelineRequestContext,
+    doc_key: &str,
+    ptx: PostingTransaction,
+) -> Result<DomainTxReceipt, ProblemDetails> {
+    if let Some(pg) = s.sdk_runtime.pg_domain_bundle() {
+        return aifina_store_pg::sdk_adapters::PgDomainTxManager::new(pg.pool.clone())
+            .commit_atomic_for_kind(&ctx.tenant_ctx, ptx, doc_key)
+            .await;
+    }
+    let sq = s.sdk_runtime.sqlite_domain_bundle().ok_or_else(|| {
+        ProblemDetails::from_code("aifina.storage.uninitialized", "no active SDK store")
+            .with_status(503)
+    })?;
+    aifina_store_sqlite::sdk_adapters::SqliteDomainTxManager::new(Arc::clone(&sq.host))
+        .commit_atomic_for_kind(&ctx.tenant_ctx, ptx, doc_key)
+        .await
+}
+
+fn document_transition(
+    ctx: &PipelineRequestContext,
+    id: &str,
+    default_status: DocumentStatus,
+    next_status: DocumentStatus,
+) -> Result<DocumentStatusTransition, ProblemDetails> {
+    let expected_version = doc_cas::expected_version(&ctx.parsed_body)?;
+    let expected_status = ctx
+        .parsed_body
+        .get("expectedStatus")
+        .map(|value| serde_json::from_value::<DocumentStatus>(value.clone()))
+        .transpose()
+        .map_err(|e| {
+            ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
+                .with_status(400)
+        })?
+        .unwrap_or(default_status);
+    let document_id: DocumentId = id.parse().map_err(|e: aifina_core::UlidError| {
+        ProblemDetails::from_code("aifina.validation.invalid_id", e.to_string()).with_status(400)
+    })?;
+    Ok(DocumentStatusTransition {
+        document_id,
+        expected_status,
+        expected_version,
+        next_status,
+    })
 }
 
 async fn post_document(
@@ -1117,34 +1177,12 @@ async fn post_document(
             ObjectOperation::Post,
             &snapshot,
         )?;
-        let doc_id: DocumentId = id.parse().map_err(|e: aifina_core::UlidError| {
-            ProblemDetails::from_code("aifina.validation.invalid_id", e.to_string())
-                .with_status(400)
-        })?;
-        let tx_mgr = s_exec
-            .sdk_runtime
-            .host
-            .services()
-            .resolve::<dyn DomainTxManagerPort>()
-            .ok_or_else(|| {
-                ProblemDetails::from_code(
-                    "aifina.sdk.port_missing",
-                    "DomainTxManagerPort not registered",
-                )
-                .with_status(503)
-            })?;
+        let transition =
+            document_transition(&ctx, &id, DocumentStatus::Validated, DocumentStatus::Posted)?;
+        let doc_id = transition.document_id.clone();
         let mut ptx = PostingTransaction {
-            upsert_document: None,
-            transition_status: Some((doc_id.clone(), DocumentStatus::Posted)),
-            journal_posting: None,
-            journal_reversal: None,
-            accumulation_deltas: Vec::new(),
-            accumulation_reversals: Vec::new(),
-            info_writes: Vec::new(),
-            calculation_writes: Vec::new(),
-            document_links: Vec::new(),
-            derivation_links: Vec::new(),
-            outbox_events: Vec::new(),
+            transition_status: Some(transition),
+            ..PostingTransaction::default()
         };
         if let Some(deltas) = ctx.parsed_body.get("accumulationDeltas")
             && !deltas.is_null()
@@ -1164,7 +1202,7 @@ async fn post_document(
             })?;
             ptx.accumulation_deltas.push((doc_id, econ_date, parsed));
         }
-        let receipt = tx_mgr.commit_atomic(&ctx.tenant_ctx, ptx).await?;
+        let receipt = commit_posting_for_kind(&s_exec, &ctx, &doc_key, ptx).await?;
         Ok((
             StatusCode::OK,
             serde_json::to_value(receipt)
@@ -1203,10 +1241,9 @@ async fn unpost_document(
             ObjectOperation::Unpost,
             &snapshot,
         )?;
-        let doc_id: DocumentId = id.parse().map_err(|e: aifina_core::UlidError| {
-            ProblemDetails::from_code("aifina.validation.invalid_id", e.to_string())
-                .with_status(400)
-        })?;
+        let transition =
+            document_transition(&ctx, &id, DocumentStatus::Posted, DocumentStatus::Reversed)?;
+        let doc_id = transition.document_id.clone();
         let econ = ctx
             .parsed_body
             .get("reversalDate")
@@ -1216,32 +1253,12 @@ async fn unpost_document(
             ProblemDetails::from_code("aifina.validation.invalid_date", e.to_string())
                 .with_status(400)
         })?;
-        let tx_mgr = s_exec
-            .sdk_runtime
-            .host
-            .services()
-            .resolve::<dyn DomainTxManagerPort>()
-            .ok_or_else(|| {
-                ProblemDetails::from_code(
-                    "aifina.sdk.port_missing",
-                    "DomainTxManagerPort not registered",
-                )
-                .with_status(503)
-            })?;
         let ptx = PostingTransaction {
-            upsert_document: None,
-            transition_status: Some((doc_id.clone(), DocumentStatus::Reversed)),
-            journal_posting: None,
-            journal_reversal: None,
-            accumulation_deltas: Vec::new(),
+            transition_status: Some(transition),
             accumulation_reversals: vec![(doc_id, reversal_date)],
-            info_writes: Vec::new(),
-            calculation_writes: Vec::new(),
-            document_links: Vec::new(),
-            derivation_links: Vec::new(),
-            outbox_events: Vec::new(),
+            ..PostingTransaction::default()
         };
-        let receipt = tx_mgr.commit_atomic(&ctx.tenant_ctx, ptx).await?;
+        let receipt = commit_posting_for_kind(&s_exec, &ctx, &doc_key, ptx).await?;
         Ok((
             StatusCode::OK,
             serde_json::to_value(receipt)

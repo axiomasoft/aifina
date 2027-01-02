@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use super::doc_cas;
 use aifina_core::{ProblemDetails, TenantCtx};
 use aifina_sdk_metadata::{MetadataBundle, SchemaChange, plan_evolution};
 use erp_sdk_schema_gen::{
@@ -827,6 +828,31 @@ pub async fn sdk_object_list(
     }
 }
 
+// Diagnose a failed guarded write on the same connection. Only absence is a non-error for DELETE.
+fn ensure_absent(
+    conn: &rusqlite::Connection,
+    org_id: &str,
+    object_key: &str,
+    record_id: &str,
+    is_document: bool,
+) -> Result<(), ProblemDetails> {
+    let sql = if is_document {
+        "SELECT status, version FROM sdk_documents
+         WHERE org_id = ?1 AND doc_kind = ?2 AND document_id = ?3"
+    } else {
+        "SELECT NULL, v.version FROM sdk_custom_catalogs c
+         LEFT JOIN sdk_object_versions v ON v.org_id = c.org_id AND v.object_key = c.catalog_key AND v.record_id = c.entry_id
+         WHERE c.org_id = ?1 AND c.catalog_key = ?2 AND c.entry_id = ?3"
+    };
+    let current: Option<(Option<String>, Option<i64>)> = conn
+        .query_row(sql, params![org_id, object_key, record_id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()
+        .map_err(|e| db_err(e.to_string()))?;
+    doc_cas::check_absent(is_document, current)
+}
+
 /// Updates a dynamic object record with optimistic `version` CAS (`409` on mismatch).
 pub async fn sdk_object_patch(
     host: &SqliteLifecycleHost,
@@ -836,24 +862,12 @@ pub async fn sdk_object_patch(
     is_document: bool,
     payload: &Value,
 ) -> Result<DynamicObjectRecord, ProblemDetails> {
+    let expected = doc_cas::expected_version(payload)?;
     let existing = sdk_object_get(host, ctx, object_key, record_id, is_document)
         .await?
-        .ok_or_else(|| {
-            ProblemDetails::from_code(
-                "aifina.resource.not_found",
-                format!("object `{object_key}/{record_id}` not found"),
-            )
-            .with_status(404)
-        })?;
-    if let Some(expected) = payload.get("expectedVersion").and_then(Value::as_u64)
-        && expected != existing.version
-    {
-        return Err(ProblemDetails::from_code(
-            "aifina.concurrency.version_conflict",
-            format!("expected version {expected}, actual {}", existing.version),
-        )
-        .with_status(409));
-    }
+        .ok_or_else(doc_cas::not_found)?;
+    let (exp_ver_i64, next_ver_i64) = doc_cas::patch_versions(is_document, &existing, expected)?;
+    let next_ver = u64::try_from(next_ver_i64).map_err(|_| db_err("invalid version"))?;
 
     let mut fields = existing.fields;
     if let Some(patch) = payload.get("fields").and_then(Value::as_object) {
@@ -874,91 +888,71 @@ pub async fn sdk_object_patch(
         .get("code")
         .and_then(Value::as_str)
         .map_or(existing.code, str::to_owned);
-    let next_ver = existing
-        .version
-        .checked_add(1)
-        .ok_or_else(|| db_err("version overflow"))?;
-    let next_ver_i64 = i64::try_from(next_ver).map_err(|_| db_err("version overflow"))?;
-    let exp_ver_i64 = i64::try_from(existing.version).map_err(|_| db_err("version overflow"))?;
     let fields_json = serde_json::to_string(&fields).map_err(|e| db_err(e.to_string()))?;
     let lines_json = serde_json::to_string(&lines).map_err(|e| db_err(e.to_string()))?;
     let search_text = format!("{code} {title} {fields_json}").to_lowercase();
-    let ts = now_ms();
-
-    let oid = ctx.org_id.as_str().to_owned();
-    let obj_c = object_key.to_owned();
-    let rid_c = record_id.to_owned();
-    let code_c = code.clone();
-    let title_c = title.clone();
-    let updated = host
-        .with_writer_connection(move |conn| {
-            conn.execute_batch("BEGIN IMMEDIATE;")
-                .map_err(|e| SqliteOpenError::Backend(e.to_string()))?;
-            let res = (|| -> Result<bool, String> {
-                let changed = if is_document {
-                    conn.execute(
-                        "UPDATE sdk_documents SET version = ?1, header_json = ?2, lines_json = ?3
-                         WHERE org_id = ?4 AND doc_kind = ?5 AND document_id = ?6 AND version = ?7",
-                        params![next_ver_i64, fields_json, lines_json, oid, obj_c, rid_c, exp_ver_i64],
-                    )
-                    .map_err(|e| e.to_string())?
-                } else {
-                    let v_changed = conn
-                        .execute(
-                            "UPDATE sdk_object_versions SET version = ?1
-                             WHERE org_id = ?2 AND object_key = ?3 AND record_id = ?4 AND version = ?5",
-                            params![next_ver_i64, oid, obj_c, rid_c, exp_ver_i64],
-                        )
-                        .map_err(|e| e.to_string())?;
-                    if v_changed == 0 {
-                        return Ok(false);
-                    }
-                    conn.execute(
-                        "UPDATE sdk_custom_catalogs SET code = ?1, title = ?2, fields_json = ?3
-                         WHERE org_id = ?4 AND catalog_key = ?5 AND entry_id = ?6",
-                        params![code_c, title_c, fields_json, oid, obj_c, rid_c],
-                    )
-                    .map_err(|e| e.to_string())?
-                };
-                if changed == 0 {
-                    return Ok(false);
-                }
-                if is_document {
-                    conn.execute(
-                        "UPDATE sdk_object_versions SET version = ?1 WHERE org_id = ?2 AND object_key = ?3 AND record_id = ?4",
-                        params![next_ver_i64, oid, obj_c, rid_c],
-                    )
-                    .map_err(|e| e.to_string())?;
-                }
-                conn.execute(
-                    "UPDATE sdk_studio_search_index SET code = ?1, title = ?2, search_text = ?3, updated_at_ms = ?4
-                     WHERE org_id = ?5 AND object_key = ?6 AND record_id = ?7",
-                    params![code_c, title_c, search_text, ts, oid, obj_c, rid_c],
-                )
-                .map_err(|e| e.to_string())?;
-                Ok(true)
-            })();
-            match res {
-                Ok(ok) => {
-                    conn.execute_batch("COMMIT;")
-                        .map_err(|e| SqliteOpenError::Backend(e.to_string()))?;
-                    Ok(ok)
-                }
-                Err(e) => {
-                    let _ = conn.execute_batch("ROLLBACK;");
-                    Err(SqliteOpenError::Backend(e))
-                }
-            }
-        })
-        .await
-        .map_err(open_err)?;
-    if !updated {
-        return Err(ProblemDetails::from_code(
-            "aifina.concurrency.version_conflict",
-            "concurrent modification detected",
-        )
-        .with_status(409));
+    let oid = ctx.org_id.as_str();
+    let tx = host.begin_immediate_write().await.map_err(open_err)?;
+    let conn = tx.conn().map_err(open_err)?;
+    let changed = if is_document {
+        conn.execute(
+            "UPDATE sdk_documents SET version = ?1, header_json = ?2, lines_json = ?3
+             WHERE org_id = ?4 AND doc_kind = ?5 AND document_id = ?6 AND status = 'draft' AND version = ?7",
+            params![next_ver_i64, fields_json, lines_json, oid, object_key, record_id, exp_ver_i64],
+        ).map_err(|e| db_err(e.to_string()))?
+    } else {
+        let version_changed = conn
+            .execute(
+                "UPDATE sdk_object_versions SET version = ?1
+             WHERE org_id = ?2 AND object_key = ?3 AND record_id = ?4 AND version = ?5",
+                params![next_ver_i64, oid, object_key, record_id, exp_ver_i64],
+            )
+            .map_err(|e| db_err(e.to_string()))?;
+        if version_changed == 1 {
+            conn.execute(
+                "UPDATE sdk_custom_catalogs SET code = ?1, title = ?2, fields_json = ?3
+                 WHERE org_id = ?4 AND catalog_key = ?5 AND entry_id = ?6",
+                params![code, title, fields_json, oid, object_key, record_id],
+            )
+            .map_err(|e| db_err(e.to_string()))?
+        } else {
+            0
+        }
+    };
+    if changed != 1 {
+        ensure_absent(conn, oid, object_key, record_id, is_document)?;
+        return Err(doc_cas::not_found());
     }
+    if is_document {
+        conn.execute(
+            "INSERT INTO sdk_object_versions (org_id, object_key, record_id, version)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (org_id, object_key, record_id) DO UPDATE SET version = excluded.version",
+            params![oid, object_key, record_id, next_ver_i64],
+        )
+        .map_err(|e| db_err(e.to_string()))?;
+    }
+    conn.execute(
+        "INSERT INTO sdk_studio_search_index
+            (org_id, object_key, record_id, code, title, search_text, updated_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT (org_id, object_key, record_id) DO UPDATE SET
+            code = excluded.code,
+            title = excluded.title,
+            search_text = excluded.search_text,
+            updated_at_ms = excluded.updated_at_ms",
+        params![
+            oid,
+            object_key,
+            record_id,
+            code,
+            title,
+            search_text,
+            now_ms()
+        ],
+    )
+    .map_err(|e| db_err(e.to_string()))?;
+    tx.commit().map_err(open_err)?;
 
     Ok(DynamicObjectRecord {
         id: record_id.to_owned(),
@@ -982,31 +976,23 @@ pub async fn sdk_object_delete(
     object_key: &str,
     record_id: &str,
     is_document: bool,
+    expected_version: u32,
 ) -> Result<bool, ProblemDetails> {
-    let oid = ctx.org_id.as_str().to_owned();
-    let obj_c = object_key.to_owned();
-    let rid_c = record_id.to_owned();
-    let ref_check = host
-        .with_reader(move |conn| {
-            let child_count: i64 = conn
-                .query_row(
-                    "SELECT COUNT(*) FROM sdk_custom_catalogs WHERE org_id = ?1 AND (parent_id = ?2 OR owner_id = ?2) AND active = 1",
-                    params![oid, rid_c],
-                    |r| r.get(0),
-                )
-                .map_err(|e| SqliteOpenError::Backend(e.to_string()))?;
-            let link_count: i64 = conn
-                .query_row(
-                    "SELECT COUNT(*) FROM sdk_document_links WHERE org_id = ?1 AND (source_id = ?2 OR target_id = ?2)",
-                    params![oid, rid_c],
-                    |r| r.get(0),
-                )
-                .map_err(|e| SqliteOpenError::Backend(e.to_string()))?;
-            Ok((child_count, link_count))
-        })
-        .await
-        .map_err(open_err)?;
-    if ref_check.0 > 0 || ref_check.1 > 0 {
+    let expected = i64::from(doc_cas::require_version(Some(expected_version))?);
+    let oid = ctx.org_id.as_str();
+    let tx = host.begin_immediate_write().await.map_err(open_err)?;
+    let conn = tx.conn().map_err(open_err)?;
+    let referenced: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sdk_custom_catalogs
+                       WHERE org_id = ?1 AND (parent_id = ?2 OR owner_id = ?2) AND active = 1)
+             OR EXISTS(SELECT 1 FROM sdk_document_links
+                       WHERE org_id = ?1 AND (source_doc_id = ?2 OR target_entity_id = ?2))",
+            params![oid, record_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| db_err(e.to_string()))?;
+    if referenced {
         return Err(ProblemDetails::from_code(
             "aifina.validation.referential_integrity",
             format!("cannot delete `{object_key}/{record_id}`: still referenced"),
@@ -1014,36 +1000,32 @@ pub async fn sdk_object_delete(
         .with_status(409));
     }
 
-    let oid2 = ctx.org_id.as_str().to_owned();
-    let rid2 = record_id.to_owned();
-    let deleted = host
-        .with_writer_connection(move |conn| {
-            let n = if is_document {
-                conn.execute(
-                    "DELETE FROM sdk_documents WHERE org_id = ?1 AND doc_kind = ?2 AND document_id = ?3",
-                    params![oid2, obj_c, rid2],
-                )
-                .map_err(|e| SqliteOpenError::Backend(e.to_string()))?
-            } else {
-                conn.execute(
-                    "DELETE FROM sdk_custom_catalogs WHERE org_id = ?1 AND catalog_key = ?2 AND entry_id = ?3",
-                    params![oid2, obj_c, rid2],
-                )
-                .map_err(|e| SqliteOpenError::Backend(e.to_string()))?
-            };
-            let _ = conn.execute(
-                "DELETE FROM sdk_object_versions WHERE org_id = ?1 AND object_key = ?2 AND record_id = ?3",
-                params![oid2, obj_c, rid2],
-            );
-            let _ = conn.execute(
-                "DELETE FROM sdk_studio_search_index WHERE org_id = ?1 AND object_key = ?2 AND record_id = ?3",
-                params![oid2, obj_c, rid2],
-            );
-            Ok(n > 0)
-        })
-        .await
-        .map_err(open_err)?;
-    Ok(deleted)
+    let sql = if is_document {
+        "DELETE FROM sdk_documents WHERE org_id = ?1 AND doc_kind = ?2 AND document_id = ?3
+         AND status = 'draft' AND version = ?4"
+    } else {
+        "DELETE FROM sdk_custom_catalogs WHERE org_id = ?1 AND catalog_key = ?2 AND entry_id = ?3
+         AND EXISTS (SELECT 1 FROM sdk_object_versions
+                     WHERE org_id = ?1 AND object_key = ?2 AND record_id = ?3 AND version = ?4)"
+    };
+    let deleted = conn
+        .execute(sql, params![oid, object_key, record_id, expected])
+        .map_err(|e| db_err(e.to_string()))?;
+    if deleted != 1 {
+        ensure_absent(conn, oid, object_key, record_id, is_document)?;
+        return Ok(false);
+    }
+    conn.execute(
+        "DELETE FROM sdk_object_versions WHERE org_id = ?1 AND object_key = ?2 AND record_id = ?3",
+        params![oid, object_key, record_id],
+    )
+    .map_err(|e| db_err(e.to_string()))?;
+    conn.execute(
+        "DELETE FROM sdk_studio_search_index WHERE org_id = ?1 AND object_key = ?2 AND record_id = ?3",
+        params![oid, object_key, record_id],
+    ).map_err(|e| db_err(e.to_string()))?;
+    tx.commit().map_err(open_err)?;
+    Ok(true)
 }
 
 /// Lightweight `{id, code, title}` reference lookup for forms.

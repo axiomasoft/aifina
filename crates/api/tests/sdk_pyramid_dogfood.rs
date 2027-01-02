@@ -699,6 +699,7 @@ async fn api_dogfoods_sdk_pyramid_end_to_end() -> Result<(), Box<dyn std::error:
             &ctx,
             aifina_sdk::aifina_sdk_domain::DocumentDraft {
                 id: None,
+                expected_version: None,
                 doc_kind: "enterprise.sales_order".to_owned(),
                 economic_date: date,
                 party_id: None,

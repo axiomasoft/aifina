@@ -19,7 +19,8 @@ use aifina_core::{
 };
 use aifina_ports::BoxFuture;
 use aifina_sdk::aifina_sdk_domain::{
-    DocumentDraft, DomainTxManagerPort, JournalPostRequest, LedgerPostingPort, PostingTransaction,
+    DocumentDraft, DocumentStatusTransition, DomainTxManagerPort, JournalPostRequest,
+    LedgerPostingPort, PostingTransaction,
 };
 use aifina_sdk::aifina_sdk_workflow::{
     AccumulationDelta, DocumentStatus, LedgerLeg, PeriodCloseHook, PostingSide, RegisterSign,
@@ -182,6 +183,87 @@ fn relay_cfg() -> RelayConfig {
     }
 }
 
+fn validate_draft(document_id: DocumentId, expected_version: u32) -> DocumentStatusTransition {
+    DocumentStatusTransition {
+        document_id,
+        expected_status: DocumentStatus::Draft,
+        expected_version,
+        next_status: DocumentStatus::Validated,
+    }
+}
+
+async fn post_versioned_document(
+    tx_mgr: &dyn DomainTxManagerPort,
+    ctx: &TenantCtx,
+    economic_date: BusinessDate,
+    kind: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let id = DocumentId::generate();
+    let mut draft = DocumentDraft {
+        id: Some(id.clone()),
+        expected_version: None,
+        doc_kind: kind.to_owned(),
+        economic_date,
+        party_id: None,
+        currency: CurrencyCode::RUB,
+        total: Money::new(500, CurrencyCode::RUB)?,
+        required_capability: None,
+        header: serde_json::json!({}),
+        lines: Vec::new(),
+    };
+    let create = PostingTransaction {
+        upsert_document: Some(draft.clone()),
+        ..PostingTransaction::default()
+    };
+    let created = tx_mgr.commit_atomic(ctx, create.clone()).await?;
+    assert_eq!(created.outbox_enqueued, 1);
+    assert_eq!(created.document.ok_or("missing draft")?.version, 1);
+    let duplicate = tx_mgr
+        .commit_atomic(ctx, create)
+        .await
+        .err()
+        .ok_or("expected version conflict")?;
+    assert_eq!(
+        duplicate.code.as_str(),
+        "aifina.concurrency.version_conflict"
+    );
+
+    draft.expected_version = Some(1);
+    draft.header = serde_json::json!({"title": "updated"});
+    let mut update = PostingTransaction {
+        upsert_document: Some(draft),
+        transition_status: Some(validate_draft(id.clone(), 1)),
+        ..PostingTransaction::default()
+    };
+    // A stale transition after the draft update must roll back that update too.
+    let stale = tx_mgr
+        .commit_atomic(ctx, update.clone())
+        .await
+        .err()
+        .ok_or("expected version conflict")?;
+    assert_eq!(stale.status, 409);
+    update.transition_status = Some(validate_draft(id.clone(), 2));
+    let validated = tx_mgr.commit_atomic(ctx, update).await?;
+    assert_eq!(validated.outbox_enqueued, 0);
+    let doc = validated.document.ok_or("missing validated document")?;
+    assert_eq!(doc.version, 3);
+    assert_eq!(doc.header["title"], "updated");
+
+    let post = PostingTransaction {
+        transition_status: Some(DocumentStatusTransition {
+            document_id: id,
+            expected_status: DocumentStatus::Validated,
+            expected_version: 3,
+            next_status: DocumentStatus::Posted,
+        }),
+        ..PostingTransaction::default()
+    };
+    let posted = tx_mgr.commit_atomic(ctx, post).await?;
+    assert_eq!(posted.outbox_enqueued, 1);
+    assert_eq!(posted.document.ok_or("missing posted document")?.version, 4);
+    Ok(())
+}
+
 #[tokio::test]
 async fn section6_events_relay_scheduler_close_sqlite() -> Result<(), Box<dyn std::error::Error>> {
     let dir = TempDir::new()?;
@@ -210,6 +292,7 @@ async fn section6_events_relay_scheduler_close_sqlite() -> Result<(), Box<dyn st
     let bad_tx = PostingTransaction {
         upsert_document: Some(DocumentDraft {
             id: Some(bad_doc.clone()),
+            expected_version: None,
             doc_kind: "ext.bad".to_owned(),
             economic_date: d,
             party_id: None,
@@ -219,7 +302,7 @@ async fn section6_events_relay_scheduler_close_sqlite() -> Result<(), Box<dyn st
             header: serde_json::json!({}),
             lines: Vec::new(),
         }),
-        transition_status: Some((bad_doc.clone(), DocumentStatus::Posted)),
+        transition_status: Some(validate_draft(bad_doc.clone(), 1)),
         journal_posting: None,
         journal_reversal: None,
         accumulation_deltas: vec![(
@@ -243,33 +326,7 @@ async fn section6_events_relay_scheduler_close_sqlite() -> Result<(), Box<dyn st
     assert!(tx_mgr.commit_atomic(&c, bad_tx).await.is_err());
     assert!(outbox.list_rows(c.org_id.as_str(), None).await?.is_empty());
 
-    // Valid post emits doc.created + doc.posted atomically.
-    let ok_doc = DocumentId::generate();
-    let ok_tx = PostingTransaction {
-        upsert_document: Some(DocumentDraft {
-            id: Some(ok_doc.clone()),
-            doc_kind: "ext.ok".to_owned(),
-            economic_date: d,
-            party_id: None,
-            currency: CurrencyCode::RUB,
-            total: Money::new(500, CurrencyCode::RUB)?,
-            required_capability: None,
-            header: serde_json::json!({}),
-            lines: Vec::new(),
-        }),
-        transition_status: Some((ok_doc, DocumentStatus::Posted)),
-        journal_posting: None,
-        journal_reversal: None,
-        accumulation_deltas: Vec::new(),
-        accumulation_reversals: Vec::new(),
-        info_writes: Vec::new(),
-        calculation_writes: Vec::new(),
-        document_links: Vec::new(),
-        derivation_links: Vec::new(),
-        outbox_events: Vec::new(),
-    };
-    let receipt = tx_mgr.commit_atomic(&c, ok_tx).await?;
-    assert!(receipt.outbox_enqueued >= 2);
+    post_versioned_document(tx_mgr.as_ref(), &c, d, "ext.ok").await?;
 
     // 2. Relay delivers exactly once; duplicate event_id is deduplicated by inbox.
     let delivered = Arc::new(AtomicUsize::new(0));
@@ -463,6 +520,7 @@ async fn section6_events_relay_scheduler_close_pg19() -> Result<(), Box<dyn std:
     let bad_tx = PostingTransaction {
         upsert_document: Some(DocumentDraft {
             id: Some(bad_doc.clone()),
+            expected_version: None,
             doc_kind: "ext.pg_bad".to_owned(),
             economic_date: d,
             party_id: None,
@@ -472,7 +530,7 @@ async fn section6_events_relay_scheduler_close_pg19() -> Result<(), Box<dyn std:
             header: serde_json::json!({}),
             lines: Vec::new(),
         }),
-        transition_status: Some((bad_doc.clone(), DocumentStatus::Posted)),
+        transition_status: Some(validate_draft(bad_doc.clone(), 1)),
         journal_posting: None,
         journal_reversal: None,
         accumulation_deltas: vec![(
@@ -497,32 +555,7 @@ async fn section6_events_relay_scheduler_close_pg19() -> Result<(), Box<dyn std:
     assert!(outbox.list_rows(c.org_id.as_str(), None).await?.is_empty());
 
     // 2. Valid post + relay + dedup + 3. DLQ
-    let ok_doc = DocumentId::generate();
-    let ok_tx = PostingTransaction {
-        upsert_document: Some(DocumentDraft {
-            id: Some(ok_doc.clone()),
-            doc_kind: "ext.pg_ok".to_owned(),
-            economic_date: d,
-            party_id: None,
-            currency: CurrencyCode::RUB,
-            total: Money::new(500, CurrencyCode::RUB)?,
-            required_capability: None,
-            header: serde_json::json!({}),
-            lines: Vec::new(),
-        }),
-        transition_status: Some((ok_doc, DocumentStatus::Posted)),
-        journal_posting: None,
-        journal_reversal: None,
-        accumulation_deltas: Vec::new(),
-        accumulation_reversals: Vec::new(),
-        info_writes: Vec::new(),
-        calculation_writes: Vec::new(),
-        document_links: Vec::new(),
-        derivation_links: Vec::new(),
-        outbox_events: Vec::new(),
-    };
-    let receipt = tx_mgr.commit_atomic(&c, ok_tx).await?;
-    assert!(receipt.outbox_enqueued >= 2);
+    post_versioned_document(tx_mgr.as_ref(), &c, d, "ext.pg_ok").await?;
 
     let delivered = Arc::new(AtomicUsize::new(0));
     let fail_mode = Arc::new(AtomicBool::new(false));
