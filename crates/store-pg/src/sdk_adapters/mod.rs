@@ -32,14 +32,14 @@ use aifina_sdk_domain::{
     CalculationRegisterPort, CalculationRegisterRecord, CatalogEntry, CatalogQuery, ContractRecord,
     CurrencyRatePort, CurrencyRateRecord, CustomCatalogPort, DirectionRecord,
     DocumentDerivationLink, DocumentDerivationPort, DocumentDraft, DocumentLinkRecord,
-    DocumentQuery, DocumentRecord, DocumentStorePort, DomainTxManagerPort, DomainTxReceipt,
-    InfoRegisterEntry, InfoRegisterPort, InfoRegisterQuery, JournalPostReceipt, JournalPostRequest,
-    LedgerPostingPort, OrgDirectoryPort, OrgRecord, OutboxPublisherPort, PartyDirectoryPort,
-    PartyKind, PartyRecord, PaymentRequestDraft, PaymentRequestRecord, PostingTransaction,
-    ReportCellValue, ReportQueryPort, ReportQueryRequest, ReportResultRow, ReportResultSet,
-    SettingRecord, SettingsStorePort, StockBalanceRow, StockCatalogPort, StockItemRecord,
-    TaxCalculationPort, TaxLineInput, TaxLineResult, TaxRegimeSnapshot, TreasuryPort,
-    TrialBalanceRow, WarehouseRecord,
+    DocumentQuery, DocumentRecord, DocumentStatusTransition, DocumentStorePort,
+    DomainTxManagerPort, DomainTxReceipt, InfoRegisterEntry, InfoRegisterPort, InfoRegisterQuery,
+    JournalPostReceipt, JournalPostRequest, LedgerPostingPort, OrgDirectoryPort, OrgRecord,
+    OutboxPublisherPort, PartyDirectoryPort, PartyKind, PartyRecord, PaymentRequestDraft,
+    PaymentRequestRecord, PostingTransaction, ReportCellValue, ReportQueryPort, ReportQueryRequest,
+    ReportResultRow, ReportResultSet, SettingRecord, SettingsStorePort, StockBalanceRow,
+    StockCatalogPort, StockItemRecord, TaxCalculationPort, TaxLineInput, TaxLineResult,
+    TaxRegimeSnapshot, TreasuryPort, TrialBalanceRow, WarehouseRecord,
 };
 use aifina_sdk_metadata::QueryDslSpec;
 use aifina_sdk_workflow::AccumulationDelta;
@@ -52,10 +52,10 @@ use ops::{
     accum_query_balances, accum_query_balances_and_turnovers, accum_query_turnovers,
     accum_record_deltas, accum_reverse_deltas, bad_req, begin_tenant_tx, calc_write, catalog_get,
     catalog_upsert, checked_money_add, db_err, decode_catalog_row, deriv_record, doc_get, doc_link,
-    doc_query, doc_save_draft, doc_transition_status, info_load_all, info_write,
-    ledger_account_balance, ledger_post, ledger_reverse, ledger_trial_balance, outbox_enqueue,
-    paginate, parse_ccy, parse_date, parse_doc_id, parse_jrn_id, parse_party_id, settings_get,
-    settings_set,
+    doc_query, doc_save_draft, doc_transition_status, doc_transition_status_checked, info_load_all,
+    info_write, ledger_account_balance, ledger_post, ledger_reverse, ledger_trial_balance,
+    outbox_enqueue, paginate, parse_ccy, parse_date, parse_doc_id, parse_jrn_id, parse_party_id,
+    settings_get, settings_set,
 };
 
 /// Complete PostgreSQL 19 `FORCE RLS` adapter bundle implementing every SDK domain & runtime port.
@@ -1000,14 +1000,12 @@ impl DocumentStorePort for PgDocumentStore {
     fn transition_status<'a>(
         &'a self,
         ctx: &'a TenantCtx,
-        doc_id: &'a DocumentId,
-        next: aifina_sdk_workflow::DocumentStatus,
+        transition: DocumentStatusTransition,
     ) -> BoxFuture<'a, Result<DocumentRecord, ProblemDetails>> {
         let oid = ctx.org_id.as_str().to_owned();
-        let did = doc_id.clone();
         Box::pin(async move {
             let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let rec = doc_transition_status(&mut tx, &oid, &did, next).await?;
+            let rec = doc_transition_status(&mut tx, &oid, &transition).await?;
             tx.commit().await.map_err(|e| db_err(e.to_string()))?;
             Ok(rec)
         })
@@ -1607,19 +1605,33 @@ impl OutboxPublisherPort for PgOutboxPublisher {
     }
 }
 
-impl DomainTxManagerPort for PgDomainTxManager {
-    fn commit_atomic<'a>(
-        &'a self,
-        ctx: &'a TenantCtx,
+impl PgDomainTxManager {
+    /// Commits a posting transaction while binding any status transition to `expected_doc_kind`
+    /// inside the same SQL `UPDATE ... WHERE` clause (`404` on mismatch).
+    pub async fn commit_atomic_for_kind(
+        &self,
+        ctx: &TenantCtx,
         tx_plan: PostingTransaction,
-    ) -> BoxFuture<'a, Result<DomainTxReceipt, ProblemDetails>> {
+        expected_doc_kind: &str,
+    ) -> Result<DomainTxReceipt, ProblemDetails> {
+        self.commit_atomic_inner(ctx, tx_plan, Some(expected_doc_kind))
+            .await
+    }
+
+    async fn commit_atomic_inner(
+        &self,
+        ctx: &TenantCtx,
+        tx_plan: PostingTransaction,
+        expected_doc_kind: Option<&str>,
+    ) -> Result<DomainTxReceipt, ProblemDetails> {
         let oid = ctx.org_id.as_str().to_owned();
-        Box::pin(async move {
-            // Single PG19 transaction with 8-GUC prologue: any Err drops `tx` -> automatic ROLLBACK!
-            let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
-            let mut receipt = DomainTxReceipt::default();
-            if let Some(draft) = &tx_plan.upsert_document {
-                let doc = doc_save_draft(&mut tx, &oid, draft).await?;
+        tx_plan.validate_document_ops()?;
+        // Single PG19 transaction with 8-GUC prologue: any Err drops `tx` -> automatic ROLLBACK!
+        let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
+        let mut receipt = DomainTxReceipt::default();
+        if let Some(draft) = &tx_plan.upsert_document {
+            let doc = doc_save_draft(&mut tx, &oid, draft).await?;
+            if draft.expected_version.is_none() {
                 let ev = kernel_events::build_kernel_event(
                     ctx,
                     kernel_events::EVT_DOC_CREATED,
@@ -1628,97 +1640,107 @@ impl DomainTxManagerPort for PgDomainTxManager {
                 )?;
                 outbox_enqueue(&mut tx, &oid, &ev).await?;
                 receipt.outbox_enqueued += 1;
-                receipt.document = Some(doc);
             }
-            if let Some((ref doc_id, status)) = tx_plan.transition_status {
-                let doc = doc_transition_status(&mut tx, &oid, doc_id, status).await?;
-                let topic = match status {
-                    aifina_sdk_workflow::DocumentStatus::Posted => {
-                        Some(kernel_events::EVT_DOC_POSTED)
-                    }
-                    aifina_sdk_workflow::DocumentStatus::Reversed => {
-                        Some(kernel_events::EVT_DOC_REVERSED)
-                    }
-                    _ => None,
-                };
-                if let Some(t) = topic {
-                    let ev = kernel_events::build_kernel_event(
-                        ctx,
-                        t,
-                        format!("{t}-{doc_id}-v{}", doc.version),
-                        &serde_json::json!({ "documentId": doc_id.to_string(), "docKind": doc.doc_kind }),
-                    )?;
-                    outbox_enqueue(&mut tx, &oid, &ev).await?;
-                    receipt.outbox_enqueued += 1;
+            receipt.document = Some(doc);
+        }
+        if let Some(transition) = &tx_plan.transition_status {
+            let doc_id = &transition.document_id;
+            let doc =
+                doc_transition_status_checked(&mut tx, &oid, transition, expected_doc_kind).await?;
+            let topic = match transition.next_status {
+                aifina_sdk_workflow::DocumentStatus::Posted => Some(kernel_events::EVT_DOC_POSTED),
+                aifina_sdk_workflow::DocumentStatus::Reversed => {
+                    Some(kernel_events::EVT_DOC_REVERSED)
                 }
-                receipt.document = Some(doc);
-            }
-            if let Some((ref idem, ref doc_id, edate, ref legs)) = tx_plan.journal_posting {
-                let req = JournalPostRequest {
-                    idempotency_key: idem.clone(),
-                    source_document_id: doc_id.clone(),
-                    economic_date: edate,
-                    legs: legs.clone(),
-                };
-                let jrn = ledger_post(&mut tx, &oid, &req, None).await?;
+                _ => None,
+            };
+            if let Some(t) = topic {
                 let ev = kernel_events::build_kernel_event(
                     ctx,
-                    kernel_events::EVT_LEDGER_JOURNAL_POSTED,
-                    format!("jrn-posted-{idem}"),
-                    &serde_json::json!({ "journalEntryId": jrn.journal_entry_id.to_string(), "sourceDocumentId": doc_id.to_string() }),
+                    t,
+                    format!("{t}-{doc_id}-v{}", doc.version),
+                    &serde_json::json!({ "documentId": doc_id.to_string(), "docKind": doc.doc_kind }),
                 )?;
                 outbox_enqueue(&mut tx, &oid, &ev).await?;
                 receipt.outbox_enqueued += 1;
-                receipt.journal_entry_id = Some(jrn.journal_entry_id);
             }
-            if let Some((ref jrn_id, rev_date, ref idem)) = tx_plan.journal_reversal {
-                let rev = ledger_reverse(&mut tx, &oid, jrn_id, rev_date, idem).await?;
-                let ev = kernel_events::build_kernel_event(
-                    ctx,
-                    kernel_events::EVT_LEDGER_JOURNAL_REVERSED,
-                    format!("jrn-reversed-{idem}"),
-                    &serde_json::json!({ "journalEntryId": rev.journal_entry_id.to_string(), "reversesJournalId": jrn_id.to_string() }),
-                )?;
-                outbox_enqueue(&mut tx, &oid, &ev).await?;
-                receipt.outbox_enqueued += 1;
-                receipt.journal_entry_id = Some(rev.journal_entry_id);
-            }
-            for (doc_id, rev_date) in &tx_plan.accumulation_reversals {
-                accum_reverse_deltas(&mut tx, &oid, doc_id, *rev_date).await?;
-            }
-            for (doc_id, edate, deltas) in &tx_plan.accumulation_deltas {
-                accum_record_deltas(&mut tx, &oid, doc_id, *edate, deltas).await?;
-                let ev = kernel_events::build_kernel_event(
-                    ctx,
-                    kernel_events::EVT_REGISTER_MOVEMENT_RECORDED,
-                    format!("reg-mov-{doc_id}-{}", receipt.accumulation_batches),
-                    &serde_json::json!({ "sourceDocumentId": doc_id.to_string(), "count": deltas.len() }),
-                )?;
-                outbox_enqueue(&mut tx, &oid, &ev).await?;
-                receipt.outbox_enqueued += 1;
-                receipt.accumulation_batches += 1;
-            }
-            for iw in &tx_plan.info_writes {
-                info_write(&mut tx, &oid, iw).await?;
-                receipt.info_written += 1;
-            }
-            for cw in &tx_plan.calculation_writes {
-                calc_write(&mut tx, &oid, cw).await?;
-                receipt.calculations_written += 1;
-            }
-            for link in &tx_plan.document_links {
-                doc_link(&mut tx, &oid, link).await?;
-            }
-            for dlink in &tx_plan.derivation_links {
-                deriv_record(&mut tx, &oid, dlink).await?;
-            }
-            for ev in &tx_plan.outbox_events {
-                outbox_enqueue(&mut tx, &oid, ev).await?;
-                receipt.outbox_enqueued += 1;
-            }
-            tx.commit().await.map_err(|e| db_err(e.to_string()))?;
-            Ok(receipt)
-        })
+            receipt.document = Some(doc);
+        }
+        if let Some((ref idem, ref doc_id, edate, ref legs)) = tx_plan.journal_posting {
+            let req = JournalPostRequest {
+                idempotency_key: idem.clone(),
+                source_document_id: doc_id.clone(),
+                economic_date: edate,
+                legs: legs.clone(),
+            };
+            let jrn = ledger_post(&mut tx, &oid, &req, None).await?;
+            let ev = kernel_events::build_kernel_event(
+                ctx,
+                kernel_events::EVT_LEDGER_JOURNAL_POSTED,
+                format!("jrn-posted-{idem}"),
+                &serde_json::json!({ "journalEntryId": jrn.journal_entry_id.to_string(), "sourceDocumentId": doc_id.to_string() }),
+            )?;
+            outbox_enqueue(&mut tx, &oid, &ev).await?;
+            receipt.outbox_enqueued += 1;
+            receipt.journal_entry_id = Some(jrn.journal_entry_id);
+        }
+        if let Some((ref jrn_id, rev_date, ref idem)) = tx_plan.journal_reversal {
+            let rev = ledger_reverse(&mut tx, &oid, jrn_id, rev_date, idem).await?;
+            let ev = kernel_events::build_kernel_event(
+                ctx,
+                kernel_events::EVT_LEDGER_JOURNAL_REVERSED,
+                format!("jrn-reversed-{idem}"),
+                &serde_json::json!({ "journalEntryId": rev.journal_entry_id.to_string(), "reversesJournalId": jrn_id.to_string() }),
+            )?;
+            outbox_enqueue(&mut tx, &oid, &ev).await?;
+            receipt.outbox_enqueued += 1;
+            receipt.journal_entry_id = Some(rev.journal_entry_id);
+        }
+        for (doc_id, rev_date) in &tx_plan.accumulation_reversals {
+            accum_reverse_deltas(&mut tx, &oid, doc_id, *rev_date).await?;
+        }
+        for (doc_id, edate, deltas) in &tx_plan.accumulation_deltas {
+            accum_record_deltas(&mut tx, &oid, doc_id, *edate, deltas).await?;
+            let ev = kernel_events::build_kernel_event(
+                ctx,
+                kernel_events::EVT_REGISTER_MOVEMENT_RECORDED,
+                format!("reg-mov-{doc_id}-{}", receipt.accumulation_batches),
+                &serde_json::json!({ "sourceDocumentId": doc_id.to_string(), "count": deltas.len() }),
+            )?;
+            outbox_enqueue(&mut tx, &oid, &ev).await?;
+            receipt.outbox_enqueued += 1;
+            receipt.accumulation_batches += 1;
+        }
+        for iw in &tx_plan.info_writes {
+            info_write(&mut tx, &oid, iw).await?;
+            receipt.info_written += 1;
+        }
+        for cw in &tx_plan.calculation_writes {
+            calc_write(&mut tx, &oid, cw).await?;
+            receipt.calculations_written += 1;
+        }
+        for link in &tx_plan.document_links {
+            doc_link(&mut tx, &oid, link).await?;
+        }
+        for dlink in &tx_plan.derivation_links {
+            deriv_record(&mut tx, &oid, dlink).await?;
+        }
+        for ev in &tx_plan.outbox_events {
+            outbox_enqueue(&mut tx, &oid, ev).await?;
+            receipt.outbox_enqueued += 1;
+        }
+        tx.commit().await.map_err(|e| db_err(e.to_string()))?;
+        Ok(receipt)
+    }
+}
+
+impl DomainTxManagerPort for PgDomainTxManager {
+    fn commit_atomic<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        tx_plan: PostingTransaction,
+    ) -> BoxFuture<'a, Result<DomainTxReceipt, ProblemDetails>> {
+        Box::pin(async move { self.commit_atomic_inner(ctx, tx_plan, None).await })
     }
 }
 

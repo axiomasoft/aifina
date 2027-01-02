@@ -11,8 +11,15 @@ use aifina_core::{
     EventId, EventKind, EventMetadata, OrgId, SessionId, TenantCtx, TenantId,
 };
 use aifina_sdk_domain::ids::CatalogEntryId;
-use aifina_sdk_domain::{CustomCatalogPort, SettingsStorePort};
+use aifina_sdk_domain::{
+    CustomCatalogPort, DocumentDraft, DocumentStatusTransition, DocumentStorePort,
+    SettingsStorePort,
+};
 use aifina_sdk_testing::{ComplianceSuitePorts, run_domain_ports_compliance_suite};
+use aifina_sdk_workflow::DocumentStatus;
+use aifina_store_sqlite::sdk_adapters::metadata_ddl::{
+    SDK_METADATA_DDL_SCHEMA_SQL, sdk_object_create, sdk_object_delete, sdk_object_patch,
+};
 use aifina_store_sqlite::sdk_adapters::{
     SqliteAccumulationRegister, SqliteCalculationRegister, SqliteCustomCatalogStore,
     SqliteDocumentDerivationStore, SqliteDocumentStore, SqliteDomainTxManager, SqliteInfoRegister,
@@ -50,6 +57,7 @@ fn compliance_ports(
     a: TenantCtx,
     b: TenantCtx,
 ) -> ComplianceSuitePorts {
+    let outbox_host = Arc::clone(&host);
     ComplianceSuitePorts {
         custom_catalogs: Arc::new(SqliteCustomCatalogStore::new(Arc::clone(&host))),
         documents: Arc::new(SqliteDocumentStore::new(Arc::clone(&host))),
@@ -60,6 +68,35 @@ fn compliance_ports(
         settings: Arc::new(SqliteSettingsStore::new(Arc::clone(&host))),
         derivations: Arc::new(SqliteDocumentDerivationStore::new(Arc::clone(&host))),
         outbox: Arc::new(SqliteOutboxPublisher::new(Arc::clone(&host))),
+        outbox_count: Arc::new(move |tctx| {
+            let h = Arc::clone(&outbox_host);
+            let oid = tctx.org_id.as_str().to_owned();
+            Box::pin(async move {
+                h.with_reader(move |conn| {
+                    let count: i64 = conn
+                        .query_row(
+                            "SELECT COUNT(*) FROM sdk_outbox WHERE org_id = ?1",
+                            rusqlite::params![oid],
+                            |r| r.get(0),
+                        )
+                        .map_err(|e| {
+                            aifina_store_sqlite::standalone_db_opener::SqliteOpenError::Backend(
+                                e.to_string(),
+                            )
+                        })?;
+                    u64::try_from(count).map_err(|_| {
+                        aifina_store_sqlite::standalone_db_opener::SqliteOpenError::Backend(
+                            "negative outbox count".to_owned(),
+                        )
+                    })
+                })
+                .await
+                .map_err(|e| {
+                    aifina_core::ProblemDetails::from_code("aifina.db.error", e.to_string())
+                        .with_status(500)
+                })
+            })
+        }),
         tx_manager: Arc::new(SqliteDomainTxManager::new(host)),
         ctx_org_a: a,
         ctx_org_b: b,
@@ -81,6 +118,7 @@ async fn sqlite_strict_passes_compliance_restart_and_runtime_ports()
         1,
     )?);
     let bundle = SqliteSdkAdapterBundle::from_host(Arc::clone(&host))?;
+    host.exec_init_batch_sync(SDK_METADATA_DDL_SCHEMA_SQL)?;
     let a = ctx(1);
     let b = ctx(2);
 
@@ -89,6 +127,7 @@ async fn sqlite_strict_passes_compliance_restart_and_runtime_ports()
     //    and atomic mid-tx ROLLBACK).
     let ports = compliance_ports(Arc::clone(&host), a.clone(), b.clone());
     run_domain_ports_compliance_suite(&ports).await?;
+    assert_sqlite_document_cas_and_race(&host, &a, &b).await?;
 
     // 2. Durable outbox / inbox / scheduler ports.
     let outbox = bundle.outbox();
@@ -208,7 +247,8 @@ async fn sqlite_strict_passes_compliance_restart_and_runtime_ports()
     let sets2 = SqliteSettingsStore::new(Arc::clone(&host2));
     let docs2 = SqliteDocumentStore::new(Arc::clone(&host2));
     let child_id = CatalogEntryId::from_parts(1_700_000_000_000, 0, 102);
-    let fail_doc_id = DocumentId::from_parts(1_700_000_000_000, 0, 299);
+    let aborted_create_id = DocumentId::from_parts(1_700_000_000_000, 0, 298);
+    let aborted_post_id = DocumentId::from_parts(1_700_000_000_000, 0, 299);
     assert!(
         cats2
             .get_entry(&a, "comp.items", &child_id)
@@ -228,11 +268,234 @@ async fn sqlite_strict_passes_compliance_restart_and_runtime_ports()
         Some(json!("fifo"))
     );
     assert!(
-        aifina_sdk_domain::DocumentStorePort::get_document(&docs2, &a, &fail_doc_id)
+        aifina_sdk_domain::DocumentStorePort::get_document(&docs2, &a, &aborted_create_id)
             .await?
             .is_none(),
-        "rolled-back document must NOT appear after restart"
+        "rolled-back created document (10A) must NOT appear after restart"
     );
+    let doc_10b = aifina_sdk_domain::DocumentStorePort::get_document(&docs2, &a, &aborted_post_id)
+        .await?
+        .ok_or("pre-committed Validated v2 document (10B) must survive restart")?;
+    assert_eq!(doc_10b.status, DocumentStatus::Validated);
+    assert_eq!(doc_10b.version, 2);
     let _ = (CurrencyCode::USD, BusinessDate::new(2026, 1, 1)?);
+    Ok(())
+}
+
+async fn assert_sqlite_document_cas_and_race(
+    host: &Arc<SqliteLifecycleHost>,
+    a: &TenantCtx,
+    b: &TenantCtx,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let docs_1 = SqliteDocumentStore::new(Arc::clone(host));
+    let docs_2 = SqliteDocumentStore::new(Arc::clone(host));
+    let doc_id = DocumentId::generate();
+    let created = docs_1
+        .save_draft(
+            a,
+            DocumentDraft {
+                id: Some(doc_id.clone()),
+                expected_version: None,
+                doc_kind: "cas.order".to_owned(),
+                economic_date: BusinessDate::new(2026, 4, 1)?,
+                party_id: None,
+                currency: CurrencyCode::RUB,
+                total: aifina_core::Money::new(10_000, CurrencyCode::RUB)?,
+                required_capability: None,
+                header: json!({}),
+                lines: vec![],
+            },
+        )
+        .await?;
+    assert_eq!(created.version, 1);
+    let validated = docs_1
+        .transition_status(
+            a,
+            DocumentStatusTransition {
+                document_id: doc_id.clone(),
+                expected_status: DocumentStatus::Draft,
+                expected_version: 1,
+                next_status: DocumentStatus::Validated,
+            },
+        )
+        .await?;
+    assert_eq!(validated.version, 2);
+
+    let tr = DocumentStatusTransition {
+        document_id: doc_id.clone(),
+        expected_status: DocumentStatus::Validated,
+        expected_version: 2,
+        next_status: DocumentStatus::Posted,
+    };
+    let (r1, r2) = tokio::join!(
+        docs_1.transition_status(a, tr.clone()),
+        docs_2.transition_status(a, tr),
+    );
+    let (winner, loser) = match (r1, r2) {
+        (Ok(w), Err(l)) | (Err(l), Ok(w)) => (w, l),
+        other => return Err(format!("expected 1 Ok + 1 Err(409), got {other:?}").into()),
+    };
+    assert_eq!(winner.status, DocumentStatus::Posted);
+    assert_eq!(winner.version, 3);
+    assert_eq!(loser.status, 409);
+    assert_eq!(loser.code.as_str(), "aifina.concurrency.version_conflict");
+
+    // Posted document rejects metadata PATCH and DELETE with 409 immutable.
+    let patch_posted = sdk_object_patch(
+        host,
+        a,
+        "cas.order",
+        doc_id.as_str(),
+        true,
+        &json!({ "expectedVersion": 3, "fields": { "x": 1 } }),
+    )
+    .await
+    .err()
+    .ok_or("PATCH on Posted must fail")?;
+    assert_eq!(patch_posted.status, 409);
+    assert_eq!(patch_posted.code.as_str(), "aifina.documents.immutable");
+
+    let del_posted = sdk_object_delete(host, a, "cas.order", doc_id.as_str(), true, 3)
+        .await
+        .err()
+        .ok_or("DELETE on Posted must fail")?;
+    assert_eq!(del_posted.status, 409);
+    assert_eq!(del_posted.code.as_str(), "aifina.documents.immutable");
+
+    // Draft metadata CAS: missing version -> 400, stale -> 409, cross-org -> 404/false, valid PATCH/DELETE.
+    let draft_rec = sdk_object_create(
+        host,
+        a,
+        "cas.order",
+        true,
+        &json!({ "economicDate": "2026-04-02", "fields": { "note": "v1" }, "lines": [] }),
+    )
+    .await?;
+    assert_eq!(draft_rec.version, 1);
+    assert_eq!(
+        sdk_object_patch(
+            host,
+            a,
+            "cas.order",
+            &draft_rec.id,
+            true,
+            &json!({ "fields": {} })
+        )
+        .await
+        .err()
+        .ok_or("missing version")?
+        .status,
+        400
+    );
+    assert_eq!(
+        sdk_object_patch(
+            host,
+            b,
+            "cas.order",
+            &draft_rec.id,
+            true,
+            &json!({ "expectedVersion": 1, "fields": {} })
+        )
+        .await
+        .err()
+        .ok_or("cross-org patch")?
+        .status,
+        404
+    );
+    assert!(
+        !sdk_object_delete(host, b, "cas.order", &draft_rec.id, true, 1).await?,
+        "cross-org DELETE must not affect Org A draft"
+    );
+    let patched = sdk_object_patch(
+        host,
+        a,
+        "cas.order",
+        &draft_rec.id,
+        true,
+        &json!({ "expectedVersion": 1, "fields": { "note": "v2" } }),
+    )
+    .await?;
+    assert_eq!(patched.version, 2);
+    assert_eq!(
+        sdk_object_delete(host, a, "cas.order", &draft_rec.id, true, 1)
+            .await
+            .err()
+            .ok_or("stale DELETE")?
+            .status,
+        409
+    );
+    assert!(sdk_object_delete(host, a, "cas.order", &draft_rec.id, true, 2).await?);
+    assert!(!sdk_object_delete(host, a, "cas.order", &draft_rec.id, true, 2).await?);
+
+    // Regression: save_draft (no aux rows) -> sdk_object_patch upserts search & version rows.
+    let raw_id = DocumentId::generate();
+    docs_1
+        .save_draft(
+            a,
+            DocumentDraft {
+                id: Some(raw_id.clone()),
+                expected_version: None,
+                doc_kind: "cas.order".to_owned(),
+                economic_date: BusinessDate::new(2026, 4, 3)?,
+                party_id: None,
+                currency: CurrencyCode::RUB,
+                total: aifina_core::Money::new(500, CurrencyCode::RUB)?,
+                required_capability: None,
+                header: json!({ "note": "init" }),
+                lines: vec![],
+            },
+        )
+        .await?;
+    let raw_patched = sdk_object_patch(
+        host,
+        a,
+        "cas.order",
+        raw_id.as_str(),
+        true,
+        &json!({ "expectedVersion": 1, "title": "SearchableDraft", "fields": { "note": "v2" } }),
+    )
+    .await?;
+    assert_eq!(raw_patched.version, 2);
+    let lookup = aifina_store_sqlite::sdk_adapters::metadata_ddl::sdk_object_lookup(
+        host,
+        a,
+        "cas.order",
+        Some("searchabledraft"),
+        10,
+    )
+    .await?;
+    assert!(
+        lookup
+            .iter()
+            .any(|item| item["id"].as_str() == Some(raw_id.as_str())),
+        "PATCH on save_draft record must upsert search index row"
+    );
+
+    // Regression: atomic doc_kind binding rejects wrong kind with 404 and leaves doc unchanged.
+    let wrong_kind = SqliteDomainTxManager::new(Arc::clone(host))
+        .commit_atomic_for_kind(
+            a,
+            aifina_sdk_domain::PostingTransaction {
+                transition_status: Some(DocumentStatusTransition {
+                    document_id: raw_id.clone(),
+                    expected_status: DocumentStatus::Draft,
+                    expected_version: 2,
+                    next_status: DocumentStatus::Validated,
+                }),
+                ..aifina_sdk_domain::PostingTransaction::default()
+            },
+            "cas.other",
+        )
+        .await
+        .err()
+        .ok_or("wrong doc_kind must fail")?;
+    assert_eq!(wrong_kind.status, 404);
+    assert_eq!(wrong_kind.code.as_str(), "aifina.resource.not_found");
+    let still_draft = docs_1
+        .get_document(a, &raw_id)
+        .await?
+        .ok_or("draft must remain")?;
+    assert_eq!(still_draft.status, DocumentStatus::Draft);
+    assert_eq!(still_draft.version, 2);
     Ok(())
 }

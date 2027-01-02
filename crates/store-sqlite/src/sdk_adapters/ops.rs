@@ -8,8 +8,8 @@ use aifina_sdk_domain::{
     AccumulationBalanceQuery, AccumulationBalanceRow, AccumulationBalanceTurnoverRow,
     AccumulationTurnoverQuery, AccumulationTurnoverRow, CalculationRegisterRecord, CatalogEntry,
     DocumentDerivationLink, DocumentDraft, DocumentLinkRecord, DocumentQuery, DocumentRecord,
-    InfoRegisterEntry, InfoRegisterQuery, JournalPostReceipt, JournalPostRequest, SettingRecord,
-    TrialBalanceRow,
+    DocumentStatusTransition, InfoRegisterEntry, InfoRegisterQuery, JournalPostReceipt,
+    JournalPostRequest, SettingRecord, TrialBalanceRow,
 };
 use aifina_sdk_metadata::BalanceGuardMode;
 use aifina_sdk_workflow::{
@@ -21,6 +21,8 @@ use erp_sdk_core::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
+
+use super::doc_cas;
 
 pub(crate) fn db_err(msg: impl Into<String>) -> ProblemDetails {
     ProblemDetails::from_code("aifina.storage.sqlite_error", msg.into()).with_status(500)
@@ -361,93 +363,96 @@ pub(crate) fn doc_save_draft(
     org_id: &str,
     draft: &DocumentDraft,
 ) -> Result<DocumentRecord, ProblemDetails> {
-    let doc_id = draft.id.clone().unwrap_or_else(DocumentId::generate);
-    let existing = doc_get(conn, org_id, doc_id.as_str())?;
-    let (status, next_version) = match existing {
-        Some(e) => (
-            e.status,
-            u64::from(e.version)
-                .checked_add(1)
-                .ok_or_else(|| bad_req("document version overflow"))?,
-        ),
-        None => (DocumentStatus::Draft, 1_u64),
-    };
-    let header_json = serde_json::to_string(&draft.header).map_err(|e| db_err(e.to_string()))?;
-    let lines_json = serde_json::to_string(&draft.lines).map_err(|e| db_err(e.to_string()))?;
-    let ver_i64 = i64::try_from(next_version).map_err(|_| bad_req("version exceeds i64"))?;
-    conn.execute(
-        "INSERT INTO sdk_documents
+    let (doc_id, next_version) = doc_cas::prepare_draft(draft)?;
+    let header = serde_json::to_string(&draft.header).map_err(|e| db_err(e.to_string()))?;
+    let lines = serde_json::to_string(&draft.lines).map_err(|e| db_err(e.to_string()))?;
+    let date = draft.economic_date.to_string();
+    let party = draft.party_id.as_ref().map(|p| p.as_str());
+    let changed = if let Some(expected) = draft.expected_version {
+        conn.execute(
+            "UPDATE sdk_documents SET economic_date = ?4, party_id = ?5, currency = ?6,
+            total_minor = ?7, required_capability = ?8, header_json = ?9, lines_json = ?10, version = ?11
+         WHERE org_id = ?1 AND document_id = ?2 AND doc_kind = ?3 AND status = 'draft' AND version = ?12",
+            params![org_id, doc_id.as_str(), draft.doc_kind, date, party, draft.currency.as_str(),
+                draft.total.minor, draft.required_capability, header, lines, next_version, expected],
+        )
+    } else {
+        conn.execute(
+            "INSERT INTO sdk_documents
             (org_id, document_id, doc_kind, status, economic_date, party_id, currency,
              total_minor, required_capability, version, header_json, lines_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
-         ON CONFLICT(org_id, document_id) DO UPDATE SET
-            doc_kind = excluded.doc_kind,
-            economic_date = excluded.economic_date,
-            party_id = excluded.party_id,
-            currency = excluded.currency,
-            total_minor = excluded.total_minor,
-            required_capability = excluded.required_capability,
-            version = excluded.version,
-            header_json = excluded.header_json,
-            lines_json = excluded.lines_json",
-        params![
-            org_id,
-            doc_id.as_str(),
-            draft.doc_kind,
-            status_to_str(status),
-            draft.economic_date.to_string(),
-            draft.party_id.as_ref().map(|p| p.as_str().to_owned()),
-            draft.currency.as_str(),
-            draft.total.minor,
-            draft.required_capability,
-            ver_i64,
-            header_json,
-            lines_json,
-        ],
-    )
-    .map_err(|e| db_err(e.to_string()))?;
-    Ok(DocumentRecord {
-        number: doc_id.as_str().to_owned(),
-        id: doc_id,
-        doc_kind: draft.doc_kind.clone(),
-        economic_date: draft.economic_date,
-        status,
-        party_id: draft.party_id.clone(),
-        currency: draft.currency,
-        total: draft.total,
-        required_capability: draft.required_capability.clone(),
-        header: draft.header.clone(),
-        lines: draft.lines.clone(),
-        version: u32::try_from(next_version).map_err(|_| bad_req("version exceeds u32"))?,
-    })
+         VALUES (?1, ?2, ?3, 'draft', ?4, ?5, ?6, ?7, ?8, 1, ?9, ?10)
+         ON CONFLICT (org_id, document_id) DO NOTHING",
+            params![org_id, doc_id.as_str(), draft.doc_kind, date, party, draft.currency.as_str(),
+                draft.total.minor, draft.required_capability, header, lines],
+        )
+    }.map_err(|e| db_err(e.to_string()))?;
+    if changed != 1 {
+        let Some(expected) = draft.expected_version else {
+            return Err(doc_cas::version_conflict("document already exists"));
+        };
+        let current = doc_get(conn, org_id, doc_id.as_str())?.ok_or_else(doc_cas::not_found)?;
+        return Err(doc_cas::document_conflict(
+            &current,
+            format_args!("status Draft, version {expected}, kind {}", draft.doc_kind),
+        ));
+    }
+    Ok(doc_cas::saved_draft(draft, doc_id, next_version))
 }
 
 pub(crate) fn doc_transition_status(
     conn: &Connection,
     org_id: &str,
-    doc_id: &DocumentId,
-    next: DocumentStatus,
+    transition: &DocumentStatusTransition,
 ) -> Result<DocumentRecord, ProblemDetails> {
-    let mut rec = doc_get(conn, org_id, doc_id.as_str())?.ok_or_else(|| {
-        ProblemDetails::from_code(
-            "aifina.resource.not_found",
-            format!("document `{doc_id}` not found"),
+    doc_transition_status_checked(conn, org_id, transition, None)
+}
+
+pub(crate) fn doc_transition_status_checked(
+    conn: &Connection,
+    org_id: &str,
+    transition: &DocumentStatusTransition,
+    expected_doc_kind: Option<&str>,
+) -> Result<DocumentRecord, ProblemDetails> {
+    transition.validate()?;
+    let next = doc_cas::next_version(transition.expected_version)?;
+    let id = transition.document_id.as_str();
+    let changed = if let Some(kind) = expected_doc_kind {
+        conn.execute(
+            "UPDATE sdk_documents SET status = ?1, version = ?2
+             WHERE org_id = ?3 AND doc_kind = ?4 AND document_id = ?5 AND status = ?6 AND version = ?7",
+            params![
+                status_to_str(transition.next_status),
+                next,
+                org_id,
+                kind,
+                id,
+                status_to_str(transition.expected_status),
+                transition.expected_version
+            ],
         )
-        .with_status(404)
-    })?;
-    let next_ver = u64::from(rec.version)
-        .checked_add(1)
-        .ok_or_else(|| bad_req("document version overflow"))?;
-    let ver_i64 = i64::try_from(next_ver).map_err(|_| bad_req("version exceeds i64"))?;
-    conn.execute(
-        "UPDATE sdk_documents SET status = ?1, version = ?2
-         WHERE org_id = ?3 AND document_id = ?4",
-        params![status_to_str(next), ver_i64, org_id, doc_id.as_str()],
+        .map_err(|e| db_err(e.to_string()))?
+    } else {
+        conn.execute(
+            "UPDATE sdk_documents SET status = ?1, version = ?2
+             WHERE org_id = ?3 AND document_id = ?4 AND status = ?5 AND version = ?6",
+            params![
+                status_to_str(transition.next_status),
+                next,
+                org_id,
+                id,
+                status_to_str(transition.expected_status),
+                transition.expected_version
+            ],
+        )
+        .map_err(|e| db_err(e.to_string()))?
+    };
+    doc_cas::transition_result_for_kind(
+        transition,
+        expected_doc_kind,
+        changed == 1,
+        doc_get(conn, org_id, id)?,
     )
-    .map_err(|e| db_err(e.to_string()))?;
-    rec.status = next;
-    rec.version = u32::try_from(next_ver).map_err(|_| bad_req("version exceeds u32"))?;
-    Ok(rec)
 }
 
 pub(crate) fn doc_query(
