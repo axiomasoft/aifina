@@ -737,9 +737,15 @@ mod tests {
         let donor_key = SigningKey::from_bytes(&[13; 32]);
 
         // 2. Registered subscription WITHOUT admission (production_fail_closed = true).
+        let facts_url = format!(
+            "https://subledger.test{}/facts",
+            aifina_api::workers::finbridge::SellerRoute::default()
+                .base_path("seller_example_ooo")
+                .unwrap()
+        );
         let denied_egress = Arc::new(PollingEgress {
             donor_key: donor_key.clone(),
-            target_prefix: "https://subledger.test/api/v1/aifina/facts".into(),
+            target_prefix: facts_url.clone(),
             polls: AtomicUsize::new(0),
             polled: Notify::new(),
         });
@@ -761,7 +767,7 @@ mod tests {
         // 3. Registered subscription WITH admission: polls even with zero wakeup notifications.
         let admitted_egress = Arc::new(PollingEgress {
             donor_key: donor_key.clone(),
-            target_prefix: "https://subledger.test/api/v1/aifina/facts".into(),
+            target_prefix: facts_url,
             polls: AtomicUsize::new(0),
             polled: Notify::new(),
         });

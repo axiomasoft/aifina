@@ -202,12 +202,32 @@ fn positive_cursor(v: &Value) -> Result<i64, FactError> {
         .ok_or_else(|| FactError::Contract("invalid ACK cursor".into()))
 }
 
+/// Verify a signed GET result, including current admission for any retry.
+pub fn verify_ack_lookup(
+    source: &SubscriptionSource,
+    requested_cursor: i64,
+    raw: &[u8],
+    signature: &str,
+) -> Result<AckReceiptOutcome, FactError> {
+    verify_evidence(source, requested_cursor, raw, signature, true)
+}
+
 /// Verify a direct receipt or an outcome recovered by the same attempt reference.
 pub fn verify_ack_receipt(
     source: &SubscriptionSource,
     requested_cursor: i64,
     raw: &[u8],
     signature: &str,
+) -> Result<AckReceiptOutcome, FactError> {
+    verify_evidence(source, requested_cursor, raw, signature, false)
+}
+
+fn verify_evidence(
+    source: &SubscriptionSource,
+    requested_cursor: i64,
+    raw: &[u8],
+    signature: &str,
+    lookup_only: bool,
 ) -> Result<AckReceiptOutcome, FactError> {
     let owner = source
         .profile
@@ -250,7 +270,7 @@ pub fn verify_ack_receipt(
             return Err(FactError::Untrusted);
         }
         &wire["outcome"]
-    } else if wire["schema"] == source.profile.ack_receipt_schema {
+    } else if !lookup_only && wire["schema"] == source.profile.ack_receipt_schema {
         &wire
     } else {
         return Err(FactError::Untrusted);

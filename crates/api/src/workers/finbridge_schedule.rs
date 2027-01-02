@@ -1,7 +1,7 @@
 //! Maintenance, poll observability, and exact-cursor reconciliation for one admitted subscription.
 use super::*;
-use serde_json::json;
 use aifina_store_sqlite::adapters::finbridge::service::{RECOGNIZE, REPLAY, SignedCheckpoint};
+use serde_json::json;
 
 /// Outcome of one subscription poll cycle for status reporting and logs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,11 +156,19 @@ impl Subscription {
             };
             let cursor = position("processed")?;
             let version = position("effectVersion")?;
-            let target = SignedCheckpoint::target(cursor, currency);
+            let target = self
+                .route_profile
+                .balance_target(&self.service.source.source.seller_ref, cursor, currency)
+                .map_err(invalid)?;
             let mut wire = self.service.source.request_envelope();
             wire.insert("method", "GET");
             wire.insert("target", &target);
-            let (body, signature, request_signature) = self
+            let Exchange {
+                body,
+                signature,
+                request_signature,
+                request_proof,
+            } = self
                 .exchange(state, EgressHttpMethod::Get, &target, wire)
                 .await?;
             self.authorize(state)?;
@@ -177,6 +185,7 @@ impl Subscription {
                         body,
                         signature,
                         request_signature,
+                        request_proof,
                         origin: self.transport.origin.clone(),
                         pin: self.transport.pin.clone(),
                     },
@@ -377,19 +386,19 @@ pub async fn start_finbridge(
 mod tests {
     use super::*;
     use crate::ApiConfig;
-    use ed25519_dalek::SigningKey;
     use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
     use aifina_ports::{
         BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, EgressPort, EgressRequest,
         EgressResponse, QueryPage, QueryRequest, SemanticQuery,
     };
-    use std::sync::{
-        Mutex,
-        atomic::{AtomicI64, AtomicU8, Ordering},
-    };
     use aifina_store_sqlite::adapters::finbridge::fixtures::{
         facts::{signed_fact, signed_payload},
         service,
+    };
+    use ed25519_dalek::SigningKey;
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicI64, AtomicU8, Ordering},
     };
     use tokio::sync::Notify;
 

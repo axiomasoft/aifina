@@ -4,12 +4,12 @@ use aifina_api::pii_vault_runtime::load_or_init_external_signing_key;
 use aifina_api::workers::finbridge::{
     ProducerContractSpec, Subscription, SubscriptionSpec, build_subscription,
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use ed25519_dalek::VerifyingKey;
 use aifina_core::{
     ActorId, BusinessDate, CurrencyCode, OrgId, ProblemDetails, TenantId, scan_json_strict,
 };
 use aifina_ports::{BoxFuture, EgressHttpMethod, EgressPort, EgressRequest, EgressResponse};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use ed25519_dalek::VerifyingKey;
 use reqwest::{Certificate, Client, Url, tls::Version};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -60,6 +60,8 @@ struct FinBridgeSubscriptionEntry {
     producer_contract: Option<ProducerContractSpec>,
     #[serde(default)]
     route_profile: Option<String>,
+    #[serde(default)]
+    ack_owner: Option<aifina_api::workers::finbridge::AckOwner>,
     donor_keys: BTreeMap<String, String>,
     origin: String,
     tls_pin_sha256: String,
@@ -265,8 +267,10 @@ impl PinnedFinBridgeEgress {
         let mut headers = BTreeMap::new();
         for (name, value) in response.headers() {
             let key = name.as_str();
-            if matches!(key, "x-axioma-wire-signature" | "x-billium-manifest")
-                && headers.contains_key(key)
+            if matches!(
+                key,
+                "x-axioma-wire-signature" | aifina_api::workers::finbridge::MANIFEST_HEADER
+            ) && headers.contains_key(key)
             {
                 return Err(ProblemDetails::from_code(
                     "aifina.finbridge.invalid_contract",
@@ -402,6 +406,7 @@ pub(crate) fn install_finbridge_from_config(
             seller_ref: entry.seller_ref,
             producer_contract: entry.producer_contract,
             route_profile: entry.route_profile,
+            ack_owner: entry.ack_owner,
             donor_keys,
             origin,
             tls_pin_sha256: entry.tls_pin_sha256,

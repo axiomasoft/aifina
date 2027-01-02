@@ -5,7 +5,7 @@ mod http;
 pub use billium::{BilliumRouteProfile as SellerRoute, profile as seller_profile};
 pub use http::{
     ACK_OUTCOME_SCHEMA, AckOwner, AckReceiptOutcome, EXPIRES_HEADER, MANIFEST_HEADER, NONCE_HEADER,
-    REQUEST_SCHEMA, RequestProof, verify_ack_receipt,
+    REQUEST_SCHEMA, RequestProof, verify_ack_lookup, verify_ack_receipt,
 };
 mod profile;
 pub use profile::FinBridgeProducerProfile;

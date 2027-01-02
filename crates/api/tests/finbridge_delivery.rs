@@ -5,17 +5,12 @@ use aifina_api::{
     ApiConfig, ApiState,
     workers::finbridge::{FinBridgeTransport, Subscription},
 };
-use ed25519_dalek::SigningKey;
 use aifina_core::{
     ActorKind, ProblemDetails, TenantCtx, canonicalize_jcs_bytes, canonicalize_jcs_string,
     jcs_sha256_hex,
 };
-use aifina_ports::{BoxFuture, EgressHttpMethod as Method, EgressPort, EgressRequest, EgressResponse};
-use serde_json::{Value, json};
-use std::{
-    collections::VecDeque,
-    sync::{Arc, Mutex},
-    time::Duration,
+use aifina_ports::{
+    BoxFuture, EgressHttpMethod as Method, EgressPort, EgressRequest, EgressResponse,
 };
 use aifina_store_pg::{PgCommandBus, PgPool, PgSemanticQuery, metadata_database};
 use aifina_store_sqlite::adapters::finbridge::{
@@ -27,14 +22,21 @@ use aifina_store_sqlite::adapters::finbridge::{
     },
     service::{INGEST, Service, SignedCollection},
 };
+use ed25519_dalek::SigningKey;
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 #[path = "../../store-pg/tests/support/finbridge_host.rs"]
 mod finbridge_host;
+use aifina_store_sqlite::adapters::finbridge::fixtures::Database;
 use finbridge_host::{FixtureDb, Host};
 use metadata_database as database;
-use aifina_store_sqlite::adapters::finbridge::fixtures::Database;
 const DB: &str = "settle";
 #[path = "finbridge_delivery/collections.rs"]
 mod collections;
@@ -195,7 +197,9 @@ impl Worker {
             "installationRef":self.svc.source.source.installation_ref,"sellerRef":self.svc.source.source.seller_ref})
     }
     fn get(&self, after: i64, facts: &[Value]) {
-        let path = format!("/api/v1/aifina/facts?afterCursor={after}&limit=3");
+        let path = aifina_api::workers::finbridge::SellerRoute::default()
+            .facts_target(&self.svc.source.source.seller_ref, after, 3)
+            .unwrap();
         let mut wire = self.envelope("finbridge.accounting.request.v1");
         wire["method"] = json!("GET");
         wire["target"] = json!(path);
@@ -213,7 +217,9 @@ impl Worker {
         wire["ackedCursorSeq"] = json!(cursor.to_string());
         self.enqueue(
             Method::Post,
-            "/api/v1/aifina/cursors/ack".into(),
+            aifina_api::workers::finbridge::SellerRoute::default()
+                .ack_target(&self.svc.source.source.seller_ref)
+                .unwrap(),
             wire,
             reply,
         );
