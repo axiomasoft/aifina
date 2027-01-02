@@ -105,6 +105,15 @@ CREATE POLICY sdk_outbox_relay_update ON sdk_outbox FOR UPDATE TO aifina_sdk_out
 
 /// Compile the idempotent installer without replacing any platform functions or grants.
 pub fn upgrade_sql(pg: bool) -> Result<String, SchemaGenError> {
+    compile_schema(pg, false)
+}
+
+/// SQLite target schema with separate physical rowids and portable SDK sequence keys.
+pub fn sqlite_online_sql() -> Result<String, SchemaGenError> {
+    compile_schema(false, true)
+}
+
+fn compile_schema(pg: bool, online: bool) -> Result<String, SchemaGenError> {
     let mut sql = String::new();
     if pg {
         sql.push_str(PG_HEADER);
@@ -123,13 +132,22 @@ pub fn upgrade_sql(pg: bool) -> Result<String, SchemaGenError> {
         }
         sql.push_str(&format!("CREATE TABLE IF NOT EXISTS {table} (\n    "));
         if !pg {
-            sql.push_str(
-                &columns
-                    .replace("BIGSERIAL PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT")
-                    .replace("BIGINT", "INTEGER")
-                    .replace("BOOLEAN", "INTEGER"),
-            );
+            let mut columns = columns
+                .replace("BIGSERIAL PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT")
+                .replace("BIGINT", "INTEGER")
+                .replace("BOOLEAN", "INTEGER");
+            if online && spec.has_sequence() && !global {
+                columns = columns.replace(
+                    "seq INTEGER PRIMARY KEY AUTOINCREMENT",
+                    "local_seq INTEGER PRIMARY KEY AUTOINCREMENT, imported_seq INTEGER,
+    seq INTEGER GENERATED ALWAYS AS (coalesce(imported_seq,local_seq)) VIRTUAL",
+                );
+            }
+            sql.push_str(&columns);
             sql.push_str("\n) STRICT;\n");
+            if online && spec.has_sequence() && !global {
+                sql.push_str(&format!("CREATE UNIQUE INDEX IF NOT EXISTS idx_{table}_org_seq ON {table}(org_id,seq);\n"));
+            }
             continue;
         }
         sql.push_str(&columns);

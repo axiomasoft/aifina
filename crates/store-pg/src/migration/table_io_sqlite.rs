@@ -248,6 +248,8 @@ pub fn delete_sqlite_row(
 fn imported_sequence_is_scoped_without_rewinding_local_writes()
 -> Result<(), Box<dyn std::error::Error>> {
     let db = rusqlite::Connection::open_in_memory()?;
+    let _guard =
+        aifina_store_sqlite::tenant_isolation::register_context_udfs(&db, Default::default())?;
     db.execute_batch(&aifina_schema_gen::compile_all_sqlite_migration(
         &aifina_schema_gen::baseline_table_specs(),
     )?)?;

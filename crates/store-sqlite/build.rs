@@ -32,9 +32,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "\n-- === Auto-generated Write-Admission & CDC Triggers (all tenant tables) ===\n",
     );
 
-    full.push_str(include_str!(
-        "../../migrations/sqlite/0018_sdk_domain_storage.sql"
-    ));
+    let sdk = aifina_schema_gen::sdk_domain_tables::sqlite_online_sql()?;
+    fs::write(
+        PathBuf::from(env::var("OUT_DIR")?).join("sqlite_sdk_online.sql"),
+        &sdk,
+    )?;
+    full.push_str(&sdk);
     // Keep each table's trigger batch addressable by incremental installers.
     let mut ranges = String::from("&[\n");
     for spec in baseline_table_specs() {

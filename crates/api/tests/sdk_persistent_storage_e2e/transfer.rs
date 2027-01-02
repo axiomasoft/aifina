@@ -48,7 +48,8 @@ async fn pod(
     .bind(user.org_id.as_str())
     .execute(&mut *unscoped)
     .await
-    .unwrap_err();
+    .err()
+    .ok_or("accepted an unscoped write")?;
     assert_eq!(
         rejected
             .as_database_error()
@@ -165,11 +166,25 @@ impl Transfer<'_> {
         );
         let after =
             export_consistent_snapshot_with_boundary(self.target, ten, org, epoch + 1).await?;
+        // A receipt's natural key is (org_id, idempotency_key), while SQLite
+        // enumerates the physical PK (id). Compare the full multiset, including duplicates.
+        let canonical = |rows: &[Value]| -> Result<Vec<Vec<u8>>> {
+            let mut rows = rows
+                .iter()
+                .map(canonicalize_jcs_bytes)
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            rows.sort_unstable();
+            Ok(rows)
+        };
         for &name in aifina_schema_gen::sdk_domain_tables::SDK_TENANT_TABLES
             .iter()
             .chain(["cmd_receipt"].iter())
         {
-            assert_eq!(latest.tables[name], after.tables[name], "{name}");
+            assert_eq!(
+                canonical(&latest.tables[name])?,
+                canonical(&after.tables[name])?,
+                "{name}"
+            );
         }
         Ok(())
     }
@@ -232,22 +247,18 @@ async fn posted_document_survives_online_sdk_transfer() -> Result {
     })
     .await?;
     verify_moved_relay(&first, org).await?;
-    Transfer {cp:&cp,user:&user,source:&local,target:&target,epoch:2,from:"appliance",to:last.name,
-        direction:MigrationDirection::OnpremToCloud}.run(async || {
-        let (mut conn,_guard)=open_hardened_connection(&path,&dek,false,Normal,Desktop)?;
-        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        assert_eq!(tx.execute("INSERT INTO sdk_event_inbox
-            (org_id,subscriber_id,event_id,payload_sha256,processed,claimed_at_ms)
-            VALUES (?1,'offline','live',?2,1,9007199254740993)",(org,"b".repeat(64)))?,1);
-        for key in ["org_id", "event_id"] {
-            let error=tx.execute(&format!("UPDATE sdk_event_inbox SET {key}='other' WHERE org_id=?1 AND event_id='live'"),[org]).unwrap_err();
-            assert!(error.to_string().contains("immutable SDK migration key"),"{error}");
-        }
-        tx.execute("INSERT INTO sdk_info_register(org_id,register_key,valid_from,dimensions_json,values_json)
-                    VALUES (?1,'offline','2026-06-02','{}','{}')",[org])?;
-        tx.commit()?;
-        Ok(())
-    }).await?;
+    Transfer {
+        cp: &cp,
+        user: &user,
+        source: &local,
+        target: &target,
+        epoch: 2,
+        from: "appliance",
+        to: last.name,
+        direction: MigrationDirection::OnpremToCloud,
+    }
+    .run(async || write_offline(&path, &dek, org))
+    .await?;
     let restored = Replica::open(pg_state(&[(&user, &last)]).await?, &user)?;
     restored.ready(200).await?;
     restored.restored(&user, &id).await?;
@@ -316,5 +327,45 @@ async fn verify_moved_relay(pod: &Pod, moved: &str) -> Result {
     .fetch_one(&pod.admin)
     .await?;
     assert!(untouched);
+    Ok(())
+}
+
+fn write_offline(path: &std::path::Path, dek: &Zeroizing<[u8; 32]>, org: &str) -> Result {
+    let (mut conn, _guard) = open_hardened_connection(path, dek, false, Normal, Desktop)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute(
+        "CREATE TABLE sdk_unregistered(org_id TEXT NOT NULL) STRICT",
+        [],
+    )?;
+    let err = aifina_store_sqlite::migration_cdc::verify_sdk_migration_scope(&tx)
+        .err()
+        .ok_or("unregistered SQLite SDK table omitted")?;
+    assert!(err.contains("sdk_unregistered"), "{err}");
+    tx.execute("DROP TABLE sdk_unregistered", [])?;
+    let inserted = tx.execute(
+        "INSERT INTO sdk_event_inbox
+            (org_id,subscriber_id,event_id,payload_sha256,processed,claimed_at_ms)
+            VALUES (?1,'offline','live',?2,1,9007199254740993)",
+        (org, "b".repeat(64)),
+    )?;
+    assert_eq!(inserted, 1);
+    for key in ["org_id", "event_id"] {
+        let sql =
+            format!("UPDATE sdk_event_inbox SET {key}='other' WHERE org_id=?1 AND event_id='live'");
+        let error = tx
+            .execute(&sql, [org])
+            .err()
+            .ok_or("accepted a changed inbox identity")?;
+        assert!(
+            error.to_string().contains("immutable SDK migration key"),
+            "{error}"
+        );
+    }
+    tx.execute(
+        "INSERT INTO sdk_info_register(org_id,register_key,valid_from,dimensions_json,values_json)
+         VALUES (?1,'offline','2026-06-02','{}','{}')",
+        [org],
+    )?;
+    tx.commit()?;
     Ok(())
 }

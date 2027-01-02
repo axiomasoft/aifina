@@ -143,6 +143,27 @@ pub(super) async fn reject_incomplete_snapshot(pod: &Pod, user: &BearerSession) 
     .await?;
     assert_eq!(snapshot.tables["sdk_documents"].len(), 1);
 
+    // Discover even an ungranted table, which a migrator cannot enumerate via information_schema.
+    sqlx::query("CREATE TABLE sdk_unregistered(org_id TEXT NOT NULL)")
+        .execute(&pod.admin)
+        .await?;
+    let unknown = export_consistent_snapshot_with_boundary(
+        &source,
+        user.tenant_id.as_str(),
+        user.org_id.as_str(),
+        1,
+    )
+    .await
+    .err()
+    .ok_or("unregistered SDK table omitted from snapshot")?;
+    assert!(
+        unknown.to_string().contains("sdk_unregistered"),
+        "{unknown}"
+    );
+    sqlx::query("DROP TABLE sdk_unregistered")
+        .execute(&pod.admin)
+        .await?;
+
     // Restrictive policy drift hiding populated rows must fail visibility verification,
     // never look like an empty organization.
     sqlx::query(

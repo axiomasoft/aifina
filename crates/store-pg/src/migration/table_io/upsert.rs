@@ -79,13 +79,13 @@ impl MigrationTableMeta {
             }
             action
         };
-        if !postgres && self.conflict_cols == ["org_id", "seq"] && self.pk_cols == ["seq"] {
+        if !postgres
+            && self.conflict_cols == ["org_id", "seq"]
+            && self.pk_cols == ["seq"]
+            && let Some(index) = columns.iter().position(|&c| c == "seq")
+        {
             // Reserve a rowid at least as large as the incoming value. Local SDK
             // inserts can still rely on last_insert_rowid() for known_at.
-            let index = columns
-                .iter()
-                .position(|&c| c == "seq")
-                .expect("SDK serial column");
             let parameter = index + 1;
             columns[index] = "imported_seq";
             columns.push("local_seq");

@@ -3,11 +3,10 @@ use aifina_schema_gen::sdk_domain_tables::{SDK_TENANT_TABLES, tenant_tables};
 use rusqlite::Connection;
 
 pub(in crate::adapters) fn install(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(crate::sdk_adapters::SDK_SQLITE_STRICT_SCHEMA_SQL)?;
     for table in tenant_tables().filter(|table| table.has_sequence()) {
         let name = table.name;
-        if conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name='local_seq')",
+        if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name='seq' AND pk=1)",
             [name],
             |r| r.get::<_, bool>(0),
         )? {
@@ -23,9 +22,12 @@ pub(in crate::adapters) fn install(conn: &Connection) -> rusqlite::Result<()> {
              ALTER TABLE {name} RENAME COLUMN seq TO local_seq;
              ALTER TABLE {name} ADD COLUMN imported_seq INTEGER;
              ALTER TABLE {name} ADD COLUMN seq INTEGER GENERATED ALWAYS AS
-                 (coalesce(imported_seq,local_seq)) VIRTUAL;
-             CREATE UNIQUE INDEX idx_{name}_org_seq ON {name}(org_id,seq);"
+                 (coalesce(imported_seq,local_seq)) VIRTUAL;"
         ))?;
     }
+    conn.execute_batch(include_str!(concat!(
+        env!("OUT_DIR"),
+        "/sqlite_sdk_online.sql"
+    )))?;
     super::install_cdc_if_enabled(conn, SDK_TENANT_TABLES.iter().copied())
 }
