@@ -100,7 +100,7 @@ impl Producer {
         let frame = json!({
             "schema":REQUEST_SCHEMA,"nonce":nonce,"expiresAt":expiry,"method":method,
             "tenantRef":"tenant","installationRef":"inst_cloud_ru1","environment":"prod",
-            "sellerRef":"seller_example_ooo","target":target,"idempotencyKey":req.headers.get("idempotency-key"),
+            "sellerRef":"seller:school:1","target":target,"idempotencyKey":req.headers.get("idempotency-key"),
             "requestSha256":format!("sha256:{}",jcs_sha256_hex(input).unwrap()),
         });
         let signature =
@@ -128,6 +128,9 @@ impl EgressPort for Producer {
                 .unwrap();
             let seller = &self.source.source.seller_ref;
             let ack = route.ack_target(seller).unwrap();
+            assert!(target.contains("/seller%3Aschool%3A1/"));
+            let parsed = reqwest::Url::parse(&req.target_uri).unwrap();
+            assert_eq!(parsed.as_str(), req.target_uri);
             let attempt = self.source.ack_attempt(42).unwrap();
             let response = match req.method {
                 EgressHttpMethod::Post => {
@@ -254,6 +257,7 @@ async fn recover_pending_seller_ack_only_with_verified_active_owner() {
         };
         let signer = SigningKey::from_bytes(&[19; 32]);
         let mut svc = service(&ctx, &signer);
+        Arc::get_mut(&mut svc).unwrap().source.source.seller_ref = "seller:school:1".into();
         Arc::get_mut(&mut svc).unwrap().source.profile = seller_profile()
             .with_ack_owner(AckOwner::new("primary", "1").unwrap())
             .unwrap();

@@ -43,7 +43,9 @@ impl BilliumRouteProfile {
     /// Base path for all operations under this profile.
     pub fn base_path(self, seller_ref: &str) -> Result<String, FactError> {
         validate_seller_ref(seller_ref)?;
-        Ok(format!("{SELLER_PREFIX}{seller_ref}{SELLER_SUFFIX}"))
+        // The signed target contains the escaped path. The scope keeps the original reference.
+        let segment = seller_ref.replace(':', "%3A");
+        Ok(format!("{SELLER_PREFIX}{segment}{SELLER_SUFFIX}"))
     }
 
     /// Exact GET target for a signed facts page.
@@ -178,7 +180,7 @@ fn validate_seller_ref(seller_ref: &str) -> Result<(), FactError> {
         || matches!(seller_ref, "." | "..")
         || seller_ref
             .bytes()
-            .any(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b'~')))
+            .any(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b'~' | b':')))
     {
         return Err(FactError::Contract("invalid sellerRef path segment".into()));
     }
@@ -315,6 +317,19 @@ mod tests {
         );
         assert!(BilliumRouteProfile::parse("seller_accounting_v2").is_err());
 
+        let school = "seller:school:1";
+        let ack = versioned.ack_target(school).unwrap();
+        assert_eq!(
+            ack,
+            "/billium/v1/sellers/seller%3Aschool%3A1/accounting/cursors/ack"
+        );
+        assert_eq!(
+            BilliumRouteProfile::from_target(&ack, school).unwrap(),
+            versioned
+        );
+        assert!(BilliumRouteProfile::from_target(&ack.replace("%3A", ":"), school).is_err());
+        assert!(BilliumRouteProfile::from_target(&ack.replace("%3A", "%3a"), school).is_err());
+        assert!(versioned.ack_target("seller%3Aschool%3A1").is_err());
         let v1_facts = versioned.facts_target(seller, 0, 100).unwrap();
         let v1_archive = versioned.archive_target(seller, 0, 10).unwrap();
         let v1_balance = versioned
