@@ -184,12 +184,12 @@ fn relay_cfg() -> RelayConfig {
 }
 
 fn validate_draft(document_id: DocumentId, expected_version: u32) -> DocumentStatusTransition {
-    DocumentStatusTransition {
+    DocumentStatusTransition::new(
         document_id,
-        expected_status: DocumentStatus::Draft,
+        DocumentStatus::Draft,
         expected_version,
-        next_status: DocumentStatus::Validated,
-    }
+        DocumentStatus::Validated,
+    )
 }
 
 async fn post_versioned_document(
@@ -250,12 +250,12 @@ async fn post_versioned_document(
     assert_eq!(doc.header["title"], "updated");
 
     let post = PostingTransaction {
-        transition_status: Some(DocumentStatusTransition {
-            document_id: id,
-            expected_status: DocumentStatus::Validated,
-            expected_version: 3,
-            next_status: DocumentStatus::Posted,
-        }),
+        transition_status: Some(DocumentStatusTransition::new(
+            id,
+            DocumentStatus::Validated,
+            3,
+            DocumentStatus::Posted,
+        )),
         ..PostingTransaction::default()
     };
     let posted = tx_mgr.commit_atomic(ctx, post).await?;

@@ -391,7 +391,8 @@ pub(crate) fn doc_save_draft(
         let Some(expected) = draft.expected_version else {
             return Err(doc_cas::version_conflict("document already exists"));
         };
-        let current = doc_get(conn, org_id, doc_id.as_str())?.ok_or_else(doc_cas::not_found)?;
+        let current =
+            doc_get(conn, org_id, doc_id.as_str())?.ok_or_else(doc_cas::document_not_found)?;
         return Err(doc_cas::document_conflict(
             &current,
             format_args!("status Draft, version {expected}, kind {}", draft.doc_kind),
@@ -405,15 +406,7 @@ pub(crate) fn doc_transition_status(
     org_id: &str,
     transition: &DocumentStatusTransition,
 ) -> Result<DocumentRecord, ProblemDetails> {
-    doc_transition_status_checked(conn, org_id, transition, None)
-}
-
-pub(crate) fn doc_transition_status_checked(
-    conn: &Connection,
-    org_id: &str,
-    transition: &DocumentStatusTransition,
-    expected_doc_kind: Option<&str>,
-) -> Result<DocumentRecord, ProblemDetails> {
+    let expected_doc_kind = transition.expected_doc_kind.as_deref();
     transition.validate()?;
     let next = doc_cas::next_version(transition.expected_version)?;
     let id = transition.document_id.as_str();
@@ -447,12 +440,16 @@ pub(crate) fn doc_transition_status_checked(
         )
         .map_err(|e| db_err(e.to_string()))?
     };
-    doc_cas::transition_result_for_kind(
+    let doc = doc_cas::transition_result_for_kind(
         transition,
         expected_doc_kind,
         changed == 1,
         doc_get(conn, org_id, id)?,
-    )
+    )?;
+    if doc.status == DocumentStatus::Posted {
+        check_period_open(conn, org_id, &doc_cas::period_key(doc.economic_date))?;
+    }
+    Ok(doc)
 }
 
 pub(crate) fn doc_query(
@@ -683,6 +680,28 @@ pub(crate) fn ledger_post(
     })
 }
 
+pub(crate) fn check_period_open(
+    conn: &Connection,
+    org_id: &str,
+    period: &str,
+) -> Result<(), ProblemDetails> {
+    let closed: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sdk_closed_periods
+             WHERE org_id = ?1 AND period_key = ?2 AND status = 'closed')",
+            params![org_id, period],
+            |r| r.get(0),
+        )
+        .map_err(|e| db_err(e.to_string()))?;
+    if closed {
+        return Err(conflict(
+            "aifina.ledger.period_closed",
+            format!("period {period} is closed"),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn ledger_reverse(
     conn: &Connection,
     org_id: &str,
@@ -690,12 +709,12 @@ pub(crate) fn ledger_reverse(
     reversal_date: BusinessDate,
     idempotency_key: &str,
 ) -> Result<JournalPostReceipt, ProblemDetails> {
-    let source_doc: String = conn
+    let (source_doc, reverses): (String, Option<String>) = conn
         .query_row(
-            "SELECT source_document_id FROM sdk_journal_entries
+            "SELECT source_document_id, reverses_journal_id FROM sdk_journal_entries
              WHERE org_id = ?1 AND journal_entry_id = ?2",
             params![org_id, entry_id.as_str()],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
         .map_err(|e| db_err(e.to_string()))?
@@ -706,6 +725,26 @@ pub(crate) fn ledger_reverse(
             )
             .with_status(404)
         })?;
+    if reverses.is_some() {
+        return Err(conflict(
+            "aifina.ledger.already_reversed",
+            "cannot reverse a reversal entry",
+        ));
+    }
+    let reversed: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sdk_journal_entries
+             WHERE org_id = ?1 AND reverses_journal_id = ?2)",
+            params![org_id, entry_id.as_str()],
+            |r| r.get(0),
+        )
+        .map_err(|e| db_err(e.to_string()))?;
+    if reversed {
+        return Err(conflict(
+            "aifina.ledger.already_reversed",
+            "journal entry already reversed",
+        ));
+    }
     let mut stmt = conn
         .prepare(
             "SELECT account_code, side, amount_minor, currency, memo, dimensions_json

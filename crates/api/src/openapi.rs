@@ -641,6 +641,10 @@ fn openapi_sdk_object_patch() {}
 #[expect(dead_code, reason = "utoipa path marker for SDK extensions")]
 fn openapi_sdk_object_delete() {}
 
+#[utoipa::path(post, path = "/api/v1/sdk/documents/{doc_key}/{id}/validate", tag = "sdk", params(("doc_key" = String, Path), ("id" = String, Path)), responses((status = 200, description = "Validate draft document")))]
+#[expect(dead_code, reason = "utoipa path marker for SDK extensions")]
+fn openapi_sdk_doc_validate() {}
+
 #[utoipa::path(post, path = "/api/v1/sdk/documents/{doc_key}/{id}/post", tag = "sdk", params(("doc_key" = String, Path), ("id" = String, Path)), responses((status = 200, description = "Atomically post document")))]
 #[expect(dead_code, reason = "utoipa path marker for SDK extensions")]
 fn openapi_sdk_doc_post() {}
@@ -689,6 +693,7 @@ fn openapi_sdk_wasm_plugin_load() {}
         openapi_sdk_object_get,
         openapi_sdk_object_patch,
         openapi_sdk_object_delete,
+        openapi_sdk_doc_validate,
         openapi_sdk_doc_post,
         openapi_sdk_doc_unpost,
         openapi_sdk_doc_derive,

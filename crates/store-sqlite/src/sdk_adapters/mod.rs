@@ -60,10 +60,9 @@ use ops::{
     accum_query_balances, accum_query_balances_and_turnovers, accum_query_turnovers,
     accum_record_deltas, accum_reverse_deltas, bad_req, calc_write, catalog_get, catalog_upsert,
     checked_money_add, db_err, decode_catalog_entry, deriv_record, doc_get, doc_link, doc_query,
-    doc_save_draft, doc_transition_status, doc_transition_status_checked, info_load_all,
-    info_write, ledger_account_balance, ledger_post, ledger_reverse, ledger_trial_balance,
-    outbox_enqueue, paginate, parse_ccy, parse_date, parse_doc_id, parse_jrn_id, parse_party_id,
-    settings_get, settings_set,
+    doc_save_draft, doc_transition_status, info_load_all, info_write, ledger_account_balance,
+    ledger_post, ledger_reverse, ledger_trial_balance, outbox_enqueue, paginate, parse_ccy,
+    parse_date, parse_doc_id, parse_jrn_id, parse_party_id, settings_get, settings_set,
 };
 
 fn open_err(e: impl std::fmt::Display) -> ProblemDetails {
@@ -1614,7 +1613,7 @@ impl DocumentDerivationPort for SqliteDocumentDerivationStore {
                 .with_reader(move |conn| {
                     conn.query_row(
                         "SELECT journal_entry_id FROM sdk_journal_entries
-                         WHERE org_id = ?1 AND source_document_id = ?2 ORDER BY rowid DESC LIMIT 1",
+                         WHERE org_id = ?1 AND source_document_id = ?2 AND reverses_journal_id IS NULL ORDER BY rowid DESC LIMIT 1",
                         params![oid, did],
                         |r| r.get(0),
                     )
@@ -1639,7 +1638,9 @@ impl LedgerPostingPort for SqliteLedgerStore {
         let oid = ctx.org_id.as_str().to_owned();
         Box::pin(async move {
             let tx = self.host.begin_immediate_write().await.map_err(open_err)?;
-            let receipt = ledger_post(tx.conn().map_err(open_err)?, &oid, &request, None)?;
+            let conn = tx.conn().map_err(open_err)?;
+            ops::check_period_open(conn, &oid, &doc_cas::period_key(request.economic_date))?;
+            let receipt = ledger_post(conn, &oid, &request, None)?;
             tx.commit().map_err(open_err)?;
             Ok(receipt)
         })
@@ -1657,8 +1658,9 @@ impl LedgerPostingPort for SqliteLedgerStore {
         let ik = idempotency_key.to_owned();
         Box::pin(async move {
             let tx = self.host.begin_immediate_write().await.map_err(open_err)?;
-            let receipt =
-                ledger_reverse(tx.conn().map_err(open_err)?, &oid, &eid, reversal_date, &ik)?;
+            let conn = tx.conn().map_err(open_err)?;
+            ops::check_period_open(conn, &oid, &doc_cas::period_key(reversal_date))?;
+            let receipt = ledger_reverse(conn, &oid, &eid, reversal_date, &ik)?;
             tx.commit().map_err(open_err)?;
             Ok(receipt)
         })
@@ -1717,13 +1719,9 @@ impl AccumulationRegisterPort for SqliteAccumulationRegister {
         let doc_id = source_document_id.clone();
         Box::pin(async move {
             let tx = self.host.begin_immediate_write().await.map_err(open_err)?;
-            accum_record_deltas(
-                tx.conn().map_err(open_err)?,
-                &oid,
-                &doc_id,
-                economic_date,
-                &deltas,
-            )?;
+            let conn = tx.conn().map_err(open_err)?;
+            ops::check_period_open(conn, &oid, &doc_cas::period_key(economic_date))?;
+            accum_record_deltas(conn, &oid, &doc_id, economic_date, &deltas)?;
             tx.commit().map_err(open_err)?;
             Ok(())
         })
@@ -1739,7 +1737,9 @@ impl AccumulationRegisterPort for SqliteAccumulationRegister {
         let doc_id = source_document_id.clone();
         Box::pin(async move {
             let tx = self.host.begin_immediate_write().await.map_err(open_err)?;
-            accum_reverse_deltas(tx.conn().map_err(open_err)?, &oid, &doc_id, reversal_date)?;
+            let conn = tx.conn().map_err(open_err)?;
+            ops::check_period_open(conn, &oid, &doc_cas::period_key(reversal_date))?;
+            accum_reverse_deltas(conn, &oid, &doc_id, reversal_date)?;
             tx.commit().map_err(open_err)?;
             Ok(())
         })
@@ -2174,23 +2174,10 @@ impl OutboxPublisherPort for SqliteOutboxPublisher {
 }
 
 impl SqliteDomainTxManager {
-    /// Commits a posting transaction while binding any status transition to `expected_doc_kind`
-    /// inside the same SQL `UPDATE ... WHERE` clause (`404` on mismatch).
-    pub async fn commit_atomic_for_kind(
-        &self,
-        ctx: &TenantCtx,
-        tx_plan: PostingTransaction,
-        expected_doc_kind: &str,
-    ) -> Result<DomainTxReceipt, ProblemDetails> {
-        self.commit_atomic_inner(ctx, tx_plan, Some(expected_doc_kind))
-            .await
-    }
-
     async fn commit_atomic_inner(
         &self,
         ctx: &TenantCtx,
         tx_plan: PostingTransaction,
-        expected_doc_kind: Option<&str>,
     ) -> Result<DomainTxReceipt, ProblemDetails> {
         let oid = ctx.org_id.as_str().to_owned();
         tx_plan.validate_document_ops()?;
@@ -2198,6 +2185,9 @@ impl SqliteDomainTxManager {
         let tx = self.host.begin_immediate_write().await.map_err(open_err)?;
         let conn = tx.conn().map_err(open_err)?;
 
+        for period in doc_cas::posting_periods(&tx_plan) {
+            ops::check_period_open(conn, &oid, &period)?;
+        }
         let mut receipt = DomainTxReceipt::default();
         if let Some(draft) = &tx_plan.upsert_document {
             let doc = doc_save_draft(conn, &oid, draft)?;
@@ -2214,22 +2204,9 @@ impl SqliteDomainTxManager {
             receipt.document = Some(doc);
         }
         if let Some(transition) = &tx_plan.transition_status {
-            let doc_id = &transition.document_id;
-            let doc = doc_transition_status_checked(conn, &oid, transition, expected_doc_kind)?;
-            let topic = match transition.next_status {
-                aifina_sdk_workflow::DocumentStatus::Posted => Some(kernel_events::EVT_DOC_POSTED),
-                aifina_sdk_workflow::DocumentStatus::Reversed => {
-                    Some(kernel_events::EVT_DOC_REVERSED)
-                }
-                _ => None,
-            };
-            if let Some(t) = topic {
-                let ev = kernel_events::build_kernel_event(
-                    ctx,
-                    t,
-                    format!("{t}-{doc_id}-v{}", doc.version),
-                    &json!({ "documentId": doc_id.to_string(), "docKind": doc.doc_kind }),
-                )?;
+            let doc = doc_transition_status(conn, &oid, transition)?;
+            if let Some(ev) = doc_cas::fallback_transition_event(ctx, &doc, &tx_plan.outbox_events)?
+            {
                 outbox_enqueue(conn, &oid, &ev)?;
                 receipt.outbox_enqueued += 1;
             }
@@ -2246,7 +2223,7 @@ impl SqliteDomainTxManager {
             let ev = kernel_events::build_kernel_event(
                 ctx,
                 kernel_events::EVT_LEDGER_JOURNAL_POSTED,
-                format!("jrn-posted-{idem}"),
+                doc_cas::journal_event_key(format!("jrn-posted-{idem}"), &jrn.journal_entry_id),
                 &json!({ "journalEntryId": jrn.journal_entry_id.to_string(), "sourceDocumentId": doc_id.to_string() }),
             )?;
             outbox_enqueue(conn, &oid, &ev)?;
@@ -2258,7 +2235,7 @@ impl SqliteDomainTxManager {
             let ev = kernel_events::build_kernel_event(
                 ctx,
                 kernel_events::EVT_LEDGER_JOURNAL_REVERSED,
-                format!("jrn-reversed-{idem}"),
+                doc_cas::journal_event_key(format!("jrn-reversed-{idem}"), &rev.journal_entry_id),
                 &json!({ "journalEntryId": rev.journal_entry_id.to_string(), "reversesJournalId": jrn_id.to_string() }),
             )?;
             outbox_enqueue(conn, &oid, &ev)?;
@@ -2309,7 +2286,7 @@ impl DomainTxManagerPort for SqliteDomainTxManager {
         ctx: &'a TenantCtx,
         tx_plan: PostingTransaction,
     ) -> BoxFuture<'a, Result<DomainTxReceipt, ProblemDetails>> {
-        Box::pin(async move { self.commit_atomic_inner(ctx, tx_plan, None).await })
+        Box::pin(self.commit_atomic_inner(ctx, tx_plan))
     }
 }
 

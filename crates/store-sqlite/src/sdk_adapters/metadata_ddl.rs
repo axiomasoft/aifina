@@ -470,12 +470,14 @@ pub async fn sdk_object_create(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let economic_date = payload
-        .get("economicDate")
-        .or_else(|| payload.get("economic_date"))
-        .and_then(Value::as_str)
-        .unwrap_or("2026-01-01")
-        .to_owned();
+    let economic_date = if is_document {
+        let value = payload
+            .get("economicDate")
+            .or_else(|| payload.get("economic_date"));
+        Some(doc_cas::required_date(value)?.to_string())
+    } else {
+        None
+    };
     let currency = payload
         .get("currency")
         .and_then(Value::as_str)

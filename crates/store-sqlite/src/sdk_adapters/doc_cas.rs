@@ -1,12 +1,91 @@
 //! Document preconditions shared by the PostgreSQL and SQLite SDK adapters.
 #![forbid(unsafe_code)]
 
-use aifina_core::{DocumentId, ProblemDetails};
-use aifina_sdk_domain::{DocumentDraft, DocumentRecord, DocumentStatusTransition};
+use std::collections::BTreeSet;
+
+use aifina_core::{BusinessDate, DocumentId, EventEnvelope, ProblemDetails, TenantCtx};
+use aifina_sdk_domain::ids::JournalEntryId;
+use aifina_sdk_domain::{
+    DocumentDraft, DocumentRecord, DocumentStatusTransition, PostingTransaction,
+};
 use aifina_sdk_workflow::DocumentStatus;
 use serde_json::Value;
 
+use super::kernel_events;
 use super::ops::{bad_req, conflict};
+
+/// Parses an explicit business date on document creation or reversal.
+pub fn required_date(value: Option<&Value>) -> Result<BusinessDate, ProblemDetails> {
+    value
+        .and_then(Value::as_str)
+        .and_then(|raw| BusinessDate::parse(raw).ok())
+        .ok_or_else(|| {
+            ProblemDetails::from_code(
+                "aifina.validation.invalid_date",
+                "expected a valid business date (YYYY-MM-DD)",
+            )
+            .with_status(400)
+        })
+}
+
+/// Extracts the canonical `YYYY-MM` period key by stripping the trailing `-DD` day segment.
+#[must_use]
+pub fn period_key(date: BusinessDate) -> String {
+    let raw = date.to_string();
+    raw.rsplit_once('-')
+        .map_or_else(|| raw.clone(), |(ym, _)| ym.to_owned())
+}
+
+/// Check each affected month once, including plans spanning several periods.
+#[must_use]
+pub fn posting_periods(plan: &PostingTransaction) -> BTreeSet<String> {
+    plan.journal_posting
+        .iter()
+        .map(|(_, _, date, _)| date)
+        .chain(plan.journal_reversal.iter().map(|(_, date, _)| date))
+        .chain(plan.accumulation_deltas.iter().map(|(_, date, _)| date))
+        .chain(plan.accumulation_reversals.iter().map(|(_, date)| date))
+        .copied()
+        .map(period_key)
+        .collect()
+}
+
+/// Direct transaction callers still need a kernel event. The lifecycle engine
+/// already supplies its own event for this document in the atomic plan.
+pub fn fallback_transition_event(
+    ctx: &TenantCtx,
+    doc: &DocumentRecord,
+    events: &[EventEnvelope],
+) -> Result<Option<EventEnvelope>, ProblemDetails> {
+    let (topic, lifecycle_topic) = match doc.status {
+        DocumentStatus::Posted => (kernel_events::EVT_DOC_POSTED, "aifina.document.posted"),
+        DocumentStatus::Reversed => (kernel_events::EVT_DOC_REVERSED, "aifina.document.reversed"),
+        _ => return Ok(None),
+    };
+    if events.iter().any(|event| {
+        event.meta.event_type == lifecycle_topic && event.payload["documentId"] == doc.id.as_str()
+    }) {
+        return Ok(None);
+    }
+    kernel_events::build_kernel_event(
+        ctx,
+        topic,
+        format!("{topic}-{}-v{}", doc.id, doc.version),
+        &serde_json::json!({"documentId": doc.id, "docKind": doc.doc_kind}),
+    )
+    .map(Some)
+}
+
+/// Keep existing event keys when possible. A full-length HTTP key plus
+/// the lifecycle engine's document/version prefix can exceed the event limit.
+#[must_use]
+pub fn journal_event_key(key: String, entry: &JournalEntryId) -> String {
+    if key.len() > 128 {
+        format!("journal-entry-{entry}")
+    } else {
+        key
+    }
+}
 
 fn invalid_version() -> ProblemDetails {
     ProblemDetails::from_code(
@@ -85,6 +164,11 @@ pub fn not_found() -> ProblemDetails {
     ProblemDetails::from_code("aifina.resource.not_found", "object not found").with_status(404)
 }
 
+/// Uses the same missing-document response for absent and wrong-kind documents.
+pub fn document_not_found() -> ProblemDetails {
+    ProblemDetails::from_code("aifina.document.not_found", "document not found").with_status(404)
+}
+
 /// Describes the persisted state when a draft or lifecycle precondition failed.
 pub fn document_conflict(
     current: &DocumentRecord,
@@ -102,7 +186,12 @@ pub fn transition_result(
     changed: bool,
     current: Option<DocumentRecord>,
 ) -> Result<DocumentRecord, ProblemDetails> {
-    transition_result_for_kind(transition, None, changed, current)
+    transition_result_for_kind(
+        transition,
+        transition.expected_doc_kind.as_deref(),
+        changed,
+        current,
+    )
 }
 
 /// Same as [`transition_result`], mapping wrong-kind documents to `404` without leaking existence.
@@ -112,9 +201,9 @@ pub fn transition_result_for_kind(
     changed: bool,
     current: Option<DocumentRecord>,
 ) -> Result<DocumentRecord, ProblemDetails> {
-    let doc = current.ok_or_else(not_found)?;
+    let doc = current.ok_or_else(document_not_found)?;
     if expected_doc_kind.is_some_and(|kind| doc.doc_kind != kind) {
-        return Err(not_found());
+        return Err(document_not_found());
     }
     if !changed {
         return Err(document_conflict(

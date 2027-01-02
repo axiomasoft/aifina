@@ -3,6 +3,9 @@
 //! 2. Real restart survival (`drop(bundle)` + `drop(host)` -> reopen same disk DB with same DEK)
 //! 3. `DurableOutboxPort`, `InboxDeduplicationPort`, and `SchedulerPort` durability.
 
+#[path = "support/sdk_posting.rs"]
+mod sdk_posting;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -13,7 +16,7 @@ use aifina_core::{
 use aifina_sdk_domain::ids::CatalogEntryId;
 use aifina_sdk_domain::{
     CustomCatalogPort, DocumentDraft, DocumentStatusTransition, DocumentStorePort,
-    SettingsStorePort,
+    DomainTxManagerPort, SettingsStorePort,
 };
 use aifina_sdk_testing::{ComplianceSuitePorts, run_domain_ports_compliance_suite};
 use aifina_sdk_workflow::DocumentStatus;
@@ -227,6 +230,11 @@ async fn sqlite_strict_passes_compliance_restart_and_runtime_ports()
         )
         .await?;
 
+    bundle
+        .close_period_with_hooks(&a, "2031-02", true, None, &[])
+        .await?;
+    sdk_posting::check_posting_guards(&ports).await?;
+
     // 3. REAL RESTART SURVIVAL: drop everything and reopen the encrypted disk DB file!
     drop(ports);
     drop(outbox);
@@ -311,22 +319,22 @@ async fn assert_sqlite_document_cas_and_race(
     let validated = docs_1
         .transition_status(
             a,
-            DocumentStatusTransition {
-                document_id: doc_id.clone(),
-                expected_status: DocumentStatus::Draft,
-                expected_version: 1,
-                next_status: DocumentStatus::Validated,
-            },
+            DocumentStatusTransition::new(
+                doc_id.clone(),
+                DocumentStatus::Draft,
+                1,
+                DocumentStatus::Validated,
+            ),
         )
         .await?;
     assert_eq!(validated.version, 2);
 
-    let tr = DocumentStatusTransition {
-        document_id: doc_id.clone(),
-        expected_status: DocumentStatus::Validated,
-        expected_version: 2,
-        next_status: DocumentStatus::Posted,
-    };
+    let tr = DocumentStatusTransition::new(
+        doc_id.clone(),
+        DocumentStatus::Validated,
+        2,
+        DocumentStatus::Posted,
+    );
     let (r1, r2) = tokio::join!(
         docs_1.transition_status(a, tr.clone()),
         docs_2.transition_status(a, tr),
@@ -473,24 +481,26 @@ async fn assert_sqlite_document_cas_and_race(
 
     // Regression: atomic doc_kind binding rejects wrong kind with 404 and leaves doc unchanged.
     let wrong_kind = SqliteDomainTxManager::new(Arc::clone(host))
-        .commit_atomic_for_kind(
+        .commit_atomic(
             a,
             aifina_sdk_domain::PostingTransaction {
-                transition_status: Some(DocumentStatusTransition {
-                    document_id: raw_id.clone(),
-                    expected_status: DocumentStatus::Draft,
-                    expected_version: 2,
-                    next_status: DocumentStatus::Validated,
-                }),
+                transition_status: Some(
+                    DocumentStatusTransition::new(
+                        raw_id.clone(),
+                        DocumentStatus::Draft,
+                        2,
+                        DocumentStatus::Validated,
+                    )
+                    .with_expected_doc_kind("cas.other"),
+                ),
                 ..aifina_sdk_domain::PostingTransaction::default()
             },
-            "cas.other",
         )
         .await
         .err()
         .ok_or("wrong doc_kind must fail")?;
     assert_eq!(wrong_kind.status, 404);
-    assert_eq!(wrong_kind.code.as_str(), "aifina.resource.not_found");
+    assert_eq!(wrong_kind.code.as_str(), "aifina.document.not_found");
     let still_draft = docs_1
         .get_document(a, &raw_id)
         .await?

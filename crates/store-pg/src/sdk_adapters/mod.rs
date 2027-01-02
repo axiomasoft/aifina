@@ -43,6 +43,7 @@ use aifina_sdk_domain::{
 };
 use aifina_sdk_metadata::QueryDslSpec;
 use aifina_sdk_workflow::AccumulationDelta;
+use aifina_store_sqlite::sdk_adapters::doc_cas;
 use erp_sdk_core::{EventEnvelope, OrgId, QtyMicro};
 use erp_sdk_runtime::ServiceContainer;
 use serde_json::Value;
@@ -52,10 +53,10 @@ use ops::{
     accum_query_balances, accum_query_balances_and_turnovers, accum_query_turnovers,
     accum_record_deltas, accum_reverse_deltas, bad_req, begin_tenant_tx, calc_write, catalog_get,
     catalog_upsert, checked_money_add, db_err, decode_catalog_row, deriv_record, doc_get, doc_link,
-    doc_query, doc_save_draft, doc_transition_status, doc_transition_status_checked, info_load_all,
-    info_write, ledger_account_balance, ledger_post, ledger_reverse, ledger_trial_balance,
-    outbox_enqueue, paginate, parse_ccy, parse_date, parse_doc_id, parse_jrn_id, parse_party_id,
-    settings_get, settings_set,
+    doc_query, doc_save_draft, doc_transition_status, info_load_all, info_write,
+    ledger_account_balance, ledger_post, ledger_reverse, ledger_trial_balance, outbox_enqueue,
+    paginate, parse_ccy, parse_date, parse_doc_id, parse_jrn_id, parse_party_id, settings_get,
+    settings_set,
 };
 
 /// Complete PostgreSQL 19 `FORCE RLS` adapter bundle implementing every SDK domain & runtime port.
@@ -220,6 +221,7 @@ impl PgSdkAdapterBundle {
         let oid = ctx.org_id.as_str().to_owned();
         let now = jiff::Timestamp::now().as_millisecond();
         let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
+        ops::lock_period_exclusive(&mut tx, &oid, period_key).await?;
         let mut jid = None;
         if let Some(req) = closing_entry {
             let rec = match ledger_post(&mut tx, &oid, req, None).await {
@@ -1141,7 +1143,7 @@ impl DocumentDerivationPort for PgDocumentDerivationStore {
             let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
             let jid: Option<String> = sqlx::query_scalar(
                 "SELECT journal_entry_id FROM sdk_journal_entries
-                 WHERE source_document_id = $1 ORDER BY journal_entry_id DESC LIMIT 1",
+                 WHERE source_document_id = $1 AND reverses_journal_id IS NULL ORDER BY journal_entry_id DESC LIMIT 1",
             )
             .bind(&did)
             .fetch_optional(&mut *tx)
@@ -1179,6 +1181,8 @@ impl LedgerPostingPort for PgLedgerStore {
         let oid = ctx.org_id.as_str().to_owned();
         Box::pin(async move {
             let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
+            ops::check_period_open(&mut tx, &oid, &doc_cas::period_key(request.economic_date))
+                .await?;
             let receipt = ledger_post(&mut tx, &oid, &request, None).await?;
             tx.commit().await.map_err(|e| db_err(e.to_string()))?;
             Ok(receipt)
@@ -1197,6 +1201,7 @@ impl LedgerPostingPort for PgLedgerStore {
         let ik = idempotency_key.to_owned();
         Box::pin(async move {
             let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
+            ops::check_period_open(&mut tx, &oid, &doc_cas::period_key(reversal_date)).await?;
             let receipt = ledger_reverse(&mut tx, &oid, &eid, reversal_date, &ik).await?;
             tx.commit().await.map_err(|e| db_err(e.to_string()))?;
             Ok(receipt)
@@ -1248,6 +1253,7 @@ impl AccumulationRegisterPort for PgAccumulationRegister {
         let doc_id = source_document_id.clone();
         Box::pin(async move {
             let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
+            ops::check_period_open(&mut tx, &oid, &doc_cas::period_key(economic_date)).await?;
             accum_record_deltas(&mut tx, &oid, &doc_id, economic_date, &deltas).await?;
             tx.commit().await.map_err(|e| db_err(e.to_string()))?;
             Ok(())
@@ -1264,6 +1270,7 @@ impl AccumulationRegisterPort for PgAccumulationRegister {
         let doc_id = source_document_id.clone();
         Box::pin(async move {
             let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
+            ops::check_period_open(&mut tx, &oid, &doc_cas::period_key(reversal_date)).await?;
             accum_reverse_deltas(&mut tx, &oid, &doc_id, reversal_date).await?;
             tx.commit().await.map_err(|e| db_err(e.to_string()))?;
             Ok(())
@@ -1606,28 +1613,18 @@ impl OutboxPublisherPort for PgOutboxPublisher {
 }
 
 impl PgDomainTxManager {
-    /// Commits a posting transaction while binding any status transition to `expected_doc_kind`
-    /// inside the same SQL `UPDATE ... WHERE` clause (`404` on mismatch).
-    pub async fn commit_atomic_for_kind(
-        &self,
-        ctx: &TenantCtx,
-        tx_plan: PostingTransaction,
-        expected_doc_kind: &str,
-    ) -> Result<DomainTxReceipt, ProblemDetails> {
-        self.commit_atomic_inner(ctx, tx_plan, Some(expected_doc_kind))
-            .await
-    }
-
     async fn commit_atomic_inner(
         &self,
         ctx: &TenantCtx,
         tx_plan: PostingTransaction,
-        expected_doc_kind: Option<&str>,
     ) -> Result<DomainTxReceipt, ProblemDetails> {
         let oid = ctx.org_id.as_str().to_owned();
         tx_plan.validate_document_ops()?;
         // Single PG19 transaction with 8-GUC prologue: any Err drops `tx` -> automatic ROLLBACK!
         let mut tx = begin_tenant_tx(&self.pool, ctx).await?;
+        for period in doc_cas::posting_periods(&tx_plan) {
+            ops::check_period_open(&mut tx, &oid, &period).await?;
+        }
         let mut receipt = DomainTxReceipt::default();
         if let Some(draft) = &tx_plan.upsert_document {
             let doc = doc_save_draft(&mut tx, &oid, draft).await?;
@@ -1644,23 +1641,9 @@ impl PgDomainTxManager {
             receipt.document = Some(doc);
         }
         if let Some(transition) = &tx_plan.transition_status {
-            let doc_id = &transition.document_id;
-            let doc =
-                doc_transition_status_checked(&mut tx, &oid, transition, expected_doc_kind).await?;
-            let topic = match transition.next_status {
-                aifina_sdk_workflow::DocumentStatus::Posted => Some(kernel_events::EVT_DOC_POSTED),
-                aifina_sdk_workflow::DocumentStatus::Reversed => {
-                    Some(kernel_events::EVT_DOC_REVERSED)
-                }
-                _ => None,
-            };
-            if let Some(t) = topic {
-                let ev = kernel_events::build_kernel_event(
-                    ctx,
-                    t,
-                    format!("{t}-{doc_id}-v{}", doc.version),
-                    &serde_json::json!({ "documentId": doc_id.to_string(), "docKind": doc.doc_kind }),
-                )?;
+            let doc = doc_transition_status(&mut tx, &oid, transition).await?;
+            if let Some(ev) = doc_cas::fallback_transition_event(ctx, &doc, &tx_plan.outbox_events)?
+            {
                 outbox_enqueue(&mut tx, &oid, &ev).await?;
                 receipt.outbox_enqueued += 1;
             }
@@ -1677,7 +1660,7 @@ impl PgDomainTxManager {
             let ev = kernel_events::build_kernel_event(
                 ctx,
                 kernel_events::EVT_LEDGER_JOURNAL_POSTED,
-                format!("jrn-posted-{idem}"),
+                doc_cas::journal_event_key(format!("jrn-posted-{idem}"), &jrn.journal_entry_id),
                 &serde_json::json!({ "journalEntryId": jrn.journal_entry_id.to_string(), "sourceDocumentId": doc_id.to_string() }),
             )?;
             outbox_enqueue(&mut tx, &oid, &ev).await?;
@@ -1689,7 +1672,7 @@ impl PgDomainTxManager {
             let ev = kernel_events::build_kernel_event(
                 ctx,
                 kernel_events::EVT_LEDGER_JOURNAL_REVERSED,
-                format!("jrn-reversed-{idem}"),
+                doc_cas::journal_event_key(format!("jrn-reversed-{idem}"), &rev.journal_entry_id),
                 &serde_json::json!({ "journalEntryId": rev.journal_entry_id.to_string(), "reversesJournalId": jrn_id.to_string() }),
             )?;
             outbox_enqueue(&mut tx, &oid, &ev).await?;
@@ -1740,7 +1723,7 @@ impl DomainTxManagerPort for PgDomainTxManager {
         ctx: &'a TenantCtx,
         tx_plan: PostingTransaction,
     ) -> BoxFuture<'a, Result<DomainTxReceipt, ProblemDetails>> {
-        Box::pin(async move { self.commit_atomic_inner(ctx, tx_plan, None).await })
+        Box::pin(self.commit_atomic_inner(ctx, tx_plan))
     }
 }
 

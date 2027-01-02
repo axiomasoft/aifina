@@ -381,6 +381,10 @@ impl ApiSdkRuntime {
         config: AifinaRuntimeConfig,
         options: &SdkCompositionOptions,
     ) -> Result<Self, ProblemDetails> {
+        let clock_ms = {
+            let clock = Arc::clone(&clock_fn);
+            Arc::new(move || clock().saturating_mul(1_000))
+        };
         let policy_resolver = Arc::new(AifinaPolicySnapshotResolver::new(authz, clock_fn));
         let outbox = Arc::new(InMemoryOutboxPort::default());
         let inbox = Arc::new(InMemoryInboxPort::default());
@@ -388,6 +392,7 @@ impl ApiSdkRuntime {
         let mut initial_deps = BTreeMap::new();
 
         let mut builder = AifinaHost::builder()
+            .with_clock(clock_ms)
             .with_runtime_config(config)
             .with_policy_resolver(Arc::clone(&policy_resolver) as Arc<dyn PolicySnapshotProvider>)
             .with_idempotency_store(Arc::new(InMemoryIdempotencyStore::default()))
