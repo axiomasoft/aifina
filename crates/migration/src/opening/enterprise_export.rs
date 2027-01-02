@@ -115,3 +115,14 @@ fn quarter_projection_preserves_kopecks_dates_and_references()
     );
     Ok(())
 }
+
+#[test]
+fn export_rejects_unknown_currency_scale() {
+    let err = render(vec![Row::from([
+        ("currency".into(), "ZZZ".into()),
+        ("amount".into(), "100".into()),
+    ])])
+    .expect_err("unknown currency must not default to two decimals");
+    assert_eq!(err.status, 422);
+    assert_eq!(err.code, "aifina.migration.invalid_import");
+}

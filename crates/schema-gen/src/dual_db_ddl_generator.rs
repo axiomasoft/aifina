@@ -129,7 +129,12 @@ impl DdlCompilerHooks for AifinaDdlHooks {
     }
 
     fn append_pg_after_triggers(&self, t: &TableSpec, out: &mut String) {
-        crate::reghub_tables::delivery_triggers(t.name, out, true);
+        crate::reghub_tables::delivery_triggers_with_owner(
+            t.name,
+            out,
+            true,
+            self.pg_role_names().owner,
+        );
         if t.name == "fin_entry_seal" {
             out.push_str(&format!(
                 "DROP TRIGGER IF EXISTS trg_fin_journal_entry_balance_i1 ON {s}.{n};\n\
