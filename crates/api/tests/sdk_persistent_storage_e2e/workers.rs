@@ -2,21 +2,47 @@
 #![forbid(unsafe_code)]
 
 use super::*;
-use aifina_core::{FencingToken, OutcomeState, ProblemDetails, TenantCtx, TrustTier};
+use aifina_core::{
+    EventEnvelope, FencingToken, OutcomeState, ProblemDetails, TenantCtx, TrustTier,
+};
 use aifina_ports::BoxFuture;
 use aifina_sdk::AifinaModuleBuilder;
 use aifina_sdk::aifina_sdk_domain::{InboundWebhookHandler, InboundWebhookRequest};
 use aifina_sdk::aifina_sdk_workflow::{
     JobExecutionReceipt, JobSchedule, ScheduledJobHandler, ScheduledJobSpec,
 };
-use aifina_sdk::erp_sdk_ports::{InboxClaimVerdict, InboxPort};
+use aifina_sdk::erp_sdk_ports::{EventSubscriber, InboxClaimVerdict, InboxPort};
 use aifina_store_pg::sdk_adapters::PgDurableOutbox;
 use erp_sdk_runtime::DurableOutboxPort;
 use hmac::{Hmac, Mac};
 use outbox_relay_worker::{build_production_relay_workers, parse_and_verify_pg_relay_pools};
 use scheduled_jobs_worker::{ScheduledJobsWorker, register_host_jobs};
 use sha2::Digest;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+struct PostedListener {
+    received: Arc<AtomicUsize>,
+    patterns: Vec<String>,
+}
+
+impl EventSubscriber for PostedListener {
+    fn subscriber_id(&self) -> &str {
+        "vendor.claims.posted_listener"
+    }
+
+    fn topic_patterns(&self) -> &[String] {
+        &self.patterns
+    }
+
+    fn on_event<'a>(
+        &'a self,
+        _ctx: &'a TenantCtx,
+        _event: &'a EventEnvelope,
+    ) -> BoxFuture<'a, std::result::Result<(), ProblemDetails>> {
+        self.received.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(()) })
+    }
+}
 
 pub(super) async fn verify_relay(
     pod: &Pod,
@@ -125,14 +151,28 @@ pub(super) async fn verify_relay(
     assert_eq!(verified_pools.len(), 1);
     replica.state.sdk_runtime.set_relay_coverage_ready(true);
     replica.ready(200).await?;
+    let received = Arc::new(AtomicUsize::new(0));
+    let listener_mod = AifinaModuleBuilder::new("vendor.claims.listener", "1.0.0")
+        .name("Claims event listener")
+        .trust_tier(TrustTier::Verified)
+        .on_event(Arc::new(PostedListener {
+            received: Arc::clone(&received),
+            patterns: vec!["aifina.document.posted".to_owned()],
+        }))
+        .build()?;
+    replica
+        .state
+        .sdk_runtime
+        .register_and_boot_aifina_module(Arc::new(listener_mod))?;
     let (workers, dispatcher) = build_production_relay_workers(&replica.state, verified_pools)?;
     assert_eq!(workers.len(), 1);
     let worker = &workers[0];
-    // The first claim expired before acknowledgement. Deliver through production dispatcher,
-    // then simulate redelivery and confirm routed inbox deduplication.
+    // The first claim expired before acknowledgement. Deliver through the host EventBus
+    // so registered SDK subscribers receive it, then verify redelivery deduplicates.
     let first = worker.run_once(dispatcher.as_ref(), 2_001).await?;
     assert_eq!(first.dispatched, events.len());
     assert_eq!(first.deduplicated, 0);
+    assert_eq!(received.load(Ordering::SeqCst), 1);
     let result = sqlx::query(
         "UPDATE sdk_outbox SET status='pending' WHERE outbox_id=$1 AND status='dispatched'",
     )
@@ -142,6 +182,7 @@ pub(super) async fn verify_relay(
     assert_eq!(result.rows_affected(), 1);
     let replay = worker.run_once(dispatcher.as_ref(), 2_002).await?;
     assert_eq!((replay.dispatched, replay.deduplicated), (1, 1));
+    assert_eq!(received.load(Ordering::SeqCst), 1);
     replica.state.sdk_runtime.set_relay_coverage_required(false);
     Ok(())
 }
@@ -219,13 +260,14 @@ pub(super) async fn webhook_redelivery(
             .body(Body::from(body.to_vec()))?;
         send_json(&replica.app, request).await
     }
-    // Attempt 1 fails on replica 1 -> claim must be released so replica 2 processes it.
+    // Attempt 1 fails on replica 1 -> both durable inbox claim AND HTTP TX1 lease are released
+    // so an immediate same-key retry on replica 2 succeeds without waiting for lease expiry.
     let (st1, err1, _) = send(
         writer,
         user.org_id.as_str(),
         &body,
         &signature,
-        "claims-http-delivery-fail-01",
+        "claims-http-delivery-retry-01",
         "claim-delivery-1",
     )
     .await?;
@@ -237,7 +279,7 @@ pub(super) async fn webhook_redelivery(
         user.org_id.as_str(),
         &body,
         &signature,
-        "claims-http-delivery-ok-0002",
+        "claims-http-delivery-retry-01",
         "claim-delivery-1",
     )
     .await?;

@@ -246,6 +246,11 @@ fn apply_fls_to_record(
             }
             true
         });
+        for line in &mut rec.lines {
+            if let Some(obj) = line.as_object_mut() {
+                apply_fls_to_map(obj, Some(p), snapshot);
+            }
+        }
     }
     rec
 }
@@ -908,6 +913,9 @@ async fn handle_inbound_webhook(
                     "failed to release durable webhook inbox claim"
                 );
             }
+            // Also release the HTTP TX1 idempotency lease so an immediate same-key retry
+            // after a transient handler failure succeeds without waiting for lease expiry.
+            crate::routes::pii_vault::release_claim_best_effort(&s, &ctx).await;
             jcs_problem_response(&err)
         }
     }
