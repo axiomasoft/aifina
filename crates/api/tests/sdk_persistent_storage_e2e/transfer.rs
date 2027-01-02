@@ -35,6 +35,28 @@ async fn pod(
          AND relname=ANY($1) AND relrowsecurity AND relforcerowsecurity AND row_security_active(oid)"
     ).bind(aifina_schema_gen::sdk_domain_tables::SDK_TENANT_TABLES).fetch_one(&migrator_pool).await?;
     assert_eq!(forced, 29);
+    let app = PgPool::connect(&db.dsn("aifina_runtime", "aifina_rt_pw")).await?;
+    let mut unscoped = app.begin().await?;
+    sqlx::query("SELECT set_config('axioma.org_id',$1,true)")
+        .bind(user.org_id.as_str())
+        .execute(&mut *unscoped)
+        .await?;
+    let rejected = sqlx::query(
+        "INSERT INTO sdk_info_register(org_id,register_key,valid_from,dimensions_json,values_json)
+                    VALUES ($1,'no_epoch','2026-06-02','{}','{}')",
+    )
+    .bind(user.org_id.as_str())
+    .execute(&mut *unscoped)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        rejected
+            .as_database_error()
+            .and_then(|e| e.code())
+            .as_deref(),
+        Some("55000")
+    );
+    unscoped.rollback().await?;
     Ok((
         Pod { name, db, admin },
         MigrationEndpoint::Pg { migrator_pool },
@@ -155,11 +177,13 @@ impl Transfer<'_> {
 
 #[tokio::test]
 async fn posted_document_survives_online_sdk_transfer() -> Result {
+    let _cluster = SDK_CLUSTER.lock().await;
     let user = session_for(OrgId::generate(), 1, 1);
     let ten = user.tenant_id.as_str();
     let org = user.org_id.as_str();
     let (first, source) = pod("source_claims", &user, 1).await?;
     let (last, target) = pod("target_claims", &user, 2).await?;
+    PgSdkAdapterBundle::apply_schema(&last.admin).await?;
     aifina_store_pg::apply_control_plane_migrations(&first.admin).await?;
     let cp = PgPool::connect(&first.db.dsn("aifina_cp_runtime", "aifina_cp_pw")).await?;
     let tmp = tempfile::tempdir()?;
@@ -207,6 +231,7 @@ async fn posted_document_survives_online_sdk_transfer() -> Result {
         Ok(())
     })
     .await?;
+    verify_moved_relay(&first, org).await?;
     Transfer {cp:&cp,user:&user,source:&local,target:&target,epoch:2,from:"appliance",to:last.name,
         direction:MigrationDirection::OnpremToCloud}.run(async || {
         let (mut conn,_guard)=open_hardened_connection(&path,&dek,false,Normal,Desktop)?;
@@ -214,6 +239,10 @@ async fn posted_document_survives_online_sdk_transfer() -> Result {
         assert_eq!(tx.execute("INSERT INTO sdk_event_inbox
             (org_id,subscriber_id,event_id,payload_sha256,processed,claimed_at_ms)
             VALUES (?1,'offline','live',?2,1,9007199254740993)",(org,"b".repeat(64)))?,1);
+        for key in ["org_id", "event_id"] {
+            let error=tx.execute(&format!("UPDATE sdk_event_inbox SET {key}='other' WHERE org_id=?1 AND event_id='live'"),[org]).unwrap_err();
+            assert!(error.to_string().contains("immutable SDK migration key"),"{error}");
+        }
         tx.execute("INSERT INTO sdk_info_register(org_id,register_key,valid_from,dimensions_json,values_json)
                     VALUES (?1,'offline','2026-06-02','{}','{}')",[org])?;
         tx.commit()?;
@@ -244,5 +273,48 @@ async fn posted_document_survives_online_sdk_transfer() -> Result {
     .await?;
     assert!(next > 1);
     tx.commit().await?;
+    Ok(())
+}
+
+async fn verify_moved_relay(pod: &Pod, moved: &str) -> Result {
+    use aifina_store_pg::sdk_adapters::PgDurableOutbox;
+    use erp_sdk_runtime::DurableOutboxPort;
+    let active = session_for(OrgId::generate(), 5, 1);
+    seed_pg_org_and_accounts(
+        &pod.admin,
+        active.tenant_id.as_str(),
+        active.org_id.as_str(),
+        1,
+        "ACTIVE",
+        false,
+    )
+    .await?;
+    let writer = Replica::open(pg_state(&[(&active, pod)]).await?, &active)?;
+    writer.ready(200).await?;
+    writer.post().await?;
+    sqlx::raw_sql(
+        "CREATE ROLE transfer_delivery LOGIN PASSWORD 'transfer_test' NOBYPASSRLS NOSUPERUSER;
+                   GRANT aifina_sdk_outbox_relay TO transfer_delivery;",
+    )
+    .execute(&pod.admin)
+    .await?;
+    let relay = PgPool::connect(&pod.db.dsn("transfer_delivery", "transfer_test")).await?;
+    let claimed = PgDurableOutbox::new(relay)
+        .claim_batch("transfer", 1000, 1000, 100)
+        .await?;
+    assert!(!claimed.is_empty());
+    assert!(
+        claimed
+            .iter()
+            .all(|row| row.org_id == active.org_id.as_str())
+    );
+    let untouched: bool = sqlx::query_scalar(
+        "SELECT count(*)>0 AND bool_and(status='pending' AND attempt_count=0)
+        FROM sdk_outbox WHERE org_id=$1",
+    )
+    .bind(moved)
+    .fetch_one(&pod.admin)
+    .await?;
+    assert!(untouched);
     Ok(())
 }

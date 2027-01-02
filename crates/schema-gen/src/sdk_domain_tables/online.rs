@@ -44,5 +44,11 @@ CREATE TRIGGER trg_{name}_cdc_capture AFTER INSERT OR UPDATE OR DELETE ON public
     FOR EACH ROW EXECUTE FUNCTION axioma.capture_sdk_change('{keys}');"
         );
     }
+    ddl.push_str(
+        "DROP POLICY IF EXISTS sdk_outbox_relay_admission ON public.sdk_outbox;
+CREATE POLICY sdk_outbox_relay_admission ON public.sdk_outbox AS RESTRICTIVE
+    FOR ALL TO aifina_sdk_outbox_relay USING (axioma.sdk_relay_admitted(org_id))
+    WITH CHECK (axioma.sdk_relay_admitted(org_id));",
+    );
     ddl
 }

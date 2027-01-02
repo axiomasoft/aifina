@@ -243,3 +243,39 @@ pub fn delete_sqlite_row(
         .map_err(|e| PgStoreError::Backend(format!("SQLite delete `{table_name}` failed: {e}")))?;
     Ok(())
 }
+
+#[test]
+fn imported_sequence_is_scoped_without_rewinding_local_writes()
+-> Result<(), Box<dyn std::error::Error>> {
+    let db = rusqlite::Connection::open_in_memory()?;
+    db.execute_batch(&aifina_schema_gen::compile_all_sqlite_migration(
+        &aifina_schema_gen::baseline_table_specs(),
+    )?)?;
+    db.execute_batch(aifina_store_sqlite::sdk_adapters::SDK_SQLITE_STRICT_SCHEMA_SQL)?;
+    let local =
+        "INSERT INTO sdk_info_register(org_id,register_key,valid_from,dimensions_json,values_json)
+               VALUES ('resident','tax','2026-01-01','{}','{}')";
+    db.execute(local, [])?;
+    let tx = db.unchecked_transaction()?;
+    aifina_store_sqlite::adapters::apply_data_plane_migrations(&tx)?;
+    tx.commit()?;
+    for seq in ["1", "42", "42"] {
+        upsert_sqlite_row(
+            &db,
+            "sdk_info_register",
+            &serde_json::json!({
+                "seq":seq,"org_id":"incoming","register_key":"new","valid_from":"2026-01-01",
+                "dimensions_json":"{}","values_json":"{}"
+            }),
+        )?;
+    }
+    db.execute(local, [])?;
+    assert!(db.last_insert_rowid() > 42);
+    let aligned: bool = db.query_row(
+        "SELECT count(*)=2 AND count(DISTINCT org_id)=2 FROM sdk_info_register WHERE seq=1",
+        [],
+        |row| row.get(0),
+    )?;
+    assert!(aligned);
+    Ok(())
+}

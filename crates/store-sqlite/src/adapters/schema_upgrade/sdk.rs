@@ -19,6 +19,7 @@ pub(in crate::adapters) fn install(conn: &Connection) -> rusqlite::Result<()> {
             "DROP TRIGGER IF EXISTS trg_{name}_cdc_ins;
              DROP TRIGGER IF EXISTS trg_{name}_cdc_upd;
              DROP TRIGGER IF EXISTS trg_{name}_cdc_del;
+             DROP TRIGGER IF EXISTS trg_{name}_immutable_key;
              ALTER TABLE {name} RENAME COLUMN seq TO local_seq;
              ALTER TABLE {name} ADD COLUMN imported_seq INTEGER;
              ALTER TABLE {name} ADD COLUMN seq INTEGER GENERATED ALWAYS AS

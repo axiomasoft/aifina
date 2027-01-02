@@ -44,6 +44,8 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+// Schema upgrade tests change the app roles shared by all databases on this server.
+static SDK_CLUSTER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const CREATE: &str = "/api/v1/sdk/objects/ext.goods_claim";
 
 struct Replica {
@@ -353,6 +355,7 @@ async fn unavailable(pod: &Pod, user: &BearerSession) -> Result {
 
 #[tokio::test]
 async fn postgres_replicas_routing_isolation_and_readiness() -> Result {
+    let _cluster = SDK_CLUSTER.lock().await;
     let a = session_for(OrgId::generate(), 1, 1);
     let b = session_for(OrgId::generate(), 2, 1);
     let first = Pod::new("claims", &[&a, &b]).await?;

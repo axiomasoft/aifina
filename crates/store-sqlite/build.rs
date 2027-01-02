@@ -64,6 +64,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 (name, kind, nullable)
             })
             .collect();
+        let keys = table
+            .primary_key
+            .iter()
+            .filter(|&&key| key != "org_id")
+            .map(|key| format!(" OR NEW.{key} IS NOT OLD.{key}"))
+            .collect::<String>();
+        writeln!(
+            full,
+            "CREATE TRIGGER IF NOT EXISTS trg_{0}_immutable_key BEFORE UPDATE ON {0}
+            WHEN NEW.org_id IS NOT OLD.org_id{keys}
+            BEGIN SELECT RAISE(ABORT, 'immutable SDK migration key'); END;",
+            table.name
+        )?;
         emit_admission_triggers(&mut full, table.name, false);
         emit_cdc_triggers(
             &mut full,
